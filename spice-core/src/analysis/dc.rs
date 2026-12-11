@@ -4,8 +4,59 @@ use crate::circuit::elements::{
 use crate::circuit::{Circuit, ElementState};
 use crate::solver::mna::first_live_source_name;
 use crate::solver::{MNAMatrix, NewtonRaphson};
-use crate::Result;
+use crate::{Result, SpicError};
 use nalgebra::DVector;
+
+pub(super) fn solve_dc_voltage(circuit: &Circuit, node: usize) -> Result<f64> {
+    let mut matrix = MNAMatrix::stamp_dc(circuit);
+    if matrix.eq.rhs.iter().any(|value| !value.is_finite())
+        || matrix
+            .eq
+            .sparse_entries()
+            .any(|(_, _, value)| !value.is_finite())
+    {
+        return Err(SpicError::Solver(
+            "DC sample matrix contains non-finite values".into(),
+        ));
+    }
+    let solution = matrix.solve_dc()?;
+    match node.checked_sub(1) {
+        Some(column) => solution.get(column).copied().ok_or_else(|| {
+            SpicError::Analysis(format!("node index {node} is outside the DC solution"))
+        }),
+        None => Ok(0.0),
+    }
+}
+
+pub(super) fn validate_dc_trial_value(element: &str, value: f64) -> Result<f64> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(SpicError::Analysis(format!(
+            "non-finite trial value for element '{element}'"
+        )))
+    }
+}
+
+pub(super) fn perturb_dc_voltage(
+    circuit: &mut Circuit,
+    node: usize,
+    element: usize,
+    nominal_value: f64,
+    trial_values: [f64; 2],
+) -> Result<[f64; 2]> {
+    let name = circuit.elements()[element].get_name();
+    for value in trial_values {
+        validate_dc_trial_value(name, value)?;
+    }
+    circuit.elements_mut()[element].set_value(trial_values[0]);
+    let voltages = solve_dc_voltage(circuit, node).and_then(|first| {
+        circuit.elements_mut()[element].set_value(trial_values[1]);
+        solve_dc_voltage(circuit, node).map(|second| [first, second])
+    });
+    circuit.elements_mut()[element].set_value(nominal_value);
+    voltages
+}
 
 pub struct DCAnalysis {
     pub newton: NewtonRaphson,

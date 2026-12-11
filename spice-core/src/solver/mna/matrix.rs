@@ -117,13 +117,12 @@ impl MNAMatrix {
         matrix
     }
 
-    pub(crate) fn validate_dc_references(circuit: &Circuit) -> Result<bool> {
-        let has_references = first_live_source_name(circuit).is_some();
-        if has_references {
+    pub(crate) fn validate_dc_references(circuit: &Circuit) -> Result<()> {
+        if first_live_source_name(circuit).is_some() {
             let mut matrix = Self::new_for_circuit(circuit);
             prepare_dc_stamps(circuit, &mut matrix.eq).map_err(crate::SpicError::Analysis)?;
         }
-        Ok(has_references)
+        Ok(())
     }
 
     pub fn solve_dc(&mut self) -> Result<DVector<f64>> {

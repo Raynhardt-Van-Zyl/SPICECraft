@@ -1,6 +1,5 @@
-use crate::circuit::Circuit;
-use crate::solver::MNAMatrix;
-use crate::Result;
+use super::dc::{perturb_dc_voltage, solve_dc_voltage, validate_dc_trial_value};
+use crate::{circuit::Circuit, solver::MNAMatrix, Result, SpicError};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
@@ -60,62 +59,51 @@ impl MonteCarloAnalysis {
         self
     }
 
+    /// Returns the first sample error after restoring the circuit's nominal values.
     pub fn run(
         &self,
         circuit: &mut Circuit,
         output_node: &str,
         limit: Option<f64>,
     ) -> Result<MonteCarloResult> {
-        let has_live_references = MNAMatrix::validate_dc_references(circuit)?;
+        if self.runs == 0 {
+            return Err(SpicError::Analysis(
+                "Monte Carlo analysis requires at least one run".into(),
+            ));
+        }
+        let node = circuit
+            .get_node_index(output_node)
+            .ok_or_else(|| SpicError::NodeNotFound(output_node.into()))?;
+        MNAMatrix::validate_dc_references(circuit)?;
         let mut values = Vec::with_capacity(self.runs);
-        let mut sum = 0.0;
-        let mut sum_sq = 0.0;
         let mut min = f64::MAX;
         let mut max = f64::MIN;
 
         let base_values: Vec<f64> = circuit.elements().iter().map(|e| e.get_value()).collect();
+        let mut trial_values = Vec::with_capacity(base_values.len());
 
-        for _i in 0..self.runs {
-            for (idx, elem) in circuit.elements_mut().iter_mut().enumerate() {
-                let base = base_values[idx];
+        for _ in 0..self.runs {
+            trial_values.clear();
+            for (elem, &base) in circuit.elements().iter().zip(&base_values) {
                 let variation = 1.0 + self.tolerance * (2.0 * fast_random() - 1.0);
-                elem.set_value(base * variation);
+                trial_values.push(validate_dc_trial_value(elem.get_name(), base * variation)?);
+            }
+            for (elem, &value) in circuit.elements_mut().iter_mut().zip(&trial_values) {
+                elem.set_value(value);
             }
 
-            let mut mna = MNAMatrix::stamp_dc(circuit);
-            let solution = mna.solve_dc();
+            let voltage = solve_dc_voltage(circuit, node);
             for (elem, &value) in circuit.elements_mut().iter_mut().zip(&base_values) {
                 elem.set_value(value);
             }
 
-            let solution = if has_live_references {
-                Some(solution?)
-            } else {
-                solution.ok()
-            };
-            if let Some(solution) = solution {
-                let output_idx = circuit
-                    .get_node_index(output_node)
-                    .unwrap_or(0)
-                    .saturating_sub(1);
-                if output_idx < solution.len() {
-                    let val = solution[output_idx];
-                    values.push(val);
-                    sum += val;
-                    sum_sq += val * val;
-                    if val < min {
-                        min = val;
-                    }
-                    if val > max {
-                        max = val;
-                    }
-                }
-            }
+            let voltage = voltage?;
+            values.push(voltage);
+            min = min.min(voltage);
+            max = max.max(voltage);
         }
 
-        let mean = sum / self.runs as f64;
-        let variance = (sum_sq / self.runs as f64) - (mean * mean);
-        let std_dev = variance.sqrt().max(0.0);
+        let (mean, std_dev) = Self::mean_and_std_dev(&values, min.abs().max(max.abs()));
 
         let yield_percent = if let Some(lim) = limit {
             let pass_count = values.iter().filter(|&&v| v <= lim).count();
@@ -124,7 +112,7 @@ impl MonteCarloAnalysis {
             100.0
         };
 
-        let histogram = self.compute_histogram(&values, 10);
+        let histogram = Self::compute_histogram(&values, min, max, 10);
 
         Ok(MonteCarloResult {
             runs: self.runs,
@@ -138,15 +126,24 @@ impl MonteCarloAnalysis {
         })
     }
 
-    fn compute_histogram(&self, values: &[f64], bins: usize) -> Vec<HistogramBin> {
-        if values.is_empty() {
-            return vec![];
+    fn mean_and_std_dev(values: &[f64], scale: f64) -> (f64, f64) {
+        if scale == 0.0 {
+            return (0.0, 0.0);
         }
 
-        let min = values.iter().cloned().fold(f64::MAX, f64::min);
-        let max = values.iter().cloned().fold(f64::MIN, f64::max);
+        // Normalize before summing or squaring so large finite samples stay finite.
+        let count = values.len() as f64;
+        let mean = (values.iter().map(|value| value / scale).sum::<f64>() / count).clamp(-1.0, 1.0);
+        let variance = values
+            .iter()
+            .map(|value| (value / scale - mean).powi(2))
+            .sum::<f64>()
+            / count;
+        (mean * scale, variance.sqrt().min(1.0) * scale)
+    }
 
-        if (max - min).abs() < 1e-12 {
+    fn compute_histogram(values: &[f64], min: f64, max: f64, bins: usize) -> Vec<HistogramBin> {
+        if max - min < 1e-12 {
             return vec![HistogramBin {
                 low: min,
                 high: max,
@@ -154,12 +151,20 @@ impl MonteCarloAnalysis {
             }];
         }
 
-        let bin_width = (max - min) / bins as f64;
+        let edge = |index| {
+            let fraction = index as f64 / bins as f64;
+            if min < 0.0 && max > 0.0 {
+                // Opposite signs can overflow a direct max - min subtraction.
+                min * (1.0 - fraction) + max * fraction
+            } else {
+                (max - min).mul_add(fraction, min).clamp(min, max)
+            }
+        };
         let mut histogram = Vec::with_capacity(bins);
 
         for i in 0..bins {
-            let low = min + bin_width * i as f64;
-            let high = min + bin_width * (i + 1) as f64;
+            let low = edge(i);
+            let high = edge(i + 1);
             let count = values
                 .iter()
                 .filter(|&&v| v >= low && (i == bins - 1 || v < high))
@@ -191,9 +196,17 @@ impl WorstCaseAnalysis {
         self
     }
 
+    /// Returns the first trial error after restoring the element's nominal value.
     pub fn run(&self, circuit: &mut Circuit, output_node: &str) -> Result<WorstCaseResult> {
-        let has_live_references = MNAMatrix::validate_dc_references(circuit)?;
-        let num_elements = circuit.elements().len();
+        if circuit.elements().is_empty() {
+            return Err(SpicError::Analysis(
+                "worst-case analysis requires at least one circuit element".into(),
+            ));
+        }
+        let node = circuit
+            .get_node_index(output_node)
+            .ok_or_else(|| SpicError::NodeNotFound(output_node.into()))?;
+        MNAMatrix::validate_dc_references(circuit)?;
         let mut best_params = HashMap::new();
         let mut worst_params = HashMap::new();
         let mut best_value = f64::MAX;
@@ -206,58 +219,19 @@ impl WorstCaseAnalysis {
             .map(|e| e.get_name().to_string())
             .collect();
 
-        for i in 0..num_elements {
-            let mut best_val = f64::MAX;
-            let mut worst_val = f64::MIN;
-            let mut best_variation = 0.0;
-            let mut worst_variation = 0.0;
+        for (index, (name, nominal)) in element_names.into_iter().zip(base_values).enumerate() {
+            let trial_values = [
+                nominal * (1.0 - self.tolerance),
+                nominal * (1.0 + self.tolerance),
+            ];
+            let voltages = perturb_dc_voltage(circuit, node, index, nominal, trial_values)?;
+            let best = usize::from(voltages[1] < voltages[0]);
+            let worst = usize::from(voltages[1] > voltages[0]);
 
-            for &variation in &[-1.0, 1.0] {
-                let new_value = base_values[i] * (1.0 + self.tolerance * variation);
-                circuit.elements_mut()[i].set_value(new_value);
-
-                let mut mna = MNAMatrix::stamp_dc(circuit);
-                let solution = match mna.solve_dc() {
-                    Ok(solution) => Some(solution),
-                    Err(error) if has_live_references => {
-                        circuit.elements_mut()[i].set_value(base_values[i]);
-                        return Err(error);
-                    }
-                    Err(_) => None,
-                };
-                if let Some(solution) = solution {
-                    let output_idx = circuit
-                        .get_node_index(output_node)
-                        .unwrap_or(0)
-                        .saturating_sub(1);
-                    if output_idx < solution.len() {
-                        let val = solution[output_idx];
-                        if val < best_val {
-                            best_val = val;
-                            best_variation = variation;
-                        }
-                        if val > worst_val {
-                            worst_val = val;
-                            worst_variation = variation;
-                        }
-                    }
-                }
-            }
-
-            circuit.elements_mut()[i].set_value(base_values[i]);
-
-            let best_param_val = base_values[i] * (1.0 + self.tolerance * best_variation);
-            let worst_param_val = base_values[i] * (1.0 + self.tolerance * worst_variation);
-
-            best_params.insert(element_names[i].clone(), best_param_val);
-            worst_params.insert(element_names[i].clone(), worst_param_val);
-
-            if best_val < best_value {
-                best_value = best_val;
-            }
-            if worst_val > worst_value {
-                worst_value = worst_val;
-            }
+            best_params.insert(name.clone(), trial_values[best]);
+            worst_params.insert(name, trial_values[worst]);
+            best_value = best_value.min(voltages[best]);
+            worst_value = worst_value.max(voltages[worst]);
         }
 
         Ok(WorstCaseResult {
@@ -317,5 +291,21 @@ mod tests {
         let result = parse_wcase_directive(".WCASE 0.1");
         assert!(result.is_some());
         assert!((result.unwrap() - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn signed_large_observations_have_finite_aggregates_and_histogram_bounds() {
+        let observations = [-1e308, 1e308];
+        let (mean, std_dev) = MonteCarloAnalysis::mean_and_std_dev(&observations, 1e308);
+        assert_eq!(mean, 0.0);
+        assert_eq!(std_dev, 1e308);
+
+        let histogram = MonteCarloAnalysis::compute_histogram(&observations, -1e308, 1e308, 10);
+        assert!(histogram
+            .iter()
+            .all(|bin| bin.low.is_finite() && bin.high.is_finite() && bin.low <= bin.high));
+        assert_eq!(histogram[0].count, 1);
+        assert_eq!(histogram[9].count, 1);
+        assert_eq!(histogram.iter().map(|bin| bin.count).sum::<usize>(), 2);
     }
 }
