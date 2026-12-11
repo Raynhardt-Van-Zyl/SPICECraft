@@ -148,34 +148,37 @@ impl MNAMatrix {
         }
 
         let sparse_solver = &mut self.sparse_solver;
-        let mut solve = |input: &EquationSystem| {
-            let solution = if sparse {
+        let mut factor_and_solve = |input: &EquationSystem| {
+            if sparse {
                 let solver = sparse_solver.get_or_insert_with(|| SparseSolver::new(size));
                 // The public equation system can be replaced between solves.
                 if solver.n() != size {
                     solver.invalidate();
                 }
-                solver.solve_real_entries(size, input.sparse_entries(), &input.rhs)?
+                solver.solve_real_entries(size, input.sparse_entries(), &input.rhs)
             } else {
                 input
                     .dense_matrix()
                     .lu()
                     .solve(&input.rhs)
-                    .ok_or(crate::SpicError::SingularMatrix)?
-            };
-            real_residual::verify(original, &solution)?;
-            Ok(solution)
+                    .ok_or(crate::SpicError::SingularMatrix)
+            }
         };
 
-        let error = match solve(original) {
-            Ok(solution) => return Ok(solution),
-            Err(error) => error,
+        let solution = factor_and_solve(original)?;
+        let Err(error) = real_residual::verify(original, &solution) else {
+            return Ok(solution);
         };
-        // A retry uses the same backend on exact power-of-two scaled rows and
-        // must satisfy the original stamped equations before it can succeed.
+        // Keep factorization and non-finite-solution refusals. Pivoting again
+        // after either can hide an exact row dependency behind rounding.
+        if solution.len() != size || solution.iter().any(|value| !value.is_finite()) {
+            return Err(error);
+        }
         if let Some(scaled) = equilibrate(original) {
-            if let Ok(solution) = solve(&scaled) {
-                return Ok(solution);
+            if let Ok(candidate) = factor_and_solve(&scaled) {
+                if real_residual::verify(original, &candidate).is_ok() {
+                    return Ok(candidate);
+                }
             }
         }
         Err(error)

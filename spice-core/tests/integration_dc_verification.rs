@@ -170,6 +170,57 @@ fn real_solvers_preserve_the_singular_matrix_error() {
 }
 
 #[test]
+fn scaling_does_not_rescue_an_inconsistent_singular_system() {
+    let mut matrix = MNAMatrix::new(3);
+    let coefficients = [
+        [-10_112.0, -128.0, 7_808.0],
+        [-1_440.0, 1_120.0, -1_008.0],
+        [-4_144.0, 2_224.0, -1_040.0],
+    ];
+    for (row, (entries, rhs)) in coefficients
+        .into_iter()
+        .zip([512.0, -32.0, 16.0])
+        .enumerate()
+    {
+        for (column, coefficient) in entries.into_iter().enumerate() {
+            matrix.eq.add_matrix(row, column, coefficient);
+        }
+        matrix.eq.add_rhs(row, rhs);
+    }
+
+    // Row 1 / 8 + 2 * row 2 equals row 3, while their right-hand sides
+    // combine to zero. Any apparent finite solution is spurious.
+    assert!(matches!(matrix.solve_dc(), Err(SpicError::SingularMatrix)));
+    let sparse = matrix.solve_dc_sparse();
+    assert!(
+        matches!(sparse, Err(SpicError::SingularMatrix))
+            || matches!(&sparse, Err(SpicError::Solver(message)) if message.contains("non-finite")),
+        "{sparse:?}"
+    );
+}
+
+#[test]
+fn nonempty_zero_sparse_equations_are_singular() {
+    let mut matrix = MNAMatrix::with_config(2, SolverConfig::new(0));
+    assert!(matches!(matrix.solve_dc(), Err(SpicError::SingularMatrix)));
+    assert!(matches!(
+        matrix.solve_dc_sparse(),
+        Err(SpicError::SingularMatrix)
+    ));
+
+    // A populated cache must not affect classification of a subsequent zero matrix.
+    for row in 0..2 {
+        matrix.eq.add_matrix(row, row, 1.0);
+    }
+    assert!(matrix.solve_dc_sparse().is_ok());
+    matrix.eq.matrix_entries.clear();
+    assert!(matches!(
+        matrix.solve_dc_sparse(),
+        Err(SpicError::SingularMatrix)
+    ));
+}
+
+#[test]
 fn real_solvers_refuse_malformed_equations() {
     let mut bad_rhs = MNAMatrix::new(1);
     bad_rhs.eq.rhs = DVector::zeros(0);
@@ -213,6 +264,10 @@ fn ground_only_operating_points_check_populated_equations() {
     let passive = parse_netlist(".TITLE Only a grounded passive\nR1 0 0 1k\n").unwrap();
     for circuit in [&empty, &passive] {
         assert_eq!(DCAnalysis::new().run(circuit).unwrap().as_slice(), &[0.0]);
+        let mut matrix = MNAMatrix::stamp_dc(circuit);
+        matrix.config = SolverConfig::new(0);
+        assert!(matrix.solve_dc().unwrap().is_empty());
+        assert!(matrix.solve_dc_sparse().unwrap().is_empty());
     }
 
     let source = parse_netlist(".TITLE Grounded ideal source\nV1 0 0 5\n").unwrap();
@@ -220,4 +275,7 @@ fn ground_only_operating_points_check_populated_equations() {
         DCAnalysis::new().run(&source),
         Err(SpicError::SingularMatrix)
     ));
+    let mut matrix = MNAMatrix::stamp_dc(&source);
+    matrix.config = SolverConfig::new(0);
+    assert!(matches!(matrix.solve_dc(), Err(SpicError::SingularMatrix)));
 }

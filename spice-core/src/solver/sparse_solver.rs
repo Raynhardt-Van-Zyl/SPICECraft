@@ -127,6 +127,9 @@ impl SparseSolver {
         }
 
         let (sparse, pattern) = build_sparse_matrix(n, n, entries)?;
+        if pattern.is_empty() {
+            return Err(crate::SpicError::SingularMatrix);
+        }
 
         if self.pattern != pattern {
             self.pattern = pattern;

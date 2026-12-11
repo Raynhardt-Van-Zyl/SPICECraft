@@ -133,7 +133,10 @@ fn shift_exactly(value: f64, shift: i32) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::solver::MNAMatrix;
+    use crate::{
+        solver::{MNAMatrix, SparseSolver},
+        SpicError,
+    };
     use proptest::prelude::*;
 
     #[test]
@@ -190,7 +193,7 @@ mod tests {
 
     proptest! {
         #[test]
-        fn both_backends_solve_equivalent_rows_across_binary_scales(
+        fn real_backends_verify_finite_candidates_and_preserve_refusals(
             first_exponent in -1070_i32..=1020,
             second_exponent in -1070_i32..=1020,
             x in -4_i32..=4,
@@ -206,11 +209,32 @@ mod tests {
             matrix.eq.add_matrix(1, 1, -second);
             matrix.eq.add_rhs(1, f64::from(x - y) * second);
 
-            for solution in [matrix.solve_dc(), matrix.solve_dc_sparse()] {
-                let values = solution
-                    .map_err(|error| TestCaseError::fail(error.to_string()))?;
-                prop_assert!((values[0] - f64::from(x)).abs() < 1e-12, "{values:?}");
-                prop_assert!((values[1] - f64::from(y)).abs() < 1e-12, "{values:?}");
+            let dense = matrix.eq.dense_matrix().lu().solve(&matrix.eq.rhs)
+                .ok_or(SpicError::SingularMatrix);
+            let sparse = SparseSolver::new(2)
+                .solve_real_entries(2, matrix.eq.sparse_entries(), &matrix.eq.rhs);
+            for (initial, verified) in [(dense, matrix.solve_dc()), (sparse, matrix.solve_dc_sparse())] {
+                match initial {
+                    Ok(candidate) if candidate.iter().all(|value| value.is_finite()) => {
+                        let values = verified
+                            .map_err(|error| TestCaseError::fail(error.to_string()))?;
+                        prop_assert!((values[0] - f64::from(x)).abs() < 1e-12, "{values:?}");
+                        prop_assert!((values[1] - f64::from(y)).abs() < 1e-12, "{values:?}");
+                    }
+                    Ok(_) => {
+                        prop_assert!(
+                            matches!(&verified, Err(SpicError::Solver(message)) if message.contains("non-finite")),
+                            "{verified:?}"
+                        );
+                    }
+                    Err(initial_error) => {
+                        let error = verified.err().ok_or_else(|| {
+                            TestCaseError::fail("a failed factorization returned a solution")
+                        })?;
+                        prop_assert_eq!(std::mem::discriminant(&error), std::mem::discriminant(&initial_error));
+                        prop_assert_eq!(error.to_string(), initial_error.to_string());
+                    }
+                }
             }
         }
     }
