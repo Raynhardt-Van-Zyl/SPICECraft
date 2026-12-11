@@ -2,6 +2,7 @@ use crate::circuit::elements::{
     BJTState, Diode, DiodeState, ElementType, Mosfet, MosfetState, BJT,
 };
 use crate::circuit::{Circuit, ElementState};
+use crate::solver::mna::first_live_source_name;
 use crate::solver::{MNAMatrix, NewtonRaphson};
 use crate::Result;
 use nalgebra::DVector;
@@ -27,7 +28,7 @@ impl DCAnalysis {
         let num_nodes = circuit.node_count();
         let num_unknowns = num_nodes.saturating_sub(1);
 
-        if num_unknowns == 0 {
+        if num_unknowns == 0 && first_live_source_name(circuit).is_none() {
             return Ok(DVector::zeros(1));
         }
 
@@ -276,7 +277,13 @@ impl DCSweepAnalysis {
             let value = start + step * i as f64;
             circuit.elements_mut()[source_idx].set_value(value);
 
-            let solution = DCAnalysis::new().run(circuit)?;
+            let solution = match DCAnalysis::new().run(circuit) {
+                Ok(solution) => solution,
+                Err(error) => {
+                    circuit.elements_mut()[source_idx].set_value(original_value);
+                    return Err(error);
+                }
+            };
 
             source_values.push(value);
             node_voltages.push(solution);
@@ -347,12 +354,12 @@ impl TransferFunctionAnalysis {
         let delta_v = 0.001;
         circuit.elements_mut()[source_idx].set_value(source_value + delta_v);
 
-        let op1 = DCAnalysis::new().run(circuit)?;
-
-        circuit.elements_mut()[source_idx].set_value(source_value - delta_v);
-        let op2 = DCAnalysis::new().run(circuit)?;
-
+        let operating_points = DCAnalysis::new().run(circuit).and_then(|op1| {
+            circuit.elements_mut()[source_idx].set_value(source_value - delta_v);
+            DCAnalysis::new().run(circuit).map(|op2| (op1, op2))
+        });
         circuit.elements_mut()[source_idx].set_value(source_value);
+        let (op1, op2) = operating_points?;
 
         let output_matrix_idx = output_node_idx.saturating_sub(1);
 

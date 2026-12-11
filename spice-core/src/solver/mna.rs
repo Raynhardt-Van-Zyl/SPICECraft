@@ -1,7 +1,9 @@
+mod behavioral;
 mod config;
 mod matrix;
 
 pub use crate::stamping::{ComplexEquationSystem, EquationSystem};
+pub(crate) use behavioral::{first_live_source_name, require_no_live_references};
 pub use config::SolverConfig;
 pub use matrix::{MNAMatrix, MNAMatrixComplex};
 

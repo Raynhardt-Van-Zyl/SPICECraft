@@ -1,0 +1,326 @@
+use super::{EvalContext, Expr};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum CircuitReference<'a> {
+    Voltage(&'a str),
+    Current(&'a str),
+}
+
+#[derive(Debug)]
+pub(crate) struct AffineExpression<'a> {
+    pub(crate) constant: f64,
+    pub(crate) coefficients: BTreeMap<CircuitReference<'a>, f64>,
+    // Keep canceled references so invalid circuit names still produce diagnostics.
+    pub(crate) references: BTreeSet<CircuitReference<'a>>,
+}
+
+impl<'a> AffineExpression<'a> {
+    fn scalar(constant: f64) -> Result<Self, String> {
+        Self {
+            constant,
+            coefficients: BTreeMap::new(),
+            references: BTreeSet::new(),
+        }
+        .check_finite()
+    }
+
+    fn reference(reference: CircuitReference<'a>) -> Self {
+        let coefficients = if reference == CircuitReference::Voltage("0") {
+            BTreeMap::new()
+        } else {
+            BTreeMap::from([(reference, 1.0)])
+        };
+        Self {
+            constant: 0.0,
+            coefficients,
+            references: BTreeSet::from([reference]),
+        }
+    }
+
+    fn check_finite(self) -> Result<Self, String> {
+        if self.constant.is_finite() && self.coefficients.values().all(|value| value.is_finite()) {
+            Ok(self)
+        } else {
+            Err("behavioral expression produced a non-finite value or coefficient".into())
+        }
+    }
+
+    fn require_constant(&self, operation: &str) -> Result<f64, String> {
+        if self.coefficients.is_empty() {
+            Ok(self.constant)
+        } else {
+            Err(format!("non-affine behavioral expression: {operation}"))
+        }
+    }
+
+    fn add(mut self, other: Self, sign: f64) -> Result<Self, String> {
+        self.constant += sign * other.constant;
+        self.references.extend(other.references);
+        for (reference, coefficient) in other.coefficients {
+            let sum = self.coefficients.entry(reference).or_insert(0.0);
+            *sum += sign * coefficient;
+            if *sum == 0.0 {
+                self.coefficients.remove(&reference);
+            }
+        }
+        self.check_finite()
+    }
+
+    fn scale(mut self, factor: f64) -> Result<Self, String> {
+        self.constant *= factor;
+        self.coefficients.retain(|_, coefficient| {
+            *coefficient *= factor;
+            *coefficient != 0.0
+        });
+        self.check_finite()
+    }
+
+    fn multiply(mut self, mut other: Self) -> Result<Self, String> {
+        if self.coefficients.is_empty() {
+            other.references.extend(self.references);
+            other.scale(self.constant)
+        } else {
+            let constant = other.require_constant("product of circuit-dependent terms")?;
+            self.references.extend(other.references);
+            self.scale(constant)
+        }
+    }
+
+    fn divide(mut self, divisor: Self) -> Result<Self, String> {
+        let constant = divisor.require_constant("division by a circuit-dependent term")?;
+        if constant.abs() < 1e-30 {
+            return Err("division by zero in behavioral expression".into());
+        }
+        self.references.extend(divisor.references);
+        self.scale(1.0 / constant)
+    }
+
+    fn power(mut self, exponent: Self) -> Result<Self, String> {
+        let power = exponent.require_constant("circuit-dependent exponent")?;
+        self.references.extend(exponent.references);
+        if self.coefficients.is_empty() {
+            self.constant = self.constant.powf(power);
+        } else if power == 0.0 {
+            self.coefficients.clear();
+            self.constant = 1.0;
+        } else if power != 1.0 {
+            return Err(
+                "non-affine behavioral expression: power of a circuit-dependent term".into(),
+            );
+        }
+        self.check_finite()
+    }
+}
+
+pub(crate) fn uses_circuit_references(expression: &Expr) -> bool {
+    match expression {
+        Expr::VoltageAt(_) | Expr::CurrentAt(_) => true,
+        Expr::Func(name, operand) => {
+            is_reference_function(name) || uses_circuit_references(operand)
+        }
+        Expr::Neg(operand) => uses_circuit_references(operand),
+        Expr::Add(left, right)
+        | Expr::Sub(left, right)
+        | Expr::Mul(left, right)
+        | Expr::Div(left, right)
+        | Expr::Pow(left, right)
+        | Expr::Func2(_, left, right) => {
+            uses_circuit_references(left) || uses_circuit_references(right)
+        }
+        Expr::Func3(_, first, second, third) => {
+            uses_circuit_references(first)
+                || uses_circuit_references(second)
+                || uses_circuit_references(third)
+        }
+        Expr::Number(_) | Expr::Parameter(_) | Expr::Var(_) => false,
+    }
+}
+
+pub(crate) fn lower<'a>(
+    expression: &'a Expr,
+    params: &HashMap<String, f64>,
+) -> Result<AffineExpression<'a>, String> {
+    let context = EvalContext {
+        params: params
+            .iter()
+            .map(|(name, &value)| (name.to_uppercase(), value))
+            .collect(),
+        ..EvalContext::default()
+    };
+    lower_in_context(expression, &context)
+}
+
+fn lower_in_context<'a>(
+    expression: &'a Expr,
+    context: &EvalContext,
+) -> Result<AffineExpression<'a>, String> {
+    let lower_operand = |operand| lower_in_context(operand, context);
+    match expression {
+        Expr::Number(value) => AffineExpression::scalar(*value),
+        Expr::Parameter(name) | Expr::Var(name) => {
+            let value = expression
+                .evaluate(context)
+                .ok_or_else(|| format!("unknown parameter or variable '{name}'"))?;
+            AffineExpression::scalar(value)
+        }
+        Expr::VoltageAt(name) => Ok(AffineExpression::reference(CircuitReference::Voltage(name))),
+        Expr::CurrentAt(name) => Ok(AffineExpression::reference(CircuitReference::Current(name))),
+        Expr::Neg(operand) => lower_operand(operand)?.scale(-1.0),
+        Expr::Add(left, right) => lower_operand(left)?.add(lower_operand(right)?, 1.0),
+        Expr::Sub(left, right) => lower_operand(left)?.add(lower_operand(right)?, -1.0),
+        Expr::Mul(left, right) => lower_operand(left)?.multiply(lower_operand(right)?),
+        Expr::Div(left, right) => lower_operand(left)?.divide(lower_operand(right)?),
+        Expr::Pow(left, right) => lower_operand(left)?.power(lower_operand(right)?),
+        Expr::Func(name, argument) if is_reference_function(name) => {
+            let (Expr::Parameter(target) | Expr::Var(target)) = argument.as_ref() else {
+                return Err(format!(
+                    "behavioral reference '{name}' requires a circuit name"
+                ));
+            };
+            let reference = if name.eq_ignore_ascii_case("V") {
+                CircuitReference::Voltage(target)
+            } else {
+                CircuitReference::Current(target)
+            };
+            Ok(AffineExpression::reference(reference))
+        }
+        Expr::Func(name, argument) => lower_function(name, [argument], context, |[value]| {
+            Expr::Func(name.clone(), value)
+        }),
+        Expr::Func2(name, left, right) => lower_function(name, [left, right], context, |[a, b]| {
+            Expr::Func2(name.clone(), a, b)
+        }),
+        Expr::Func3(name, first, second, third) => {
+            lower_function(name, [first, second, third], context, |[a, b, c]| {
+                Expr::Func3(name.clone(), a, b, c)
+            })
+        }
+    }
+}
+
+fn is_reference_function(name: &str) -> bool {
+    name.eq_ignore_ascii_case("V") || name.eq_ignore_ascii_case("I")
+}
+
+fn lower_function<'a, const N: usize>(
+    name: &str,
+    arguments: [&'a Expr; N],
+    context: &EvalContext,
+    call: impl FnOnce([Box<Expr>; N]) -> Expr,
+) -> Result<AffineExpression<'a>, String> {
+    let mut values = [0.0; N];
+    let mut references = BTreeSet::new();
+    for (value, argument) in values.iter_mut().zip(arguments) {
+        let argument = lower_in_context(argument, context)?;
+        *value =
+            argument.require_constant(&format!("function '{name}' of a circuit-dependent term"))?;
+        references.extend(argument.references);
+    }
+    let value = call(values.map(|n| Box::new(Expr::Number(n))))
+        .evaluate(context)
+        .ok_or_else(|| format!("unsupported behavioral expression function '{name}'"))?;
+    AffineExpression {
+        constant: value,
+        coefficients: BTreeMap::new(),
+        references,
+    }
+    .check_finite()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::expression::parse_behavioral_expr;
+    use CircuitReference::{Current, Voltage};
+
+    #[test]
+    fn lowers_voltage_difference_current_and_global_parameters() {
+        let expression =
+            parse_behavioral_expr("2*V(in,return) - I(Xload.Vsense)/4 + BIAS + MAX(1, 3) + TIME")
+                .unwrap();
+        let lowered = lower(&expression, &HashMap::from([("bias".into(), 2.0)])).unwrap();
+        assert_eq!(lowered.constant, 5.0);
+        assert_eq!(
+            lowered.coefficients,
+            BTreeMap::from([
+                (Voltage("in"), 2.0),
+                (Voltage("return"), -2.0),
+                (Current("Xload.Vsense"), -0.25)
+            ])
+        );
+    }
+
+    #[test]
+    fn cancels_coefficients_and_keeps_reference_names_for_validation() {
+        let expression =
+            parse_behavioral_expr("(V(n)-V(n))*I(V1) + V(keep)^1 + V(0) + V(check)^0").unwrap();
+        let lowered = lower(&expression, &HashMap::new()).unwrap();
+        assert_eq!(lowered.constant, 1.0);
+        assert_eq!(
+            lowered.coefficients,
+            BTreeMap::from([(Voltage("keep"), 1.0)])
+        );
+        assert_eq!(
+            lowered.references,
+            BTreeSet::from([
+                Voltage("n"),
+                Current("V1"),
+                Voltage("keep"),
+                Voltage("0"),
+                Voltage("check")
+            ])
+        );
+        assert!(uses_circuit_references(&expression));
+    }
+
+    #[test]
+    fn lowers_constant_functions_after_ground_and_cancellation() {
+        let expression =
+            parse_behavioral_expr("SIN(V(0)) + IF(1, 3, 4) + ABS(V(in)-V(in))").unwrap();
+        let lowered = lower(&expression, &HashMap::new()).unwrap();
+        assert_eq!(lowered.constant, 3.0);
+        assert!(lowered.coefficients.is_empty());
+        assert_eq!(
+            lowered.references,
+            BTreeSet::from([Voltage("0"), Voltage("in")])
+        );
+    }
+
+    #[test]
+    fn identifies_legacy_function_references() {
+        for (function, reference) in [("v", Voltage("sense")), ("I", Current("sense"))] {
+            let expression = Expr::Func(function.into(), Box::new(Expr::Parameter("sense".into())));
+            assert!(uses_circuit_references(&expression));
+            let lowered = lower(&expression, &HashMap::new()).unwrap();
+            assert_eq!(lowered.coefficients, BTreeMap::from([(reference, 1.0)]));
+        }
+        let expression = Expr::Func("V".into(), Box::new(Expr::Number(1.0)));
+        assert!(uses_circuit_references(&expression));
+        assert!(lower(&expression, &HashMap::new())
+            .unwrap_err()
+            .contains("requires a circuit name"));
+
+        let expression = parse_behavioral_expr("3 + COS(TIME)").unwrap();
+        assert!(!uses_circuit_references(&expression));
+    }
+
+    #[test]
+    fn rejects_non_affine_and_invalid_terms() {
+        for (source, message) in [
+            ("V(in)*I(V1)", "product of circuit-dependent terms"),
+            ("V(in)/V(other)", "division by a circuit-dependent term"),
+            ("1^V(other)", "circuit-dependent exponent"),
+            ("V(in)^2", "power of a circuit-dependent term"),
+            ("ABS(V(in))", "function 'ABS' of a circuit-dependent term"),
+            ("V(in)/0", "division by zero"),
+            ("V(in)+MISSING", "unknown parameter or variable 'MISSING'"),
+            ("V(in)*1e308*1e308", "non-finite"),
+            ("V(in)+SQRT(-1)", "non-finite"),
+        ] {
+            let expression = parse_behavioral_expr(source).unwrap();
+            let error = lower(&expression, &HashMap::new()).unwrap_err();
+            assert!(error.contains(message), "{source}: {error}");
+        }
+    }
+}

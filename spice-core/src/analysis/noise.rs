@@ -60,6 +60,7 @@ impl NoiseAnalysis {
     }
 
     pub fn run(&self, circuit: &Circuit) -> Result<Vec<NoiseResult>> {
+        crate::solver::mna::require_no_live_references(circuit, "noise")?;
         let mut results = Vec::with_capacity(self.num_points);
 
         let output_idx = circuit

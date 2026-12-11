@@ -66,6 +66,7 @@ impl MonteCarloAnalysis {
         output_node: &str,
         limit: Option<f64>,
     ) -> Result<MonteCarloResult> {
+        let has_live_references = MNAMatrix::validate_dc_references(circuit)?;
         let mut values = Vec::with_capacity(self.runs);
         let mut sum = 0.0;
         let mut sum_sq = 0.0;
@@ -82,7 +83,17 @@ impl MonteCarloAnalysis {
             }
 
             let mut mna = MNAMatrix::stamp_dc(circuit);
-            if let Ok(solution) = mna.solve_dc() {
+            let solution = mna.solve_dc();
+            for (elem, &value) in circuit.elements_mut().iter_mut().zip(&base_values) {
+                elem.set_value(value);
+            }
+
+            let solution = if has_live_references {
+                Some(solution?)
+            } else {
+                solution.ok()
+            };
+            if let Some(solution) = solution {
                 let output_idx = circuit
                     .get_node_index(output_node)
                     .unwrap_or(0)
@@ -99,10 +110,6 @@ impl MonteCarloAnalysis {
                         max = val;
                     }
                 }
-            }
-
-            for (idx, elem) in circuit.elements_mut().iter_mut().enumerate() {
-                elem.set_value(base_values[idx]);
             }
         }
 
@@ -185,6 +192,7 @@ impl WorstCaseAnalysis {
     }
 
     pub fn run(&self, circuit: &mut Circuit, output_node: &str) -> Result<WorstCaseResult> {
+        let has_live_references = MNAMatrix::validate_dc_references(circuit)?;
         let num_elements = circuit.elements().len();
         let mut best_params = HashMap::new();
         let mut worst_params = HashMap::new();
@@ -209,7 +217,15 @@ impl WorstCaseAnalysis {
                 circuit.elements_mut()[i].set_value(new_value);
 
                 let mut mna = MNAMatrix::stamp_dc(circuit);
-                if let Ok(solution) = mna.solve_dc() {
+                let solution = match mna.solve_dc() {
+                    Ok(solution) => Some(solution),
+                    Err(error) if has_live_references => {
+                        circuit.elements_mut()[i].set_value(base_values[i]);
+                        return Err(error);
+                    }
+                    Err(_) => None,
+                };
+                if let Some(solution) = solution {
                     let output_idx = circuit
                         .get_node_index(output_node)
                         .unwrap_or(0)

@@ -1,6 +1,7 @@
 use crate::analysis::ACResult;
 use crate::analysis::DCAnalysis;
 use crate::circuit::Circuit;
+use crate::solver::mna::require_no_live_references;
 use crate::solver::MNAMatrixComplex;
 use crate::Result;
 
@@ -34,6 +35,7 @@ impl ACAnalysis {
     }
 
     pub fn run(&self, circuit: &Circuit) -> Result<Vec<ACResult>> {
+        require_no_live_references(circuit, "AC")?;
         let mut results = Vec::with_capacity(self.num_points);
         let operating_point_state = DCAnalysis::new()
             .operating_point_state(circuit)
