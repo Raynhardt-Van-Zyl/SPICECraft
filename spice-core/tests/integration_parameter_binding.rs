@@ -320,6 +320,32 @@ fn parameter_step_rejects_invalid_or_incompatible_grids() {
 }
 
 #[test]
+fn explicit_parameter_step_rejects_malformed_ac_and_accepts_complete_forms() {
+    for directive in [".AC LIN 3 1", ".AC LIN 3 ; no bounds", ".AC LIN nope 1 10"] {
+        let mut session =
+            SimulationSession::from_netlist(&format!("{DIVIDER}{directive}\n")).unwrap();
+        let error = session
+            .run(request("RVAL", 1e3, 3e3))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("malformed analysis directive '.AC'"),
+            "{directive}: {error}"
+        );
+        close(operating_voltage(&mut session, "out"), 5.0);
+    }
+
+    for directive in [".AC LIN 3 1 10 ; bounds supplied", ".AC 1 10 3"] {
+        let mut session =
+            SimulationSession::from_netlist(&format!("{DIVIDER}{directive}\n")).unwrap();
+        assert!(matches!(
+            session.run(request("RVAL", 1e3, 3e3)).unwrap(),
+            RunOutput::ParameterSweep { .. }
+        ));
+    }
+}
+
+#[test]
 fn control_block_step_is_not_promoted_to_a_parameter_sweep() {
     let mut session = SimulationSession::from_netlist(&format!(
         "{DIVIDER}.CONTROL\n.STEP PARAM RVAL 1k 3k 1k\n.ENDC\n"

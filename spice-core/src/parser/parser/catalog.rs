@@ -1,5 +1,6 @@
 use super::types::*;
 use super::{ControlBlock, NetlistParser};
+use crate::expression::{parse_behavioral_expr, EvalContext};
 use crate::netlist::{ModelSpec, SubcircuitSpec};
 use crate::{Result, SpicError};
 use std::collections::HashMap;
@@ -57,6 +58,11 @@ impl<'a> NetlistParser<'a> {
                         parameter_declarations = Err(format!(
                             "parameter sweep does not support models or subcircuits (found '{keyword}')"
                         ));
+                    } else if keyword == ".AC" && !valid_parameter_ac(trimmed, &params) {
+                        parameter_declarations = Err(
+                            "parameter sweep does not support malformed analysis directive '.AC'"
+                                .into(),
+                        );
                     } else if keyword.starts_with('.')
                         && !supports_parameter_sweep_directive(keyword)
                     {
@@ -186,6 +192,33 @@ fn directive_operands(line: &str) -> Vec<String> {
         .skip(1)
         .map(str::to_owned)
         .collect()
+}
+
+fn valid_parameter_ac(line: &str, params: &HashMap<String, f64>) -> bool {
+    let parts = NetlistParser::split_line_before_comment(line);
+    let is_mode = |value: &str| {
+        ["LIN", "DEC", "OCT"]
+            .iter()
+            .any(|mode| mode.eq_ignore_ascii_case(value))
+    };
+    let (start, stop, points) = match parts.as_slice() {
+        [_, mode, points, start, stop] if is_mode(mode) => (start, stop, points),
+        [_, start, stop, points] if !is_mode(start) => (start, stop, points),
+        _ => return false,
+    };
+    let context = EvalContext {
+        params: params.clone(),
+        ..EvalContext::default()
+    };
+    let finite_operand = |text| {
+        parse_behavioral_expr(text)
+            .and_then(|operand| operand.evaluate(&context))
+            .filter(|value| value.is_finite())
+    };
+    finite_operand(start).is_some()
+        && finite_operand(stop).is_some()
+        && finite_operand(points)
+            .is_some_and(|value| value > 0.0 && value.fract() == 0.0 && value < usize::MAX as f64)
 }
 
 fn supports_parameter_sweep_directive(keyword: &str) -> bool {
