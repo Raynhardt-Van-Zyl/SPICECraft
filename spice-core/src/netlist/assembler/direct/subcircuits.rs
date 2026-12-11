@@ -1,14 +1,15 @@
-use super::super::{behavioral::assemble_behavioral_source, models::ModelRegistry};
-use super::{linear::PassiveKind, nodes, source_signal_from_fields};
+use super::super::{behavioral::BehavioralSignal, models::ModelRegistry};
+use super::source_signal_from_fields;
 use crate::{
     circuit::{
         elements::{Capacitor, CurrentSource, Inductor, Mosfet, Resistor, VoltageSource, BJT},
         Circuit,
     },
     netlist::{
-        subcircuit::{ExternalNodeBinding, SubcircuitLibrary},
+        subcircuit::{InstanceScope, ScopeNames, SubcircuitLibrary},
         ComponentSpec, SubcircuitBodyKind, SubcircuitBodySpec, SubcircuitPassiveKind,
     },
+    parser::NetlistParser,
     Result, SpicError,
 };
 use std::collections::HashMap;
@@ -19,310 +20,139 @@ pub(super) fn assemble_typed_subcircuit_instance(
     model_registry: &ModelRegistry<'_>,
     params: &HashMap<String, f64>,
     circuit: &mut Circuit,
-    node_map: &mut HashMap<String, usize>,
+    names: &mut ScopeNames,
 ) -> Result<()> {
-    let instance = subcircuit_library.resolve_instance(component)?;
+    let mut assembler = SubcircuitAssembler {
+        model_registry,
+        params,
+        circuit,
+    };
+    subcircuit_library.expand_instance(component, names, |scope, element| {
+        assembler.add_element(scope, element)
+    })
+}
 
-    let mut instance_node_map = HashMap::new();
-    instance_node_map.insert("0".to_string(), 0);
-    for (index, external_node) in instance.definition.external_nodes.iter().enumerate() {
-        let node_index = match instance.external_node_binding(index) {
-            ExternalNodeBinding::Scoped => {
-                let scoped_name = format!("{}.{}", instance.instance_name, external_node);
-                nodes::get_or_create_node(circuit, node_map, &scoped_name)
+struct SubcircuitAssembler<'a, 'document> {
+    model_registry: &'a ModelRegistry<'document>,
+    params: &'a HashMap<String, f64>,
+    circuit: &'a mut Circuit,
+}
+
+impl SubcircuitAssembler<'_, '_> {
+    fn add_element(
+        &mut self,
+        scope: &mut InstanceScope,
+        element: &SubcircuitBodySpec,
+    ) -> Result<()> {
+        let name = scope.element_name(&element.name);
+        let fields = element
+            .fields
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+
+        match element.kind {
+            SubcircuitBodyKind::Passive(kind) => {
+                let [node_p, node_n] = self.bind_nodes(scope, [fields[1], fields[2]]);
+                let value = NetlistParser::parse_passive_value(&fields, self.params);
+                let passive: Box<dyn crate::circuit::Element> = match kind {
+                    SubcircuitPassiveKind::Resistor => {
+                        Box::new(Resistor::new(&name, node_p, node_n, value))
+                    }
+                    SubcircuitPassiveKind::Capacitor => {
+                        Box::new(Capacitor::new(&name, node_p, node_n, value))
+                    }
+                    SubcircuitPassiveKind::Inductor => {
+                        Box::new(Inductor::new(&name, node_p, node_n, value))
+                    }
+                };
+                self.circuit.add_element(passive);
             }
-            ExternalNodeBinding::Connected(instance_node) => {
-                nodes::get_or_create_node(circuit, node_map, instance_node)
+            SubcircuitBodyKind::VoltageSource => {
+                let [node_p, node_n] = self.bind_nodes(scope, [fields[1], fields[2]]);
+                let source = source_signal_from_fields(&fields[3..], self.params);
+                let mut voltage_source = VoltageSource::dc(&name, node_p, node_n, source.dc_value);
+                voltage_source.ac_magnitude = source.ac_magnitude;
+                voltage_source.ac_phase = source.ac_phase;
+                voltage_source.waveform = source.waveform;
+                self.circuit.add_element(Box::new(voltage_source));
             }
-            ExternalNodeBinding::Unconnected => {
-                continue;
+            SubcircuitBodyKind::CurrentSource => {
+                let [node_p, node_n] = self.bind_nodes(scope, [fields[1], fields[2]]);
+                let source = source_signal_from_fields(&fields[3..], self.params);
+                let mut current_source = CurrentSource::new(&name, node_p, node_n, source.dc_value);
+                current_source.ac_magnitude = source.ac_magnitude;
+                current_source.ac_phase = source.ac_phase;
+                current_source.waveform = source.waveform;
+                self.circuit.add_element(Box::new(current_source));
             }
+            SubcircuitBodyKind::BehavioralSource => {
+                let mut signal =
+                    BehavioralSignal::parse(&fields[3..], self.params).map_err(|error| {
+                        SpicError::Circuit(format!("subcircuit element '{name}': {error}"))
+                    })?;
+                let nodes = self.bind_nodes(scope, [fields[1], fields[2]]);
+                let branch_prefix = scope.element_name("");
+                signal.bind_references(
+                    |node| scope.node_name(node),
+                    |branch| format!("{branch_prefix}{branch}"),
+                );
+                signal.add_to_circuit(&name, nodes, self.params, self.circuit);
+            }
+            SubcircuitBodyKind::Bjt => self.add_bjt(scope, &name, &fields),
+            SubcircuitBodyKind::Mosfet => self.add_mosfet(scope, &name, &fields),
+            SubcircuitBodyKind::SubcircuitInstance => {
+                unreachable!("the library expands subcircuit calls before emitting elements");
+            }
+            SubcircuitBodyKind::Unsupported { designator } => {
+                return Err(SpicError::Circuit(format!(
+                    "subcircuit element '{name}' with designator '{designator}' is not directly assembled yet"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn bind_nodes<const N: usize>(
+        &mut self,
+        scope: &mut InstanceScope,
+        names: [&str; N],
+    ) -> [usize; N] {
+        names.map(|name| {
+            let bound_name = scope.node_name(name);
+            self.circuit.get_or_create_node(&bound_name)
+        })
+    }
+
+    fn add_bjt(&mut self, scope: &mut InstanceScope, name: &str, fields: &[&str]) {
+        let (substrate, model_name) = if fields.len() >= 6 {
+            (fields[4], fields[5])
+        } else {
+            ("0", fields[4])
         };
-        instance_node_map.insert(external_node.clone(), node_index);
+        let [collector, base, emitter, substrate] =
+            self.bind_nodes(scope, [fields[1], fields[2], fields[3], substrate]);
+        let mut bjt = BJT::new(name, collector, base, emitter, substrate);
+        if let Ok(model) = self.model_registry.bjt_model(model_name) {
+            bjt.model = model;
+        }
+        self.circuit.add_element(Box::new(bjt));
     }
 
-    for body_element in &instance.definition.body {
-        assemble_subcircuit_body_element(
-            instance.instance_name,
-            body_element,
-            model_registry,
-            params,
-            circuit,
-            node_map,
-            &mut instance_node_map,
-        )?;
+    fn add_mosfet(&mut self, scope: &mut InstanceScope, name: &str, fields: &[&str]) {
+        let [drain, gate, source, body] =
+            self.bind_nodes(scope, [fields[1], fields[2], fields[3], fields[4]]);
+        let mut mosfet = Mosfet::new(name, drain, gate, source, body);
+        if let Ok(model) = self.model_registry.mosfet_model(fields[5]) {
+            mosfet.model = model;
+        }
+        for (parameter, value) in NetlistParser::parse_assignments(&fields[6..], self.params) {
+            match parameter.as_str() {
+                "W" => mosfet.model.width = value,
+                "L" => mosfet.model.length = value,
+                _ => {}
+            }
+        }
+        self.circuit.add_element(Box::new(mosfet));
     }
-    Ok(())
-}
-
-fn assemble_subcircuit_body_element(
-    instance_name: &str,
-    body_element: &SubcircuitBodySpec,
-    model_registry: &ModelRegistry<'_>,
-    params: &HashMap<String, f64>,
-    circuit: &mut Circuit,
-    node_map: &mut HashMap<String, usize>,
-    instance_node_map: &mut HashMap<String, usize>,
-) -> Result<()> {
-    let fields = body_element
-        .fields
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    match body_element.kind {
-        SubcircuitBodyKind::Passive(kind) => add_subcircuit_passive(
-            instance_name,
-            &format!("{instance_name}.{}", body_element.name),
-            &fields,
-            params,
-            circuit,
-            node_map,
-            instance_node_map,
-            match kind {
-                SubcircuitPassiveKind::Resistor => PassiveKind::Resistor,
-                SubcircuitPassiveKind::Capacitor => PassiveKind::Capacitor,
-                SubcircuitPassiveKind::Inductor => PassiveKind::Inductor,
-            },
-        ),
-        SubcircuitBodyKind::VoltageSource => {
-            let prefixed_name = format!("{instance_name}.{}", body_element.name);
-            let node_p = subcircuit_node(
-                fields[1],
-                instance_name,
-                circuit,
-                node_map,
-                instance_node_map,
-            );
-            let node_n = subcircuit_node(
-                fields[2],
-                instance_name,
-                circuit,
-                node_map,
-                instance_node_map,
-            );
-            let source = source_signal_from_fields(&fields[3..], params);
-            let mut voltage_source =
-                VoltageSource::dc(&prefixed_name, node_p, node_n, source.dc_value);
-            voltage_source.ac_magnitude = source.ac_magnitude;
-            voltage_source.ac_phase = source.ac_phase;
-            voltage_source.waveform = source.waveform;
-            circuit.add_element(Box::new(voltage_source));
-        }
-        SubcircuitBodyKind::CurrentSource => {
-            let prefixed_name = format!("{instance_name}.{}", body_element.name);
-            let node_p = subcircuit_node(
-                fields[1],
-                instance_name,
-                circuit,
-                node_map,
-                instance_node_map,
-            );
-            let node_n = subcircuit_node(
-                fields[2],
-                instance_name,
-                circuit,
-                node_map,
-                instance_node_map,
-            );
-            let source = source_signal_from_fields(&fields[3..], params);
-            let mut current_source =
-                CurrentSource::new(&prefixed_name, node_p, node_n, source.dc_value);
-            current_source.ac_magnitude = source.ac_magnitude;
-            current_source.ac_phase = source.ac_phase;
-            current_source.waveform = source.waveform;
-            circuit.add_element(Box::new(current_source));
-        }
-        SubcircuitBodyKind::BehavioralSource => {
-            let prefixed_name = format!("{instance_name}.{}", body_element.name);
-            let prefixed_fields = std::iter::once(prefixed_name.as_str())
-                .chain(fields.iter().skip(1).copied())
-                .collect::<Vec<_>>();
-            let _ = assemble_behavioral_source(&prefixed_fields, params, circuit, node_map);
-        }
-        SubcircuitBodyKind::Bjt => add_subcircuit_bjt(
-            instance_name,
-            &format!("{instance_name}.{}", body_element.name),
-            &fields,
-            model_registry,
-            circuit,
-            node_map,
-            instance_node_map,
-        )?,
-        SubcircuitBodyKind::Mosfet => add_subcircuit_mosfet(
-            instance_name,
-            &format!("{instance_name}.{}", body_element.name),
-            &fields,
-            model_registry,
-            params,
-            circuit,
-            node_map,
-            instance_node_map,
-        )?,
-        SubcircuitBodyKind::Unsupported { designator } => {
-            return Err(SpicError::Circuit(format!(
-                "subcircuit element '{}' with designator '{designator}' is not directly assembled yet",
-                body_element.name
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn add_subcircuit_passive(
-    instance_name: &str,
-    name: &str,
-    fields: &[&str],
-    params: &HashMap<String, f64>,
-    circuit: &mut Circuit,
-    node_map: &mut HashMap<String, usize>,
-    instance_node_map: &mut HashMap<String, usize>,
-    kind: PassiveKind,
-) {
-    let node_p = subcircuit_node(
-        fields[1],
-        instance_name,
-        circuit,
-        node_map,
-        instance_node_map,
-    );
-    let node_n = subcircuit_node(
-        fields[2],
-        instance_name,
-        circuit,
-        node_map,
-        instance_node_map,
-    );
-    let value = crate::parser::NetlistParser::parse_passive_value(fields, params);
-    match kind {
-        PassiveKind::Resistor => {
-            circuit.add_element(Box::new(Resistor::new(name, node_p, node_n, value)))
-        }
-        PassiveKind::Capacitor => {
-            circuit.add_element(Box::new(Capacitor::new(name, node_p, node_n, value)))
-        }
-        PassiveKind::Inductor => {
-            circuit.add_element(Box::new(Inductor::new(name, node_p, node_n, value)))
-        }
-    };
-}
-
-fn add_subcircuit_bjt(
-    instance_name: &str,
-    name: &str,
-    fields: &[&str],
-    model_registry: &ModelRegistry<'_>,
-    circuit: &mut Circuit,
-    node_map: &mut HashMap<String, usize>,
-    instance_node_map: &mut HashMap<String, usize>,
-) -> Result<()> {
-    let node_c = subcircuit_node(
-        fields[1],
-        instance_name,
-        circuit,
-        node_map,
-        instance_node_map,
-    );
-    let node_b = subcircuit_node(
-        fields[2],
-        instance_name,
-        circuit,
-        node_map,
-        instance_node_map,
-    );
-    let node_e = subcircuit_node(
-        fields[3],
-        instance_name,
-        circuit,
-        node_map,
-        instance_node_map,
-    );
-    let (substrate_name, model_name) = if fields.len() >= 6 {
-        (fields[4], fields[5])
-    } else {
-        ("0", fields[4])
-    };
-    let node_substrate = subcircuit_node(
-        substrate_name,
-        instance_name,
-        circuit,
-        node_map,
-        instance_node_map,
-    );
-    let mut bjt = BJT::new(name, node_c, node_b, node_e, node_substrate);
-    if let Ok(model) = model_registry.bjt_model(model_name) {
-        bjt.model = model;
-    }
-    circuit.add_element(Box::new(bjt));
-    Ok(())
-}
-
-fn add_subcircuit_mosfet(
-    instance_name: &str,
-    name: &str,
-    fields: &[&str],
-    model_registry: &ModelRegistry<'_>,
-    params: &HashMap<String, f64>,
-    circuit: &mut Circuit,
-    node_map: &mut HashMap<String, usize>,
-    instance_node_map: &mut HashMap<String, usize>,
-) -> Result<()> {
-    let node_d = subcircuit_node(
-        fields[1],
-        instance_name,
-        circuit,
-        node_map,
-        instance_node_map,
-    );
-    let node_g = subcircuit_node(
-        fields[2],
-        instance_name,
-        circuit,
-        node_map,
-        instance_node_map,
-    );
-    let node_s = subcircuit_node(
-        fields[3],
-        instance_name,
-        circuit,
-        node_map,
-        instance_node_map,
-    );
-    let node_b = subcircuit_node(
-        fields[4],
-        instance_name,
-        circuit,
-        node_map,
-        instance_node_map,
-    );
-    let model_name = fields[5];
-    let mut mosfet = Mosfet::new(name, node_d, node_g, node_s, node_b);
-    if let Ok(model) = model_registry.mosfet_model(model_name) {
-        mosfet.model = model;
-    }
-    for (parameter, value) in crate::parser::NetlistParser::parse_assignments(&fields[6..], params)
-    {
-        match parameter.as_str() {
-            "W" => mosfet.model.width = value,
-            "L" => mosfet.model.length = value,
-            _ => {}
-        }
-    }
-    circuit.add_element(Box::new(mosfet));
-    Ok(())
-}
-
-fn subcircuit_node(
-    name: &str,
-    instance_name: &str,
-    circuit: &mut Circuit,
-    node_map: &mut HashMap<String, usize>,
-    instance_node_map: &mut HashMap<String, usize>,
-) -> usize {
-    if let Some(node_index) = instance_node_map.get(name) {
-        return *node_index;
-    }
-    let scoped_name = format!("{instance_name}.{name}");
-    let node_index = nodes::get_or_create_node(circuit, node_map, &scoped_name);
-    instance_node_map.insert(name.to_string(), node_index);
-    node_index
 }

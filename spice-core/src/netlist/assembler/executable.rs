@@ -19,8 +19,12 @@ impl<'a> NetlistParser<'a> {
             analyses,
             default_ac_source,
             models,
-        } = self.collect_catalog();
+        } = self.collect_catalog()?;
         let model_registry = ModelRegistry::from_specs(&models);
+        let subcircuit_defs = subcircuit_defs
+            .into_iter()
+            .map(|definition| (definition.name.clone(), definition))
+            .collect();
 
         let mut flattened = Circuit::new("flattened");
         let mut node_map: HashMap<String, usize> = HashMap::new();

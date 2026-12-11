@@ -252,7 +252,7 @@ impl SubcircuitBodySpec {
             return None;
         }
 
-        let fields = crate::parser::NetlistParser::split_line(trimmed)
+        let fields = crate::parser::NetlistParser::split_line_before_comment(trimmed)
             .into_iter()
             .map(str::to_string)
             .collect::<Vec<_>>();
@@ -262,20 +262,15 @@ impl SubcircuitBodySpec {
             .next()
             .map(|value| value.to_ascii_uppercase())?;
         let kind = match designator {
-            'R' if fields.len() >= 4 => {
-                SubcircuitBodyKind::Passive(SubcircuitPassiveKind::Resistor)
-            }
-            'C' if fields.len() >= 4 => {
-                SubcircuitBodyKind::Passive(SubcircuitPassiveKind::Capacitor)
-            }
-            'L' if fields.len() >= 4 => {
-                SubcircuitBodyKind::Passive(SubcircuitPassiveKind::Inductor)
-            }
-            'V' if fields.len() >= 4 => SubcircuitBodyKind::VoltageSource,
-            'I' if fields.len() >= 4 => SubcircuitBodyKind::CurrentSource,
-            'B' if fields.len() >= 4 => SubcircuitBodyKind::BehavioralSource,
-            'Q' if fields.len() >= 5 => SubcircuitBodyKind::Bjt,
-            'M' if fields.len() >= 6 => SubcircuitBodyKind::Mosfet,
+            'R' => SubcircuitBodyKind::Passive(SubcircuitPassiveKind::Resistor),
+            'C' => SubcircuitBodyKind::Passive(SubcircuitPassiveKind::Capacitor),
+            'L' => SubcircuitBodyKind::Passive(SubcircuitPassiveKind::Inductor),
+            'V' => SubcircuitBodyKind::VoltageSource,
+            'I' => SubcircuitBodyKind::CurrentSource,
+            'B' => SubcircuitBodyKind::BehavioralSource,
+            'Q' => SubcircuitBodyKind::Bjt,
+            'M' => SubcircuitBodyKind::Mosfet,
+            'X' => SubcircuitBodyKind::SubcircuitInstance,
             _ => SubcircuitBodyKind::Unsupported { designator },
         };
 
@@ -296,7 +291,23 @@ pub enum SubcircuitBodyKind {
     BehavioralSource,
     Bjt,
     Mosfet,
+    SubcircuitInstance,
     Unsupported { designator: char },
+}
+
+impl SubcircuitBodyKind {
+    pub(crate) fn minimum_fields(&self) -> usize {
+        match self {
+            Self::Passive(_)
+            | Self::VoltageSource
+            | Self::CurrentSource
+            | Self::BehavioralSource => 4,
+            Self::Bjt => 5,
+            Self::Mosfet => 6,
+            Self::SubcircuitInstance => 2,
+            Self::Unsupported { .. } => 1,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

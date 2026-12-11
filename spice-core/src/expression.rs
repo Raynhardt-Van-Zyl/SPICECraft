@@ -54,6 +54,113 @@ impl EvalContext {
 }
 
 impl Expr {
+    pub(crate) fn validate_behavioral(&self, params: &HashMap<String, f64>) -> Result<(), String> {
+        let ctx = EvalContext {
+            params: params.clone(),
+            ..EvalContext::default()
+        };
+        if !self.requires_runtime_values(&ctx)? {
+            self.validate_constant(&ctx)?;
+        }
+        Ok(())
+    }
+
+    fn validate_constant(&self, ctx: &EvalContext) -> Result<(), String> {
+        self.evaluate(ctx)
+            .filter(|value| value.is_finite())
+            .map(|_| ())
+            .ok_or_else(|| "constant expression has no finite value".into())
+    }
+
+    fn requires_runtime_values(&self, ctx: &EvalContext) -> Result<bool, String> {
+        match self {
+            Expr::Number(value) if value.is_finite() => Ok(false),
+            Expr::Number(_) => Err("numeric literal has no finite value".into()),
+            Expr::Parameter(name) | Expr::Var(name) if name == "TIME" => Ok(true),
+            Expr::Parameter(name) | Expr::Var(name) => match ctx.params.get(name) {
+                Some(value) if value.is_finite() => Ok(false),
+                Some(_) => Err(format!("global parameter '{name}' has no finite value")),
+                None => Err(format!("unknown global parameter '{name}'")),
+            },
+            Expr::VoltageAt(_) | Expr::CurrentAt(_) => Ok(true),
+            Expr::Neg(arg) => arg.requires_runtime_values(ctx),
+            Expr::Add(left, right)
+            | Expr::Sub(left, right)
+            | Expr::Mul(left, right)
+            | Expr::Div(left, right)
+            | Expr::Pow(left, right) => Self::validate_terms([left, right], ctx, false),
+            Expr::Func(name, arg) => {
+                match name.as_str() {
+                    "SIN" | "COS" | "TAN" | "EXP" | "LOG" | "LN" | "LOG10" | "SQRT" | "ABS"
+                    | "ATAN" | "SINH" | "COSH" | "TANH" | "PI" | "TIME" => {}
+                    _ => return Err(format!("unsupported function '{name}' with one argument")),
+                }
+                Self::validate_terms([arg], ctx, name == "TIME")
+            }
+            Expr::Func2(name, first, second) => match name.as_str() {
+                "MIN" | "MAX" | "ATAN2" | "PWR" | "PWRS" => {
+                    Self::validate_terms([first, second], ctx, false)
+                }
+                _ => Err(format!("unsupported function '{name}' with two arguments")),
+            },
+            Expr::Func3(name, first, second, third) => match name.as_str() {
+                "IF" | "TABLE" => Self::validate_terms([first, second, third], ctx, false),
+                _ => Err(format!(
+                    "unsupported function '{name}' with three arguments"
+                )),
+            },
+        }
+    }
+
+    fn validate_terms<const N: usize>(
+        terms: [&Expr; N],
+        ctx: &EvalContext,
+        mut runtime: bool,
+    ) -> Result<bool, String> {
+        let mut constants = [None; N];
+        for (term, constant) in terms.into_iter().zip(&mut constants) {
+            if term.requires_runtime_values(ctx)? {
+                runtime = true;
+            } else {
+                *constant = Some(term);
+            }
+        }
+        // A runtime parent cannot evaluate its whole expression during assembly.
+        if runtime {
+            for term in constants.into_iter().flatten() {
+                term.validate_constant(ctx)?;
+            }
+        }
+        Ok(runtime)
+    }
+
+    pub(crate) fn bind_circuit_references(
+        &mut self,
+        node: &mut impl FnMut(&str) -> String,
+        branch: &mut impl FnMut(&str) -> String,
+    ) {
+        match self {
+            Expr::VoltageAt(name) => *name = node(name),
+            Expr::CurrentAt(name) => *name = branch(name),
+            Expr::Neg(arg) | Expr::Func(_, arg) => arg.bind_circuit_references(node, branch),
+            Expr::Add(left, right)
+            | Expr::Sub(left, right)
+            | Expr::Mul(left, right)
+            | Expr::Div(left, right)
+            | Expr::Pow(left, right)
+            | Expr::Func2(_, left, right) => {
+                left.bind_circuit_references(node, branch);
+                right.bind_circuit_references(node, branch);
+            }
+            Expr::Func3(_, first, second, third) => {
+                first.bind_circuit_references(node, branch);
+                second.bind_circuit_references(node, branch);
+                third.bind_circuit_references(node, branch);
+            }
+            Expr::Number(_) | Expr::Parameter(_) | Expr::Var(_) => {}
+        }
+    }
+
     pub fn evaluate(&self, ctx: &EvalContext) -> Option<f64> {
         match self {
             Expr::Number(n) => Some(*n),
@@ -173,6 +280,7 @@ impl Expr {
 pub struct ExpressionParser {
     pos: usize,
     input: Vec<char>,
+    behavioral: bool,
 }
 
 impl ExpressionParser {
@@ -180,6 +288,7 @@ impl ExpressionParser {
         Self {
             pos: 0,
             input: expr.chars().collect(),
+            behavioral: false,
         }
     }
 
@@ -294,6 +403,8 @@ impl ExpressionParser {
                 self.skip_whitespace();
                 if self.peek() == Some(')') {
                     self.advance();
+                } else if self.behavioral {
+                    return None;
                 }
                 Some(expr)
             }
@@ -303,10 +414,13 @@ impl ExpressionParser {
                 self.skip_whitespace();
                 if self.peek() == Some('}') {
                     self.advance();
+                } else if self.behavioral {
+                    return None;
                 }
                 Some(expr)
             }
             Some(c) if c.is_ascii_digit() => self.parse_number(),
+            Some('.') if self.behavioral => self.parse_number(),
             Some(c) if c.is_alphabetic() || c == '_' || c == '\'' || c == '[' || c == ']' => {
                 self.parse_identifier_or_func()
             }
@@ -315,63 +429,77 @@ impl ExpressionParser {
     }
 
     fn parse_number(&mut self) -> Option<Expr> {
-        let mut num_str = String::new();
+        let start = self.pos;
         let mut has_dot = false;
         let mut has_exp = false;
 
         while let Some(c) = self.peek() {
             if c.is_ascii_digit() {
-                num_str.push(c);
                 self.advance();
             } else if c == '.' && !has_dot {
-                num_str.push(c);
                 has_dot = true;
                 self.advance();
             } else if (c == 'e' || c == 'E') && !has_exp {
-                num_str.push(c);
                 has_exp = true;
                 self.advance();
-                if let Some(sign) = self.peek() {
-                    if sign == '+' || sign == '-' {
-                        num_str.push(sign);
-                        self.advance();
-                    }
+                if matches!(self.peek(), Some('+' | '-')) {
+                    self.advance();
                 }
-            } else if c == 'k'
-                || c == 'K'
-                || c == 'm'
-                || c == 'u'
-                || c == 'U'
-                || c == 'n'
-                || c == 'N'
-                || c == 'p'
-                || c == 'P'
-                || c == 'f'
-                || c == 'F'
-                || c == 'g'
-                || c == 'G'
-            {
-                let multiplier = match c.to_ascii_lowercase() {
-                    'k' => 1e3,
-                    'm' => 1e-3,
-                    'u' => 1e-6,
-                    'n' => 1e-9,
-                    'p' => 1e-12,
-                    'f' => 1e-15,
-                    'g' => 1e9,
-                    _ => 1.0,
-                };
-                self.advance();
-                if let Ok(num) = num_str.parse::<f64>() {
-                    return Some(Expr::Number(num * multiplier));
-                }
-                return None;
             } else {
                 break;
             }
         }
 
-        num_str.parse::<f64>().ok().map(Expr::Number)
+        let number = self.input[start..self.pos]
+            .iter()
+            .collect::<String>()
+            .parse::<f64>()
+            .ok()?;
+        let scale = if self.behavioral {
+            self.parse_spice_scale()
+        } else if let Some(
+            suffix @ ('k' | 'K' | 'm' | 'u' | 'U' | 'n' | 'N' | 'p' | 'P' | 'f' | 'F' | 'g' | 'G'),
+        ) = self.peek()
+        {
+            self.advance();
+            Self::scale_for(suffix)
+        } else {
+            1.0
+        };
+        Some(Expr::Number(number * scale))
+    }
+
+    fn parse_spice_scale(&mut self) -> f64 {
+        let start = self.pos;
+        while self
+            .peek()
+            .is_some_and(|character| character.is_ascii_alphabetic())
+        {
+            self.advance();
+        }
+        // SPICE ignores unit letters that follow the scale suffix.
+        let mut suffix = self.input[start..self.pos]
+            .iter()
+            .map(char::to_ascii_lowercase);
+        match (suffix.next(), suffix.next(), suffix.next()) {
+            (Some('m'), Some('e'), Some('g')) => 1e6,
+            (Some(scale), _, _) => Self::scale_for(scale),
+            (None, _, _) => 1.0,
+        }
+    }
+
+    fn scale_for(suffix: char) -> f64 {
+        match suffix.to_ascii_lowercase() {
+            't' => 1e12,
+            'g' => 1e9,
+            'k' => 1e3,
+            'm' => 1e-3,
+            'u' => 1e-6,
+            'n' => 1e-9,
+            'p' => 1e-12,
+            'f' => 1e-15,
+            _ => 1.0,
+        }
     }
 
     fn parse_identifier_or_func(&mut self) -> Option<Expr> {
@@ -390,6 +518,13 @@ impl ExpressionParser {
 
         if self.peek() == Some('(') {
             self.advance();
+            if self.behavioral {
+                match name.to_ascii_uppercase().as_str() {
+                    "V" => return self.parse_voltage_reference(),
+                    "I" => return self.parse_current_reference(),
+                    _ => {}
+                }
+            }
             let arg1 = self.parse_additive()?;
             self.skip_whitespace();
             if self.peek() == Some(')') {
@@ -423,7 +558,7 @@ impl ExpressionParser {
                     }
                 }
             }
-            return Some(Expr::Func(name.to_uppercase(), Box::new(arg1)));
+            return (!self.behavioral).then(|| Expr::Func(name.to_uppercase(), Box::new(arg1)));
         }
 
         if name.chars().all(|c| c.is_numeric() || c == '.' || c == '_') {
@@ -439,6 +574,37 @@ impl ExpressionParser {
         Some(Expr::Var(name.to_uppercase()))
     }
 
+    fn parse_voltage_reference(&mut self) -> Option<Expr> {
+        let positive = Expr::VoltageAt(self.parse_reference_name()?);
+        let expression = if self.peek() == Some(',') {
+            self.advance();
+            let negative = Expr::VoltageAt(self.parse_reference_name()?);
+            Expr::Sub(Box::new(positive), Box::new(negative))
+        } else {
+            positive
+        };
+        (self.advance() == Some(')')).then_some(expression)
+    }
+
+    fn parse_current_reference(&mut self) -> Option<Expr> {
+        let name = self.parse_reference_name()?;
+        (self.advance() == Some(')')).then_some(Expr::CurrentAt(name))
+    }
+
+    fn parse_reference_name(&mut self) -> Option<String> {
+        self.skip_whitespace();
+        let start = self.pos;
+        while self.peek().is_some_and(|character| {
+            character.is_alphanumeric()
+                || matches!(character, '_' | '\'' | '[' | ']' | '$' | '.' | ':' | '#')
+        }) {
+            self.advance();
+        }
+        let name = self.input[start..self.pos].iter().collect::<String>();
+        self.skip_whitespace();
+        (!name.is_empty()).then_some(name)
+    }
+
     fn is_parameter_name(name: &str) -> bool {
         if name.is_empty() {
             return false;
@@ -450,7 +616,10 @@ impl ExpressionParser {
 
 pub fn parse_behavioral_expr(s: &str) -> Option<Expr> {
     let mut parser = ExpressionParser::new(s);
-    parser.parse()
+    parser.behavioral = true;
+    let expression = parser.parse()?;
+    parser.skip_whitespace();
+    parser.peek().is_none().then_some(expression)
 }
 
 pub fn parse_parameter_value(s: &str) -> Option<f64> {
@@ -514,5 +683,84 @@ mod tests {
         let ctx = EvalContext::new().with_time(0.0).with_param("R", 1e3);
         let expr = parse_behavioral_expr("R * 2").unwrap();
         assert!((expr.evaluate(&ctx).unwrap() - 2000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn behavioral_references_preserve_names_and_type() {
+        assert!(matches!(
+            parse_behavioral_expr("v(08)"),
+            Some(Expr::VoltageAt(name)) if name == "08"
+        ));
+        assert!(matches!(
+            parse_behavioral_expr("I(Xload.Vsense)"),
+            Some(Expr::CurrentAt(name)) if name == "Xload.Vsense"
+        ));
+        assert!(matches!(
+            parse_behavioral_expr("V( 0 )"),
+            Some(Expr::VoltageAt(name)) if name == "0"
+        ));
+    }
+
+    #[test]
+    fn behavioral_binding_visits_nested_expressions_without_renaming_parameters() {
+        let mut expression =
+            parse_behavioral_expr("{ IF(1, -ABS(MIN(V(p, n), 2*I(Vsense))), V(0)) + GAIN }")
+                .unwrap();
+        let mut node_names = Vec::new();
+        let mut branch_names = Vec::new();
+        expression.bind_circuit_references(
+            &mut |name| {
+                node_names.push(name.to_string());
+                match name {
+                    "p" => "top_input".into(),
+                    "0" => "0".into(),
+                    name => format!("Xload.{name}"),
+                }
+            },
+            &mut |name| {
+                branch_names.push(name.to_string());
+                format!("Xload.{name}")
+            },
+        );
+        let ctx = EvalContext::new()
+            .with_node_voltage("top_input", 5.0)
+            .with_node_voltage("Xload.n", 2.0)
+            .with_node_voltage("0", 0.0)
+            .with_branch_current("Xload.Vsense", 2.0)
+            .with_param("GAIN", 7.0);
+
+        assert_eq!(node_names, ["p", "n", "0"]);
+        assert_eq!(branch_names, ["Vsense"]);
+        assert_eq!(expression.evaluate(&ctx), Some(4.0));
+    }
+
+    #[test]
+    fn behavioral_expression_rejects_incomplete_or_trailing_input() {
+        for invalid in [
+            "1 junk",
+            "{2",
+            "2}",
+            "(3",
+            "ABS(1",
+            "MIN(1, 2",
+            "IF(1, 2, 3",
+            "V( a b )",
+            "V(a,)",
+            "V(a,b,c)",
+            "I(a,b)",
+            "V()",
+        ] {
+            assert!(parse_behavioral_expr(invalid).is_none(), "{invalid}");
+        }
+        assert_eq!(parse_parameter_value("1 junk"), Some(1.0));
+    }
+
+    #[test]
+    fn behavioral_numbers_allow_spice_scale_and_unit_suffixes() {
+        let ctx = EvalContext::new();
+        for (text, expected) in [(".5V", 0.5), ("22MegHz", 22e6), ("3mA", 3e-3)] {
+            let value = parse_behavioral_expr(text).unwrap().evaluate(&ctx).unwrap();
+            assert_eq!(value, expected, "{text}");
+        }
     }
 }

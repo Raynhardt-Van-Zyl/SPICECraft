@@ -1,111 +1,309 @@
-use super::{ComponentSpec, SubcircuitSpec};
+use super::{ComponentSpec, SubcircuitBodyKind, SubcircuitBodySpec, SubcircuitSpec};
 use crate::{Result, SpicError};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::slice;
+
+/// The flattened names used by the circuit and behavioral references.
+#[derive(Default)]
+pub(crate) struct ScopeNames {
+    components: HashMap<String, ComponentOrigin>,
+    private_nodes: HashSet<String>,
+    top_level_pins: HashSet<String>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum ComponentOrigin {
+    Native,
+    Expanded,
+}
+
+impl ScopeNames {
+    pub(crate) fn claim_component(&mut self, name: &str, origin: ComponentOrigin) -> Result<()> {
+        // Preserve the native assembler's existing policy for pairs of native devices.
+        let expanded = origin == ComponentOrigin::Expanded;
+        let previous = self.components.insert(name.to_uppercase(), origin);
+        if previous.is_some_and(|previous| expanded || previous == ComponentOrigin::Expanded) {
+            return Err(SpicError::Circuit(format!(
+                "duplicate or colliding subcircuit component name '{name}'"
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_native_nodes<'a>(
+        &'a self,
+        native: impl Iterator<Item = &'a String>,
+    ) -> Result<()> {
+        if self.private_nodes.is_empty() {
+            return Ok(());
+        }
+        let collision = native
+            .chain(&self.top_level_pins)
+            .filter(|name| self.private_nodes.contains(&name.to_uppercase()))
+            .min();
+        if let Some(name) = collision {
+            return Err(SpicError::Circuit(format!(
+                "subcircuit node name '{name}' collides with a top-level node"
+            )));
+        }
+        Ok(())
+    }
+
+    fn claim_private_nodes(&mut self, scope: &InstanceScope) -> Result<()> {
+        // Report the lowest conflicting name regardless of map iteration order.
+        let mut collision = None;
+        let private_nodes = scope.nodes.values().filter_map(|node| match node {
+            ScopedNode::Private { name, used: true } => Some(name),
+            _ => None,
+        });
+        for name in private_nodes {
+            if !self.private_nodes.insert(name.to_uppercase())
+                && collision.is_none_or(|earlier| name < earlier)
+            {
+                collision = Some(name);
+            }
+        }
+        if let Some(name) = collision {
+            return Err(SpicError::Circuit(format!(
+                "subcircuit node name '{name}' collides with a private node in another scope"
+            )));
+        }
+        Ok(())
+    }
+}
 
 pub(crate) struct SubcircuitLibrary<'a> {
     definitions: HashMap<String, &'a SubcircuitSpec>,
 }
 
 impl<'a> SubcircuitLibrary<'a> {
-    pub(crate) fn from_specs(subcircuits: &'a [SubcircuitSpec]) -> Self {
-        let definitions = subcircuits
-            .iter()
-            .map(|subcircuit| (subcircuit.name.to_uppercase(), subcircuit))
-            .collect();
-        Self { definitions }
+    pub(crate) fn from_specs(subcircuits: &'a [SubcircuitSpec]) -> Result<Self> {
+        let mut definitions = HashMap::new();
+        for definition in subcircuits {
+            if definitions
+                .insert(definition.name.to_uppercase(), definition)
+                .is_some()
+            {
+                return Err(SpicError::Circuit(format!(
+                    "subcircuit '{}' is defined more than once",
+                    definition.name
+                )));
+            }
+        }
+        Ok(Self { definitions })
     }
 
-    pub(crate) fn resolve_instance(
+    pub(crate) fn expand_instance(
         &self,
-        component: &'a ComponentSpec,
-    ) -> Result<SubcircuitInstance<'a>> {
-        let Some(first_arg) = component.raw_fields.get(1) else {
+        component: &ComponentSpec,
+        names: &mut ScopeNames,
+        mut emit: impl FnMut(&mut InstanceScope, &SubcircuitBodySpec) -> Result<()>,
+    ) -> Result<()> {
+        names.claim_component(&component.name, ComponentOrigin::Expanded)?;
+        let fields = component.raw_fields.get(1..).unwrap_or_default();
+        let call = self.resolve_call(&component.name, fields, Some(&component.pins))?;
+        if let Some(pins) = call.connected_pins {
+            names.top_level_pins.extend(pins.iter().cloned());
+        }
+        let scope = InstanceScope::new(component.name.clone(), &call, str::to_owned)?;
+        let mut frames = vec![ExpansionFrame::new(call.definition, scope)];
+        let mut active_definitions = HashSet::from([call.definition.name.as_str()]);
+
+        // The frame stack limits the active call path to one instance per definition
+        // while allowing repeated instances in sibling branches.
+        while let Some(frame) = frames.last_mut() {
+            let Some(body_element) = frame.body.next() else {
+                names.claim_private_nodes(&frame.scope)?;
+                active_definitions.remove(frame.definition.name.as_str());
+                frames.pop();
+                continue;
+            };
+
+            let element_name = frame.scope.element_name(&body_element.name);
+            validate_fields(body_element, &element_name)?;
+            names.claim_component(&element_name, ComponentOrigin::Expanded)?;
+            if body_element.kind != SubcircuitBodyKind::SubcircuitInstance {
+                emit(&mut frame.scope, body_element)?;
+                continue;
+            }
+
+            let call = self.resolve_call(&element_name, &body_element.fields[1..], None)?;
+            if !active_definitions.insert(&call.definition.name) {
+                let cycle = frames
+                    .iter()
+                    .map(|frame| frame.definition.name.as_str())
+                    .chain(std::iter::once(call.definition.name.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(" -> ");
+                return Err(SpicError::Circuit(format!(
+                    "recursive subcircuit instance '{element_name}' ({cycle})"
+                )));
+            }
+
+            let scope = InstanceScope::new(element_name, &call, |pin| frame.scope.node_name(pin))?;
+            frames.push(ExpansionFrame::new(call.definition, scope));
+        }
+        Ok(())
+    }
+
+    fn resolve_call<'call>(
+        &'call self,
+        instance_name: &str,
+        fields: &'call [String],
+        top_level_pins: Option<&'call [String]>,
+    ) -> Result<SubcircuitCall<'call>> {
+        let Some((definition_name, actual_pins)) = fields.split_last() else {
             return Err(SpicError::Circuit(format!(
-                "subcircuit instance '{}' has no subcircuit name or pins",
-                component.name
+                "subcircuit instance '{instance_name}' has no subcircuit name"
             )));
         };
 
-        let first_arg_is_subcircuit = self.contains(first_arg);
-        let subcircuit_name = if first_arg_is_subcircuit {
-            first_arg.as_str()
-        } else if let Some(last_arg) = component.raw_fields.last() {
-            last_arg.as_str()
-        } else {
-            return Err(SpicError::Circuit(format!(
-                "subcircuit instance '{}' has no subcircuit name",
-                component.name
-            )));
-        };
+        if let Some(definition) = self.get(definition_name) {
+            let pins = top_level_pins.unwrap_or(actual_pins);
+            let expected = definition.external_nodes.len();
+            if pins.len() != expected {
+                return Err(SpicError::Circuit(format!(
+                    "subcircuit '{}' instance '{instance_name}' expects {expected} pins, got {}",
+                    definition.name,
+                    pins.len()
+                )));
+            }
+            return Ok(SubcircuitCall {
+                definition,
+                connected_pins: Some(pins),
+            });
+        }
 
-        let Some(definition) = self.get(subcircuit_name) else {
-            return Err(SpicError::Circuit(format!(
-                "subcircuit '{subcircuit_name}' referenced by '{}' is not defined",
-                component.name
-            )));
-        };
+        // Older top-level decks put the definition first and used instance-local
+        // nodes for the formal pins. A resolved standard name-last call takes precedence.
+        if top_level_pins.is_some() {
+            if let Some(definition) = self.get(&fields[0]) {
+                return Ok(SubcircuitCall {
+                    definition,
+                    connected_pins: None,
+                });
+            }
+        }
 
-        Ok(SubcircuitInstance {
-            instance_name: &component.name,
+        Err(SpicError::Circuit(format!(
+            "subcircuit '{definition_name}' referenced by '{instance_name}' is not defined"
+        )))
+    }
+
+    fn get(&self, name: &str) -> Option<&'a SubcircuitSpec> {
+        self.definitions.get(&name.to_uppercase()).copied()
+    }
+}
+
+fn validate_fields(element: &SubcircuitBodySpec, element_name: &str) -> Result<()> {
+    let expected = element.kind.minimum_fields();
+    let actual = element.fields.len();
+    if actual < expected {
+        return Err(SpicError::Circuit(format!(
+            "subcircuit element '{element_name}' expects at least {expected} fields, got {actual}"
+        )));
+    }
+    Ok(())
+}
+
+struct SubcircuitCall<'a> {
+    definition: &'a SubcircuitSpec,
+    connected_pins: Option<&'a [String]>,
+}
+
+struct ExpansionFrame<'a> {
+    definition: &'a SubcircuitSpec,
+    scope: InstanceScope,
+    body: slice::Iter<'a, SubcircuitBodySpec>,
+}
+
+impl<'a> ExpansionFrame<'a> {
+    fn new(definition: &'a SubcircuitSpec, scope: InstanceScope) -> Self {
+        Self {
             definition,
-            pins: component.pins.iter().map(String::as_str).collect(),
-            external_nodes_are_scoped: first_arg_is_subcircuit,
-        })
-    }
-
-    fn contains(&self, subcircuit_name: &str) -> bool {
-        self.definitions
-            .contains_key(&subcircuit_name.to_uppercase())
-    }
-
-    fn get(&self, subcircuit_name: &str) -> Option<&'a SubcircuitSpec> {
-        self.definitions
-            .get(&subcircuit_name.to_uppercase())
-            .copied()
-    }
-}
-
-pub(crate) struct SubcircuitInstance<'a> {
-    pub(crate) instance_name: &'a str,
-    pub(crate) definition: &'a SubcircuitSpec,
-    pub(crate) pins: Vec<&'a str>,
-    pub(crate) external_nodes_are_scoped: bool,
-}
-
-impl<'a> SubcircuitInstance<'a> {
-    pub(crate) fn external_node_binding(&self, index: usize) -> ExternalNodeBinding<'a> {
-        if self.external_nodes_are_scoped {
-            ExternalNodeBinding::Scoped
-        } else if let Some(pin) = self.pins.get(index) {
-            ExternalNodeBinding::Connected(pin)
-        } else {
-            ExternalNodeBinding::Unconnected
+            scope,
+            body: definition.body.iter(),
         }
     }
 }
 
-pub(crate) enum ExternalNodeBinding<'a> {
-    Connected(&'a str),
-    Scoped,
-    Unconnected,
+pub(crate) struct InstanceScope {
+    path: String,
+    nodes: HashMap<String, ScopedNode>,
+}
+
+enum ScopedNode {
+    Bound(String),
+    Private { name: String, used: bool },
+}
+
+impl InstanceScope {
+    fn new(
+        path: String,
+        call: &SubcircuitCall<'_>,
+        mut parent_node_name: impl FnMut(&str) -> String,
+    ) -> Result<Self> {
+        let mut scope = Self {
+            path,
+            nodes: HashMap::from([("0".to_string(), ScopedNode::Bound("0".to_string()))]),
+        };
+        for (index, formal_pin) in call.definition.external_nodes.iter().enumerate() {
+            let bound_node = match call.connected_pins {
+                Some(pins) => ScopedNode::Bound(parent_node_name(&pins[index])),
+                None => ScopedNode::Private {
+                    name: scope.element_name(formal_pin),
+                    used: false,
+                },
+            };
+            if scope
+                .nodes
+                .insert(formal_pin.to_uppercase(), bound_node)
+                .is_some()
+            {
+                return Err(SpicError::Circuit(format!(
+                    "subcircuit '{}' instance '{}' repeats formal pin '{formal_pin}' or uses ground as a formal pin",
+                    call.definition.name, scope.path
+                )));
+            }
+        }
+        Ok(scope)
+    }
+
+    pub(crate) fn element_name(&self, name: &str) -> String {
+        format!("{}.{name}", self.path)
+    }
+
+    pub(crate) fn node_name(&mut self, name: &str) -> String {
+        let path = &self.path;
+        match self
+            .nodes
+            .entry(name.to_uppercase())
+            .or_insert_with(|| ScopedNode::Private {
+                name: format!("{path}.{name}"),
+                used: true,
+            }) {
+            ScopedNode::Bound(name) => name.clone(),
+            ScopedNode::Private { name, used } => {
+                *used = true;
+                name.clone()
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::netlist::{
-        ComponentKind, ComponentPayload, SubcircuitBodyKind, SubcircuitBodySpec,
-        SubcircuitPassiveKind,
-    };
+    use crate::netlist::{ComponentKind, ComponentPayload, SubcircuitPassiveKind};
 
     #[test]
-    fn library_resolves_standard_instance_name_pins_and_definition() {
+    fn library_expands_standard_instance_with_case_insensitive_formal_bindings() {
         let subcircuit = SubcircuitSpec {
             name: "NOR".to_string(),
             external_nodes: vec!["a".to_string(), "b".to_string(), "y".to_string()],
-            body: vec![SubcircuitBodySpec::parse("R1 y 0 1k").expect("body element")],
+            body: vec![SubcircuitBodySpec::parse("R1 Y 0 1k").expect("body element")],
         };
-        let library = SubcircuitLibrary::from_specs(std::slice::from_ref(&subcircuit));
+        let library = SubcircuitLibrary::from_specs(std::slice::from_ref(&subcircuit)).unwrap();
         let component = ComponentSpec {
             name: "X1".to_string(),
             kind: ComponentKind::SubcircuitInstance,
@@ -116,46 +314,69 @@ mod tests {
                 "in_a".to_string(),
                 "in_b".to_string(),
                 "out".to_string(),
-                "NOR".to_string(),
+                "nor".to_string(),
             ],
-            source_line: "X1 in_a in_b out NOR".to_string(),
+            source_line: String::new(),
         };
 
-        let instance = library
-            .resolve_instance(&component)
+        let mut expanded = Vec::new();
+        library
+            .expand_instance(&component, &mut ScopeNames::default(), |scope, body| {
+                expanded.push((
+                    scope.element_name(&body.name),
+                    scope.node_name(&body.fields[1]),
+                    scope.node_name(&body.fields[2]),
+                ));
+                Ok(())
+            })
             .expect("subcircuit should resolve");
 
-        assert_eq!(instance.instance_name, "X1");
-        assert_eq!(instance.definition.name, "NOR");
-        assert!(matches!(
-            instance.external_node_binding(0),
-            ExternalNodeBinding::Connected("in_a")
-        ));
-        assert!(matches!(
-            instance.external_node_binding(3),
-            ExternalNodeBinding::Unconnected
-        ));
+        assert_eq!(
+            expanded,
+            [("X1.R1".to_string(), "out".to_string(), "0".to_string())]
+        );
     }
 
     #[test]
-    fn library_reports_undefined_subcircuit_with_instance_owner() {
-        let library = SubcircuitLibrary::from_specs(&[]);
+    fn library_expands_deep_calls_with_an_explicit_stack() {
+        let depth = 1024;
+        let mut definitions = (0..depth)
+            .map(|index| {
+                SubcircuitSpec::from_body_lines(
+                    format!("LEVEL{index}"),
+                    vec!["p".into()],
+                    vec![format!("Xnext p LEVEL{}", index + 1)],
+                )
+            })
+            .collect::<Vec<_>>();
+        definitions.push(SubcircuitSpec::from_body_lines(
+            format!("LEVEL{depth}"),
+            vec!["p".into()],
+            vec!["R1 p 0 1k".into()],
+        ));
+        let library = SubcircuitLibrary::from_specs(&definitions).unwrap();
         let component = ComponentSpec {
-            name: "X1".to_string(),
+            name: "Xroot".into(),
             kind: ComponentKind::SubcircuitInstance,
-            pins: vec!["a".to_string()],
+            pins: vec!["input".into()],
             payload: ComponentPayload::Raw,
-            raw_fields: vec!["X1".to_string(), "a".to_string(), "MISSING".to_string()],
-            source_line: "X1 a MISSING".to_string(),
+            raw_fields: vec!["Xroot".into(), "input".into(), "LEVEL0".into()],
+            source_line: String::new(),
         };
+        let mut leaf_count = 0;
 
-        let error = match library.resolve_instance(&component) {
-            Ok(_) => panic!("undefined subcircuit should be explicit"),
-            Err(error) => error,
-        };
+        library
+            .expand_instance(&component, &mut ScopeNames::default(), |scope, element| {
+                leaf_count += 1;
+                let element_path = scope.element_name(&element.name);
+                assert_eq!(element_path.split('.').count(), depth + 2);
+                assert_eq!(scope.node_name("p"), "input");
+                assert_eq!(scope.node_name("0"), "0");
+                Ok(())
+            })
+            .expect("acyclic calls should expand without recursive stack use");
 
-        assert!(error.to_string().contains("subcircuit 'MISSING'"));
-        assert!(error.to_string().contains("'X1'"));
+        assert_eq!(leaf_count, 1);
     }
 
     #[test]
@@ -175,6 +396,14 @@ mod tests {
                 ref name,
                 ..
             }) if name == "M1"
+        ));
+        assert!(matches!(
+            SubcircuitBodySpec::parse("X1 y a leaf"),
+            Some(SubcircuitBodySpec {
+                kind: SubcircuitBodyKind::SubcircuitInstance,
+                ref name,
+                ..
+            }) if name == "X1"
         ));
         assert!(matches!(
             SubcircuitBodySpec::parse("Z1 a b 1"),

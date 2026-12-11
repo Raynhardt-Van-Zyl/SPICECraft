@@ -22,8 +22,9 @@ use super::{behavioral::assemble_behavioral_source, models::ModelRegistry, Assem
 use crate::{
     circuit::{elements::Resistor, Circuit},
     netlist::{
-        subcircuit::SubcircuitLibrary, ComponentKind, ComponentPayload, ControlSpec,
-        LossyLineParams, NetlistDocument, SourceSignal, SwitchControlSpec,
+        subcircuit::{ComponentOrigin, ScopeNames, SubcircuitLibrary},
+        ComponentKind, ComponentPayload, ControlSpec, LossyLineParams, NetlistDocument,
+        SourceSignal, SwitchControlSpec,
     },
     Result,
 };
@@ -52,7 +53,10 @@ pub(super) fn assemble_typed_document(
     node_map.insert("0".to_string(), 0);
     circuit.get_or_create_node("0");
     let model_registry = ModelRegistry::from_document(document);
-    let subcircuit_library = SubcircuitLibrary::from_specs(&document.subcircuits);
+    let subcircuit_library = match SubcircuitLibrary::from_specs(&document.subcircuits) {
+        Ok(library) => library,
+        Err(error) => return Some(Err(error)),
+    };
     let inductor_values = document
         .components
         .iter()
@@ -64,8 +68,14 @@ pub(super) fn assemble_typed_document(
         })
         .collect::<HashMap<_, _>>();
     let voltage_sources = collect_voltage_sources(document, &mut circuit, &mut node_map);
+    let has_instances = document
+        .components
+        .iter()
+        .any(|component| component.kind == ComponentKind::SubcircuitInstance);
+    let mut scope_names = ScopeNames::default();
 
     for component in &document.components {
+        let first_element = circuit.elements().len();
         let result = match (&component.kind, &component.payload) {
             (ComponentKind::Resistor, ComponentPayload::Passive { value }) => {
                 add_two_terminal_passive(
@@ -317,7 +327,7 @@ pub(super) fn assemble_typed_document(
                     &model_registry,
                     &document.parameters.scalars,
                     &mut circuit,
-                    &mut node_map,
+                    &mut scope_names,
                 )
             }
             (ComponentKind::VoltageControlledSwitch, ComponentPayload::Raw)
@@ -344,6 +354,20 @@ pub(super) fn assemble_typed_document(
         if let Err(err) = result {
             return Some(Err(err));
         }
+        if has_instances && component.kind != ComponentKind::SubcircuitInstance {
+            for element in &circuit.elements()[first_element..] {
+                if let Err(err) =
+                    scope_names.claim_component(element.get_name(), ComponentOrigin::Native)
+                {
+                    return Some(Err(err));
+                }
+            }
+        }
+    }
+    // Subcircuit creation uses the circuit's interner directly. This map records the
+    // separate set of names requested by native top-level devices, in either source order.
+    if let Err(err) = scope_names.check_native_nodes(node_map.keys()) {
+        return Some(Err(err));
     }
 
     Some(Ok(AssemblyResult {

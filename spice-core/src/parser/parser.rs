@@ -45,7 +45,7 @@ impl<'a> NetlistParser<'a> {
 
     pub fn parse_document(&mut self) -> Result<NetlistDocument> {
         let source_text = self.lines.join("\n");
-        let catalog = self.collect_catalog();
+        let catalog = self.collect_catalog()?;
         let title_line_index = self
             .lines
             .iter()
@@ -117,9 +117,12 @@ impl<'a> NetlistParser<'a> {
                 if Self::should_skip_assembly_line(trimmed, &catalog.params) {
                     return None;
                 }
-                let fields = Self::split_line(trimmed);
+                let mut fields = Self::split_line(trimmed);
+                let kind = ComponentKind::from_designator(fields.first()?);
+                if kind == ComponentKind::SubcircuitInstance {
+                    fields = Self::split_line_before_comment(trimmed);
+                }
                 let name = fields.first()?.to_string();
-                let kind = ComponentKind::from_designator(&name);
                 let pins = component_pins(&kind, &fields);
                 let payload = component_payload(&kind, &fields, &catalog.params);
                 Some(ComponentSpec {
@@ -155,13 +158,11 @@ impl<'a> NetlistParser<'a> {
             .filter_map(|line| parse_model_spec(line.trim(), &catalog.params))
             .collect();
 
-        let subcircuits = catalog.subcircuit_defs.values().cloned().collect();
-
         Ok(NetlistDocument {
             title,
             components,
             models,
-            subcircuits,
+            subcircuits: catalog.subcircuit_defs,
             analyses: catalog
                 .analyses
                 .into_iter()
