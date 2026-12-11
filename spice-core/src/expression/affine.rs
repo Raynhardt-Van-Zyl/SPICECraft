@@ -119,7 +119,7 @@ impl<'a> AffineExpression<'a> {
 
 fn scale_coefficient(value: f64, factor: f64) -> Result<f64, String> {
     let scaled = value * factor;
-    if value != 0.0 && scaled == 0.0 {
+    if value != 0.0 && scaled.abs() < f64::MIN_POSITIVE {
         return Err("floating-point underflow in a behavioral expression coefficient".into());
     }
     Ok(scaled)

@@ -370,6 +370,29 @@ fn affine_coefficient_underflow_does_not_silently_zero_the_output() {
 }
 
 #[test]
+fn affine_subnormal_intermediate_is_refused_before_its_roundoff_is_amplified() {
+    let circuit = parse_netlist(
+        ".TITLE Underflow in a live coefficient\n\
+         V1 in 0 1e24\n\
+         BUNDERFLOW out 0 V={V(in)*1e-200*3e-124*1e300}\n",
+    )
+    .unwrap();
+    // The input makes each step normal and yields 3 V. Lowering the coefficient
+    // alone can instead round it to the smallest subnormal and yield about 4.94 V.
+    for result in [
+        MNAMatrix::stamp_dc(&circuit).solve_dc(),
+        MNAMatrix::stamp_dc(&circuit).solve_dc_sparse(),
+        DCAnalysis::new().run(&circuit),
+    ] {
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("BUNDERFLOW") && error.contains("underflow"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn live_nonlinear_operating_point_refuses_exhausted_iterations() {
     let circuit = parse_netlist(
         ".TITLE Invalid feedback operating point\n\
