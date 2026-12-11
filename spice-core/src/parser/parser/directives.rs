@@ -1,7 +1,36 @@
 use super::{AcSweep, AnalysisDirective};
+use crate::netlist::ParameterStep;
 use std::collections::HashMap;
 
 impl<'a> super::NetlistParser<'a> {
+    pub(super) fn prepare_parameter_step(
+        directives: &[Vec<String>],
+    ) -> Result<Option<ParameterStep>, String> {
+        if !directives.iter().any(|operands| {
+            operands
+                .first()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("PARAM"))
+        }) {
+            return Ok(None);
+        }
+        let [operands] = directives else {
+            return Err("only one .STEP directive is supported for a parameter sweep".into());
+        };
+        let [_, name, start, stop, increment] = operands.as_slice() else {
+            return Err(".STEP PARAM requires a name, start, stop and increment".into());
+        };
+        let parse = |operand: &str| {
+            Self::finite_literal(operand)
+                .ok_or_else(|| format!(".STEP PARAM bound '{operand}' must be a finite number"))
+        };
+        Ok(Some(ParameterStep {
+            name: name.clone(),
+            start: parse(start)?,
+            stop: parse(stop)?,
+            increment: parse(increment)?,
+        }))
+    }
+
     pub(crate) fn parse_analysis_directive(
         line: &str,
         params: &HashMap<String, f64>,

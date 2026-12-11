@@ -8,8 +8,8 @@ use crate::solver::{MNAMatrix, NewtonRaphson};
 use crate::{Result, SpicError};
 use nalgebra::DVector;
 
-pub(super) fn solve_dc_voltage(circuit: &Circuit, node: usize) -> Result<f64> {
-    let mut matrix = MNAMatrix::stamp_dc(circuit);
+fn dc_sample_matrix(circuit: &Circuit) -> Result<MNAMatrix> {
+    let matrix = MNAMatrix::stamp_dc(circuit);
     if matrix.eq.rhs.iter().any(|value| !value.is_finite())
         || matrix
             .eq
@@ -20,7 +20,17 @@ pub(super) fn solve_dc_voltage(circuit: &Circuit, node: usize) -> Result<f64> {
             "DC sample matrix contains non-finite values".into(),
         ));
     }
+    Ok(matrix)
+}
+
+pub(super) fn solve_dc_node_voltages(circuit: &Circuit) -> Result<DVector<f64>> {
+    let mut matrix = dc_sample_matrix(circuit)?;
     let solution = matrix.solve_dc_trial()?;
+    Ok(matrix.node_solution(&solution))
+}
+
+pub(super) fn solve_dc_voltage(circuit: &Circuit, node: usize) -> Result<f64> {
+    let solution = dc_sample_matrix(circuit)?.solve_dc_trial()?;
     match node.checked_sub(1) {
         Some(column) => solution.get(column).copied().ok_or_else(|| {
             SpicError::Analysis(format!("node index {node} is outside the DC solution"))

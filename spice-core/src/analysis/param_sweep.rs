@@ -1,7 +1,9 @@
+use super::dc::solve_dc_node_voltages;
 use crate::{
     circuit::Circuit,
+    netlist::{ParameterStep, PreparedNetlist},
     solver::{mna::require_no_live_references, MNAMatrix},
-    Result,
+    Result, SpicError,
 };
 use nalgebra::DVector;
 use std::collections::HashMap;
@@ -131,38 +133,84 @@ impl ParamSweepAnalysis {
         })
     }
 
+    /// A materialized circuit lacks the expressions needed for parameter sweeps.
+    /// Use [Self::sweep_prepared] with a prepared netlist.
     pub fn sweep_param(
         &self,
         circuit: &mut Circuit,
+        _param_name: &str,
+        _start: f64,
+        _end: f64,
+        _points: usize,
+        _params: &mut HashMap<String, f64>,
+    ) -> Result<StepResult> {
+        require_no_live_references(circuit, "parameter sweep")?;
+        Err(SpicError::Analysis(
+            "parameter sweep requires a prepared netlist".into(),
+        ))
+    }
+
+    /// Runs DC trials at evenly spaced points between the supplied bounds.
+    pub fn sweep_prepared(
+        &self,
+        prepared: &PreparedNetlist,
         param_name: &str,
         start: f64,
         end: f64,
         points: usize,
-        params: &mut HashMap<String, f64>,
     ) -> Result<StepResult> {
-        require_no_live_references(circuit, "parameter sweep")?;
-        let step_values = StepConfig::new_param(param_name, start, end, points).step_values();
-        let original_value = params.get(param_name).copied();
-
-        let node_voltages = step_values
-            .iter()
-            .map(|&value| {
-                params.insert(param_name.to_string(), value);
-                MNAMatrix::stamp_dc(circuit).solve_dc()
-            })
-            .collect::<Result<Vec<_>>>();
-        if let Some(value) = original_value {
-            params.insert(param_name.to_string(), value);
-        } else {
-            params.remove(param_name);
+        prepared.validate_target(param_name)?;
+        if !start.is_finite() || !end.is_finite() {
+            return Err(SpicError::Analysis(
+                "parameter sweep bounds must be finite".into(),
+            ));
         }
+        let count = points.max(1);
+        let mut values = sweep_buffer(count)?;
+        values.push(start);
+        if count > 1 {
+            let span = end - start;
+            for index in 1..count - 1 {
+                let fraction = index as f64 / (count - 1) as f64;
+                let value = if span.is_finite() {
+                    span.mul_add(fraction, start)
+                } else {
+                    start * (1.0 - fraction) + end * fraction
+                };
+                push_grid_value(&mut values, value, start, end)?;
+            }
+            push_grid_value(&mut values, end, start, end)?;
+        }
+        self.solve_parameter_trials(prepared, param_name, values)
+    }
 
+    /// Runs the DC trials on the specified signed increment grid.
+    pub fn sweep_step(
+        &self,
+        prepared: &PreparedNetlist,
+        step: &ParameterStep,
+    ) -> Result<StepResult> {
+        prepared.validate_target(&step.name)?;
+        self.solve_parameter_trials(prepared, &step.name, increment_grid(step)?)
+    }
+
+    fn solve_parameter_trials(
+        &self,
+        prepared: &PreparedNetlist,
+        param_name: &str,
+        step_values: Vec<f64>,
+    ) -> Result<StepResult> {
+        let mut node_voltages = sweep_buffer(step_values.len())?;
+        for &value in &step_values {
+            let trial = prepared.assemble_trial(param_name, value)?;
+            node_voltages.push(solve_dc_node_voltages(&trial.circuit)?);
+        }
         Ok(StepResult {
             step_values,
             step_type: StepType::Param {
                 name: param_name.to_string(),
             },
-            node_voltages: node_voltages?,
+            node_voltages,
             measurements: HashMap::new(),
         })
     }
@@ -204,6 +252,118 @@ impl ParamSweepAnalysis {
             measurements: HashMap::new(),
         })
     }
+}
+
+const MAX_EXACT_GRID_INDEX: u64 = 1 << f64::MANTISSA_DIGITS;
+
+fn grid_size_error() -> SpicError {
+    SpicError::Analysis("parameter sweep grid has too many representable points".into())
+}
+
+fn sweep_buffer<T>(count: usize) -> Result<Vec<T>> {
+    if count.saturating_sub(1) as u128 > u128::from(MAX_EXACT_GRID_INDEX) {
+        return Err(grid_size_error());
+    }
+    let mut buffer = Vec::new();
+    buffer
+        .try_reserve_exact(count)
+        .map_err(|_| SpicError::Analysis("cannot allocate parameter sweep samples".into()))?;
+    Ok(buffer)
+}
+
+fn push_grid_value(values: &mut Vec<f64>, value: f64, start: f64, stop: f64) -> Result<()> {
+    let previous = *values
+        .last()
+        .expect("sweep grid starts with its first value");
+    if !value.is_finite()
+        || (start < stop && (value <= previous || value > stop))
+        || (start > stop && (value >= previous || value < stop))
+    {
+        return Err(SpicError::Analysis(
+            "parameter sweep grid cannot advance within its bounds".into(),
+        ));
+    }
+    values.push(value);
+    Ok(())
+}
+
+fn increment_grid(step: &ParameterStep) -> Result<Vec<f64>> {
+    let (start, stop, increment) = (step.start, step.stop, step.increment);
+    if !start.is_finite() || !stop.is_finite() || !increment.is_finite() || increment == 0.0 {
+        return Err(SpicError::Analysis(
+            "parameter sweep requires finite bounds and a finite, nonzero increment".into(),
+        ));
+    }
+    if start == stop {
+        return Ok(vec![start]);
+    }
+    if (stop > start) != (increment > 0.0) {
+        return Err(SpicError::Analysis(
+            "parameter sweep increment must advance toward the stop value".into(),
+        ));
+    }
+
+    let span = stop - start;
+    let intervals = if span.is_finite() {
+        span / increment
+    } else {
+        stop / increment - start / increment
+    };
+    if !intervals.is_finite() || intervals > MAX_EXACT_GRID_INDEX as f64 {
+        return Err(grid_size_error());
+    }
+
+    let sample_at = |index| increment.mul_add(index as f64, start);
+    let ascending = increment > 0.0;
+    let before_stop = |value| {
+        if ascending {
+            value < stop
+        } else {
+            value > stop
+        }
+    };
+    let adjacent = if ascending {
+        stop.next_up()
+    } else {
+        stop.next_down()
+    };
+    let in_grid = |value: f64| {
+        value.is_finite() && (before_stop(value) || value == stop || value == adjacent)
+    };
+
+    // Subtracting nearby decimal bounds can round the quotient down.
+    // Check the fused trial values before fixing the grid length.
+    let mut last_index = intervals.floor() as u64;
+    while last_index > 0 && !in_grid(sample_at(last_index)) {
+        last_index -= 1;
+    }
+    while last_index < MAX_EXACT_GRID_INDEX && before_stop(sample_at(last_index)) {
+        let next = sample_at(last_index + 1);
+        if !in_grid(next) {
+            break;
+        }
+        if next == sample_at(last_index) {
+            return Err(SpicError::Analysis(
+                "parameter sweep grid cannot advance within its bounds".into(),
+            ));
+        }
+        last_index += 1;
+    }
+    let last_index = usize::try_from(last_index).map_err(|_| grid_size_error())?;
+    let count = last_index.checked_add(1).ok_or_else(grid_size_error)?;
+    let mut values = sweep_buffer(count)?;
+    values.push(start);
+    for index in 1..count {
+        let trial = sample_at(index as u64);
+        let value = if index == last_index && (trial == stop.next_up() || trial == stop.next_down())
+        {
+            stop
+        } else {
+            trial
+        };
+        push_grid_value(&mut values, value, start, stop)?;
+    }
+    Ok(values)
 }
 
 impl StepResult {

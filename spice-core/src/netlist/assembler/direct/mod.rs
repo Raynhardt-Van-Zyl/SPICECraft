@@ -22,16 +22,18 @@ use super::{behavioral::assemble_behavioral_source, models::ModelRegistry, Assem
 use crate::{
     circuit::{elements::Resistor, Circuit},
     netlist::{
+        parameter_sweep::TrialValues,
         subcircuit::{ComponentOrigin, ScopeNames, SubcircuitLibrary},
         ComponentKind, ComponentPayload, ControlSpec, LossyLineParams, NetlistDocument,
         SourceSignal, SwitchControlSpec,
     },
-    Result,
+    Result, SpicError,
 };
 use std::collections::HashMap;
 
 pub(super) fn assemble_typed_document(
     document: &NetlistDocument,
+    trial: Option<&TrialValues>,
 ) -> Option<Result<AssemblyResult>> {
     if document.components.is_empty() {
         return None;
@@ -73,9 +75,13 @@ pub(super) fn assemble_typed_document(
         .iter()
         .any(|component| component.kind == ComponentKind::SubcircuitInstance);
     let mut scope_names = ScopeNames::default();
+    let params = trial.map_or(&document.parameters.scalars, |values| &values.params);
 
-    for component in &document.components {
+    for (index, component) in document.components.iter().enumerate() {
         let first_element = circuit.elements().len();
+        let trial_value = trial
+            .and_then(|values| values.passives.get(&index))
+            .copied();
         let result = match (&component.kind, &component.payload) {
             (ComponentKind::Resistor, ComponentPayload::Passive { value }) => {
                 add_two_terminal_passive(
@@ -83,7 +89,7 @@ pub(super) fn assemble_typed_document(
                     &mut node_map,
                     &component.name,
                     &component.pins,
-                    *value,
+                    trial_value.unwrap_or(*value),
                     PassiveKind::Resistor,
                 )
             }
@@ -93,7 +99,7 @@ pub(super) fn assemble_typed_document(
                     &mut node_map,
                     &component.name,
                     &component.pins,
-                    *value,
+                    trial_value.unwrap_or(*value),
                     PassiveKind::Capacitor,
                 )
             }
@@ -103,7 +109,7 @@ pub(super) fn assemble_typed_document(
                     &mut node_map,
                     &component.name,
                     &component.pins,
-                    *value,
+                    trial_value.unwrap_or(*value),
                     PassiveKind::Inductor,
                 )
             }
@@ -308,17 +314,31 @@ pub(super) fn assemble_typed_document(
                 *coupling,
             ),
             (ComponentKind::BehavioralSource, ComponentPayload::Raw) => {
-                let fields = component
-                    .raw_fields
-                    .iter()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>();
-                assemble_behavioral_source(
-                    &fields,
-                    &document.parameters.scalars,
-                    &mut circuit,
-                    &mut node_map,
-                )
+                if let Some(values) = trial {
+                    let Some(signal) = values.behavioral.get(&index) else {
+                        return Some(Err(SpicError::Circuit(format!(
+                            "missing prepared behavioral source '{}'",
+                            component.name
+                        ))));
+                    };
+                    nodes::two_terminal_nodes(&mut circuit, &mut node_map, &component.pins).map(
+                        |(positive, negative)| {
+                            signal.clone().add_to_circuit(
+                                &component.name,
+                                [positive, negative],
+                                params,
+                                &mut circuit,
+                            );
+                        },
+                    )
+                } else {
+                    let fields = component
+                        .raw_fields
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>();
+                    assemble_behavioral_source(&fields, params, &mut circuit, &mut node_map)
+                }
             }
             (ComponentKind::SubcircuitInstance, ComponentPayload::Raw) => {
                 subcircuits::assemble_typed_subcircuit_instance(

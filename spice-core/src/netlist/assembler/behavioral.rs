@@ -32,14 +32,15 @@ pub(super) fn assemble_behavioral_source(
     Ok(())
 }
 
-pub(super) enum BehavioralSignal {
+#[derive(Clone, Debug)]
+pub(in crate::netlist) enum BehavioralSignal {
     Dc(f64),
     Voltage(Expr),
     Current(Expr),
 }
 
 impl BehavioralSignal {
-    pub(super) fn parse(parts: &[&str], params: &HashMap<String, f64>) -> Result<Self> {
+    pub(in crate::netlist) fn parse(parts: &[&str], params: &HashMap<String, f64>) -> Result<Self> {
         let spec = parts.join(" ");
         let spec = spec
             .split_once(';')

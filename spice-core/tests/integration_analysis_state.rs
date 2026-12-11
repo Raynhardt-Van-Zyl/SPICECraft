@@ -97,29 +97,10 @@ fn caller_parameters(original: Option<f64>) -> HashMap<String, f64> {
 }
 
 #[test]
-fn successful_parameter_sweep_restores_present_and_absent_entries() {
+fn bare_circuit_parameter_sweep_refuses_unbound_trials_without_editing_the_map() {
     for original in [Some(-3.0), None] {
-        let mut circuit = Circuit::new("successful parameter sweep");
+        let mut circuit = Circuit::new("unbound parameter sweep");
         add_probe(&mut circuit, "probe", 20.0, None);
-        let mut params = caller_parameters(original);
-        let before = params.clone();
-
-        let result = ParamSweepAnalysis::new()
-            .sweep_param(&mut circuit, "GAIN", 1.0, 3.0, 3, &mut params)
-            .unwrap();
-
-        assert_eq!(result.step_values, [1.0, 2.0, 3.0]);
-        assert_eq!(result.node_voltages.len(), 3);
-        assert_eq!(probe(&circuit, 0).stamped_temperatures.borrow().len(), 3);
-        assert_eq!(params, before, "original GAIN entry: {original:?}");
-    }
-}
-
-#[test]
-fn failed_parameter_sweep_restores_present_and_absent_entries() {
-    for original in [Some(-3.0), None] {
-        let mut circuit = Circuit::new("failed parameter sweep");
-        add_probe(&mut circuit, "probe", 20.0, Some(2));
         let mut params = caller_parameters(original);
         let before = params.clone();
 
@@ -127,8 +108,8 @@ fn failed_parameter_sweep_restores_present_and_absent_entries() {
             .sweep_param(&mut circuit, "GAIN", 1.0, 3.0, 3, &mut params)
             .unwrap_err();
 
-        assert!(matches!(error, SpicError::Solver(_)), "{error}");
-        assert_eq!(probe(&circuit, 0).stamped_temperatures.borrow().len(), 2);
+        assert!(error.to_string().contains("prepared"), "{error}");
+        assert!(probe(&circuit, 0).stamped_temperatures.borrow().is_empty());
         assert_eq!(params, before, "original GAIN entry: {original:?}");
     }
 }

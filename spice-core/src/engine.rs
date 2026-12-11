@@ -29,22 +29,36 @@ use crate::{
     },
     circuit::Circuit,
     export::{CsvExporter, RawFileWriter},
-    netlist::{assemble_document, AnalysisSpec, NetlistDocument},
-    parser::{parse_netlist_document, ControlBlock, ParsedNetlist},
+    netlist::{assemble_document, AnalysisSpec, NetlistDocument, PreparedNetlist},
+    parser::{parse_prepared_netlist, ControlBlock, ParsedNetlist},
     Result, SpicError,
 };
-use std::collections::HashMap;
 
 pub struct SimulationSession {
     circuit: Circuit,
     analyses: Vec<AnalysisSpec>,
     control_block: Option<ControlBlock>,
+    prepared_origin: Option<PreparedOrigin>,
+}
+
+struct PreparedOrigin {
+    netlist: PreparedNetlist,
+    circuit_matches: bool,
 }
 
 impl SimulationSession {
     pub fn from_netlist(netlist_text: &str) -> Result<Self> {
-        let document = parse_netlist_document(netlist_text)?;
-        Self::from_document(&document)
+        Self::from_prepared(parse_prepared_netlist(netlist_text)?)
+    }
+
+    /// Keeps the typed netlist so parameter sweeps can assemble independent DC trials.
+    pub fn from_prepared(prepared: PreparedNetlist) -> Result<Self> {
+        let mut session = Self::from_document(prepared.document())?;
+        session.prepared_origin = Some(PreparedOrigin {
+            netlist: prepared,
+            circuit_matches: true,
+        });
+        Ok(session)
     }
 
     pub fn from_document(document: &NetlistDocument) -> Result<Self> {
@@ -53,6 +67,7 @@ impl SimulationSession {
             circuit: assembly.circuit,
             analyses: assembly.analyses,
             control_block: assembly.control_block,
+            prepared_origin: None,
         })
     }
 
@@ -65,6 +80,7 @@ impl SimulationSession {
                 .map(AnalysisSpec::from)
                 .collect(),
             control_block: parsed_netlist.control_block,
+            prepared_origin: None,
         })
     }
 
@@ -73,6 +89,7 @@ impl SimulationSession {
             circuit,
             analyses,
             control_block: None,
+            prepared_origin: None,
         }
     }
 
@@ -80,7 +97,11 @@ impl SimulationSession {
         &self.circuit
     }
 
+    /// Mutable access invalidates the session's prepared parameter sweep origin.
     pub fn circuit_mut(&mut self) -> &mut Circuit {
+        if let Some(origin) = &mut self.prepared_origin {
+            origin.circuit_matches = false;
+        }
         &mut self.circuit
     }
 
@@ -96,9 +117,51 @@ impl SimulationSession {
         self.control_block.as_ref().map(ControlPlan::from_block)
     }
 
+    fn prepared_for_parameter_sweep(&self) -> Result<&PreparedNetlist> {
+        let origin = self.prepared_origin.as_ref().ok_or_else(|| {
+            SpicError::Analysis("parameter sweep requires a prepared netlist".into())
+        })?;
+        if !origin.circuit_matches {
+            return Err(SpicError::Analysis(
+                "parameter sweep requires rebuilding the prepared netlist after mutable circuit access"
+                    .into(),
+            ));
+        }
+        Ok(&origin.netlist)
+    }
+
+    fn infer_parameter_sweep(&self) -> Result<Option<RunOutput>> {
+        let Some(origin) = &self.prepared_origin else {
+            return Ok(None);
+        };
+        let Some(step) = origin.netlist.parameter_step()? else {
+            return Ok(None);
+        };
+        let prepared = self.prepared_for_parameter_sweep()?;
+        if self
+            .analyses
+            .iter()
+            .any(|spec| !matches!(spec, AnalysisSpec::OperatingPoint | AnalysisSpec::Step(_)))
+        {
+            return Err(SpicError::Analysis(
+                ".STEP PARAM supports DC operating-point analysis only".into(),
+            ));
+        }
+        let result = ParamSweepAnalysis::new().sweep_step(prepared, step)?;
+        Ok(Some(RunOutput::ParameterSweep {
+            nodes: self.node_names(),
+            start: step.start,
+            stop: step.stop,
+            result,
+        }))
+    }
+
     pub fn run(&mut self, request: AnalysisRequest) -> Result<RunOutput> {
         match request {
             AnalysisRequest::Infer => {
+                if let Some(output) = self.infer_parameter_sweep()? {
+                    return Ok(output);
+                }
                 let inferred = AnalysisRequest::infer_from_specs(&self.analyses);
                 self.run(inferred)
             }
@@ -304,17 +367,13 @@ impl SimulationSession {
                     ParameterSweepKind::Temperature => {
                         analysis.sweep_temp(&mut self.circuit, start, stop, points)?
                     }
-                    ParameterSweepKind::Parameter { target } => {
-                        let mut params = HashMap::new();
-                        analysis.sweep_param(
-                            &mut self.circuit,
-                            &target,
-                            start,
-                            stop,
-                            points,
-                            &mut params,
-                        )?
-                    }
+                    ParameterSweepKind::Parameter { target } => analysis.sweep_prepared(
+                        self.prepared_for_parameter_sweep()?,
+                        &target,
+                        start,
+                        stop,
+                        points,
+                    )?,
                 };
                 Ok(RunOutput::ParameterSweep {
                     nodes: self.node_names(),

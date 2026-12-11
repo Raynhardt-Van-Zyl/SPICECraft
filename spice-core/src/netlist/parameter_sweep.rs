@@ -1,0 +1,360 @@
+use super::{
+    assembler::{assemble_with_trial, behavioral::BehavioralSignal},
+    AssemblyResult, ComponentKind, ComponentPayload, NetlistDocument,
+};
+use crate::{
+    expression::{affine::uses_circuit_references, parse_behavioral_expr, EvalContext, Expr},
+    parser::NetlistParser,
+    Result, SpicError,
+};
+use std::collections::{HashMap, HashSet};
+
+/// A linear parameter step parsed from a native netlist directive.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParameterStep {
+    pub name: String,
+    pub start: f64,
+    pub stop: f64,
+    pub increment: f64,
+}
+
+/// A native netlist with retained expressions for DC parameter trials.
+///
+/// The nominal document remains usable when some constructs prevent a sweep.
+#[derive(Clone, Debug)]
+pub struct PreparedNetlist {
+    document: NetlistDocument,
+    step: std::result::Result<Option<ParameterStep>, String>,
+    bindings: std::result::Result<Bindings, String>,
+}
+
+impl PreparedNetlist {
+    pub(crate) fn from_parsed(
+        document: NetlistDocument,
+        declarations: std::result::Result<Vec<Vec<String>>, String>,
+        step: std::result::Result<Option<ParameterStep>, String>,
+    ) -> Self {
+        let bindings =
+            declarations.and_then(|declarations| Bindings::compile(&document, declarations));
+        Self {
+            document,
+            step,
+            bindings,
+        }
+    }
+
+    /// Returns the nominal typed document.
+    pub fn document(&self) -> &NetlistDocument {
+        &self.document
+    }
+
+    /// Drops the original source text while keeping the compiled sweep operands.
+    pub fn without_source_text(mut self) -> Self {
+        self.document.source_text = String::new();
+        self
+    }
+
+    /// Returns the parsed parameter step or its diagnostic if the directive was invalid.
+    pub fn parameter_step(&self) -> Result<Option<&ParameterStep>> {
+        self.step
+            .as_ref()
+            .map(Option::as_ref)
+            .map_err(|message| SpicError::Analysis(message.clone()))
+    }
+
+    pub(crate) fn validate_target(&self, name: &str) -> Result<()> {
+        self.target_bindings(name).map(|_| ())
+    }
+
+    pub(crate) fn assemble_trial(&self, name: &str, value: f64) -> Result<AssemblyResult> {
+        let bindings = self.target_bindings(name)?;
+        if !value.is_finite() {
+            return Err(SpicError::Analysis(format!(
+                "parameter sweep value for '{name}' must be finite"
+            )));
+        }
+
+        let mut context = EvalContext {
+            params: self.document.parameters.scalars.clone(),
+            ..EvalContext::default()
+        };
+        context.params.insert(name.to_uppercase(), value);
+
+        let mut passives = HashMap::new();
+        for (index, expression) in &bindings.passives {
+            let name = &self.document.components[*index].name;
+            let value = finite_value(expression, &context)
+                .ok_or_else(|| trial_error(name, "passive value has no finite result"))?;
+            passives.insert(*index, value);
+        }
+
+        let mut behavioral = HashMap::new();
+        for (index, signal) in &bindings.behavioral {
+            let name = &self.document.components[*index].name;
+            let expression = signal_expression(signal)?;
+            expression
+                .validate_behavioral(&context.params)
+                .map_err(|error| trial_error(name, &error))?;
+            if !uses_circuit_references(expression) && finite_value(expression, &context).is_none()
+            {
+                return Err(trial_error(
+                    name,
+                    "behavioral expression has no finite DC result",
+                ));
+            }
+            behavioral.insert(*index, signal.clone());
+        }
+
+        let values = TrialValues {
+            params: context.params,
+            passives,
+            behavioral,
+        };
+        assemble_with_trial(&self.document, Some(&values))
+    }
+
+    fn target_bindings(&self, name: &str) -> Result<&Bindings> {
+        let bindings = self
+            .bindings
+            .as_ref()
+            .map_err(|error| SpicError::Analysis(error.clone()))?;
+        let normalized = name.to_uppercase();
+        if !self.document.parameters.scalars.contains_key(&normalized) {
+            return Err(SpicError::Analysis(format!(
+                "parameter sweep target '{name}' is not declared"
+            )));
+        }
+        if !bindings.targets.contains(&normalized) {
+            return Err(SpicError::Analysis(format!(
+                "parameter sweep target '{name}' is not used by a supported component"
+            )));
+        }
+        Ok(bindings)
+    }
+}
+
+pub(super) struct TrialValues {
+    pub(super) params: HashMap<String, f64>,
+    pub(super) passives: HashMap<usize, f64>,
+    pub(super) behavioral: HashMap<usize, BehavioralSignal>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Bindings {
+    passives: Vec<(usize, Expr)>,
+    behavioral: Vec<(usize, BehavioralSignal)>,
+    targets: HashSet<String>,
+}
+
+impl Bindings {
+    fn compile(
+        document: &NetlistDocument,
+        declarations: Vec<Vec<String>>,
+    ) -> std::result::Result<Self, String> {
+        check_declarations(document, declarations)?;
+        if !document.models.is_empty() || !document.subcircuits.is_empty() {
+            return Err("parameter sweep does not support models or subcircuits".into());
+        }
+
+        let mut bindings = Self::default();
+        let context = EvalContext {
+            params: document.parameters.scalars.clone(),
+            ..EvalContext::default()
+        };
+        for (index, component) in document.components.iter().enumerate() {
+            let fields = fields_before_comment(&component.raw_fields);
+            let unsupported = || {
+                format!(
+                    "parameter sweep does not support component '{}'",
+                    component.name
+                )
+            };
+            match (&component.kind, &component.payload) {
+                (
+                    ComponentKind::Resistor | ComponentKind::Capacitor | ComponentKind::Inductor,
+                    ComponentPayload::Passive { value },
+                ) => {
+                    let operand = match fields.as_slice() {
+                        [_, _, _, value] => *value,
+                        [_, _, _, zero, value]
+                            if NetlistParser::finite_literal(zero) == Some(0.0) =>
+                        {
+                            *value
+                        }
+                        _ => return Err(unsupported()),
+                    };
+                    let raw_fields = component
+                        .raw_fields
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>();
+                    if NetlistParser::passive_value_token(&raw_fields, &context.params) != operand {
+                        return Err(unsupported());
+                    }
+                    let expression = parse_behavioral_expr(operand).ok_or_else(unsupported)?;
+                    let mut names = HashSet::new();
+                    parameter_names(&expression, &mut names);
+                    if names.contains("TIME")
+                        || uses_circuit_references(&expression)
+                        || finite_value(&expression, &context) != Some(*value)
+                    {
+                        return Err(unsupported());
+                    }
+                    bindings.targets.extend(names);
+                    bindings.passives.push((index, expression));
+                }
+                (
+                    ComponentKind::VoltageSource | ComponentKind::CurrentSource,
+                    ComponentPayload::IndependentSource { signal },
+                ) => {
+                    let value = match fields.as_slice() {
+                        [_, _, _, value] => NetlistParser::finite_literal(value),
+                        [_, _, _, dc, value] if dc.eq_ignore_ascii_case("DC") => {
+                            NetlistParser::finite_literal(value)
+                        }
+                        _ => None,
+                    };
+                    if value != Some(signal.dc_value)
+                        || signal.waveform.is_some()
+                        || signal.ac_magnitude != 0.0
+                        || signal.ac_phase != 0.0
+                    {
+                        return Err(format!(
+                            "parameter sweep requires a literal DC value for source '{}'",
+                            component.name
+                        ));
+                    }
+                }
+                (ComponentKind::BehavioralSource, ComponentPayload::Raw) => {
+                    let [_, _, _, specification @ ..] = fields.as_slice() else {
+                        return Err(unsupported());
+                    };
+                    let signal = BehavioralSignal::parse(specification, &context.params)
+                        .map_err(|error| format!("{}: {error}", unsupported()))?;
+                    let expression = signal_expression(&signal)
+                        .map_err(|error| format!("{}: {error}", unsupported()))?;
+                    parameter_names(expression, &mut bindings.targets);
+                    bindings.behavioral.push((index, signal));
+                }
+                _ => return Err(unsupported()),
+            }
+        }
+        Ok(bindings)
+    }
+}
+
+fn check_declarations(
+    document: &NetlistDocument,
+    declarations: Vec<Vec<String>>,
+) -> std::result::Result<(), String> {
+    let mut seen = HashSet::new();
+    let context = EvalContext::default();
+    for line in declarations {
+        if line.is_empty() {
+            return Err("parameter sweep requires a value in each .PARAM declaration".into());
+        }
+        for assignment in line {
+            let (name, operand) = assignment.split_once('=').ok_or_else(|| {
+                format!("parameter sweep does not support .PARAM operand '{assignment}'")
+            })?;
+            let name = name.to_uppercase();
+            if name == "TIME"
+                || !matches!(parse_behavioral_expr(&name), Some(Expr::Parameter(id)) if id == name)
+            {
+                return Err(format!(
+                    "parameter sweep does not support .PARAM name '{name}'"
+                ));
+            }
+            if !seen.insert(name.clone()) {
+                return Err(format!(
+                    "parameter sweep does not support repeated .PARAM '{name}'"
+                ));
+            }
+            let expression = parse_behavioral_expr(operand).ok_or_else(|| {
+                format!("parameter sweep does not support the .PARAM expression for '{name}'")
+            })?;
+            let mut dependencies = HashSet::new();
+            parameter_names(&expression, &mut dependencies);
+            if !dependencies.is_empty() || uses_circuit_references(&expression) {
+                return Err(format!(
+                    "parameter sweep does not support derived global parameter '{name}'"
+                ));
+            }
+            let nominal = document.parameters.scalars.get(&name).copied();
+            if nominal.is_none() || finite_value(&expression, &context) != nominal {
+                return Err(format!(
+                    "parameter sweep cannot reproduce the nominal value of .PARAM '{name}'"
+                ));
+            }
+        }
+    }
+    if seen.len() != document.parameters.scalars.len() {
+        return Err("parameter sweep requires declarations for all global parameters".into());
+    }
+    Ok(())
+}
+
+fn fields_before_comment(fields: &[String]) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    for field in fields {
+        if let Some((token, _)) = field.split_once(';') {
+            if !token.is_empty() {
+                tokens.push(token);
+            }
+            break;
+        }
+        tokens.push(field.as_str());
+    }
+    tokens
+}
+
+fn signal_expression(signal: &BehavioralSignal) -> Result<&Expr> {
+    match signal {
+        BehavioralSignal::Voltage(expression) | BehavioralSignal::Current(expression) => {
+            Ok(expression)
+        }
+        BehavioralSignal::Dc(_) => Err(SpicError::Analysis(
+            "parameter sweep does not support behavioral DC operands".into(),
+        )),
+    }
+}
+
+fn parameter_names(expression: &Expr, names: &mut HashSet<String>) {
+    match expression {
+        Expr::Number(_) | Expr::VoltageAt(_) | Expr::CurrentAt(_) => {}
+        Expr::Parameter(name) | Expr::Var(name) => {
+            names.insert(name.clone());
+        }
+        Expr::Neg(arg) => parameter_names(arg, names),
+        Expr::Func(name, arg) => {
+            if name == "TIME" {
+                names.insert(name.clone());
+            }
+            parameter_names(arg, names);
+        }
+        Expr::Add(left, right)
+        | Expr::Sub(left, right)
+        | Expr::Mul(left, right)
+        | Expr::Div(left, right)
+        | Expr::Pow(left, right)
+        | Expr::Func2(_, left, right) => {
+            parameter_names(left, names);
+            parameter_names(right, names);
+        }
+        Expr::Func3(_, first, second, third) => {
+            parameter_names(first, names);
+            parameter_names(second, names);
+            parameter_names(third, names);
+        }
+    }
+}
+
+fn finite_value(expression: &Expr, context: &EvalContext) -> Option<f64> {
+    expression
+        .evaluate(context)
+        .filter(|value| value.is_finite())
+}
+
+fn trial_error(component: &str, error: &str) -> SpicError {
+    SpicError::Analysis(format!("parameter sweep component '{component}': {error}"))
+}

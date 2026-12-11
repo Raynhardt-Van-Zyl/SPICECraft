@@ -11,6 +11,8 @@ pub(crate) struct NetlistCatalog {
     pub(crate) analyses: Vec<AnalysisDirective>,
     pub(crate) default_ac_source: Option<(f64, f64)>,
     pub(crate) models: Vec<ModelSpec>,
+    pub(crate) parameter_declarations: std::result::Result<Vec<Vec<String>>, String>,
+    pub(crate) step_directives: Vec<Vec<String>>,
 }
 
 impl<'a> NetlistParser<'a> {
@@ -27,6 +29,8 @@ impl<'a> NetlistParser<'a> {
         let mut analyses: Vec<AnalysisDirective> = Vec::new();
         let mut default_ac_source: Option<(f64, f64)> = None;
         let mut models: Vec<ModelSpec> = Vec::new();
+        let mut parameter_declarations = Ok(Vec::new());
+        let mut step_directives = Vec::new();
 
         for line in self.lines.iter() {
             let trimmed = line.trim();
@@ -35,16 +39,45 @@ impl<'a> NetlistParser<'a> {
             }
 
             let upper = trimmed.to_uppercase();
+            let keyword = upper.split_whitespace().next();
+            let sweep_keyword = upper
+                .split(';')
+                .next()
+                .and_then(|line| line.split_whitespace().next());
+            if let Some(keyword) = sweep_keyword {
+                if !in_control
+                    && !in_subckt
+                    && keyword.starts_with('.')
+                    && !supports_parameter_sweep_directive(keyword)
+                    && parameter_declarations.is_ok()
+                {
+                    parameter_declarations = Err(format!(
+                        "parameter sweep does not support directive '{keyword}'"
+                    ));
+                }
+            }
 
-            if upper.split_whitespace().next() == Some(".PARAM") {
+            if keyword == Some(".PARAM") {
                 if in_subckt {
                     return Err(SpicError::Parse(format!(
                         "subcircuit '{current_subckt_name}' uses a local .PARAM directive. \
                          Only global parameters are supported."
                     )));
                 }
+                if let Ok(declarations) = &mut parameter_declarations {
+                    if in_control {
+                        parameter_declarations =
+                            Err("parameter sweeps do not support .PARAM inside .CONTROL".into());
+                    } else {
+                        declarations.push(directive_operands(trimmed));
+                    }
+                }
                 Self::parse_param_line(trimmed, &mut params);
                 continue;
+            }
+
+            if keyword == Some(".STEP") && !in_control && !in_subckt {
+                step_directives.push(directive_operands(trimmed));
             }
 
             if let Some(model) = super::parse_model_spec(trimmed, &params) {
@@ -122,6 +155,31 @@ impl<'a> NetlistParser<'a> {
             analyses,
             default_ac_source,
             models,
+            parameter_declarations,
+            step_directives,
         })
     }
+}
+
+fn directive_operands(line: &str) -> Vec<String> {
+    NetlistParser::split_line_before_comment(line)
+        .into_iter()
+        .skip(1)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn supports_parameter_sweep_directive(keyword: &str) -> bool {
+    matches!(
+        keyword,
+        ".PARAM"
+            | ".TITLE"
+            | ".MODEL"
+            | ".SUBCKT"
+            | ".ENDS"
+            | ".ENDE"
+            | ".CONTROL"
+            | ".ENDC"
+            | ".END"
+    ) || NetlistParser::is_analysis_directive(keyword)
 }
