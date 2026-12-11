@@ -1,11 +1,75 @@
 use crate::circuit::elements::{
-    BJTState, Diode, DiodeState, ElementType, Mosfet, MosfetState, BJT,
+    BJTState, Capacitor, Diode, DiodeState, ElementType, Inductor, Mosfet, MosfetState, Resistor,
+    BJT,
 };
-use crate::circuit::{Circuit, ElementState};
+use crate::circuit::{Circuit, Element, ElementState};
 use crate::solver::mna::first_live_source_name;
 use crate::solver::{MNAMatrix, NewtonRaphson};
-use crate::Result;
+use crate::{Result, SpicError};
 use nalgebra::DVector;
+
+pub(super) fn solve_dc_voltage(circuit: &Circuit, node: usize) -> Result<f64> {
+    let mut matrix = MNAMatrix::stamp_dc(circuit);
+    if matrix.eq.rhs.iter().any(|value| !value.is_finite())
+        || matrix
+            .eq
+            .sparse_entries()
+            .any(|(_, _, value)| !value.is_finite())
+    {
+        return Err(SpicError::Solver(
+            "DC sample matrix contains non-finite values".into(),
+        ));
+    }
+    let solution = matrix.solve_dc_trial()?;
+    match node.checked_sub(1) {
+        Some(column) => solution.get(column).copied().ok_or_else(|| {
+            SpicError::Analysis(format!("node index {node} is outside the DC solution"))
+        }),
+        None => Ok(0.0),
+    }
+}
+
+pub(super) fn validate_dc_trial_value(element: &dyn Element, value: f64) -> Result<f64> {
+    let name = element.get_name();
+    if !value.is_finite() {
+        return Err(SpicError::Analysis(format!(
+            "non-finite trial value for element '{name}'"
+        )));
+    }
+    let device = element.as_any();
+    if value < 0.0
+        && (device.is::<Resistor>() || device.is::<Capacitor>() || device.is::<Inductor>())
+    {
+        return Err(SpicError::Analysis(format!(
+            "negative trial value for passive element '{name}'"
+        )));
+    }
+    if value == 0.0 && device.is::<Resistor>() {
+        return Err(SpicError::Analysis(format!(
+            "zero trial resistance for element '{name}'"
+        )));
+    }
+    Ok(value)
+}
+
+pub(super) fn perturb_dc_voltage(
+    circuit: &mut Circuit,
+    node: usize,
+    element: usize,
+    nominal_value: f64,
+    trial_values: [f64; 2],
+) -> Result<[f64; 2]> {
+    for value in trial_values {
+        validate_dc_trial_value(circuit.elements()[element].as_ref(), value)?;
+    }
+    circuit.elements_mut()[element].set_value(trial_values[0]);
+    let voltages = solve_dc_voltage(circuit, node).and_then(|first| {
+        circuit.elements_mut()[element].set_value(trial_values[1]);
+        solve_dc_voltage(circuit, node).map(|second| [first, second])
+    });
+    circuit.elements_mut()[element].set_value(nominal_value);
+    voltages
+}
 
 pub struct DCAnalysis {
     pub newton: NewtonRaphson,

@@ -91,6 +91,10 @@ impl Element for Resistor {
     fn get_value(&self) -> f64 {
         self.value
     }
+
+    fn set_value(&mut self, value: f64) {
+        self.value = value;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -228,6 +232,10 @@ impl Element for Capacitor {
     fn get_value(&self) -> f64 {
         self.value
     }
+
+    fn set_value(&mut self, value: f64) {
+        self.value = value;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -354,5 +362,9 @@ impl Element for Inductor {
 
     fn get_value(&self) -> f64 {
         self.value
+    }
+
+    fn set_value(&mut self, value: f64) {
+        self.value = value;
     }
 }

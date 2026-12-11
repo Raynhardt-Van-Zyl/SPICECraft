@@ -1,7 +1,5 @@
-use crate::circuit::Circuit;
-use crate::solver::MNAMatrix;
-use crate::Result;
-use nalgebra::DVector;
+use super::dc::{perturb_dc_voltage, solve_dc_voltage};
+use crate::{circuit::Circuit, Result, SpicError};
 
 #[derive(Debug, Clone)]
 pub struct SensResult {
@@ -36,10 +34,7 @@ impl SensitivityAnalysis {
     }
 
     pub fn run(&self, circuit: &mut Circuit, output_node: &str) -> Result<SensResult> {
-        let num_nodes = circuit.node_count();
-        let num_unknowns = num_nodes.saturating_sub(1);
-
-        if num_unknowns == 0 {
+        if circuit.node_count() <= 1 {
             return Err(crate::SpicError::Analysis(
                 "Not enough nodes for sensitivity analysis".to_string(),
             ));
@@ -49,23 +44,7 @@ impl SensitivityAnalysis {
             crate::SpicError::Analysis(format!("Node '{}' not found", output_node))
         })?;
 
-        let mut mna = MNAMatrix::stamp_dc(circuit);
-        let solution = mna.solve_dc()?;
-
-        let output_matrix_idx = if output_node_idx == 0 {
-            0
-        } else {
-            output_node_idx - 1
-        };
-
-        let output_voltage = if output_matrix_idx < solution.len() {
-            solution[output_matrix_idx]
-        } else {
-            return Err(crate::SpicError::Analysis(format!(
-                "Node index {} out of range",
-                output_node_idx
-            )));
-        };
+        let output_voltage = solve_dc_voltage(circuit, output_node_idx)?;
 
         let mut sensitivities = Vec::new();
         let delta_p = 1e-6;
@@ -90,23 +69,15 @@ impl SensitivityAnalysis {
                 continue;
             }
 
-            circuit.elements_mut()[i].set_value(base_value * (1.0 + delta_p));
-            let mut mna1 = MNAMatrix::stamp_dc(circuit);
-            let op1 = mna1
-                .solve_dc()
-                .unwrap_or_else(|_| DVector::zeros(num_unknowns));
-
-            circuit.elements_mut()[i].set_value(base_value * (1.0 - delta_p));
-            let mut mna2 = MNAMatrix::stamp_dc(circuit);
-            let op2 = mna2
-                .solve_dc()
-                .unwrap_or_else(|_| DVector::zeros(num_unknowns));
-
-            circuit.elements_mut()[i].set_value(base_value);
-
-            let idx = output_matrix_idx.min(op1.len().saturating_sub(1));
-            let delta_vo = op1[idx] - op2[idx];
-            let delta_param = 2.0 * base_value * delta_p;
+            let [upper, lower] = perturb_dc_voltage(
+                circuit,
+                output_node_idx,
+                i,
+                base_value,
+                [base_value * (1.0 + delta_p), base_value * (1.0 - delta_p)],
+            )?;
+            let delta_vo = upper - lower;
+            let delta_param = base_value * (2.0 * delta_p);
 
             let sensitivity = if delta_param.abs() > 1e-30 {
                 delta_vo / delta_param
@@ -114,12 +85,21 @@ impl SensitivityAnalysis {
                 0.0
             };
 
-            let normalized_sensitivity = if output_voltage.abs() > 1e-12 && base_value.abs() > 1e-30
+            let normalized_sensitivity =
+                if output_voltage.abs() > 1e-12 && delta_param.abs() > 1e-30 {
+                    (delta_vo / output_voltage) / (2.0 * delta_p)
+                } else {
+                    0.0
+                };
+            if !delta_vo.is_finite()
+                || !delta_param.is_finite()
+                || !sensitivity.is_finite()
+                || !normalized_sensitivity.is_finite()
             {
-                sensitivity * base_value / output_voltage
-            } else {
-                0.0
-            };
+                return Err(SpicError::Analysis(format!(
+                    "non-finite sensitivity for element '{elem_name}'"
+                )));
+            }
 
             sensitivities.push(SensValue {
                 element_name: elem_name.to_string(),
