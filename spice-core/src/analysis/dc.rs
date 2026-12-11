@@ -89,14 +89,16 @@ impl DCAnalysis {
     }
 
     pub fn run(&self, circuit: &Circuit) -> Result<DVector<f64>> {
-        let num_nodes = circuit.node_count();
-        let num_unknowns = num_nodes.saturating_sub(1);
-
-        if num_unknowns == 0 && first_live_source_name(circuit).is_none() {
+        if circuit.elements().is_empty() && circuit.node_count() <= 1 {
             return Ok(DVector::zeros(1));
         }
 
-        self.solve_operating_point(circuit)
+        let solution = self.solve_operating_point(circuit)?;
+        if solution.is_empty() && first_live_source_name(circuit).is_none() {
+            Ok(DVector::zeros(1))
+        } else {
+            Ok(solution)
+        }
     }
 
     pub fn operating_point(&self, circuit: &Circuit) -> Result<DVector<f64>> {
@@ -130,10 +132,8 @@ impl DCAnalysis {
             let solution = if let Some(prev) = &previous {
                 if iteration < 4 {
                     solved
-                } else if has_live_references {
-                    prev.zip_map(&solved, f64::midpoint)
                 } else {
-                    prev + (solved - prev) * 0.5
+                    prev.zip_map(&solved, f64::midpoint)
                 }
             } else {
                 solved

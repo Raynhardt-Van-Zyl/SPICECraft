@@ -1,6 +1,7 @@
 use super::{
     behavioral::{first_live_source_name, prepare_dc_stamps, unsupported_live_references},
-    SolverConfig,
+    real_equilibration::{equilibrate, validate_system},
+    real_residual, SolverConfig,
 };
 use crate::circuit::elements::{Inductor, VoltageSource};
 use crate::circuit::{Circuit, ElementState};
@@ -18,7 +19,6 @@ pub struct MNAMatrix {
     pub config: SolverConfig,
     sparse_solver: Option<SparseSolver>,
     stamp_error: Option<String>,
-    verify_dc_residual: bool,
 }
 
 impl MNAMatrix {
@@ -29,7 +29,6 @@ impl MNAMatrix {
             config: SolverConfig::default(),
             sparse_solver: None,
             stamp_error: None,
-            verify_dc_residual: false,
         }
     }
 
@@ -44,7 +43,6 @@ impl MNAMatrix {
                 None
             },
             stamp_error: None,
-            verify_dc_residual: false,
         }
     }
 
@@ -102,8 +100,7 @@ impl MNAMatrix {
             }
         }
         matrix.eq.add_gmin_shunts();
-        matrix.verify_dc_residual = !behavioral.is_empty();
-        if matrix.verify_dc_residual
+        if !behavioral.is_empty()
             && (!matrix.eq.rhs.iter().all(|value| value.is_finite())
                 || !matrix
                     .eq
@@ -125,70 +122,63 @@ impl MNAMatrix {
         Ok(())
     }
 
+    /// Solve and verify the real DC equations with the configured backend.
     pub fn solve_dc(&mut self) -> Result<DVector<f64>> {
-        if let Some(message) = &self.stamp_error {
-            return Err(crate::SpicError::Analysis(message.clone()));
-        }
-        let n = self.eq.num_nodes;
-
-        if n == 0 {
-            return Ok(DVector::zeros(0));
-        }
-
-        if self.config.should_use_sparse(n) {
-            return self.solve_dc_sparse();
-        }
-
-        let solution = self
-            .eq
-            .dense_matrix()
-            .lu()
-            .solve(&self.eq.rhs)
-            .ok_or(crate::SpicError::SingularMatrix)?;
-
-        self.checked_solution(solution)
+        self.solve_real(self.config.should_use_sparse(self.eq.num_nodes))
     }
 
     pub(crate) fn solve_dc_trial(&mut self) -> Result<DVector<f64>> {
-        let solution = self.solve_dc()?;
-        if !self.verify_dc_residual {
-            verify_dc_residual(&self.eq, &solution)?;
-        }
-        Ok(solution)
+        self.solve_dc()
     }
 
+    /// Solve and verify the real DC equations with the sparse backend.
     pub fn solve_dc_sparse(&mut self) -> Result<DVector<f64>> {
+        self.solve_real(true)
+    }
+
+    fn solve_real(&mut self, sparse: bool) -> Result<DVector<f64>> {
         if let Some(message) = &self.stamp_error {
             return Err(crate::SpicError::Analysis(message.clone()));
         }
-        let n = self.eq.num_nodes;
-
-        if n == 0 {
+        let original = &self.eq;
+        validate_system(original)?;
+        let size = original.num_nodes;
+        if size == 0 {
             return Ok(DVector::zeros(0));
         }
 
-        if self.sparse_solver.is_none() {
-            self.sparse_solver = Some(SparseSolver::new(n));
-        }
+        let sparse_solver = &mut self.sparse_solver;
+        let mut solve = |input: &EquationSystem| {
+            let solution = if sparse {
+                let solver = sparse_solver.get_or_insert_with(|| SparseSolver::new(size));
+                // The public equation system can be replaced between solves.
+                if solver.n() != size {
+                    solver.invalidate();
+                }
+                solver.solve_real_entries(size, input.sparse_entries(), &input.rhs)?
+            } else {
+                input
+                    .dense_matrix()
+                    .lu()
+                    .solve(&input.rhs)
+                    .ok_or(crate::SpicError::SingularMatrix)?
+            };
+            real_residual::verify(original, &solution)?;
+            Ok(solution)
+        };
 
-        if let Some(solver) = &mut self.sparse_solver {
-            let solution = solver.solve_real_entries(n, self.eq.sparse_entries(), &self.eq.rhs)?;
-            self.checked_solution(solution)
-        } else {
-            Err(crate::SpicError::SingularMatrix)
+        let error = match solve(original) {
+            Ok(solution) => return Ok(solution),
+            Err(error) => error,
+        };
+        // A retry uses the same backend on exact power-of-two scaled rows and
+        // must satisfy the original stamped equations before it can succeed.
+        if let Some(scaled) = equilibrate(original) {
+            if let Ok(solution) = solve(&scaled) {
+                return Ok(solution);
+            }
         }
-    }
-
-    fn checked_solution(&self, solution: DVector<f64>) -> Result<DVector<f64>> {
-        if !solution.iter().all(|value| value.is_finite()) {
-            return Err(crate::SpicError::Solver(
-                "DC solve produced a non-finite solution".into(),
-            ));
-        }
-        if self.verify_dc_residual {
-            verify_dc_residual(&self.eq, &solution)?;
-        }
-        Ok(solution)
+        Err(error)
     }
 
     pub fn invalidate_sparse(&mut self) {
@@ -200,52 +190,6 @@ impl MNAMatrix {
     pub fn save_state(&mut self) {
         self.rhs_history.push(self.eq.rhs.clone());
     }
-}
-
-fn verify_dc_residual(equations: &EquationSystem, solution: &DVector<f64>) -> Result<()> {
-    const RELATIVE_TOLERANCE: f64 = 1e-8;
-
-    let mut scale: Vec<_> = equations.rhs.iter().map(|rhs| rhs.abs()).collect();
-    for (row, column, coefficient) in equations.sparse_entries() {
-        let value = solution[column];
-        let term = coefficient * value;
-        if !term.is_finite() || (coefficient != 0.0 && value != 0.0 && !term.is_normal()) {
-            return Err(crate::SpicError::Solver(format!(
-                "DC solution residual cannot be verified in equation {} because a matrix product is outside the normal floating-point range",
-                row + 1
-            )));
-        }
-        scale[row] = scale[row].max(term.abs());
-    }
-
-    // Check |b - Ax| relative to |b| + sum(|A_ij x_j|) per row. Scaling before
-    // summation keeps both quantities bounded even when the unscaled sums overflow.
-    let mut residual: Vec<_> = equations
-        .rhs
-        .iter()
-        .zip(&scale)
-        .map(|(&rhs, &scale)| if scale == 0.0 { 0.0 } else { rhs / scale })
-        .collect();
-    let mut magnitude: Vec<_> = residual.iter().map(|value| value.abs()).collect();
-    for (row, column, coefficient) in equations.sparse_entries() {
-        if scale[row] != 0.0 {
-            let scaled_term = (coefficient * solution[column]) / scale[row];
-            residual[row] -= scaled_term;
-            magnitude[row] += scaled_term.abs();
-        }
-    }
-
-    if let Some(row) = residual
-        .iter()
-        .zip(magnitude)
-        .position(|(&error, total)| !error.is_finite() || error.abs() > RELATIVE_TOLERANCE * total)
-    {
-        return Err(crate::SpicError::Solver(format!(
-            "DC solution residual is too large in equation {}",
-            row + 1
-        )));
-    }
-    Ok(())
 }
 
 pub struct MNAMatrixComplex {
@@ -378,25 +322,5 @@ impl MNAMatrixComplex {
         if let Some(solver) = &mut self.sparse_solver {
             solver.invalidate();
         }
-    }
-}
-
-#[cfg(test)]
-mod residual_tests {
-    use super::*;
-
-    #[test]
-    fn residual_sums_wide_cancellations_without_overflow() {
-        let mut equations = EquationSystem::new(3);
-        equations.add_matrix(0, 0, 1e308);
-        equations.add_matrix(0, 1, 1e308);
-        equations.add_matrix(0, 2, -1e308);
-        equations.add_rhs(0, 1e308);
-
-        assert!(verify_dc_residual(&equations, &DVector::from_element(3, 1.0)).is_ok());
-        let error = verify_dc_residual(&equations, &DVector::from_vec(vec![2.0, 1.0, 2.0]))
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("residual cannot be verified"), "{error}");
     }
 }

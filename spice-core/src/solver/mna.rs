@@ -1,6 +1,8 @@
 mod behavioral;
 mod config;
 mod matrix;
+mod real_equilibration;
+mod real_residual;
 
 pub use crate::stamping::{ComplexEquationSystem, EquationSystem};
 pub(crate) use behavioral::{first_live_source_name, require_no_live_references};

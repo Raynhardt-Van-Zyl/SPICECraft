@@ -21,6 +21,11 @@ cargo test --locked --workspace
 The DC example simulates a resistive divider and reports `v(out): 5.000000 V`. The examples are
 under [spice-core/examples](spice-core/examples).
 
+Real DC matrix solves check the residual of each stamped equation. If the first solve fails
+factorization or verification, the kernel can retry with exact power-of-two row scaling. A
+solution must pass verification against the original equations. If it cannot be verified,
+the solver returns an error, with the failing equation identified for a large residual.
+
 ## Subcircuits
 
 Use `Xname pin1 pin2 definition` to instantiate a `.SUBCKT` definition. The pins bind in the

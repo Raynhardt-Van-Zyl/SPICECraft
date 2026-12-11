@@ -158,7 +158,7 @@ fn native_passives_reject_negative_trials_and_restore_nominal_values() {
 }
 
 #[test]
-fn ordinary_trials_refuse_finite_solutions_with_large_residuals() {
+fn ordinary_trials_recover_the_verified_solution_after_factorization_overflows() {
     let mut circuit = parse_netlist(
         ".TITLE Ordinary VCCS trials with wide coefficients\n\
          G1 x 0 x 0 1e308\n\
@@ -175,18 +175,22 @@ fn ordinary_trials_refuse_finite_solutions_with_large_residuals() {
     let monte_carlo = MonteCarloAnalysis::new()
         .with_runs(2)
         .with_tolerance(0.0)
-        .run(&mut circuit, "x", Some(0.75));
-    assert!(matches!(monte_carlo, Err(SpicError::Solver(message)) if message.contains("residual")));
+        .run(&mut circuit, "x", Some(0.75))
+        .unwrap();
+    near(monte_carlo.mean, 0.5, 1e-12);
+    assert_eq!(monte_carlo.yield_percent, 100.0);
     assert_eq!(element_values(&circuit), nominal);
 
     let worst_case = WorstCaseAnalysis::new()
         .with_tolerance(0.0)
-        .run(&mut circuit, "x");
-    assert!(matches!(worst_case, Err(SpicError::Solver(message)) if message.contains("residual")));
+        .run(&mut circuit, "x")
+        .unwrap();
+    near(worst_case.best_value, 0.5, 1e-12);
+    near(worst_case.worst_value, 0.5, 1e-12);
     assert_eq!(element_values(&circuit), nominal);
 
-    let sensitivity = SensitivityAnalysis::new().run(&mut circuit, "x");
-    assert!(matches!(sensitivity, Err(SpicError::Solver(message)) if message.contains("residual")));
+    let sensitivity = SensitivityAnalysis::new().run(&mut circuit, "x").unwrap();
+    near(sensitivity.output_voltage, 0.5, 1e-12);
     assert_eq!(element_values(&circuit), nominal);
 }
 

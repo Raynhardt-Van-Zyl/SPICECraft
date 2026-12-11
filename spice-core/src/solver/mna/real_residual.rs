@@ -1,0 +1,235 @@
+use crate::{stamping::EquationSystem, Result, SpicError};
+use nalgebra::DVector;
+
+const RELATIVE_TOLERANCE: f64 = 1e-8;
+
+/// Decompose a finite nonzero binary64 value into a signed mantissa and
+/// exponent. Normalizing the significand bits also handles subnormal values.
+pub(super) fn binary_parts(value: f64) -> (f64, i32) {
+    debug_assert!(value.is_finite() && value != 0.0);
+    const SIGN_MASK: u64 = 1 << 63;
+    const SIGNIFICAND_MASK: u64 = (1 << 52) - 1;
+    const BIAS: i32 = 1023;
+
+    let bits = value.to_bits();
+    let exponent_field = ((bits >> 52) & 0x7ff) as i32;
+    let significand = bits & SIGNIFICAND_MASK;
+    let (significand, exponent) = if exponent_field == 0 {
+        let shift = significand.leading_zeros() - 11;
+        (
+            (significand << shift) & SIGNIFICAND_MASK,
+            -1022 - shift as i32,
+        )
+    } else {
+        (significand, exponent_field - BIAS)
+    };
+    let mantissa = f64::from_bits((bits & SIGN_MASK) | ((BIAS as u64) << 52) | significand);
+    (mantissa, exponent)
+}
+
+fn power_of_two(exponent: i32) -> f64 {
+    debug_assert!(exponent <= 0);
+    if exponent >= -1022 {
+        f64::from_bits(((exponent + 1023) as u64) << 52)
+    } else if exponent >= -1074 {
+        f64::from_bits(1 << (exponent + 1074))
+    } else {
+        0.0
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RowResidual {
+    exponent: i32,
+    sum: f64,
+    correction: f64,
+    magnitude: f64,
+}
+
+impl Default for RowResidual {
+    fn default() -> Self {
+        Self {
+            exponent: i32::MIN,
+            sum: 0.0,
+            correction: 0.0,
+            magnitude: 0.0,
+        }
+    }
+}
+
+impl RowResidual {
+    fn add(&mut self, mantissa: f64, exponent: i32) {
+        // Terms beyond even the subnormal range after scaling are negligible
+        // relative to the largest term in this row.
+        let term = mantissa * power_of_two(exponent - self.exponent);
+        let next = self.sum + term;
+        self.correction += if self.sum.abs() >= term.abs() {
+            (self.sum - next) + term
+        } else {
+            (term - next) + self.sum
+        };
+        self.sum = next;
+        self.magnitude += term.abs();
+    }
+
+    fn is_small(&self) -> bool {
+        (self.sum + self.correction).abs() <= RELATIVE_TOLERANCE * self.magnitude
+    }
+}
+
+pub(super) fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Result<()> {
+    let n = equations.num_nodes;
+    if equations.rhs.len() != n || solution.len() != n {
+        return Err(SpicError::Solver(format!(
+            "DC solution residual requires {n} right-hand-side and solution entries"
+        )));
+    }
+    if solution.iter().any(|value| !value.is_finite()) {
+        return Err(SpicError::Solver(
+            "DC solve produced a non-finite solution".into(),
+        ));
+    }
+
+    let values: Vec<_> = solution
+        .iter()
+        .map(|&value| (value != 0.0).then(|| binary_parts(value)))
+        .collect();
+    let mut rows = vec![RowResidual::default(); n];
+
+    // Choose a separate scale for each row using exponents. Forming A_ij x_j
+    // at its original scale could overflow or underflow before this check.
+    for (row, &rhs) in rows.iter_mut().zip(equations.rhs.iter()) {
+        if !rhs.is_finite() {
+            return Err(SpicError::Solver(
+                "DC solution residual requires a finite right-hand side".into(),
+            ));
+        }
+        if rhs != 0.0 {
+            row.exponent = binary_parts(rhs).1;
+        }
+    }
+    for (row, column, coefficient) in equations.sparse_entries() {
+        if row >= n || column >= n || !coefficient.is_finite() {
+            return Err(SpicError::Solver(format!(
+                "DC solution residual has an invalid matrix entry at zero-based index ({row}, {column})"
+            )));
+        }
+        if let Some((_, exponent)) = values[column] {
+            if coefficient != 0.0 {
+                let product_exponent = binary_parts(coefficient).1 + exponent;
+                rows[row].exponent = rows[row].exponent.max(product_exponent);
+            }
+        }
+    }
+
+    for (row, &rhs) in rows.iter_mut().zip(equations.rhs.iter()) {
+        if rhs != 0.0 {
+            let (mantissa, exponent) = binary_parts(rhs);
+            row.add(mantissa, exponent);
+        }
+    }
+    for (row, column, coefficient) in equations.sparse_entries() {
+        if let Some((value, exponent)) = values[column] {
+            if coefficient != 0.0 {
+                let (coefficient, coefficient_exponent) = binary_parts(coefficient);
+                rows[row].add(-coefficient * value, coefficient_exponent + exponent);
+            }
+        }
+    }
+
+    // Both sides of |b - Ax| <= tolerance * (|b| + sum |A_ij x_j|) have
+    // been divided by the same power of two in each row.
+    if let Some(row) = rows.iter().position(|row| !row.is_small()) {
+        return Err(SpicError::Solver(format!(
+            "DC solution residual is too large in equation {}",
+            row + 1
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binary_parts_preserve_normal_and_subnormal_significands() {
+        assert_eq!(binary_parts(-12.0), (-1.5, 3));
+        assert_eq!(binary_parts(f64::MIN_POSITIVE), (1.0, -1022));
+        assert_eq!(binary_parts(f64::from_bits(1)), (1.0, -1074));
+        assert_eq!(binary_parts(-f64::from_bits(3)), (-1.5, -1073));
+        assert_eq!(binary_parts(f64::MAX), (2.0 - f64::EPSILON, 1023));
+    }
+
+    #[test]
+    fn checks_cancellation_between_products_that_would_overflow() {
+        let mut equations = EquationSystem::new(3);
+        equations.add_matrix(0, 0, 1e308);
+        equations.add_matrix(0, 1, 1e308);
+        equations.add_matrix(0, 2, -1e308);
+        equations.add_rhs(0, 1e308);
+
+        verify(&equations, &DVector::from_vec(vec![2.0, 1.0, 2.0])).unwrap();
+        let error = verify(&equations, &DVector::from_vec(vec![2.0, 2.0, 2.0]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("residual is too large in equation 1"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn checks_subnormal_right_hand_sides_and_products_below_the_f64_range() {
+        let mut equations = EquationSystem::new(2);
+        let tiny = f64::from_bits(1);
+        equations.add_matrix(0, 0, f64::MIN_POSITIVE);
+        equations.add_rhs(0, tiny);
+        equations.add_matrix(1, 0, tiny);
+        equations.add_matrix(1, 1, -tiny);
+
+        verify(&equations, &DVector::from_element(2, f64::EPSILON)).unwrap();
+        let error = verify(&equations, &DVector::from_vec(vec![f64::EPSILON, 0.0]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("residual is too large in equation 2"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn uses_each_rows_scale_to_detect_a_mismatch_in_a_tiny_row() {
+        let mut equations = EquationSystem::new(2);
+        equations.add_matrix(0, 0, 1e308);
+        equations.add_rhs(0, 1e308);
+        equations.add_matrix(1, 1, 1e-300);
+        equations.add_rhs(1, 1e-310);
+
+        verify(&equations, &DVector::from_vec(vec![1.0, 1e-10])).unwrap();
+        let error = verify(&equations, &DVector::from_vec(vec![1.0, 0.0]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("residual is too large in equation 2"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn malformed_systems_and_nonfinite_values_return_errors() {
+        let mut equations = EquationSystem::new(1);
+        assert!(verify(&equations, &DVector::zeros(0)).is_err());
+        assert!(verify(&equations, &DVector::from_element(1, f64::INFINITY)).is_err());
+        equations.matrix_entries.insert((usize::MAX, 0), 1.0);
+        assert!(verify(&equations, &DVector::zeros(1)).is_err());
+        equations.matrix_entries.clear();
+        equations.add_matrix(0, 0, f64::NAN);
+        assert!(verify(&equations, &DVector::zeros(1)).is_err());
+        equations.matrix_entries.clear();
+        equations.rhs[0] = f64::INFINITY;
+        assert!(verify(&equations, &DVector::zeros(1)).is_err());
+        equations.rhs = DVector::zeros(0);
+        assert!(verify(&equations, &DVector::zeros(1)).is_err());
+    }
+}
