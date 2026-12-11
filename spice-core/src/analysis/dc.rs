@@ -55,6 +55,7 @@ impl DCAnalysis {
         const MAX_ITERATIONS: usize = 200;
         const VOLTAGE_TOLERANCE: f64 = 1e-6;
 
+        let has_live_references = first_live_source_name(circuit).is_some();
         let mut state = ElementState::new();
         let mut previous: Option<DVector<f64>> = None;
 
@@ -65,6 +66,8 @@ impl DCAnalysis {
             let solution = if let Some(prev) = &previous {
                 if iteration < 4 {
                     solved
+                } else if has_live_references {
+                    prev.zip_map(&solved, f64::midpoint)
                 } else {
                     prev + (solved - prev) * 0.5
                 }
@@ -90,6 +93,12 @@ impl DCAnalysis {
             }
 
             previous = Some(solution);
+        }
+
+        if has_live_references {
+            return Err(crate::SpicError::ConvergenceFailed {
+                iterations: MAX_ITERATIONS,
+            });
         }
 
         previous

@@ -18,6 +18,7 @@ pub struct MNAMatrix {
     pub config: SolverConfig,
     sparse_solver: Option<SparseSolver>,
     stamp_error: Option<String>,
+    verify_dc_residual: bool,
 }
 
 impl MNAMatrix {
@@ -28,6 +29,7 @@ impl MNAMatrix {
             config: SolverConfig::default(),
             sparse_solver: None,
             stamp_error: None,
+            verify_dc_residual: false,
         }
     }
 
@@ -42,6 +44,7 @@ impl MNAMatrix {
                 None
             },
             stamp_error: None,
+            verify_dc_residual: false,
         }
     }
 
@@ -99,7 +102,8 @@ impl MNAMatrix {
             }
         }
         matrix.eq.add_gmin_shunts();
-        if !behavioral.is_empty()
+        matrix.verify_dc_residual = !behavioral.is_empty();
+        if matrix.verify_dc_residual
             && (!matrix.eq.rhs.iter().all(|value| value.is_finite())
                 || !matrix
                     .eq
@@ -143,7 +147,7 @@ impl MNAMatrix {
             .solve(&self.eq.rhs)
             .ok_or(crate::SpicError::SingularMatrix)?;
 
-        check_real_solution(solution)
+        self.checked_solution(solution)
     }
 
     pub fn solve_dc_sparse(&mut self) -> Result<DVector<f64>> {
@@ -162,10 +166,22 @@ impl MNAMatrix {
 
         if let Some(solver) = &mut self.sparse_solver {
             let solution = solver.solve_real_entries(n, self.eq.sparse_entries(), &self.eq.rhs)?;
-            check_real_solution(solution)
+            self.checked_solution(solution)
         } else {
             Err(crate::SpicError::SingularMatrix)
         }
+    }
+
+    fn checked_solution(&self, solution: DVector<f64>) -> Result<DVector<f64>> {
+        if !solution.iter().all(|value| value.is_finite()) {
+            return Err(crate::SpicError::Solver(
+                "DC solve produced a non-finite solution".into(),
+            ));
+        }
+        if self.verify_dc_residual {
+            verify_dc_residual(&self.eq, &solution)?;
+        }
+        Ok(solution)
     }
 
     pub fn invalidate_sparse(&mut self) {
@@ -179,14 +195,50 @@ impl MNAMatrix {
     }
 }
 
-fn check_real_solution(solution: DVector<f64>) -> Result<DVector<f64>> {
-    if solution.iter().all(|value| value.is_finite()) {
-        Ok(solution)
-    } else {
-        Err(crate::SpicError::Solver(
-            "DC solve produced a non-finite solution".into(),
-        ))
+fn verify_dc_residual(equations: &EquationSystem, solution: &DVector<f64>) -> Result<()> {
+    const RELATIVE_TOLERANCE: f64 = 1e-8;
+
+    let mut scale: Vec<_> = equations.rhs.iter().map(|rhs| rhs.abs()).collect();
+    for (row, column, coefficient) in equations.sparse_entries() {
+        let value = solution[column];
+        let term = coefficient * value;
+        if !term.is_finite() || (coefficient != 0.0 && value != 0.0 && !term.is_normal()) {
+            return Err(crate::SpicError::Solver(format!(
+                "behavioral DC solution residual cannot be verified in equation {} because a matrix product is outside the normal floating-point range",
+                row + 1
+            )));
+        }
+        scale[row] = scale[row].max(term.abs());
     }
+
+    // Check |b - Ax| relative to |b| + sum(|A_ij x_j|) per row. Scaling before
+    // summation keeps both quantities bounded even when the unscaled sums overflow.
+    let mut residual: Vec<_> = equations
+        .rhs
+        .iter()
+        .zip(&scale)
+        .map(|(&rhs, &scale)| if scale == 0.0 { 0.0 } else { rhs / scale })
+        .collect();
+    let mut magnitude: Vec<_> = residual.iter().map(|value| value.abs()).collect();
+    for (row, column, coefficient) in equations.sparse_entries() {
+        if scale[row] != 0.0 {
+            let scaled_term = (coefficient * solution[column]) / scale[row];
+            residual[row] -= scaled_term;
+            magnitude[row] += scaled_term.abs();
+        }
+    }
+
+    if let Some(row) = residual
+        .iter()
+        .zip(magnitude)
+        .position(|(&error, total)| !error.is_finite() || error.abs() > RELATIVE_TOLERANCE * total)
+    {
+        return Err(crate::SpicError::Solver(format!(
+            "behavioral DC solution residual is too large in equation {}",
+            row + 1
+        )));
+    }
+    Ok(())
 }
 
 pub struct MNAMatrixComplex {
@@ -319,5 +371,25 @@ impl MNAMatrixComplex {
         if let Some(solver) = &mut self.sparse_solver {
             solver.invalidate();
         }
+    }
+}
+
+#[cfg(test)]
+mod residual_tests {
+    use super::*;
+
+    #[test]
+    fn residual_sums_wide_cancellations_without_overflow() {
+        let mut equations = EquationSystem::new(3);
+        equations.add_matrix(0, 0, 1e308);
+        equations.add_matrix(0, 1, 1e308);
+        equations.add_matrix(0, 2, -1e308);
+        equations.add_rhs(0, 1e308);
+
+        assert!(verify_dc_residual(&equations, &DVector::from_element(3, 1.0)).is_ok());
+        let error = verify_dc_residual(&equations, &DVector::from_vec(vec![2.0, 1.0, 2.0]))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("residual cannot be verified"), "{error}");
     }
 }

@@ -68,11 +68,15 @@ impl<'a> AffineExpression<'a> {
     }
 
     fn scale(mut self, factor: f64) -> Result<Self, String> {
-        self.constant *= factor;
-        self.coefficients.retain(|_, coefficient| {
-            *coefficient *= factor;
-            *coefficient != 0.0
-        });
+        if factor == 0.0 {
+            self.constant = 0.0;
+            self.coefficients.clear();
+            return Ok(self);
+        }
+        self.constant = scale_coefficient(self.constant, factor)?;
+        for coefficient in self.coefficients.values_mut() {
+            *coefficient = scale_coefficient(*coefficient, factor)?;
+        }
         self.check_finite()
     }
 
@@ -111,6 +115,14 @@ impl<'a> AffineExpression<'a> {
         }
         self.check_finite()
     }
+}
+
+fn scale_coefficient(value: f64, factor: f64) -> Result<f64, String> {
+    let scaled = value * factor;
+    if value != 0.0 && scaled == 0.0 {
+        return Err("floating-point underflow in a behavioral expression coefficient".into());
+    }
+    Ok(scaled)
 }
 
 pub(crate) fn uses_circuit_references(expression: &Expr) -> bool {

@@ -9,6 +9,7 @@ use spice_core::{
     engine::{AnalysisRequest, RunOutput, SimulationSession},
     parser::parse_netlist,
     solver::{MNAMatrix, MNAMatrixComplex},
+    SpicError,
 };
 
 fn close(actual: f64, expected: f64, tolerance: f64) {
@@ -298,6 +299,90 @@ fn wide_finite_coefficients_cannot_return_non_finite_dc_values() {
             .to_string();
         assert!(error.contains(reason), "{error}");
     }
+}
+
+#[test]
+fn finite_dc_solution_must_satisfy_the_original_equations() {
+    let circuit = parse_netlist(
+        ".TITLE Finite coefficients that overflow during LU\n\
+         B1 x 0 I={1e308*V(x)+1e308*V(y)-1e308}\n\
+         B2 y 0 I={1e308*V(x)-1e308*V(y)}\n",
+    )
+    .unwrap();
+    let x = circuit.get_node_index("x").unwrap() - 1;
+    let y = circuit.get_node_index("y").unwrap() - 1;
+
+    // The two equations reduce to x + y = 1 and x - y = 0.
+    // A finite vector alone does not show that the factorization solved them.
+    for result in [
+        MNAMatrix::stamp_dc(&circuit).solve_dc(),
+        MNAMatrix::stamp_dc(&circuit).solve_dc_sparse(),
+        DCAnalysis::new().run(&circuit),
+    ] {
+        match result {
+            Ok(solution) => {
+                close(solution[x], 0.5, 1e-12);
+                close(solution[y], 0.5, 1e-12);
+            }
+            Err(error) => assert!(error.to_string().contains("residual"), "{error}"),
+        }
+    }
+}
+
+#[test]
+fn accepts_a_wide_live_dc_solution_when_its_residual_is_small() {
+    let circuit = parse_netlist(
+        ".TITLE Wide but verifiable behavioral source\n\
+         B1 out 0 I={1e150*V(out)-1e300}\n",
+    )
+    .unwrap();
+    let out = circuit.get_node_index("out").unwrap() - 1;
+    for result in [
+        MNAMatrix::stamp_dc(&circuit).solve_dc(),
+        MNAMatrix::stamp_dc(&circuit).solve_dc_sparse(),
+        DCAnalysis::new().run(&circuit),
+    ] {
+        close(result.unwrap()[out] / 1e150, 1.0, 1e-12);
+    }
+}
+
+#[test]
+fn affine_coefficient_underflow_does_not_silently_zero_the_output() {
+    let circuit = parse_netlist(
+        ".TITLE Underflow in a live coefficient\n\
+         V1 in 0 1e300\n\
+         BUNDERFLOW out 0 V={V(in)*1e-200*1e-200*1e100}\n",
+    )
+    .unwrap();
+    // Applying the original scaling to 1e300 yields 1 V. Lowering only the
+    // coefficient can lose it to underflow before the input voltage is known.
+    for result in [
+        MNAMatrix::stamp_dc(&circuit).solve_dc(),
+        MNAMatrix::stamp_dc(&circuit).solve_dc_sparse(),
+        DCAnalysis::new().run(&circuit),
+    ] {
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("BUNDERFLOW") && error.contains("underflow"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn live_nonlinear_operating_point_refuses_exhausted_iterations() {
+    let circuit = parse_netlist(
+        ".TITLE Invalid feedback operating point\n\
+         D1 d 0 DMOD\n\
+         .MODEL DMOD D IS=1e-14 N=1\n\
+         B1 d 0 I={10 - V(d)}\n",
+    )
+    .unwrap();
+    let result = DCAnalysis::new().run(&circuit);
+    assert!(
+        matches!(result, Err(SpicError::ConvergenceFailed { .. })),
+        "{result:?}"
+    );
 }
 
 #[test]
