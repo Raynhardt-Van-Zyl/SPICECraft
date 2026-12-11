@@ -42,6 +42,7 @@ impl TransientAnalysis {
     }
 
     pub fn run(&self, circuit: &Circuit) -> Result<TransientResult> {
+        crate::solver::mna::require_no_live_references(circuit, "transient")?;
         let num_nodes = circuit.node_count();
         let mut time_points = Vec::new();
         let mut voltages = Vec::new();

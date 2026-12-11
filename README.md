@@ -29,9 +29,14 @@ local device and node names with the instance path, such as `X1.Xfilter.mid`. Gr
 shared across instances. The legacy top-level definition-first form creates scoped nodes for
 its formal pins.
 
-Behavioral sources in subcircuits can use constants and global `.PARAM` values. Assembly binds
-`V(...)` and `I(...)` references to circuit names. Live voltage and current evaluation is
-tracked in [issue #5](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/5).
+Behavioral sources can use constants, global `.PARAM` values, and affine voltage and current
+references in DC operating points and source sweeps. For example, `BGAIN out 0 V={2*V(in)}`
+drives `out` to twice the voltage at `in`. `V(a,b)` is the voltage at `a` minus the voltage
+at `b`. `I(source)` uses the signed branch current of an independent voltage source,
+inductor, or behavioral voltage source with live references. Subcircuits bind these references
+to their instance-local nodes and branches. Expressions with products of two circuit-dependent
+terms, such as `V(in)*V(in)`, report an error. AC, transient, and parameter sweeps report an
+error when a circuit uses live references.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the issue and verification workflow, and
 [ATTRIBUTION.md](ATTRIBUTION.md) for the kernel's source and licence.

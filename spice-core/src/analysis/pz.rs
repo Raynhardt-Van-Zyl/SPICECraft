@@ -43,6 +43,7 @@ impl PoleZeroAnalysis {
     }
 
     pub fn run(&self, circuit: &Circuit) -> Result<PZResult> {
+        crate::solver::mna::require_no_live_references(circuit, "pole-zero")?;
         let num_nodes = circuit.node_count().saturating_sub(1);
 
         if num_nodes == 0 {

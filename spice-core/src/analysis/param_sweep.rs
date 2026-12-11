@@ -97,6 +97,7 @@ impl ParamSweepAnalysis {
         end: f64,
         points: usize,
     ) -> Result<StepResult> {
+        crate::solver::MNAMatrix::validate_dc_references(circuit)?;
         let source_idx = circuit
             .elements()
             .iter()
@@ -113,7 +114,13 @@ impl ParamSweepAnalysis {
         for value in &step_values {
             circuit.elements_mut()[source_idx].set_value(*value);
             let mut mna = crate::solver::MNAMatrix::stamp_dc(circuit);
-            let solution = mna.solve_dc()?;
+            let solution = match mna.solve_dc() {
+                Ok(solution) => solution,
+                Err(error) => {
+                    circuit.elements_mut()[source_idx].set_value(original_value);
+                    return Err(error);
+                }
+            };
             node_voltages.push(solution);
         }
 
@@ -138,6 +145,7 @@ impl ParamSweepAnalysis {
         points: usize,
         params: &mut HashMap<String, f64>,
     ) -> Result<StepResult> {
+        crate::solver::mna::require_no_live_references(circuit, "parameter sweep")?;
         let step_values = StepConfig::new_param(param_name, start, end, points).step_values();
 
         let mut node_voltages = Vec::with_capacity(points);
@@ -166,6 +174,7 @@ impl ParamSweepAnalysis {
         end: f64,
         points: usize,
     ) -> Result<StepResult> {
+        crate::solver::MNAMatrix::validate_dc_references(circuit)?;
         let step_values = StepConfig::new_temp(start, end, points).step_values();
         let mut node_voltages = Vec::with_capacity(points);
 
