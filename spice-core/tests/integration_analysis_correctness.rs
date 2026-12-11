@@ -106,6 +106,78 @@ fn invalid_passive_trials_return_errors_without_leaving_trial_values() {
 }
 
 #[test]
+fn native_passives_reject_negative_trials_and_restore_nominal_values() {
+    for (netlist, name) in [
+        ("I1 0 out 1m\nR1 out 0 1k", "R1"),
+        ("V1 out 0 2\nC1 out 0 1u", "C1"),
+        ("I1 0 out 1m\nL1 out 0 1m", "L1"),
+    ] {
+        let mut circuit = parse_netlist(&format!(".TITLE Passive trials\n{netlist}\n")).unwrap();
+        let nominal = element_values(&circuit);
+        let error = WorstCaseAnalysis::new()
+            .with_tolerance(1.5)
+            .run(&mut circuit, "out")
+            .unwrap_err();
+        assert!(
+            matches!(error, SpicError::Analysis(message) if message.contains(&format!("negative trial value for passive element '{name}'")))
+        );
+        assert_eq!(element_values(&circuit), nominal);
+
+        // Zero capacitance and zero inductance still stamp finite DC equations.
+        if name != "R1" {
+            let result = WorstCaseAnalysis::new()
+                .with_tolerance(1.0)
+                .run(&mut circuit, "out")
+                .unwrap();
+            assert_eq!(result.best_case[name], 0.0);
+            assert_eq!(element_values(&circuit), nominal);
+        }
+    }
+
+    let mut source = parse_netlist(".TITLE Signed source trials\nV1 out 0 2\n").unwrap();
+    let result = WorstCaseAnalysis::new()
+        .with_tolerance(1.5)
+        .run(&mut source, "out")
+        .unwrap();
+    near(result.best_value, -1.0, 1e-12);
+    near(result.worst_value, 5.0, 1e-12);
+    assert_eq!(element_values(&source), [2.0]);
+}
+
+#[test]
+fn ordinary_trials_refuse_finite_solutions_with_large_residuals() {
+    let mut circuit = parse_netlist(
+        ".TITLE Ordinary VCCS trials with wide coefficients\n\
+         G1 x 0 x 0 1e308\n\
+         G2 x 0 y 0 1e308\n\
+         G3 y 0 x 0 1e308\n\
+         G4 y 0 y 0 -1e308\n\
+         I1 0 x 1e308\n",
+    )
+    .unwrap();
+    let nominal = element_values(&circuit);
+
+    // The equations reduce to x + y = 1 and x - y = 0. A finite LU result
+    // after overflowing a pivot can still violate one of those equations.
+    let monte_carlo = MonteCarloAnalysis::new()
+        .with_runs(2)
+        .with_tolerance(0.0)
+        .run(&mut circuit, "x", Some(0.75));
+    assert!(matches!(monte_carlo, Err(SpicError::Solver(message)) if message.contains("residual")));
+    assert_eq!(element_values(&circuit), nominal);
+
+    let worst_case = WorstCaseAnalysis::new()
+        .with_tolerance(0.0)
+        .run(&mut circuit, "x");
+    assert!(matches!(worst_case, Err(SpicError::Solver(message)) if message.contains("residual")));
+    assert_eq!(element_values(&circuit), nominal);
+
+    let sensitivity = SensitivityAnalysis::new().run(&mut circuit, "x");
+    assert!(matches!(sensitivity, Err(SpicError::Solver(message)) if message.contains("residual")));
+    assert_eq!(element_values(&circuit), nominal);
+}
+
+#[test]
 fn all_singular_statistical_trials_report_the_solver_error() {
     let mut circuit = parse_netlist(".TITLE Singular sources\nV1 out 0 6\nV2 out 0 2\n").unwrap();
     let monte_carlo = MonteCarloAnalysis::new()

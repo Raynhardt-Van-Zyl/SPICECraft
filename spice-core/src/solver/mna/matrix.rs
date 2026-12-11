@@ -149,6 +149,14 @@ impl MNAMatrix {
         self.checked_solution(solution)
     }
 
+    pub(crate) fn solve_dc_trial(&mut self) -> Result<DVector<f64>> {
+        let solution = self.solve_dc()?;
+        if !self.verify_dc_residual {
+            verify_dc_residual(&self.eq, &solution)?;
+        }
+        Ok(solution)
+    }
+
     pub fn solve_dc_sparse(&mut self) -> Result<DVector<f64>> {
         if let Some(message) = &self.stamp_error {
             return Err(crate::SpicError::Analysis(message.clone()));
@@ -203,7 +211,7 @@ fn verify_dc_residual(equations: &EquationSystem, solution: &DVector<f64>) -> Re
         let term = coefficient * value;
         if !term.is_finite() || (coefficient != 0.0 && value != 0.0 && !term.is_normal()) {
             return Err(crate::SpicError::Solver(format!(
-                "behavioral DC solution residual cannot be verified in equation {} because a matrix product is outside the normal floating-point range",
+                "DC solution residual cannot be verified in equation {} because a matrix product is outside the normal floating-point range",
                 row + 1
             )));
         }
@@ -233,7 +241,7 @@ fn verify_dc_residual(equations: &EquationSystem, solution: &DVector<f64>) -> Re
         .position(|(&error, total)| !error.is_finite() || error.abs() > RELATIVE_TOLERANCE * total)
     {
         return Err(crate::SpicError::Solver(format!(
-            "behavioral DC solution residual is too large in equation {}",
+            "DC solution residual is too large in equation {}",
             row + 1
         )));
     }

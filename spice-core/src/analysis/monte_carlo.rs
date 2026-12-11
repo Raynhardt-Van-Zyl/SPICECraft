@@ -86,7 +86,7 @@ impl MonteCarloAnalysis {
             trial_values.clear();
             for (elem, &base) in circuit.elements().iter().zip(&base_values) {
                 let variation = 1.0 + self.tolerance * (2.0 * fast_random() - 1.0);
-                trial_values.push(validate_dc_trial_value(elem.get_name(), base * variation)?);
+                trial_values.push(validate_dc_trial_value(elem.as_ref(), base * variation)?);
             }
             for (elem, &value) in circuit.elements_mut().iter_mut().zip(&trial_values) {
                 elem.set_value(value);
@@ -133,12 +133,10 @@ impl MonteCarloAnalysis {
 
         // Normalize before summing or squaring so large finite samples stay finite.
         let count = values.len() as f64;
-        let mean = (values.iter().map(|value| value / scale).sum::<f64>() / count).clamp(-1.0, 1.0);
-        let variance = values
-            .iter()
-            .map(|value| (value / scale - mean).powi(2))
-            .sum::<f64>()
-            / count;
+        let mean =
+            (compensated_sum(values.iter().map(|value| value / scale)) / count).clamp(-1.0, 1.0);
+        let variance =
+            compensated_sum(values.iter().map(|value| (value / scale - mean).powi(2))) / count;
         (mean * scale, variance.sqrt().min(1.0) * scale)
     }
 
@@ -174,6 +172,21 @@ impl MonteCarloAnalysis {
 
         histogram
     }
+}
+
+fn compensated_sum(values: impl Iterator<Item = f64>) -> f64 {
+    let (mut sum, mut correction) = (0.0_f64, 0.0);
+    for value in values {
+        let next = sum + value;
+        // The larger operand retains its leading bits, so subtract it first to recover roundoff.
+        correction += if sum.abs() >= value.abs() {
+            (sum - next) + value
+        } else {
+            (value - next) + sum
+        };
+        sum = next;
+    }
+    sum + correction
 }
 
 pub struct WorstCaseAnalysis {
@@ -307,5 +320,22 @@ mod tests {
         assert_eq!(histogram[0].count, 1);
         assert_eq!(histogram[9].count, 1);
         assert_eq!(histogram.iter().map(|bin| bin.count).sum::<usize>(), 2);
+    }
+
+    #[test]
+    fn mean_keeps_small_observations_when_wide_values_cancel() {
+        let wide = 1e308;
+        for observations in [
+            [wide, 4.0, -wide],
+            [wide, -wide, 4.0],
+            [4.0, wide, -wide],
+            [4.0, -wide, wide],
+            [-wide, 4.0, wide],
+            [-wide, wide, 4.0],
+        ] {
+            let (mean, std_dev) = MonteCarloAnalysis::mean_and_std_dev(&observations, wide);
+            assert!((mean - 4.0 / 3.0).abs() < 1e-14, "{observations:?}: {mean}");
+            assert!((std_dev / wide - (2.0_f64 / 3.0).sqrt()).abs() < 1e-14);
+        }
     }
 }
