@@ -164,6 +164,18 @@ mod tests {
             ("I={BOGUS(1)}", "unsupported function 'BOGUS'"),
             ("V={SIN(1,2)}", "'SIN' with two arguments"),
             ("V={4/0}", "constant expression has no finite value"),
+            (
+                "V={TIME + (4/0)}",
+                "constant expression has no finite value",
+            ),
+            (
+                "V={TIME(SQRT(-1))}",
+                "constant expression has no finite value",
+            ),
+            (
+                "I={IF(TIME, V(in), EXP(1000))}",
+                "constant expression has no finite value",
+            ),
             ("V={1e309}", "numeric literal has no finite value"),
         ] {
             assert!(
