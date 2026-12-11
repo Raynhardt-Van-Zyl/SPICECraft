@@ -155,13 +155,11 @@ impl<'a> NetlistParser<'a> {
             .filter_map(|line| parse_model_spec(line.trim(), &catalog.params))
             .collect();
 
-        let subcircuits = catalog.subcircuit_defs.values().cloned().collect();
-
         Ok(NetlistDocument {
             title,
             components,
             models,
-            subcircuits,
+            subcircuits: catalog.subcircuit_defs,
             analyses: catalog
                 .analyses
                 .into_iter()

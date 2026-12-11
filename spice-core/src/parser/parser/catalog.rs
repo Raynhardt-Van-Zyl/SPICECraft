@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 pub(crate) struct NetlistCatalog {
     pub(crate) params: HashMap<String, f64>,
-    pub(crate) subcircuit_defs: HashMap<String, SubcircuitSpec>,
+    pub(crate) subcircuit_defs: Vec<SubcircuitSpec>,
     pub(crate) control_block: Option<ControlBlock>,
     pub(crate) analyses: Vec<AnalysisDirective>,
     pub(crate) default_ac_source: Option<(f64, f64)>,
@@ -15,7 +15,7 @@ pub(crate) struct NetlistCatalog {
 impl<'a> NetlistParser<'a> {
     pub(crate) fn collect_catalog(&self) -> NetlistCatalog {
         let mut params: HashMap<String, f64> = HashMap::new();
-        let mut subcircuit_defs: HashMap<String, SubcircuitSpec> = HashMap::new();
+        let mut subcircuit_defs = Vec::new();
         let mut subcircuit_lines: Vec<String> = Vec::new();
         let mut in_subckt = false;
         let mut current_subckt_name = String::new();
@@ -93,12 +93,11 @@ impl<'a> NetlistParser<'a> {
 
             if upper.starts_with(".ENDS") || upper.starts_with(".ENDE") {
                 if in_subckt {
-                    let def = SubcircuitSpec::from_body_lines(
-                        current_subckt_name.clone(),
-                        current_subckt_nodes.clone(),
-                        subcircuit_lines.clone(),
-                    );
-                    subcircuit_defs.insert(current_subckt_name.clone(), def);
+                    subcircuit_defs.push(SubcircuitSpec::from_body_lines(
+                        std::mem::take(&mut current_subckt_name),
+                        std::mem::take(&mut current_subckt_nodes),
+                        std::mem::take(&mut subcircuit_lines),
+                    ));
                     in_subckt = false;
                 }
                 continue;

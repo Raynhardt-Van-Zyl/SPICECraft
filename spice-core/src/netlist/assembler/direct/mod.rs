@@ -52,7 +52,10 @@ pub(super) fn assemble_typed_document(
     node_map.insert("0".to_string(), 0);
     circuit.get_or_create_node("0");
     let model_registry = ModelRegistry::from_document(document);
-    let subcircuit_library = SubcircuitLibrary::from_specs(&document.subcircuits);
+    let subcircuit_library = match SubcircuitLibrary::from_specs(&document.subcircuits) {
+        Ok(library) => library,
+        Err(error) => return Some(Err(error)),
+    };
     let inductor_values = document
         .components
         .iter()

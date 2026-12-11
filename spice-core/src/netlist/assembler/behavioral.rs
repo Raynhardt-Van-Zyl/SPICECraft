@@ -4,8 +4,7 @@ use crate::{
         elements::{BehavioralCurrentSource, BehavioralVoltageSource, VoltageSource},
         Circuit,
     },
-    expression::parse_behavioral_expr,
-    parser::NetlistParser,
+    expression::{parse_behavioral_expr, EvalContext, Expr},
     Result, SpicError,
 };
 use std::collections::HashMap;
@@ -16,52 +15,176 @@ pub(super) fn assemble_behavioral_source(
     circuit: &mut Circuit,
     node_map: &mut HashMap<String, usize>,
 ) -> Result<()> {
-    let name = parts[0];
-    let node_p = nodes::get_or_create_node(parts[1], node_map, circuit);
-    let node_n = nodes::get_or_create_node(parts[2], node_map, circuit);
-    let spec = parts[3..].join(" ");
-    let upper = spec.to_uppercase();
-
-    if upper.starts_with("DC ") {
-        let value = spec
-            .split_whitespace()
-            .nth(1)
-            .map(|value| NetlistParser::eval_param_value(value, params))
-            .unwrap_or(0.0);
-        circuit.add_element(Box::new(VoltageSource::dc(name, node_p, node_n, value)));
-        return Ok(());
-    }
-
-    let (is_current, expr_text) = if let Some(expr) = spec.strip_prefix("I=") {
-        (true, expr)
-    } else if let Some(expr) = spec.strip_prefix("i=") {
-        (true, expr)
-    } else if let Some(expr) = spec.strip_prefix("V=") {
-        (false, expr)
-    } else if let Some(expr) = spec.strip_prefix("v=") {
-        (false, expr)
-    } else {
-        (false, spec.as_str())
+    let [name, positive, negative, spec @ ..] = parts else {
+        return Err(SpicError::Parse(
+            "behavioral source requires two nodes and a value".to_string(),
+        ));
     };
-
-    let expr_text = expr_text.trim().trim_matches('{').trim_matches('}').trim();
-    let expression = parse_behavioral_expr(expr_text).ok_or_else(|| {
-        SpicError::Parse(format!(
-            "invalid behavioral source expression '{expr_text}'"
-        ))
+    let signal = BehavioralSignal::parse(spec, params).map_err(|error| match error {
+        SpicError::Parse(message) => {
+            SpicError::Parse(format!("behavioral source '{name}': {message}"))
+        }
+        error => error,
     })?;
+    let node_p = nodes::get_or_create_node(positive, node_map, circuit);
+    let node_n = nodes::get_or_create_node(negative, node_map, circuit);
+    signal.add_to_circuit(name, [node_p, node_n], params, circuit);
+    Ok(())
+}
 
-    if is_current {
-        circuit.add_element(Box::new(
-            BehavioralCurrentSource::new(name, node_p, node_n, expression)
-                .with_params(params.clone()),
-        ));
-    } else {
-        circuit.add_element(Box::new(
-            BehavioralVoltageSource::new(name, node_p, node_n, expression)
-                .with_params(params.clone()),
-        ));
+pub(super) enum BehavioralSignal {
+    Dc(f64),
+    Voltage(Expr),
+    Current(Expr),
+}
+
+impl BehavioralSignal {
+    pub(super) fn parse(parts: &[&str], params: &HashMap<String, f64>) -> Result<Self> {
+        let spec = parts.join(" ");
+        let spec = spec
+            .split_once(';')
+            .map_or(spec.as_str(), |(value, _)| value)
+            .trim();
+        let mut fields = spec.splitn(2, char::is_whitespace);
+        if fields
+            .next()
+            .is_some_and(|field| field.eq_ignore_ascii_case("DC"))
+        {
+            let value = fields.next().unwrap_or_default().trim();
+            let context = EvalContext {
+                params: params.clone(),
+                ..EvalContext::default()
+            };
+            return parse_behavioral_expr(value)
+                .and_then(|expression| expression.evaluate(&context))
+                .map(Self::Dc)
+                .ok_or_else(|| {
+                    SpicError::Parse(format!("invalid behavioral source DC value '{value}'"))
+                });
+        }
+
+        let (is_current, expr_text) = match spec.split_once('=') {
+            Some((kind, value)) if kind.trim().eq_ignore_ascii_case("I") => (true, value),
+            Some((kind, value)) if kind.trim().eq_ignore_ascii_case("V") => (false, value),
+            _ => (false, spec),
+        };
+        let expression = parse_behavioral_expr(expr_text.trim()).ok_or_else(|| {
+            SpicError::Parse(format!(
+                "invalid behavioral source expression '{}'",
+                expr_text.trim()
+            ))
+        })?;
+
+        Ok(if is_current {
+            Self::Current(expression)
+        } else {
+            Self::Voltage(expression)
+        })
     }
 
-    Ok(())
+    pub(super) fn bind_references(
+        &mut self,
+        mut node: impl FnMut(&str) -> String,
+        mut branch: impl FnMut(&str) -> String,
+    ) {
+        match self {
+            Self::Voltage(expression) | Self::Current(expression) => {
+                expression.bind_circuit_references(&mut node, &mut branch);
+            }
+            Self::Dc(_) => {}
+        }
+    }
+
+    pub(super) fn add_to_circuit(
+        self,
+        name: &str,
+        [node_p, node_n]: [usize; 2],
+        params: &HashMap<String, f64>,
+        circuit: &mut Circuit,
+    ) {
+        circuit.add_element(match self {
+            Self::Dc(value) => Box::new(VoltageSource::dc(name, node_p, node_n, value)),
+            Self::Voltage(expression) => Box::new(
+                BehavioralVoltageSource::new(name, node_p, node_n, expression)
+                    .with_params(params.clone()),
+            ),
+            Self::Current(expression) => Box::new(
+                BehavioralCurrentSource::new(name, node_p, node_n, expression)
+                    .with_params(params.clone()),
+            ),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_legacy_dc_and_voltage_forms() {
+        let params = HashMap::from([("LEVEL".to_string(), 3.0)]);
+        assert!(matches!(
+            BehavioralSignal::parse(&["dc", "{LEVEL}"], &params),
+            Ok(BehavioralSignal::Dc(3.0))
+        ));
+        let Ok(BehavioralSignal::Voltage(expression)) =
+            BehavioralSignal::parse(&["{LEVEL + 1}", ";", "load"], &params)
+        else {
+            panic!("expected an implicit voltage expression");
+        };
+        let ctx = EvalContext::new().with_param("LEVEL", 3.0);
+        assert_eq!(expression.evaluate(&ctx), Some(4.0));
+    }
+
+    #[test]
+    fn rejects_missing_or_invalid_dc_value() {
+        for spec in ["DC", "DC @", "DC 1 garbage", "DC {UNKNOWN}"] {
+            assert!(
+                matches!(
+                    BehavioralSignal::parse(&[spec], &HashMap::new()),
+                    Err(SpicError::Parse(_))
+                ),
+                "{spec}"
+            );
+        }
+    }
+
+    #[test]
+    fn assembles_current_payload_with_bound_names_and_terminal_indices() {
+        let mut circuit = Circuit::new("current expression");
+        let connected = circuit.get_or_create_node("connected");
+        let params = HashMap::from([("SCALE".to_string(), 2.0)]);
+        let mut signal = BehavioralSignal::parse(&["i", "=", "{V(pin) * SCALE}"], &params)
+            .expect("current expression should parse");
+        signal.bind_references(|_| "connected".to_string(), str::to_string);
+        signal.add_to_circuit("X1.B1", [connected, 0], &params, &mut circuit);
+        let element = circuit.elements()[0]
+            .as_any()
+            .downcast_ref::<BehavioralCurrentSource>()
+            .expect("current source should retain its type");
+
+        assert_eq!(element.name, "X1.B1");
+        assert_eq!([element.node_p, element.node_n], [connected, 0]);
+        let ctx = EvalContext::new()
+            .with_node_voltage("connected", 3.0)
+            .with_param("SCALE", element.params["SCALE"]);
+        assert_eq!(element.expression.evaluate(&ctx), Some(6.0));
+    }
+
+    #[test]
+    fn invalid_source_is_rejected_before_nodes_are_created() {
+        let mut circuit = Circuit::new("invalid expression");
+        let result = assemble_behavioral_source(
+            &["B1", "p", "0", "V={3", "words}"],
+            &HashMap::new(),
+            &mut circuit,
+            &mut HashMap::new(),
+        );
+
+        assert!(
+            matches!(result, Err(SpicError::Parse(message)) if message.contains("'B1'") && message.contains("{3 words}"))
+        );
+        assert_eq!(circuit.get_node_index("p"), None);
+        assert!(circuit.elements().is_empty());
+    }
 }
