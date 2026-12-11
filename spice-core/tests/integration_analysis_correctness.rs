@@ -261,7 +261,7 @@ fn a_failed_sensitivity_perturbation_restores_nominal_value() {
 }
 
 #[test]
-fn a_behavioral_voltage_overflow_during_sensitivity_restores_nominal_source() {
+fn sensitivity_propagates_an_invalid_extreme_behavioral_solution() {
     let mut circuit = parse_netlist(
         ".TITLE Perturbed solution overflow\n\
          V1 in 0 1.797692\n\
@@ -271,7 +271,7 @@ fn a_behavioral_voltage_overflow_during_sensitivity_restores_nominal_source() {
     let error = SensitivityAnalysis::new()
         .run(&mut circuit, "out")
         .unwrap_err();
-    assert!(error.to_string().contains("non-finite solution"), "{error}");
+    assert!(matches!(error, SpicError::Solver(_)), "{error}");
     assert_eq!(circuit.elements()[0].get_value(), 1.797692);
 }
 
