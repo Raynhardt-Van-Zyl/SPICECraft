@@ -1,3 +1,7 @@
+mod grid;
+
+pub use grid::ParameterStep;
+
 use super::{
     assembler::{assemble_with_trial, behavioral::BehavioralSignal},
     AssemblyResult, ComponentKind, ComponentPayload, NetlistDocument,
@@ -8,15 +12,6 @@ use crate::{
     Result, SpicError,
 };
 use std::collections::{HashMap, HashSet};
-
-/// A linear parameter step parsed from a native netlist directive.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ParameterStep {
-    pub name: String,
-    pub start: f64,
-    pub stop: f64,
-    pub increment: f64,
-}
 
 /// A native netlist with retained expressions for DC parameter trials.
 ///
@@ -82,9 +77,19 @@ impl PreparedNetlist {
 
         let mut passives = HashMap::new();
         for (index, expression) in &bindings.passives {
-            let name = &self.document.components[*index].name;
-            let value = finite_value(expression, &context)
-                .ok_or_else(|| trial_error(name, "passive value has no finite result"))?;
+            let component = &self.document.components[*index];
+            let value = finite_value(expression, &context).ok_or_else(|| {
+                trial_error(&component.name, "passive value has no finite result")
+            })?;
+            if component.kind == ComponentKind::Resistor && value <= 0.0 {
+                return Err(trial_error(&component.name, "resistance must be positive"));
+            }
+            if value < 0.0 {
+                return Err(trial_error(
+                    &component.name,
+                    "capacitance or inductance must be nonnegative",
+                ));
+            }
             passives.insert(*index, value);
         }
 

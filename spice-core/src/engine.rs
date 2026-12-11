@@ -132,6 +132,11 @@ impl SimulationSession {
 
     fn infer_parameter_sweep(&self) -> Result<Option<RunOutput>> {
         let Some(origin) = &self.prepared_origin else {
+            if self.analyses.iter().any(is_authored_parameter_step) {
+                return Err(SpicError::Analysis(
+                    "parameter sweep requires a prepared netlist".into(),
+                ));
+            }
             return Ok(None);
         };
         let Some(step) = origin.netlist.parameter_step()? else {
@@ -150,8 +155,8 @@ impl SimulationSession {
         let result = ParamSweepAnalysis::new().sweep_step(prepared, step)?;
         Ok(Some(RunOutput::ParameterSweep {
             nodes: self.node_names(),
-            start: step.start,
-            stop: step.stop,
+            start: step.start(),
+            stop: step.stop(),
             result,
         }))
     }
@@ -493,5 +498,119 @@ impl SimulationSession {
             output_path,
             bytes,
         })
+    }
+}
+
+fn is_authored_parameter_step(spec: &AnalysisSpec) -> bool {
+    let AnalysisSpec::Step(line) = spec else {
+        return false;
+    };
+    let statement = line.split_once(';').map_or(line.as_str(), |(code, _)| code);
+    let mut tokens = statement.split_whitespace();
+    matches!(
+        (tokens.next(), tokens.next()),
+        (Some(keyword), Some(kind))
+            if keyword.eq_ignore_ascii_case(".STEP") && kind.eq_ignore_ascii_case("PARAM")
+    )
+}
+
+#[cfg(test)]
+mod sweep_eligibility_tests {
+    use super::*;
+    use crate::parser::{parse_netlist_document, parse_netlist_full};
+
+    const DIVIDER: &str =
+        ".TITLE Parameter divider\n.PARAM RVAL=1k\nV1 in 0 10\nR1 in out {RVAL}\nR2 out 0 1k\n";
+    const PARAMETER_STEP: &str = ".StEp pArAm RVAL 1k 2k 1k ; authored step\n";
+
+    fn explicit_sweep() -> AnalysisRequest {
+        AnalysisRequest::ParameterSweep {
+            sweep: ParameterSweepKind::Parameter {
+                target: "RVAL".into(),
+            },
+            start: 1_000.0,
+            stop: 2_000.0,
+            points: 2,
+        }
+    }
+
+    fn check_operating_point(session: &mut SimulationSession, request: AnalysisRequest) {
+        let RunOutput::OperatingPoint { voltages, .. } = session.run(request).unwrap() else {
+            panic!("expected an operating point");
+        };
+        let output = real_node_value(session.circuit(), &voltages, "out").unwrap();
+        assert!((output - 5.0).abs() < 1e-8, "expected 5V, got {output}");
+    }
+
+    #[test]
+    fn sweeps_refuse_authored_models_and_subcircuits_omitted_from_the_document() {
+        for declaration in [".MODEL", ".MODEL;", ".SUBCKT", ".SUBCKT UNUSED a b"] {
+            let text = format!("{DIVIDER}{PARAMETER_STEP}{declaration}\n");
+            let prepared = parse_prepared_netlist(&text).unwrap().without_source_text();
+            assert!(prepared.document().models.is_empty());
+            assert!(prepared.document().subcircuits.is_empty());
+            let mut session = SimulationSession::from_prepared(prepared).unwrap();
+
+            for request in [AnalysisRequest::Infer, explicit_sweep()] {
+                let error = session.run(request).unwrap_err();
+                assert!(
+                    matches!(error, SpicError::Analysis(message) if message.contains("models or subcircuits"))
+                );
+            }
+            check_operating_point(&mut session, AnalysisRequest::OperatingPoint);
+        }
+    }
+
+    #[test]
+    fn authored_parameter_step_refuses_even_an_unparsed_non_operating_point_analysis() {
+        let malformed = format!("{DIVIDER}{PARAMETER_STEP}.AC LIN 3\n");
+        let prepared = parse_prepared_netlist(&malformed)
+            .unwrap()
+            .without_source_text();
+        let mut session = SimulationSession::from_prepared(prepared).unwrap();
+        assert!(matches!(session.analyses(), [spec] if is_authored_parameter_step(spec)));
+        let error = session.run(AnalysisRequest::Infer).unwrap_err();
+        assert!(
+            matches!(error, SpicError::Analysis(message) if message.contains("DC operating-point") && message.contains(".AC"))
+        );
+        let error = session.run(explicit_sweep()).unwrap_err();
+        assert!(
+            matches!(error, SpicError::Analysis(message) if message.contains("malformed") && message.contains(".AC"))
+        );
+        check_operating_point(&mut session, AnalysisRequest::OperatingPoint);
+
+        let valid = format!("{DIVIDER}{PARAMETER_STEP}.AC LIN 3 1 5\n");
+        let mut session = SimulationSession::from_netlist(&valid).unwrap();
+        assert!(matches!(
+            session.run(explicit_sweep()).unwrap(),
+            RunOutput::ParameterSweep { .. }
+        ));
+        check_operating_point(&mut session, AnalysisRequest::OperatingPoint);
+    }
+
+    #[test]
+    fn materialized_sessions_refuse_inferred_parameter_step_and_preserve_legacy_metadata() {
+        let text = format!("{DIVIDER}{PARAMETER_STEP}.OP\n");
+        let document = parse_netlist_document(&text).unwrap();
+        let mut sessions = [
+            SimulationSession::from_document(&document).unwrap(),
+            SimulationSession::from_parsed(parse_netlist_full(&text).unwrap()).unwrap(),
+            SimulationSession::new(
+                parse_netlist_full(DIVIDER).unwrap().circuit,
+                vec![AnalysisSpec::Step(".step param ; missing operands".into())],
+            ),
+        ];
+        for session in &mut sessions {
+            let error = session.run(AnalysisRequest::Infer).unwrap_err();
+            assert!(
+                matches!(error, SpicError::Analysis(message) if message.contains("requires a prepared netlist"))
+            );
+            check_operating_point(session, AnalysisRequest::OperatingPoint);
+        }
+
+        let legacy = format!("{DIVIDER}.STEP TEMP 0 20 10 ; PARAM mentioned in a comment\n");
+        let mut session =
+            SimulationSession::from_parsed(parse_netlist_full(&legacy).unwrap()).unwrap();
+        check_operating_point(&mut session, AnalysisRequest::Infer);
     }
 }

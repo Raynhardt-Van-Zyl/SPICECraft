@@ -53,9 +53,12 @@ RDOWN out 0 1k
 .STEP PARAM RVAL 1k 3.5k 1k
 ```
 
-The example samples 1, 2, and 3 kΩ. Rust callers can also use
+The example samples 1, 2, and 3 kΩ. An increment sweep includes the stop only when it lies
+on the authored decimal grid. The kernel rejects grids above 1,000,000 samples and grids
+whose samples cannot advance at floating-point precision. Rust callers can also use
 `parser::parse_prepared_netlist` with `ParamSweepAnalysis::sweep_prepared` for a fixed count
-or `ParamSweepAnalysis::sweep_step` for an explicit increment. The supported devices are
+or `ParamSweepAnalysis::sweep_step` with `ParameterStep::from_literals` for an explicit
+increment. The supported devices are
 top-level R/C/L elements, literal DC voltage and current supplies, and behavioral `V=` and
 `I=` expressions. Derived globals, models, subcircuits, and unsupported directives or
 dependencies produce a sweep error before the first sample.

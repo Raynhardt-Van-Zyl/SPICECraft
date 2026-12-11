@@ -279,6 +279,24 @@ impl Expr {
     }
 }
 
+/// Returns the suffix's floating-point factor and exact base-10 exponent.
+pub(crate) fn spice_scale(suffix: impl Iterator<Item = char>) -> (f64, i32) {
+    // SPICE ignores unit letters that follow the scale suffix.
+    let mut suffix = suffix.map(|letter| letter.to_ascii_lowercase());
+    match (suffix.next(), suffix.next(), suffix.next()) {
+        (Some('m'), Some('e'), Some('g')) => (1e6, 6),
+        (Some('t'), _, _) => (1e12, 12),
+        (Some('g'), _, _) => (1e9, 9),
+        (Some('k'), _, _) => (1e3, 3),
+        (Some('m'), _, _) => (1e-3, -3),
+        (Some('u'), _, _) => (1e-6, -6),
+        (Some('n'), _, _) => (1e-9, -9),
+        (Some('p'), _, _) => (1e-12, -12),
+        (Some('f'), _, _) => (1e-15, -15),
+        _ => (1.0, 0),
+    }
+}
+
 pub struct ExpressionParser {
     pos: usize,
     input: Vec<char>,
@@ -464,7 +482,7 @@ impl ExpressionParser {
         ) = self.peek()
         {
             self.advance();
-            Self::scale_for(suffix)
+            spice_scale(std::iter::once(suffix)).0
         } else {
             1.0
         };
@@ -479,29 +497,7 @@ impl ExpressionParser {
         {
             self.advance();
         }
-        // SPICE ignores unit letters that follow the scale suffix.
-        let mut suffix = self.input[start..self.pos]
-            .iter()
-            .map(char::to_ascii_lowercase);
-        match (suffix.next(), suffix.next(), suffix.next()) {
-            (Some('m'), Some('e'), Some('g')) => 1e6,
-            (Some(scale), _, _) => Self::scale_for(scale),
-            (None, _, _) => 1.0,
-        }
-    }
-
-    fn scale_for(suffix: char) -> f64 {
-        match suffix.to_ascii_lowercase() {
-            't' => 1e12,
-            'g' => 1e9,
-            'k' => 1e3,
-            'm' => 1e-3,
-            'u' => 1e-6,
-            'n' => 1e-9,
-            'p' => 1e-12,
-            'f' => 1e-15,
-            _ => 1.0,
-        }
+        spice_scale(self.input[start..self.pos].iter().copied()).0
     }
 
     fn parse_identifier_or_func(&mut self) -> Option<Expr> {

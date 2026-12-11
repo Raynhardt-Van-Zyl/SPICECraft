@@ -13,6 +13,7 @@ pub(crate) struct NetlistCatalog {
     pub(crate) models: Vec<ModelSpec>,
     pub(crate) parameter_declarations: std::result::Result<Vec<Vec<String>>, String>,
     pub(crate) step_directives: Vec<Vec<String>>,
+    pub(crate) incompatible_step_analysis: Option<String>,
 }
 
 impl<'a> NetlistParser<'a> {
@@ -31,6 +32,7 @@ impl<'a> NetlistParser<'a> {
         let mut models: Vec<ModelSpec> = Vec::new();
         let mut parameter_declarations = Ok(Vec::new());
         let mut step_directives = Vec::new();
+        let mut incompatible_step_analysis = None;
 
         for line in self.lines.iter() {
             let trimmed = line.trim();
@@ -43,18 +45,29 @@ impl<'a> NetlistParser<'a> {
             let sweep_keyword = upper
                 .split(';')
                 .next()
-                .and_then(|line| line.split_whitespace().next());
+                .and_then(|line| line.split_whitespace().next())
+                .filter(|_| !in_control && !in_subckt);
+            let non_dc_analysis = sweep_keyword.filter(|keyword| {
+                !matches!(keyword.trim_start_matches('.'), "OP" | "STEP")
+                    && Self::is_analysis_directive(keyword)
+            });
             if let Some(keyword) = sweep_keyword {
-                if !in_control
-                    && !in_subckt
-                    && keyword.starts_with('.')
-                    && !supports_parameter_sweep_directive(keyword)
-                    && parameter_declarations.is_ok()
-                {
-                    parameter_declarations = Err(format!(
-                        "parameter sweep does not support directive '{keyword}'"
-                    ));
+                if parameter_declarations.is_ok() {
+                    if matches!(keyword, ".MODEL" | ".SUBCKT") {
+                        parameter_declarations = Err(format!(
+                            "parameter sweep does not support models or subcircuits (found '{keyword}')"
+                        ));
+                    } else if keyword.starts_with('.')
+                        && !supports_parameter_sweep_directive(keyword)
+                    {
+                        parameter_declarations = Err(format!(
+                            "parameter sweep does not support directive '{keyword}'"
+                        ));
+                    }
                 }
+            }
+            if incompatible_step_analysis.is_none() {
+                incompatible_step_analysis = non_dc_analysis.map(str::to_owned);
             }
 
             if keyword == Some(".PARAM") {
@@ -93,6 +106,11 @@ impl<'a> NetlistParser<'a> {
             if let Some(directive) = Self::parse_analysis_directive(trimmed, &params) {
                 analyses.push(directive);
                 continue;
+            }
+            if let Some(keyword) = non_dc_analysis.filter(|_| parameter_declarations.is_ok()) {
+                parameter_declarations = Err(format!(
+                    "parameter sweep does not support malformed analysis directive '{keyword}'"
+                ));
             }
 
             if upper.starts_with(".CONTROL") {
@@ -157,6 +175,7 @@ impl<'a> NetlistParser<'a> {
             models,
             parameter_declarations,
             step_directives,
+            incompatible_step_analysis,
         })
     }
 }
@@ -172,14 +191,6 @@ fn directive_operands(line: &str) -> Vec<String> {
 fn supports_parameter_sweep_directive(keyword: &str) -> bool {
     matches!(
         keyword,
-        ".PARAM"
-            | ".TITLE"
-            | ".MODEL"
-            | ".SUBCKT"
-            | ".ENDS"
-            | ".ENDE"
-            | ".CONTROL"
-            | ".ENDC"
-            | ".END"
+        ".PARAM" | ".TITLE" | ".ENDS" | ".ENDE" | ".CONTROL" | ".ENDC" | ".END"
     ) || NetlistParser::is_analysis_directive(keyword)
 }

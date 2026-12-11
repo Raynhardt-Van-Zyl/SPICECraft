@@ -1,6 +1,7 @@
 use spice_core::{
     analysis::ParamSweepAnalysis,
     engine::{AnalysisRequest, ParameterSweepKind, RunOutput, SimulationSession},
+    netlist::ParameterStep,
     parser::{parse_netlist_document, parse_prepared_netlist},
 };
 
@@ -9,6 +10,8 @@ const DIVIDER: &str = ".TITLE Parameter divider\n\
     V1 in 0 10\n\
     RUP in out {RVAL}\n\
     RDOWN out 0 1k\n";
+
+const GAIN: &str = ".TITLE Parameter grid\n.PARAM G=1\nB1 out 0 V={G}\n";
 
 fn close(actual: f64, expected: f64) {
     let tolerance = 1e-8 * expected.abs().max(1.0);
@@ -103,6 +106,70 @@ fn parameter_step_supports_descending_and_decimal_grids() {
 }
 
 #[test]
+fn authored_decimal_step_includes_only_points_on_the_exact_grid() {
+    let cases = [
+        ("3.3 0.3 -1", vec![3.3, 2.3, 1.3, 0.3]),
+        ("-0.3 0.1 0.1", vec![-0.3, -0.2, -0.1, 0.0, 0.1]),
+        ("0 0.9999999999999999 1", vec![0.0]),
+        ("0 1.0000000000000002 1", vec![0.0, 1.0]),
+        ("3.3mA 3e-4A -1e0mA", vec![0.0033, 0.0023, 0.0013, 0.0003]),
+        ("1e-1kOhm 3e-4MEGOhm 100V", vec![100.0, 200.0, 300.0]),
+        ("+2.50 2.5 -1", vec![2.5]),
+    ];
+    for (operands, expected) in cases {
+        let mut session =
+            SimulationSession::from_netlist(&format!("{GAIN}.STEP PARAM G {operands}\n")).unwrap();
+        let RunOutput::ParameterSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected parameter step for {operands}");
+        };
+        assert_eq!(result.step_values, expected, "{operands}");
+        for (voltage, expected) in result.node_voltages.iter().zip(expected) {
+            close(voltage[0], expected);
+        }
+        close(operating_voltage(&mut session, "out"), 1.0);
+    }
+}
+
+#[test]
+fn explicit_increment_reuses_exact_grid_after_source_text_is_dropped() {
+    let prepared = parse_prepared_netlist(GAIN).unwrap().without_source_text();
+    let step = ParameterStep::from_literals("g", "3.3V", "0.3V", "-1").unwrap();
+    assert_eq!(
+        (step.start(), step.stop(), step.increment()),
+        (3.3, 0.3, -1.0)
+    );
+    let result = ParamSweepAnalysis::new()
+        .sweep_step(&prepared, &step)
+        .unwrap();
+    assert_eq!(result.step_values, [3.3, 2.3, 1.3, 0.3]);
+}
+
+#[test]
+fn authored_decimal_step_refuses_unrepresentable_or_excessive_grids() {
+    let cases = [
+        ("0 1.00000000000000001 1", "advance"),
+        ("10000000000000000 10000000000000001 2", "advance"),
+        ("0 1 -0", "nonzero increment"),
+        ("0 1 1e-999", "increment must be a finite"),
+        ("0 1e400 1", "stop must be a finite"),
+        ("0 1 1e-6", "exceeds 1000000 samples"),
+        ("0 1 1e-308", "exceeds 1000000 samples"),
+    ];
+    for (operands, expected) in cases {
+        let mut session =
+            SimulationSession::from_netlist(&format!("{GAIN}.STEP PARAM G {operands}\n")).unwrap();
+        let error = session.run(AnalysisRequest::Infer).unwrap_err().to_string();
+        assert!(error.contains(expected), "{operands}: {error}");
+        close(operating_voltage(&mut session, "out"), 1.0);
+    }
+
+    let oversized = format!("1{}e-1024", "0".repeat(1024));
+    let error = ParameterStep::from_literals("G", &oversized, "2", "1").unwrap_err();
+    assert!(error.to_string().contains("at most 1024 bytes"));
+}
+
+#[test]
 fn behavioral_sources_use_the_trial_globals() {
     let mut session = SimulationSession::from_netlist(
         ".TITLE Behavioral parameter bindings\n\
@@ -136,17 +203,41 @@ fn failed_later_trial_leaves_the_original_operating_point_usable() {
         ".TITLE Parameter failure on the second sample\n\
          .PARAM DELTA=1\n\
          V1 in 0 10\n\
-         RUP in out {1k/(DELTA-2)}\n\
+         RUP in out {1k/(2-DELTA)}\n\
          RDOWN out 0 1k\n",
     )
     .unwrap();
 
+    assert!(session.run(request("DELTA", 1.0, 1.5)).is_ok());
     let error = session
         .run(request("DELTA", 1.0, 3.0))
         .unwrap_err()
         .to_string();
     assert!(error.contains("RUP"), "{error}");
     close(operating_voltage(&mut session, "out"), 5.0);
+}
+
+#[test]
+fn unstamped_passive_values_follow_their_domain_before_dc_solving() {
+    let cases = [
+        ("Rbad 0 0 {G}", 1.0, 0.0, "Rbad", "positive"),
+        ("Rbad 0 0 {G}", -2.0, -1.0, "Rbad", "positive"),
+        ("Cbad 0 0 {G}", 1.0, -1.0, "Cbad", "nonnegative"),
+        ("Lbad unused 0 {G}", 1.0, -1.0, "Lbad", "nonnegative"),
+    ];
+    for (component, start, stop, name, reason) in cases {
+        let mut session = SimulationSession::from_netlist(&format!("{GAIN}{component}\n")).unwrap();
+        let error = session
+            .run(request("G", start, stop))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(name) && error.contains(reason), "{error}");
+        close(operating_voltage(&mut session, "out"), 1.0);
+
+        if name != "Rbad" {
+            assert!(session.run(request("G", 1.0, 0.0)).is_ok());
+        }
+    }
 }
 
 #[test]

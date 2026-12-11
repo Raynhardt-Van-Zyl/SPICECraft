@@ -191,7 +191,7 @@ impl ParamSweepAnalysis {
         step: &ParameterStep,
     ) -> Result<StepResult> {
         prepared.validate_target(&step.name)?;
-        self.solve_parameter_trials(prepared, &step.name, increment_grid(step)?)
+        self.solve_parameter_trials(prepared, &step.name, step.increment_grid()?)
     }
 
     fn solve_parameter_trials(
@@ -285,85 +285,6 @@ fn push_grid_value(values: &mut Vec<f64>, value: f64, start: f64, stop: f64) -> 
     }
     values.push(value);
     Ok(())
-}
-
-fn increment_grid(step: &ParameterStep) -> Result<Vec<f64>> {
-    let (start, stop, increment) = (step.start, step.stop, step.increment);
-    if !start.is_finite() || !stop.is_finite() || !increment.is_finite() || increment == 0.0 {
-        return Err(SpicError::Analysis(
-            "parameter sweep requires finite bounds and a finite, nonzero increment".into(),
-        ));
-    }
-    if start == stop {
-        return Ok(vec![start]);
-    }
-    if (stop > start) != (increment > 0.0) {
-        return Err(SpicError::Analysis(
-            "parameter sweep increment must advance toward the stop value".into(),
-        ));
-    }
-
-    let span = stop - start;
-    let intervals = if span.is_finite() {
-        span / increment
-    } else {
-        stop / increment - start / increment
-    };
-    if !intervals.is_finite() || intervals > MAX_EXACT_GRID_INDEX as f64 {
-        return Err(grid_size_error());
-    }
-
-    let sample_at = |index| increment.mul_add(index as f64, start);
-    let ascending = increment > 0.0;
-    let before_stop = |value| {
-        if ascending {
-            value < stop
-        } else {
-            value > stop
-        }
-    };
-    let adjacent = if ascending {
-        stop.next_up()
-    } else {
-        stop.next_down()
-    };
-    let in_grid = |value: f64| {
-        value.is_finite() && (before_stop(value) || value == stop || value == adjacent)
-    };
-
-    // Subtracting nearby decimal bounds can round the quotient down.
-    // Check the fused trial values before fixing the grid length.
-    let mut last_index = intervals.floor() as u64;
-    while last_index > 0 && !in_grid(sample_at(last_index)) {
-        last_index -= 1;
-    }
-    while last_index < MAX_EXACT_GRID_INDEX && before_stop(sample_at(last_index)) {
-        let next = sample_at(last_index + 1);
-        if !in_grid(next) {
-            break;
-        }
-        if next == sample_at(last_index) {
-            return Err(SpicError::Analysis(
-                "parameter sweep grid cannot advance within its bounds".into(),
-            ));
-        }
-        last_index += 1;
-    }
-    let last_index = usize::try_from(last_index).map_err(|_| grid_size_error())?;
-    let count = last_index.checked_add(1).ok_or_else(grid_size_error)?;
-    let mut values = sweep_buffer(count)?;
-    values.push(start);
-    for index in 1..count {
-        let trial = sample_at(index as u64);
-        let value = if index == last_index && (trial == stop.next_up() || trial == stop.next_down())
-        {
-            stop
-        } else {
-            trial
-        };
-        push_grid_value(&mut values, value, start, stop)?;
-    }
-    Ok(values)
 }
 
 impl StepResult {

@@ -50,7 +50,14 @@ impl<'a> NetlistParser<'a> {
     pub fn parse_prepared_document(&mut self) -> Result<PreparedNetlist> {
         let mut catalog = self.collect_catalog()?;
         let declarations = std::mem::replace(&mut catalog.parameter_declarations, Ok(Vec::new()));
-        let step = Self::prepare_parameter_step(&catalog.step_directives);
+        let step = Self::prepare_parameter_step(&catalog.step_directives).and_then(|step| {
+            match (&step, &catalog.incompatible_step_analysis) {
+                (Some(_), Some(keyword)) => Err(format!(
+                    ".STEP PARAM supports DC operating-point analysis only (found '{keyword}')"
+                )),
+                _ => Ok(step),
+            }
+        });
         let document = self.build_document(catalog);
         Ok(PreparedNetlist::from_parsed(document, declarations, step))
     }

@@ -19,16 +19,7 @@ impl<'a> super::NetlistParser<'a> {
         let [_, name, start, stop, increment] = operands.as_slice() else {
             return Err(".STEP PARAM requires a name, start, stop and increment".into());
         };
-        let parse = |operand: &str| {
-            Self::finite_literal(operand)
-                .ok_or_else(|| format!(".STEP PARAM bound '{operand}' must be a finite number"))
-        };
-        Ok(Some(ParameterStep {
-            name: name.clone(),
-            start: parse(start)?,
-            stop: parse(stop)?,
-            increment: parse(increment)?,
-        }))
+        ParameterStep::parse_literals(name, start, stop, increment).map(Some)
     }
 
     pub(crate) fn parse_analysis_directive(
