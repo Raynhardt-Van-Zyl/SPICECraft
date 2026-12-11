@@ -103,7 +103,7 @@ impl MonteCarloAnalysis {
             max = max.max(voltage);
         }
 
-        let (mean, std_dev) = Self::mean_and_std_dev(&values, min.abs().max(max.abs()));
+        let (mean, std_dev) = Self::mean_and_std_dev(&values, min.abs().max(max.abs()))?;
 
         let yield_percent = if let Some(lim) = limit {
             let pass_count = values.iter().filter(|&&v| v <= lim).count();
@@ -126,18 +126,30 @@ impl MonteCarloAnalysis {
         })
     }
 
-    fn mean_and_std_dev(values: &[f64], scale: f64) -> (f64, f64) {
+    fn mean_and_std_dev(values: &[f64], scale: f64) -> Result<(f64, f64)> {
         if scale == 0.0 {
-            return (0.0, 0.0);
+            return Ok((0.0, 0.0));
         }
 
-        // Normalize before summing or squaring so large finite samples stay finite.
         let count = values.len() as f64;
-        let mean =
-            (compensated_sum(values.iter().map(|value| value / scale)) / count).clamp(-1.0, 1.0);
-        let variance =
-            compensated_sum(values.iter().map(|value| (value / scale - mean).powi(2))) / count;
-        (mean * scale, variance.sqrt().min(1.0) * scale)
+        // Dividing by count bounds the sum without scaling small samples by the
+        // largest one. Fall back to normalization for tiny samples or rounding overflow.
+        let mean = compensated_scaled_sum(values, count)
+            .or_else(|| {
+                compensated_scaled_sum(values, scale)
+                    .map(|sum| (sum / count).clamp(-1.0, 1.0) * scale)
+            })
+            .ok_or_else(|| {
+                SpicError::Analysis("Monte Carlo mean cannot be represented reliably".into())
+            })?
+            .clamp(-scale, scale);
+        let normalized_mean = mean / scale;
+        let variance = compensated_sum(
+            values
+                .iter()
+                .map(|value| (value / scale - normalized_mean).powi(2)),
+        ) / count;
+        Ok((mean, variance.sqrt().min(1.0) * scale))
     }
 
     fn compute_histogram(values: &[f64], min: f64, max: f64, bins: usize) -> Vec<HistogramBin> {
@@ -172,6 +184,19 @@ impl MonteCarloAnalysis {
 
         histogram
     }
+}
+
+fn compensated_scaled_sum(values: &[f64], divisor: f64) -> Option<f64> {
+    let scaled = values.iter().map(|&value| value / divisor);
+    if values
+        .iter()
+        .zip(scaled.clone())
+        .any(|(&value, term)| value != 0.0 && term.abs() < f64::MIN_POSITIVE)
+    {
+        return None;
+    }
+    let sum = compensated_sum(scaled);
+    sum.is_finite().then_some(sum)
 }
 
 fn compensated_sum(values: impl Iterator<Item = f64>) -> f64 {
@@ -309,7 +334,7 @@ mod tests {
     #[test]
     fn signed_large_observations_have_finite_aggregates_and_histogram_bounds() {
         let observations = [-1e308, 1e308];
-        let (mean, std_dev) = MonteCarloAnalysis::mean_and_std_dev(&observations, 1e308);
+        let (mean, std_dev) = MonteCarloAnalysis::mean_and_std_dev(&observations, 1e308).unwrap();
         assert_eq!(mean, 0.0);
         assert_eq!(std_dev, 1e308);
 
@@ -325,17 +350,32 @@ mod tests {
     #[test]
     fn mean_keeps_small_observations_when_wide_values_cancel() {
         let wide = 1e308;
-        for observations in [
-            [wide, 4.0, -wide],
-            [wide, -wide, 4.0],
-            [4.0, wide, -wide],
-            [4.0, -wide, wide],
-            [-wide, 4.0, wide],
-            [-wide, wide, 4.0],
-        ] {
-            let (mean, std_dev) = MonteCarloAnalysis::mean_and_std_dev(&observations, wide);
-            assert!((mean - 4.0 / 3.0).abs() < 1e-14, "{observations:?}: {mean}");
-            assert!((std_dev / wide - (2.0_f64 / 3.0).sqrt()).abs() < 1e-14);
+        for small in [4.0, 4e-20] {
+            for observations in [
+                [wide, small, -wide],
+                [wide, -wide, small],
+                [small, wide, -wide],
+                [small, -wide, wide],
+                [-wide, small, wide],
+                [-wide, wide, small],
+            ] {
+                let (mean, std_dev) =
+                    MonteCarloAnalysis::mean_and_std_dev(&observations, wide).unwrap();
+                assert!(
+                    (mean / (small / 3.0) - 1.0).abs() < 1e-14,
+                    "{observations:?}: {mean}"
+                );
+                assert!((std_dev / wide - (2.0_f64 / 3.0).sqrt()).abs() < 1e-14);
+            }
         }
+    }
+
+    #[test]
+    fn mean_of_tiny_equal_observations_uses_normalized_terms() {
+        let smallest = f64::from_bits(1);
+        assert_eq!(
+            MonteCarloAnalysis::mean_and_std_dev(&[smallest; 2], smallest).unwrap(),
+            (smallest, 0.0)
+        );
     }
 }

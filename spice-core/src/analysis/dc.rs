@@ -44,6 +44,11 @@ pub(super) fn validate_dc_trial_value(element: &dyn Element, value: f64) -> Resu
             "negative trial value for passive element '{name}'"
         )));
     }
+    if value == 0.0 && device.is::<Resistor>() {
+        return Err(SpicError::Analysis(format!(
+            "zero trial resistance for element '{name}'"
+        )));
+    }
     Ok(value)
 }
 

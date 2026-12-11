@@ -89,7 +89,7 @@ fn worst_case_trials_use_passive_values_and_restore_the_divider() {
 fn invalid_passive_trials_return_errors_without_leaving_trial_values() {
     let cases = [
         (1e308, 0.9, "non-finite trial value for element 'R1'"),
-        (1e3, 1.0, "DC sample matrix contains non-finite values"),
+        (1e3, 1.0, "zero trial resistance for element 'R1'"),
     ];
     for (resistance, tolerance, message) in cases {
         let mut circuit = parse_netlist(&format!(
@@ -103,6 +103,19 @@ fn invalid_passive_trials_return_errors_without_leaving_trial_values() {
         assert!(error.to_string().contains(message), "{error}");
         assert_eq!(element_values(&circuit), [1e-3, resistance]);
     }
+}
+
+#[test]
+fn zero_resistance_is_refused_even_if_its_terminals_face_ground() {
+    let mut circuit = parse_netlist(".TITLE Grounded resistor\nV1 out 0 2\nR1 0 0 1k\n").unwrap();
+    let error = WorstCaseAnalysis::new()
+        .with_tolerance(1.0)
+        .run(&mut circuit, "out")
+        .unwrap_err();
+    assert!(
+        matches!(error, SpicError::Analysis(message) if message.contains("zero trial resistance for element 'R1'"))
+    );
+    assert_eq!(element_values(&circuit), [2.0, 1e3]);
 }
 
 #[test]
