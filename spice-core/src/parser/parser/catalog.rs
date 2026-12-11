@@ -88,7 +88,7 @@ impl<'a> NetlistParser<'a> {
             }
 
             if upper.starts_with(".SUBCKT") {
-                let parts: Vec<&str> = Self::split_line(trimmed);
+                let parts = Self::split_line_before_comment(trimmed);
                 if parts.len() >= 2 {
                     in_subckt = true;
                     current_subckt_name = parts[1].to_string();

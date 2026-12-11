@@ -477,6 +477,162 @@ Xcycle in a
 }
 
 #[test]
+fn native_assembly_refuses_a_dotted_parent_node_aliasing_a_child_node() {
+    assert_assembly_error(
+        assemble_without_source_text(
+            r#"
+.TITLE Colliding parent and child internal nodes
+Xroot in out Wrapper
+.SUBCKT Wrapper a b
+Rparent a Xleaf.mid 1k
+Xleaf b Leaf
+.ENDS
+.SUBCKT Leaf a
+Rchild a mid 2k
+.ENDS
+"#,
+        ),
+        &["Xroot.Xleaf.mid", "colli"],
+    );
+}
+
+#[test]
+fn native_assembly_refuses_case_insensitive_duplicate_instance_labels() {
+    assert_assembly_error(
+        assemble_without_source_text(
+            r#"
+.TITLE Duplicate top-level instance labels
+Xsame Leaf
+xSAME Leaf
+.SUBCKT Leaf
+.ENDS
+"#,
+        ),
+        &["Xsame", "duplicate"],
+    );
+    assert_assembly_error(
+        assemble_without_source_text(
+            r#"
+.TITLE Duplicate sibling instance labels
+Xroot Wrapper
+.SUBCKT Wrapper
+Xchild Leaf
+xCHILD Leaf
+.ENDS
+.SUBCKT Leaf
+.ENDS
+"#,
+        ),
+        &["Xroot.Xchild", "duplicate"],
+    );
+}
+
+#[test]
+fn native_assembly_refuses_a_scoped_node_aliasing_a_dotted_root_node_in_either_order() {
+    for components in [
+        "Rprobe Xroot.private 0 1k\nXroot in Wrapper",
+        "Xroot in Wrapper\nRprobe Xroot.private 0 1k",
+        "Xroot in Wrapper\nSprobe out 0 Xroot.private 0 SWMOD",
+        "Xroot in Wrapper\nXprobe Xroot.private Wrapper",
+    ] {
+        let source = format!(
+            r#"
+.TITLE Colliding root and scoped nodes
+{components}
+.MODEL SWMOD SW Ron=10 Roff=1Meg Vt=2.5
+.SUBCKT Wrapper a
+Rload a private 1k
+.ENDS
+"#,
+        );
+        assert_assembly_error(
+            assemble_without_source_text(&source),
+            &["Xroot.private", "colli"],
+        );
+    }
+}
+
+#[test]
+fn native_assembly_refuses_a_scoped_device_aliasing_a_root_device() {
+    let mut document = document_without_source_text(
+        r#"
+.TITLE Colliding root and scoped devices
+Xroot in Wrapper
+Rprobe out 0 1k
+.SUBCKT Wrapper a
+Rload a 0 2k
+.ENDS
+"#,
+    );
+    let root_device = &mut document.components[1];
+    root_device.name = "Xroot.Rload".into();
+    root_device.raw_fields[0] = root_device.name.clone();
+
+    assert_assembly_error(assemble_document(&document), &["Xroot.Rload", "colli"]);
+}
+
+#[test]
+fn native_assembly_preserves_dotted_names_without_collisions() {
+    let assembly = assemble_without_source_text(
+        r#"
+.TITLE Independent dotted names
+V.supply feed.in 0 DC 8
+R.probe Xroot.Xleaf.Rupper 0 1k
+R.unused Xlegacy.unused 0 1k
+Xlegacy Legacy no_connection
+Xroot feed.in out.node Wrapper
+.SUBCKT Legacy unused
+.ENDS
+.SUBCKT Wrapper in out
+Xleaf in out Divider
+.ENDS
+.SUBCKT Divider a b
+Rupper a mid 1k
+Rlower mid 0 1k
+Rtap mid b 10
+.ENDS
+"#,
+    )
+    .expect("distinct dotted names should assemble");
+    let circuit = &assembly.circuit;
+    let independent = circuit_node(circuit, "Xroot.Xleaf.Rupper");
+    let midpoint = circuit_node(circuit, "Xroot.Xleaf.mid");
+    assert_ne!(independent, midpoint);
+    assert_eq!(
+        circuit_element(circuit, "R.probe").get_nodes(),
+        vec![independent, circuit.ground_node()]
+    );
+    assert_eq!(
+        circuit_element(circuit, "Xroot.Xleaf.Rupper").get_nodes(),
+        vec![circuit_node(circuit, "feed.in"), midpoint]
+    );
+    let voltages = DCAnalysis::new().run(circuit).expect("DC solution");
+    assert!((voltages[circuit_node(circuit, "out.node") - 1] - 4.0).abs() < 1e-6);
+}
+
+#[test]
+fn native_assembly_accepts_semicolon_comments_after_instance_calls() {
+    let assembly = assemble_without_source_text(
+        r#"
+.TITLE Inline instance comments
+Xroot in Wrapper; root comment
+.SUBCKT Wrapper a; definition comment
+Xleaf a Leaf ; child comment
+.ENDS
+.SUBCKT Leaf a
+Rload a 0 1k
+.ENDS
+"#,
+    )
+    .expect("inline comments should not change the instance definition name");
+    let circuit = &assembly.circuit;
+    assert_eq!(
+        circuit_element(circuit, "Xroot.Xleaf.Rload").get_nodes(),
+        vec![circuit_node(circuit, "in"), circuit.ground_node()]
+    );
+}
+
+#[test]
 fn native_assembly_rejects_incomplete_typed_body_fields() {
     let mut document = document_without_source_text(
         r#"

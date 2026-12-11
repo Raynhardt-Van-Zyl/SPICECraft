@@ -252,7 +252,7 @@ impl SubcircuitBodySpec {
             return None;
         }
 
-        let fields = crate::parser::NetlistParser::split_line(trimmed)
+        let fields = crate::parser::NetlistParser::split_line_before_comment(trimmed)
             .into_iter()
             .map(str::to_string)
             .collect::<Vec<_>>();

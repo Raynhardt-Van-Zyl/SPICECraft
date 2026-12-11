@@ -1,12 +1,12 @@
 use super::super::{behavioral::BehavioralSignal, models::ModelRegistry};
-use super::{nodes, source_signal_from_fields};
+use super::source_signal_from_fields;
 use crate::{
     circuit::{
         elements::{Capacitor, CurrentSource, Inductor, Mosfet, Resistor, VoltageSource, BJT},
         Circuit,
     },
     netlist::{
-        subcircuit::{InstanceScope, SubcircuitLibrary},
+        subcircuit::{InstanceScope, ScopeNames, SubcircuitLibrary},
         ComponentSpec, SubcircuitBodyKind, SubcircuitBodySpec, SubcircuitPassiveKind,
     },
     parser::NetlistParser,
@@ -20,15 +20,14 @@ pub(super) fn assemble_typed_subcircuit_instance(
     model_registry: &ModelRegistry<'_>,
     params: &HashMap<String, f64>,
     circuit: &mut Circuit,
-    node_map: &mut HashMap<String, usize>,
+    names: &mut ScopeNames,
 ) -> Result<()> {
     let mut assembler = SubcircuitAssembler {
         model_registry,
         params,
         circuit,
-        node_map,
     };
-    subcircuit_library.expand_instance(component, |scope, element| {
+    subcircuit_library.expand_instance(component, names, |scope, element| {
         assembler.add_element(scope, element)
     })
 }
@@ -37,7 +36,6 @@ struct SubcircuitAssembler<'a, 'document> {
     model_registry: &'a ModelRegistry<'document>,
     params: &'a HashMap<String, f64>,
     circuit: &'a mut Circuit,
-    node_map: &'a mut HashMap<String, usize>,
 }
 
 impl SubcircuitAssembler<'_, '_> {
@@ -122,7 +120,7 @@ impl SubcircuitAssembler<'_, '_> {
     ) -> [usize; N] {
         names.map(|name| {
             let bound_name = scope.node_name(name);
-            nodes::get_or_create_node(self.circuit, self.node_map, &bound_name)
+            self.circuit.get_or_create_node(&bound_name)
         })
     }
 

@@ -117,9 +117,12 @@ impl<'a> NetlistParser<'a> {
                 if Self::should_skip_assembly_line(trimmed, &catalog.params) {
                     return None;
                 }
-                let fields = Self::split_line(trimmed);
+                let mut fields = Self::split_line(trimmed);
+                let kind = ComponentKind::from_designator(fields.first()?);
+                if kind == ComponentKind::SubcircuitInstance {
+                    fields = Self::split_line_before_comment(trimmed);
+                }
                 let name = fields.first()?.to_string();
-                let kind = ComponentKind::from_designator(&name);
                 let pins = component_pins(&kind, &fields);
                 let payload = component_payload(&kind, &fields, &catalog.params);
                 Some(ComponentSpec {

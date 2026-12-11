@@ -3,6 +3,75 @@ use crate::{Result, SpicError};
 use std::collections::{HashMap, HashSet};
 use std::slice;
 
+/// The flattened names used by the circuit and behavioral references.
+#[derive(Default)]
+pub(crate) struct ScopeNames {
+    components: HashMap<String, ComponentOrigin>,
+    private_nodes: HashSet<String>,
+    top_level_pins: HashSet<String>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum ComponentOrigin {
+    Native,
+    Expanded,
+}
+
+impl ScopeNames {
+    pub(crate) fn claim_component(&mut self, name: &str, origin: ComponentOrigin) -> Result<()> {
+        // Preserve the native assembler's existing policy for pairs of native devices.
+        let expanded = origin == ComponentOrigin::Expanded;
+        let previous = self.components.insert(name.to_uppercase(), origin);
+        if previous.is_some_and(|previous| expanded || previous == ComponentOrigin::Expanded) {
+            return Err(SpicError::Circuit(format!(
+                "duplicate or colliding subcircuit component name '{name}'"
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_native_nodes<'a>(
+        &'a self,
+        native: impl Iterator<Item = &'a String>,
+    ) -> Result<()> {
+        if self.private_nodes.is_empty() {
+            return Ok(());
+        }
+        let collision = native
+            .chain(&self.top_level_pins)
+            .filter(|name| self.private_nodes.contains(&name.to_uppercase()))
+            .min();
+        if let Some(name) = collision {
+            return Err(SpicError::Circuit(format!(
+                "subcircuit node name '{name}' collides with a top-level node"
+            )));
+        }
+        Ok(())
+    }
+
+    fn claim_private_nodes(&mut self, scope: &InstanceScope) -> Result<()> {
+        // Report the lowest conflicting name regardless of map iteration order.
+        let mut collision = None;
+        let private_nodes = scope.nodes.values().filter_map(|node| match node {
+            ScopedNode::Private { name, used: true } => Some(name),
+            _ => None,
+        });
+        for name in private_nodes {
+            if !self.private_nodes.insert(name.to_uppercase())
+                && collision.is_none_or(|earlier| name < earlier)
+            {
+                collision = Some(name);
+            }
+        }
+        if let Some(name) = collision {
+            return Err(SpicError::Circuit(format!(
+                "subcircuit node name '{name}' collides with a private node in another scope"
+            )));
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct SubcircuitLibrary<'a> {
     definitions: HashMap<String, &'a SubcircuitSpec>,
 }
@@ -27,10 +96,15 @@ impl<'a> SubcircuitLibrary<'a> {
     pub(crate) fn expand_instance(
         &self,
         component: &ComponentSpec,
+        names: &mut ScopeNames,
         mut emit: impl FnMut(&mut InstanceScope, &SubcircuitBodySpec) -> Result<()>,
     ) -> Result<()> {
+        names.claim_component(&component.name, ComponentOrigin::Expanded)?;
         let fields = component.raw_fields.get(1..).unwrap_or_default();
         let call = self.resolve_call(&component.name, fields, Some(&component.pins))?;
+        if let Some(pins) = call.connected_pins {
+            names.top_level_pins.extend(pins.iter().cloned());
+        }
         let scope = InstanceScope::new(component.name.clone(), &call, str::to_owned)?;
         let mut frames = vec![ExpansionFrame::new(call.definition, scope)];
         let mut active_definitions = HashSet::from([call.definition.name.as_str()]);
@@ -39,6 +113,7 @@ impl<'a> SubcircuitLibrary<'a> {
         // while allowing repeated instances in sibling branches.
         while let Some(frame) = frames.last_mut() {
             let Some(body_element) = frame.body.next() else {
+                names.claim_private_nodes(&frame.scope)?;
                 active_definitions.remove(frame.definition.name.as_str());
                 frames.pop();
                 continue;
@@ -46,6 +121,7 @@ impl<'a> SubcircuitLibrary<'a> {
 
             let element_name = frame.scope.element_name(&body_element.name);
             validate_fields(body_element, &element_name)?;
+            names.claim_component(&element_name, ComponentOrigin::Expanded)?;
             if body_element.kind != SubcircuitBodyKind::SubcircuitInstance {
                 emit(&mut frame.scope, body_element)?;
                 continue;
@@ -153,7 +229,12 @@ impl<'a> ExpansionFrame<'a> {
 
 pub(crate) struct InstanceScope {
     path: String,
-    nodes: HashMap<String, String>,
+    nodes: HashMap<String, ScopedNode>,
+}
+
+enum ScopedNode {
+    Bound(String),
+    Private { name: String, used: bool },
 }
 
 impl InstanceScope {
@@ -164,12 +245,15 @@ impl InstanceScope {
     ) -> Result<Self> {
         let mut scope = Self {
             path,
-            nodes: HashMap::from([("0".to_string(), "0".to_string())]),
+            nodes: HashMap::from([("0".to_string(), ScopedNode::Bound("0".to_string()))]),
         };
         for (index, formal_pin) in call.definition.external_nodes.iter().enumerate() {
             let bound_node = match call.connected_pins {
-                Some(pins) => parent_node_name(&pins[index]),
-                None => scope.element_name(formal_pin),
+                Some(pins) => ScopedNode::Bound(parent_node_name(&pins[index])),
+                None => ScopedNode::Private {
+                    name: scope.element_name(formal_pin),
+                    used: false,
+                },
             };
             if scope
                 .nodes
@@ -191,10 +275,19 @@ impl InstanceScope {
 
     pub(crate) fn node_name(&mut self, name: &str) -> String {
         let path = &self.path;
-        self.nodes
+        match self
+            .nodes
             .entry(name.to_uppercase())
-            .or_insert_with(|| format!("{path}.{name}"))
-            .clone()
+            .or_insert_with(|| ScopedNode::Private {
+                name: format!("{path}.{name}"),
+                used: true,
+            }) {
+            ScopedNode::Bound(name) => name.clone(),
+            ScopedNode::Private { name, used } => {
+                *used = true;
+                name.clone()
+            }
+        }
     }
 }
 
@@ -228,7 +321,7 @@ mod tests {
 
         let mut expanded = Vec::new();
         library
-            .expand_instance(&component, |scope, body| {
+            .expand_instance(&component, &mut ScopeNames::default(), |scope, body| {
                 expanded.push((
                     scope.element_name(&body.name),
                     scope.node_name(&body.fields[1]),
@@ -273,7 +366,7 @@ mod tests {
         let mut leaf_count = 0;
 
         library
-            .expand_instance(&component, |scope, element| {
+            .expand_instance(&component, &mut ScopeNames::default(), |scope, element| {
                 leaf_count += 1;
                 let element_path = scope.element_name(&element.name);
                 assert_eq!(element_path.split('.').count(), depth + 2);

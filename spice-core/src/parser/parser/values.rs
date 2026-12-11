@@ -6,6 +6,13 @@ impl<'a> super::NetlistParser<'a> {
         line.split_whitespace().filter(|s| !s.is_empty()).collect()
     }
 
+    pub(crate) fn split_line_before_comment(line: &str) -> Vec<&str> {
+        Self::split_line(
+            line.split_once(';')
+                .map_or(line, |(statement, _)| statement),
+        )
+    }
+
     pub fn parse_value(s: &str) -> f64 {
         let s = s.trim();
         let upper = s.to_uppercase();
