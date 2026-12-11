@@ -1,0 +1,429 @@
+mod assembly_filter;
+pub(crate) mod catalog;
+mod control;
+mod directives;
+mod models;
+mod prepass;
+mod sources;
+pub(crate) mod types;
+mod values;
+
+pub use control::{ControlBlock, ControlCommand};
+pub use types::{AcSweep, AnalysisDirective, ParsedNetlist};
+
+use crate::circuit::Circuit;
+use crate::netlist::{
+    analysis_specs_to_directives, assemble_document, AnalysisSpec, ComponentKind, ComponentPayload,
+    ComponentSpec, ControlSpec, ModelSpec, NetlistDocument, ParameterSet, SourceSignal,
+    SwitchControlSpec,
+};
+use crate::Result;
+use std::collections::HashMap;
+
+pub struct NetlistParser<'a> {
+    lines: Vec<&'a str>,
+}
+
+impl<'a> NetlistParser<'a> {
+    pub fn new(input: &'a str) -> Self {
+        let lines: Vec<&'a str> = input.lines().collect();
+        Self { lines }
+    }
+
+    pub(crate) fn lines(&self) -> &[&'a str] {
+        &self.lines
+    }
+
+    pub fn parse(&mut self) -> Result<Circuit> {
+        Ok(self.parse_full()?.circuit)
+    }
+
+    pub fn parse_with_controls(&mut self) -> Result<(Circuit, Option<ControlBlock>)> {
+        let parsed = self.parse_full()?;
+        Ok((parsed.circuit, parsed.control_block))
+    }
+
+    pub fn parse_document(&mut self) -> Result<NetlistDocument> {
+        let source_text = self.lines.join("\n");
+        let catalog = self.collect_catalog();
+        let title_line_index = self
+            .lines
+            .iter()
+            .enumerate()
+            .find_map(|(index, line)| {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('*') {
+                    None
+                } else {
+                    Some((index, line))
+                }
+            })
+            .and_then(|(index, line)| {
+                let upper = line.to_uppercase();
+                if upper.starts_with(".TITLE") {
+                    Some((index, line[6..].trim().to_string()))
+                } else if looks_like_title_line(line) {
+                    Some((index, line.to_string()))
+                } else {
+                    None
+                }
+            });
+        let title = title_line_index
+            .as_ref()
+            .map(|(_, title)| title)
+            .filter(|value| !value.is_empty())
+            .cloned()
+            .unwrap_or_else(|| "untitled".to_string());
+
+        let mut in_control_block = false;
+        let mut in_subcircuit = false;
+        let mut components: Vec<ComponentSpec> = self
+            .lines
+            .iter()
+            .enumerate()
+            .filter_map(|line| {
+                let (index, line) = line;
+                let trimmed = line.trim();
+                let upper = trimmed.to_uppercase();
+                if upper.starts_with(".CONTROL") {
+                    in_control_block = true;
+                    return None;
+                }
+                if upper.starts_with(".ENDC") {
+                    in_control_block = false;
+                    return None;
+                }
+                if upper.starts_with(".SUBCKT") {
+                    in_subcircuit = true;
+                    return None;
+                }
+                if upper.starts_with(".ENDS") || upper.starts_with(".ENDE") {
+                    in_subcircuit = false;
+                    return None;
+                }
+                if in_control_block {
+                    return None;
+                }
+                if in_subcircuit {
+                    return None;
+                }
+                if title_line_index
+                    .as_ref()
+                    .is_some_and(|(title_index, _)| *title_index == index)
+                    && !upper.starts_with(".TITLE")
+                {
+                    return None;
+                }
+                if Self::should_skip_assembly_line(trimmed, &catalog.params) {
+                    return None;
+                }
+                let fields = Self::split_line(trimmed);
+                let name = fields.first()?.to_string();
+                let kind = ComponentKind::from_designator(&name);
+                let pins = component_pins(&kind, &fields);
+                let payload = component_payload(&kind, &fields, &catalog.params);
+                Some(ComponentSpec {
+                    name,
+                    kind,
+                    pins,
+                    payload,
+                    raw_fields: fields.iter().map(|field| field.to_string()).collect(),
+                    source_line: trimmed.to_string(),
+                })
+            })
+            .collect();
+        if let Some((ac_magnitude, ac_phase)) = catalog.default_ac_source {
+            if let Some(ComponentPayload::IndependentSource { signal }) =
+                components.iter_mut().find_map(|component| {
+                    matches!(
+                        component.kind,
+                        ComponentKind::VoltageSource | ComponentKind::CurrentSource
+                    )
+                    .then_some(&mut component.payload)
+                })
+            {
+                if signal.ac_magnitude == 0.0 {
+                    signal.ac_magnitude = ac_magnitude;
+                    signal.ac_phase = ac_phase;
+                }
+            }
+        }
+
+        let models = self
+            .lines
+            .iter()
+            .filter_map(|line| parse_model_spec(line.trim(), &catalog.params))
+            .collect();
+
+        let subcircuits = catalog.subcircuit_defs.values().cloned().collect();
+
+        Ok(NetlistDocument {
+            title,
+            components,
+            models,
+            subcircuits,
+            analyses: catalog
+                .analyses
+                .into_iter()
+                .map(AnalysisSpec::from)
+                .collect(),
+            control_block: catalog.control_block,
+            parameters: ParameterSet {
+                scalars: catalog.params,
+            },
+            source_text,
+        })
+    }
+
+    pub fn parse_full(&mut self) -> Result<ParsedNetlist> {
+        let document = self.parse_document()?;
+        let assembly = assemble_document(&document)?;
+        Ok(ParsedNetlist {
+            circuit: assembly.circuit,
+            analyses: analysis_specs_to_directives(assembly.analyses),
+            control_block: assembly.control_block,
+        })
+    }
+}
+
+fn looks_like_title_line(line: &str) -> bool {
+    let fields = NetlistParser::split_line(line);
+    let Some(name) = fields.first() else {
+        return false;
+    };
+    if name.starts_with('.') {
+        return false;
+    }
+    let kind = ComponentKind::from_designator(name);
+    let pin_count = kind.pin_count_hint();
+    if pin_count == usize::MAX {
+        return matches!(kind, ComponentKind::Unknown(_));
+    }
+    fields.len() < pin_count + 2
+}
+
+fn component_pins(kind: &ComponentKind, fields: &[&str]) -> Vec<String> {
+    let pin_count = kind.pin_count_hint();
+    if pin_count == usize::MAX {
+        fields
+            .iter()
+            .skip(1)
+            .take(fields.len().saturating_sub(2))
+            .map(|field| field.to_string())
+            .collect()
+    } else {
+        fields
+            .iter()
+            .skip(1)
+            .take(pin_count)
+            .map(|field| field.to_string())
+            .collect()
+    }
+}
+
+pub(super) fn parse_model_spec(line: &str, parameters: &HashMap<String, f64>) -> Option<ModelSpec> {
+    let upper = line.to_uppercase();
+    if !upper.starts_with(".MODEL") {
+        return None;
+    }
+
+    let fields = NetlistParser::split_line(line);
+    let name = fields.get(1)?.to_string();
+    let kind = fields.get(2).copied().unwrap_or("unknown").to_string();
+    Some(ModelSpec {
+        name,
+        kind,
+        parameters: NetlistParser::parse_model_assignments(&fields[2..], parameters)
+            .into_iter()
+            .collect(),
+        source_line: line.to_string(),
+    })
+}
+
+fn component_payload(
+    kind: &ComponentKind,
+    fields: &[&str],
+    parameters: &HashMap<String, f64>,
+) -> ComponentPayload {
+    match kind {
+        ComponentKind::Resistor | ComponentKind::Capacitor | ComponentKind::Inductor
+            if fields.len() >= 4 =>
+        {
+            ComponentPayload::Passive {
+                value: NetlistParser::parse_passive_value(fields, parameters),
+            }
+        }
+        ComponentKind::VoltageSource | ComponentKind::CurrentSource if fields.len() >= 4 => {
+            let signal = NetlistParser::parse_independent_source(&fields[3..], parameters)
+                .map(|source| SourceSignal {
+                    dc_value: source.dc_value,
+                    ac_magnitude: source.ac_magnitude,
+                    ac_phase: source.ac_phase,
+                    waveform: source.waveform,
+                })
+                .unwrap_or(SourceSignal {
+                    dc_value: 0.0,
+                    ac_magnitude: 0.0,
+                    ac_phase: 0.0,
+                    waveform: None,
+                });
+            ComponentPayload::IndependentSource { signal }
+        }
+        ComponentKind::Diode if fields.len() >= 4 => ComponentPayload::Diode {
+            model: fields.get(3).map(|model| model.to_uppercase()),
+        },
+        ComponentKind::Mosfet if fields.len() >= 6 => ComponentPayload::Mosfet {
+            model: fields[5].to_uppercase(),
+            parameters: NetlistParser::parse_assignments(&fields[6..], parameters)
+                .into_iter()
+                .collect(),
+        },
+        ComponentKind::Bjt if fields.len() >= 5 => {
+            let substrate = if fields.len() == 5 { "0" } else { fields[4] };
+            ComponentPayload::Bjt {
+                substrate: substrate.to_string(),
+                model: fields.last().map(|model| model.to_uppercase()),
+            }
+        }
+        ComponentKind::Jfet if fields.len() >= 4 => ComponentPayload::Jfet {
+            model: fields
+                .last()
+                .filter(|_| fields.len() > 4)
+                .map(|model| model.to_uppercase()),
+        },
+        ComponentKind::VoltageControlledVoltageSource
+        | ComponentKind::VoltageControlledCurrentSource
+            if fields.len() >= 6 =>
+        {
+            ComponentPayload::ControlledSource {
+                control: ControlSpec::Voltage {
+                    positive: fields[3].to_string(),
+                    negative: fields[4].to_string(),
+                },
+                gain: NetlistParser::eval_param_value(fields[5], parameters),
+            }
+        }
+        ComponentKind::CurrentControlledCurrentSource
+        | ComponentKind::CurrentControlledVoltageSource
+            if fields.len() >= 5 =>
+        {
+            ComponentPayload::ControlledSource {
+                control: ControlSpec::Current {
+                    source: fields[3].to_string(),
+                },
+                gain: NetlistParser::eval_param_value(fields[4], parameters),
+            }
+        }
+        ComponentKind::VoltageControlledSwitch if fields.len() >= 6 => ComponentPayload::Switch {
+            model: fields[5].to_uppercase(),
+            control: SwitchControlSpec::Voltage {
+                positive: fields[3].to_string(),
+                negative: fields[4].to_string(),
+            },
+        },
+        ComponentKind::CurrentControlledSwitch if fields.len() >= 5 => ComponentPayload::Switch {
+            model: fields[4].to_uppercase(),
+            control: SwitchControlSpec::Current {
+                source: fields[3].to_string(),
+            },
+        },
+        ComponentKind::LosslessTransmissionLine if fields.len() >= 6 => {
+            ComponentPayload::TransmissionLine {
+                characteristic_impedance: Some(NetlistParser::eval_param_value(
+                    fields[5], parameters,
+                )),
+                delay: fields
+                    .get(6)
+                    .map(|delay| NetlistParser::eval_param_value(delay, parameters)),
+            }
+        }
+        ComponentKind::LossyTransmissionLine if fields.len() >= 5 => {
+            let line_params = NetlistParser::parse_lossy_line_params(&fields[5..], parameters);
+            ComponentPayload::LossyTransmissionLine {
+                resistance: line_params.resistance,
+                inductance: line_params.inductance,
+                conductance: line_params.conductance,
+                capacitance: line_params.capacitance,
+                delay: line_params.delay,
+                length: line_params.length,
+            }
+        }
+        ComponentKind::MutualInductor if fields.len() >= 4 => ComponentPayload::MutualInductor {
+            primary: fields[1].to_string(),
+            secondary: fields[2].to_string(),
+            coupling: NetlistParser::eval_param_value(fields[3], parameters),
+        },
+        _ => ComponentPayload::Raw,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_simple_circuit() {
+        let netlist = r#"
+* Simple RC circuit
+R1 input output 1k
+C1 output 0 1u
+V1 input 0 DC 5
+"#;
+        let mut parser = NetlistParser::new(netlist);
+        let circuit = parser.parse().unwrap();
+        assert!(circuit.node_count() >= 3);
+        assert!(!circuit.elements().is_empty());
+    }
+
+    #[test]
+    fn test_parse_value() {
+        assert!((NetlistParser::parse_value("1k") - 1000.0).abs() < 1e-10);
+        assert!((NetlistParser::parse_value("1u") - 1e-6).abs() < 1e-10);
+        assert!((NetlistParser::parse_value("1.5k") - 1500.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_parse_subcircuit() {
+        let netlist = r#"
+* Subcircuit test
+.SUBCKT INV in out
+R1 in vdd 10k
+R2 out 0 10k
+.ENDS
+
+X1 input output INV
+V1 vdd 0 DC 5
+"#;
+        let mut parser = NetlistParser::new(netlist);
+        let circuit = parser.parse().unwrap();
+        println!(
+            "Nodes: {}, Elements: {}",
+            circuit.node_count(),
+            circuit.elements().len()
+        );
+        assert!(circuit.node_count() >= 3);
+        assert!(!circuit.elements().is_empty());
+    }
+
+    #[test]
+    fn test_parse_with_params() {
+        let netlist = r#"
+* Parameter test
+.PARAM RVAL=1k
+.PARAM CVAL={RVAL*2}
+
+R1 input output {RVAL}
+C1 output 0 {CVAL}
+V1 input 0 DC 5
+"#;
+        let mut parser = NetlistParser::new(netlist);
+        let circuit = parser.parse().unwrap();
+        println!(
+            "Nodes: {}, Elements: {}",
+            circuit.node_count(),
+            circuit.elements().len()
+        );
+        assert!(circuit.node_count() >= 3);
+        assert!(!circuit.elements().is_empty());
+    }
+}

@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = ["spice-core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["SPICE Contributors"]
+license = "MIT"
+repository = "https://github.com/Raynhardt-Van-Zyl/SPICECraft"
+readme = "README.md"
+keywords = ["spice", "circuit", "simulation", "electronics"]
+categories = ["science"]
+
+[workspace.dependencies]
+nalgebra = "0.33"
+num-complex = "0.4"
+num-traits = "0.2"
+thiserror = "1.0"
+log = "0.4"
+rayon = "1.10"
+faer = "0.24.0"
+proptest = "1.5"

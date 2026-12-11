@@ -1,0 +1,438 @@
+mod control;
+mod measurements;
+mod output;
+mod request;
+#[cfg(test)]
+mod tests;
+mod values;
+
+pub use crate::analysis::{ACSweepMode, WindowType};
+pub use control::{ControlCommandKind, ControlCommandView, ControlPlan};
+pub use measurements::{
+    compute_measurement_value, TransientMeasurementKind, TransientMeasurementRequest,
+    TransientMeasurementResult,
+};
+pub use output::{ExportFormat, ExportRequest, ExportSummary, ParameterSweepKind, RunOutput};
+pub use request::AnalysisRequest;
+pub use values::{
+    ac_sweep_mode, default_output_node, error_category, largest_power_of_two, named_complex_values,
+    named_real_series, named_real_values, node_names, points_from_step, real_node_value,
+    sampled_indices, sorted_complex_branch_currents, sweep_mode_name, transient_node_trace,
+    NamedComplexValue, NamedRealValue, RunErrorCategory,
+};
+
+use crate::{
+    analysis::{
+        ACAnalysis, DCAnalysis, DCSweepAnalysis, DistortionAnalysis, FourierAnalysis,
+        MonteCarloAnalysis, NoiseAnalysis, ParamSweepAnalysis, PoleZeroAnalysis,
+        SensitivityAnalysis, TransferFunctionAnalysis, TransientAnalysis, WorstCaseAnalysis,
+    },
+    circuit::Circuit,
+    export::{CsvExporter, RawFileWriter},
+    netlist::{assemble_document, AnalysisSpec, NetlistDocument},
+    parser::{parse_netlist_document, ControlBlock, ParsedNetlist},
+    Result, SpicError,
+};
+use std::collections::HashMap;
+
+pub struct SimulationSession {
+    circuit: Circuit,
+    analyses: Vec<AnalysisSpec>,
+    control_block: Option<ControlBlock>,
+}
+
+impl SimulationSession {
+    pub fn from_netlist(netlist_text: &str) -> Result<Self> {
+        let document = parse_netlist_document(netlist_text)?;
+        Self::from_document(&document)
+    }
+
+    pub fn from_document(document: &NetlistDocument) -> Result<Self> {
+        let assembly = assemble_document(document)?;
+        Ok(Self {
+            circuit: assembly.circuit,
+            analyses: assembly.analyses,
+            control_block: assembly.control_block,
+        })
+    }
+
+    pub fn from_parsed(parsed_netlist: ParsedNetlist) -> Result<Self> {
+        Ok(Self {
+            circuit: parsed_netlist.circuit,
+            analyses: parsed_netlist
+                .analyses
+                .into_iter()
+                .map(AnalysisSpec::from)
+                .collect(),
+            control_block: parsed_netlist.control_block,
+        })
+    }
+
+    pub fn new(circuit: Circuit, analyses: Vec<AnalysisSpec>) -> Self {
+        Self {
+            circuit,
+            analyses,
+            control_block: None,
+        }
+    }
+
+    pub fn circuit(&self) -> &Circuit {
+        &self.circuit
+    }
+
+    pub fn circuit_mut(&mut self) -> &mut Circuit {
+        &mut self.circuit
+    }
+
+    pub fn analyses(&self) -> &[AnalysisSpec] {
+        &self.analyses
+    }
+
+    pub fn control_block(&self) -> Option<&ControlBlock> {
+        self.control_block.as_ref()
+    }
+
+    pub fn control_plan(&self) -> Option<ControlPlan> {
+        self.control_block.as_ref().map(ControlPlan::from_block)
+    }
+
+    pub fn run(&mut self, request: AnalysisRequest) -> Result<RunOutput> {
+        match request {
+            AnalysisRequest::Infer => {
+                let inferred = AnalysisRequest::infer_from_specs(&self.analyses);
+                self.run(inferred)
+            }
+            AnalysisRequest::OperatingPoint => {
+                let voltages = DCAnalysis::new().run(&self.circuit)?;
+                Ok(RunOutput::OperatingPoint {
+                    nodes: self.node_names(),
+                    voltages,
+                })
+            }
+            AnalysisRequest::DcSweep {
+                source,
+                start,
+                stop,
+                points,
+            } => {
+                let result = DCSweepAnalysis::new().sweep_1d(
+                    &mut self.circuit,
+                    &source,
+                    start,
+                    stop,
+                    points,
+                )?;
+                Ok(RunOutput::DcSweep {
+                    nodes: self.node_names(),
+                    result,
+                })
+            }
+            AnalysisRequest::Ac {
+                start,
+                stop,
+                points,
+                sweep_mode,
+            } => {
+                let results = ACAnalysis::new(start, stop, points)
+                    .with_sweep_mode(sweep_mode)
+                    .run(&self.circuit)?;
+                Ok(RunOutput::Ac {
+                    nodes: self.node_names(),
+                    start,
+                    stop,
+                    points,
+                    sweep_mode,
+                    results,
+                })
+            }
+            AnalysisRequest::Transient {
+                time_step,
+                stop_time,
+            } => {
+                let result = TransientAnalysis::new(stop_time, time_step).run(&self.circuit)?;
+                Ok(RunOutput::Transient {
+                    nodes: self.node_names(),
+                    time_step,
+                    stop_time,
+                    result,
+                })
+            }
+            AnalysisRequest::Noise {
+                start,
+                stop,
+                points,
+                output_node,
+                ref_node,
+            } => {
+                let results = NoiseAnalysis::new(start, stop, points)
+                    .output_node(&output_node)
+                    .ref_node(&ref_node)
+                    .run(&self.circuit)?;
+                Ok(RunOutput::Noise {
+                    start,
+                    stop,
+                    points,
+                    output_node,
+                    ref_node,
+                    results,
+                })
+            }
+            AnalysisRequest::PoleZero {
+                input_node,
+                output_node,
+                input_source,
+            } => {
+                let mut analysis = PoleZeroAnalysis::new();
+                if let Some(node) = input_node {
+                    analysis = analysis.input_node(&node);
+                }
+                if let Some(node) = output_node {
+                    analysis = analysis.output_node(&node);
+                }
+                if let Some(source) = input_source {
+                    analysis = analysis.input_source(&source);
+                }
+                let result = analysis.run(&self.circuit)?;
+                Ok(RunOutput::PoleZero { result })
+            }
+            AnalysisRequest::TransferFunction {
+                input_source,
+                output_node,
+            } => {
+                let result = TransferFunctionAnalysis::new().run(
+                    &mut self.circuit,
+                    &input_source,
+                    &output_node,
+                )?;
+                Ok(RunOutput::TransferFunction { result })
+            }
+            AnalysisRequest::Sensitivity { output_node } => {
+                let result = SensitivityAnalysis::new().run(&mut self.circuit, &output_node)?;
+                Ok(RunOutput::Sensitivity { result })
+            }
+            AnalysisRequest::Fourier {
+                node,
+                time_step,
+                stop_time,
+                fundamental_frequency,
+                num_harmonics,
+                window_type,
+            } => {
+                let node_index = self
+                    .circuit
+                    .get_node_index(&node)
+                    .ok_or_else(|| SpicError::NodeNotFound(node.clone()))?;
+                if node_index == 0 {
+                    return Err(SpicError::Analysis(
+                        "fourier analysis requires a non-ground node".to_string(),
+                    ));
+                }
+
+                let transient = TransientAnalysis::new(stop_time, time_step).run(&self.circuit)?;
+                let sample_count = largest_power_of_two(transient.time_points.len());
+                if sample_count < 2 {
+                    return Err(SpicError::Analysis(
+                        "not enough transient points for Fourier analysis".to_string(),
+                    ));
+                }
+                let start_index = transient.time_points.len() - sample_count;
+                let time = &transient.time_points[start_index..];
+                let signal =
+                    transient_node_trace(&self.circuit, &transient.voltages[start_index..], &node)?;
+                let result = FourierAnalysis::new(fundamental_frequency)
+                    .num_harmonics(num_harmonics)
+                    .window_type(window_type)
+                    .signal_name(&format!("V({node})"))
+                    .run_with_signal(time, &signal);
+                Ok(RunOutput::Fourier {
+                    node,
+                    time_step,
+                    stop_time,
+                    sample_count,
+                    result,
+                })
+            }
+            AnalysisRequest::Distortion {
+                start,
+                stop,
+                points,
+                reference_signal,
+            } => {
+                let results = DistortionAnalysis::new(start, stop, points)
+                    .reference_signal(&reference_signal)
+                    .run(&self.circuit)?;
+                Ok(RunOutput::Distortion {
+                    start,
+                    stop,
+                    points,
+                    reference_signal,
+                    results,
+                })
+            }
+            AnalysisRequest::MonteCarlo {
+                output_node,
+                runs,
+                tolerance,
+                limit,
+            } => {
+                let result = MonteCarloAnalysis::new()
+                    .with_runs(runs)
+                    .with_tolerance(tolerance)
+                    .run(&mut self.circuit, &output_node, limit)?;
+                Ok(RunOutput::MonteCarlo { tolerance, result })
+            }
+            AnalysisRequest::WorstCase {
+                output_node,
+                tolerance,
+            } => {
+                let result = WorstCaseAnalysis::new()
+                    .with_tolerance(tolerance)
+                    .run(&mut self.circuit, &output_node)?;
+                Ok(RunOutput::WorstCase { tolerance, result })
+            }
+            AnalysisRequest::ParameterSweep {
+                sweep,
+                start,
+                stop,
+                points,
+            } => {
+                let analysis = ParamSweepAnalysis::new();
+                let result = match sweep {
+                    ParameterSweepKind::Source { target } => {
+                        analysis.sweep_source(&mut self.circuit, &target, start, stop, points)?
+                    }
+                    ParameterSweepKind::Temperature => {
+                        analysis.sweep_temp(&mut self.circuit, start, stop, points)?
+                    }
+                    ParameterSweepKind::Parameter { target } => {
+                        let mut params = HashMap::new();
+                        analysis.sweep_param(
+                            &mut self.circuit,
+                            &target,
+                            start,
+                            stop,
+                            points,
+                            &mut params,
+                        )?
+                    }
+                };
+                Ok(RunOutput::ParameterSweep {
+                    nodes: self.node_names(),
+                    start,
+                    stop,
+                    result,
+                })
+            }
+            AnalysisRequest::TransientMeasurements {
+                time_step,
+                stop_time,
+                measurements,
+            } => {
+                let transient = TransientAnalysis::new(stop_time, time_step).run(&self.circuit)?;
+                let mut results = Vec::with_capacity(measurements.len());
+                for measurement in measurements {
+                    if self.circuit.get_node_index(&measurement.node) == Some(0) {
+                        return Err(SpicError::Analysis(
+                            "measurements require a non-ground node".to_string(),
+                        ));
+                    }
+                    let trace_values = transient_node_trace(
+                        &self.circuit,
+                        &transient.voltages,
+                        &measurement.node,
+                    )?;
+                    let value = compute_measurement_value(measurement.kind, &trace_values)?;
+                    results.push(TransientMeasurementResult {
+                        name: measurement.name,
+                        kind: measurement.kind,
+                        node: measurement.node,
+                        value,
+                    });
+                }
+                Ok(RunOutput::TransientMeasurements {
+                    time_step,
+                    stop_time,
+                    results,
+                })
+            }
+        }
+    }
+
+    pub fn node_names(&self) -> Vec<String> {
+        node_names(&self.circuit)
+    }
+
+    pub fn export(&mut self, request: ExportRequest) -> Result<ExportSummary> {
+        let output_path = request.output_path.clone();
+        let output_format = request.format;
+        let output = self.run(request.analysis)?;
+        let analysis = output.kind().to_string();
+        let nodes = output.nodes().to_vec();
+
+        match (output_format, output) {
+            (ExportFormat::Csv, RunOutput::OperatingPoint { voltages, .. }) => {
+                CsvExporter::new(&output_path)
+                    .write_dc_results(&nodes, &voltages)
+                    .map_err(|err| SpicError::Analysis(err.to_string()))?;
+            }
+            (ExportFormat::Raw, RunOutput::OperatingPoint { voltages, .. }) => {
+                RawFileWriter::new(&output_path)
+                    .write_dc_results(&nodes, &voltages)
+                    .map_err(|err| SpicError::Analysis(err.to_string()))?;
+            }
+            (ExportFormat::Csv, RunOutput::Ac { results, .. }) => {
+                let frequencies = results
+                    .iter()
+                    .map(|point| point.frequency)
+                    .collect::<Vec<_>>();
+                let voltage_vectors = results
+                    .iter()
+                    .map(|point| point.voltages.clone())
+                    .collect::<Vec<_>>();
+                CsvExporter::new(&output_path)
+                    .write_ac_results(&frequencies, &nodes, &voltage_vectors)
+                    .map_err(|err| SpicError::Analysis(err.to_string()))?;
+            }
+            (ExportFormat::Raw, RunOutput::Ac { results, .. }) => {
+                let frequencies = results
+                    .iter()
+                    .map(|point| point.frequency)
+                    .collect::<Vec<_>>();
+                let voltage_vectors = results
+                    .iter()
+                    .map(|point| point.voltages.clone())
+                    .collect::<Vec<_>>();
+                RawFileWriter::new(&output_path)
+                    .write_ac_results(&frequencies, &nodes, &voltage_vectors)
+                    .map_err(|err| SpicError::Analysis(err.to_string()))?;
+            }
+            (ExportFormat::Csv, RunOutput::Transient { result, .. }) => {
+                CsvExporter::new(&output_path)
+                    .write_transient_results(&result.time_points, &nodes, &result.voltages)
+                    .map_err(|err| SpicError::Analysis(err.to_string()))?;
+            }
+            (ExportFormat::Raw, RunOutput::Transient { result, .. }) => {
+                RawFileWriter::new(&output_path)
+                    .write_transient_results(&result.time_points, &nodes, &result.voltages)
+                    .map_err(|err| SpicError::Analysis(err.to_string()))?;
+            }
+            (_, other) => {
+                return Err(SpicError::Analysis(format!(
+                    "unsupported export analysis '{}'",
+                    other.kind()
+                )));
+            }
+        }
+
+        let bytes = std::fs::metadata(&output_path)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+
+        Ok(ExportSummary {
+            analysis,
+            format: output_format,
+            output_path,
+            bytes,
+        })
+    }
+}

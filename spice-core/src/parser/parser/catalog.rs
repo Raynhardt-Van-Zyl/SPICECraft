@@ -1,0 +1,121 @@
+use super::types::*;
+use super::{ControlBlock, NetlistParser};
+use crate::netlist::{ModelSpec, SubcircuitSpec};
+use std::collections::HashMap;
+
+pub(crate) struct NetlistCatalog {
+    pub(crate) params: HashMap<String, f64>,
+    pub(crate) subcircuit_defs: HashMap<String, SubcircuitSpec>,
+    pub(crate) control_block: Option<ControlBlock>,
+    pub(crate) analyses: Vec<AnalysisDirective>,
+    pub(crate) default_ac_source: Option<(f64, f64)>,
+    pub(crate) models: Vec<ModelSpec>,
+}
+
+impl<'a> NetlistParser<'a> {
+    pub(crate) fn collect_catalog(&self) -> NetlistCatalog {
+        let mut params: HashMap<String, f64> = HashMap::new();
+        let mut subcircuit_defs: HashMap<String, SubcircuitSpec> = HashMap::new();
+        let mut subcircuit_lines: Vec<String> = Vec::new();
+        let mut in_subckt = false;
+        let mut current_subckt_name = String::new();
+        let mut current_subckt_nodes: Vec<String> = Vec::new();
+        let mut control_block: Option<ControlBlock> = None;
+        let mut in_control = false;
+        let mut control_lines: Vec<String> = Vec::new();
+        let mut analyses: Vec<AnalysisDirective> = Vec::new();
+        let mut default_ac_source: Option<(f64, f64)> = None;
+        let mut models: Vec<ModelSpec> = Vec::new();
+
+        for line in self.lines.iter() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('*') {
+                continue;
+            }
+
+            let upper = trimmed.to_uppercase();
+
+            if upper.starts_with(".PARAM") {
+                Self::parse_param_line(trimmed, &mut params);
+                continue;
+            }
+
+            if let Some(model) = super::parse_model_spec(trimmed, &params) {
+                models.push(model);
+                continue;
+            }
+
+            if let Some((magnitude, phase)) = Self::parse_legacy_ac_source(trimmed, &params) {
+                default_ac_source = Some((magnitude, phase));
+                continue;
+            }
+
+            if let Some(directive) = Self::parse_analysis_directive(trimmed, &params) {
+                analyses.push(directive);
+                continue;
+            }
+
+            if upper.starts_with(".CONTROL") {
+                in_control = true;
+                control_lines.clear();
+                continue;
+            }
+
+            if upper.starts_with(".ENDC") {
+                if in_control {
+                    let mut cb = ControlBlock::new();
+                    for ctrl_line in &control_lines {
+                        if let Some(cmd) = ControlBlock::parse_command(ctrl_line) {
+                            cb.commands.push(cmd);
+                        }
+                    }
+                    control_block = Some(cb);
+                }
+                in_control = false;
+                continue;
+            }
+
+            if in_control {
+                control_lines.push(trimmed.to_string());
+                continue;
+            }
+
+            if upper.starts_with(".SUBCKT") {
+                let parts: Vec<&str> = Self::split_line(trimmed);
+                if parts.len() >= 2 {
+                    in_subckt = true;
+                    current_subckt_name = parts[1].to_string();
+                    current_subckt_nodes = parts[2..].iter().map(|s| s.to_string()).collect();
+                    subcircuit_lines.clear();
+                }
+                continue;
+            }
+
+            if upper.starts_with(".ENDS") || upper.starts_with(".ENDE") {
+                if in_subckt {
+                    let def = SubcircuitSpec::from_body_lines(
+                        current_subckt_name.clone(),
+                        current_subckt_nodes.clone(),
+                        subcircuit_lines.clone(),
+                    );
+                    subcircuit_defs.insert(current_subckt_name.clone(), def);
+                    in_subckt = false;
+                }
+                continue;
+            }
+
+            if in_subckt {
+                subcircuit_lines.push(trimmed.to_string());
+            }
+        }
+
+        NetlistCatalog {
+            params,
+            subcircuit_defs,
+            control_block,
+            analyses,
+            default_ac_source,
+            models,
+        }
+    }
+}
