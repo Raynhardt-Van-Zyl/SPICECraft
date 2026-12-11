@@ -1,5 +1,8 @@
-use crate::circuit::Circuit;
-use crate::Result;
+use crate::{
+    circuit::Circuit,
+    solver::{mna::require_no_live_references, MNAMatrix},
+    Result,
+};
 use nalgebra::DVector;
 use std::collections::HashMap;
 
@@ -97,7 +100,7 @@ impl ParamSweepAnalysis {
         end: f64,
         points: usize,
     ) -> Result<StepResult> {
-        crate::solver::MNAMatrix::validate_dc_references(circuit)?;
+        MNAMatrix::validate_dc_references(circuit)?;
         let source_idx = circuit
             .elements()
             .iter()
@@ -109,21 +112,13 @@ impl ParamSweepAnalysis {
         let original_value = circuit.elements()[source_idx].get_value();
         let step_values = StepConfig::new_source(source_name, start, end, points).step_values();
 
-        let mut node_voltages = Vec::with_capacity(points);
-
-        for value in &step_values {
-            circuit.elements_mut()[source_idx].set_value(*value);
-            let mut mna = crate::solver::MNAMatrix::stamp_dc(circuit);
-            let solution = match mna.solve_dc() {
-                Ok(solution) => solution,
-                Err(error) => {
-                    circuit.elements_mut()[source_idx].set_value(original_value);
-                    return Err(error);
-                }
-            };
-            node_voltages.push(solution);
-        }
-
+        let node_voltages = step_values
+            .iter()
+            .map(|&value| {
+                circuit.elements_mut()[source_idx].set_value(value);
+                MNAMatrix::stamp_dc(circuit).solve_dc()
+            })
+            .collect::<Result<Vec<_>>>();
         circuit.elements_mut()[source_idx].set_value(original_value);
 
         Ok(StepResult {
@@ -131,7 +126,7 @@ impl ParamSweepAnalysis {
             step_type: StepType::Source {
                 name: source_name.to_string(),
             },
-            node_voltages,
+            node_voltages: node_voltages?,
             measurements: HashMap::new(),
         })
     }
@@ -145,16 +140,21 @@ impl ParamSweepAnalysis {
         points: usize,
         params: &mut HashMap<String, f64>,
     ) -> Result<StepResult> {
-        crate::solver::mna::require_no_live_references(circuit, "parameter sweep")?;
+        require_no_live_references(circuit, "parameter sweep")?;
         let step_values = StepConfig::new_param(param_name, start, end, points).step_values();
+        let original_value = params.get(param_name).copied();
 
-        let mut node_voltages = Vec::with_capacity(points);
-
-        for value in &step_values {
-            params.insert(param_name.to_string(), *value);
-            let mut mna = crate::solver::MNAMatrix::stamp_dc(circuit);
-            let solution = mna.solve_dc()?;
-            node_voltages.push(solution);
+        let node_voltages = step_values
+            .iter()
+            .map(|&value| {
+                params.insert(param_name.to_string(), value);
+                MNAMatrix::stamp_dc(circuit).solve_dc()
+            })
+            .collect::<Result<Vec<_>>>();
+        if let Some(value) = original_value {
+            params.insert(param_name.to_string(), value);
+        } else {
+            params.remove(param_name);
         }
 
         Ok(StepResult {
@@ -162,7 +162,7 @@ impl ParamSweepAnalysis {
             step_type: StepType::Param {
                 name: param_name.to_string(),
             },
-            node_voltages,
+            node_voltages: node_voltages?,
             measurements: HashMap::new(),
         })
     }
@@ -174,23 +174,33 @@ impl ParamSweepAnalysis {
         end: f64,
         points: usize,
     ) -> Result<StepResult> {
-        crate::solver::MNAMatrix::validate_dc_references(circuit)?;
+        MNAMatrix::validate_dc_references(circuit)?;
         let step_values = StepConfig::new_temp(start, end, points).step_values();
-        let mut node_voltages = Vec::with_capacity(points);
+        let original_temperatures = circuit
+            .elements()
+            .iter()
+            .map(|element| element.get_temperature())
+            .collect::<Vec<_>>();
 
-        for temp in &step_values {
-            for elem in circuit.elements_mut() {
-                elem.set_temperature(*temp);
-            }
-            let mut mna = crate::solver::MNAMatrix::stamp_dc(circuit);
-            let solution = mna.solve_dc()?;
-            node_voltages.push(solution);
+        let node_voltages = step_values
+            .iter()
+            .map(|&temperature| {
+                for element in circuit.elements_mut() {
+                    element.set_temperature(temperature);
+                }
+                MNAMatrix::stamp_dc(circuit).solve_dc()
+            })
+            .collect::<Result<Vec<_>>>();
+        for (element, original_temperature) in
+            circuit.elements_mut().iter_mut().zip(original_temperatures)
+        {
+            element.set_temperature(original_temperature);
         }
 
         Ok(StepResult {
             step_values,
             step_type: StepType::Temp,
-            node_voltages,
+            node_voltages: node_voltages?,
             measurements: HashMap::new(),
         })
     }
