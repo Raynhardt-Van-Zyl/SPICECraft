@@ -14,7 +14,7 @@ pub use parser::{
 pub use tokenizer::Tokenizer;
 
 use crate::circuit::Circuit;
-use crate::netlist::NetlistDocument;
+use crate::netlist::{NetlistDocument, PreparedNetlist};
 use crate::{Result, SpicError};
 use std::io::Read;
 
@@ -36,6 +36,11 @@ pub fn parse_netlist_full(input: &str) -> Result<ParsedNetlist> {
 pub fn parse_netlist_document(input: &str) -> Result<NetlistDocument> {
     let mut parser = NetlistParser::new(input);
     parser.parse_document()
+}
+
+/// Parse a native document and retain the typed operands needed by parameter sweeps.
+pub fn parse_prepared_netlist(input: &str) -> Result<PreparedNetlist> {
+    NetlistParser::new(input).parse_prepared_document()
 }
 
 pub fn parse_netlist_file<R: Read>(mut reader: R) -> Result<Circuit> {

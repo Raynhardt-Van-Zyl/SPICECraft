@@ -1,5 +1,6 @@
 use super::types::*;
 use super::{ControlBlock, NetlistParser};
+use crate::expression::{parse_behavioral_expr, EvalContext};
 use crate::netlist::{ModelSpec, SubcircuitSpec};
 use crate::{Result, SpicError};
 use std::collections::HashMap;
@@ -11,6 +12,9 @@ pub(crate) struct NetlistCatalog {
     pub(crate) analyses: Vec<AnalysisDirective>,
     pub(crate) default_ac_source: Option<(f64, f64)>,
     pub(crate) models: Vec<ModelSpec>,
+    pub(crate) parameter_declarations: std::result::Result<Vec<Vec<String>>, String>,
+    pub(crate) step_directives: Vec<Vec<String>>,
+    pub(crate) incompatible_step_analysis: Option<String>,
 }
 
 impl<'a> NetlistParser<'a> {
@@ -27,6 +31,9 @@ impl<'a> NetlistParser<'a> {
         let mut analyses: Vec<AnalysisDirective> = Vec::new();
         let mut default_ac_source: Option<(f64, f64)> = None;
         let mut models: Vec<ModelSpec> = Vec::new();
+        let mut parameter_declarations = Ok(Vec::new());
+        let mut step_directives = Vec::new();
+        let mut incompatible_step_analysis = None;
 
         for line in self.lines.iter() {
             let trimmed = line.trim();
@@ -35,16 +42,61 @@ impl<'a> NetlistParser<'a> {
             }
 
             let upper = trimmed.to_uppercase();
+            let keyword = upper.split_whitespace().next();
+            let sweep_keyword = upper
+                .split(';')
+                .next()
+                .and_then(|line| line.split_whitespace().next())
+                .filter(|_| !in_control && !in_subckt);
+            let non_dc_analysis = sweep_keyword.filter(|keyword| {
+                !matches!(keyword.trim_start_matches('.'), "OP" | "STEP")
+                    && Self::is_analysis_directive(keyword)
+            });
+            if let Some(keyword) = sweep_keyword {
+                if parameter_declarations.is_ok() {
+                    if matches!(keyword, ".MODEL" | ".SUBCKT") {
+                        parameter_declarations = Err(format!(
+                            "parameter sweep does not support models or subcircuits (found '{keyword}')"
+                        ));
+                    } else if keyword == ".AC" && !valid_parameter_ac(trimmed, &params) {
+                        parameter_declarations = Err(
+                            "parameter sweep does not support malformed analysis directive '.AC'"
+                                .into(),
+                        );
+                    } else if keyword.starts_with('.')
+                        && !supports_parameter_sweep_directive(keyword)
+                    {
+                        parameter_declarations = Err(format!(
+                            "parameter sweep does not support directive '{keyword}'"
+                        ));
+                    }
+                }
+            }
+            if incompatible_step_analysis.is_none() {
+                incompatible_step_analysis = non_dc_analysis.map(str::to_owned);
+            }
 
-            if upper.split_whitespace().next() == Some(".PARAM") {
+            if keyword == Some(".PARAM") {
                 if in_subckt {
                     return Err(SpicError::Parse(format!(
                         "subcircuit '{current_subckt_name}' uses a local .PARAM directive. \
                          Only global parameters are supported."
                     )));
                 }
+                if let Ok(declarations) = &mut parameter_declarations {
+                    if in_control {
+                        parameter_declarations =
+                            Err("parameter sweeps do not support .PARAM inside .CONTROL".into());
+                    } else {
+                        declarations.push(directive_operands(trimmed));
+                    }
+                }
                 Self::parse_param_line(trimmed, &mut params);
                 continue;
+            }
+
+            if keyword == Some(".STEP") && !in_control && !in_subckt {
+                step_directives.push(directive_operands(trimmed));
             }
 
             if let Some(model) = super::parse_model_spec(trimmed, &params) {
@@ -60,6 +112,11 @@ impl<'a> NetlistParser<'a> {
             if let Some(directive) = Self::parse_analysis_directive(trimmed, &params) {
                 analyses.push(directive);
                 continue;
+            }
+            if let Some(keyword) = non_dc_analysis.filter(|_| parameter_declarations.is_ok()) {
+                parameter_declarations = Err(format!(
+                    "parameter sweep does not support malformed analysis directive '{keyword}'"
+                ));
             }
 
             if upper.starts_with(".CONTROL") {
@@ -122,6 +179,51 @@ impl<'a> NetlistParser<'a> {
             analyses,
             default_ac_source,
             models,
+            parameter_declarations,
+            step_directives,
+            incompatible_step_analysis,
         })
     }
+}
+
+fn directive_operands(line: &str) -> Vec<String> {
+    NetlistParser::split_line_before_comment(line)
+        .into_iter()
+        .skip(1)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn valid_parameter_ac(line: &str, params: &HashMap<String, f64>) -> bool {
+    let parts = NetlistParser::split_line_before_comment(line);
+    let is_mode = |value: &str| {
+        ["LIN", "DEC", "OCT"]
+            .iter()
+            .any(|mode| mode.eq_ignore_ascii_case(value))
+    };
+    let (start, stop, points) = match parts.as_slice() {
+        [_, mode, points, start, stop] if is_mode(mode) => (start, stop, points),
+        [_, start, stop, points] if !is_mode(start) => (start, stop, points),
+        _ => return false,
+    };
+    let context = EvalContext {
+        params: params.clone(),
+        ..EvalContext::default()
+    };
+    let finite_operand = |text| {
+        parse_behavioral_expr(text)
+            .and_then(|operand| operand.evaluate(&context))
+            .filter(|value| value.is_finite())
+    };
+    finite_operand(start).is_some()
+        && finite_operand(stop).is_some()
+        && finite_operand(points)
+            .is_some_and(|value| value > 0.0 && value.fract() == 0.0 && value < usize::MAX as f64)
+}
+
+fn supports_parameter_sweep_directive(keyword: &str) -> bool {
+    matches!(
+        keyword,
+        ".PARAM" | ".TITLE" | ".ENDS" | ".ENDE" | ".CONTROL" | ".ENDC" | ".END"
+    ) || NetlistParser::is_analysis_directive(keyword)
 }

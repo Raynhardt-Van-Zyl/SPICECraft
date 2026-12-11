@@ -14,8 +14,8 @@ pub use types::{AcSweep, AnalysisDirective, ParsedNetlist};
 use crate::circuit::Circuit;
 use crate::netlist::{
     analysis_specs_to_directives, assemble_document, AnalysisSpec, ComponentKind, ComponentPayload,
-    ComponentSpec, ControlSpec, ModelSpec, NetlistDocument, ParameterSet, SourceSignal,
-    SwitchControlSpec,
+    ComponentSpec, ControlSpec, ModelSpec, NetlistDocument, ParameterSet, PreparedNetlist,
+    SourceSignal, SwitchControlSpec,
 };
 use crate::Result;
 use std::collections::HashMap;
@@ -44,8 +44,26 @@ impl<'a> NetlistParser<'a> {
     }
 
     pub fn parse_document(&mut self) -> Result<NetlistDocument> {
+        Ok(self.build_document(self.collect_catalog()?))
+    }
+
+    pub fn parse_prepared_document(&mut self) -> Result<PreparedNetlist> {
+        let mut catalog = self.collect_catalog()?;
+        let declarations = std::mem::replace(&mut catalog.parameter_declarations, Ok(Vec::new()));
+        let step = Self::prepare_parameter_step(&catalog.step_directives).and_then(|step| {
+            match (&step, &catalog.incompatible_step_analysis) {
+                (Some(_), Some(keyword)) => Err(format!(
+                    ".STEP PARAM supports DC operating-point analysis only (found '{keyword}')"
+                )),
+                _ => Ok(step),
+            }
+        });
+        let document = self.build_document(catalog);
+        Ok(PreparedNetlist::from_parsed(document, declarations, step))
+    }
+
+    fn build_document(&self, catalog: catalog::NetlistCatalog) -> NetlistDocument {
         let source_text = self.lines.join("\n");
-        let catalog = self.collect_catalog()?;
         let title_line_index = self
             .lines
             .iter()
@@ -158,7 +176,7 @@ impl<'a> NetlistParser<'a> {
             .filter_map(|line| parse_model_spec(line.trim(), &catalog.params))
             .collect();
 
-        Ok(NetlistDocument {
+        NetlistDocument {
             title,
             components,
             models,
@@ -173,7 +191,7 @@ impl<'a> NetlistParser<'a> {
                 scalars: catalog.params,
             },
             source_text,
-        })
+        }
     }
 
     pub fn parse_full(&mut self) -> Result<ParsedNetlist> {

@@ -1,7 +1,19 @@
-use crate::expression::evaluate_with_params;
+use crate::expression::{evaluate_with_params, parse_behavioral_expr, Expr};
 use std::collections::HashMap;
 
 impl<'a> super::NetlistParser<'a> {
+    pub(crate) fn finite_literal(operand: &str) -> Option<f64> {
+        let value = match parse_behavioral_expr(operand)? {
+            Expr::Number(value) => value,
+            Expr::Neg(value) => match *value {
+                Expr::Number(value) => -value,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        value.is_finite().then_some(value)
+    }
+
     pub(crate) fn split_line(line: &str) -> Vec<&str> {
         line.split_whitespace().filter(|s| !s.is_empty()).collect()
     }

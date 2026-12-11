@@ -1,4 +1,4 @@
-mod behavioral;
+pub(super) mod behavioral;
 mod direct;
 mod executable;
 mod models;
@@ -6,7 +6,7 @@ mod nodes;
 mod subcircuits;
 pub(crate) mod transmission;
 
-use super::{AnalysisSpec, NetlistDocument};
+use super::{parameter_sweep::TrialValues, AnalysisSpec, NetlistDocument};
 use crate::{
     circuit::Circuit,
     parser::{AnalysisDirective, ControlBlock, NetlistParser},
@@ -20,7 +20,14 @@ pub struct AssemblyResult {
 }
 
 pub fn assemble_document(document: &NetlistDocument) -> Result<AssemblyResult> {
-    if let Some(assembly_result) = direct::assemble_typed_document(document) {
+    assemble_with_trial(document, None)
+}
+
+pub(super) fn assemble_with_trial(
+    document: &NetlistDocument,
+    trial: Option<&TrialValues>,
+) -> Result<AssemblyResult> {
+    if let Some(assembly_result) = direct::assemble_typed_document(document, trial) {
         return assembly_result;
     }
 
