@@ -1,0 +1,23 @@
+[package]
+name = "spice-core"
+description = "SPICECraft's simulation kernel, including its parser, circuit model, solvers, and analyses."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+nalgebra.workspace = true
+num-complex.workspace = true
+num-traits.workspace = true
+thiserror.workspace = true
+log.workspace = true
+rayon.workspace = true
+faer.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

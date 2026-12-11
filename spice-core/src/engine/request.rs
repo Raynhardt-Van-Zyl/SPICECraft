@@ -1,0 +1,125 @@
+use super::{ac_sweep_mode, points_from_step, ParameterSweepKind, TransientMeasurementRequest};
+use crate::{
+    analysis::{ACSweepMode, WindowType},
+    netlist::AnalysisSpec,
+};
+
+#[derive(Debug, Clone)]
+pub enum AnalysisRequest {
+    Infer,
+    OperatingPoint,
+    DcSweep {
+        source: String,
+        start: f64,
+        stop: f64,
+        points: usize,
+    },
+    Ac {
+        start: f64,
+        stop: f64,
+        points: usize,
+        sweep_mode: ACSweepMode,
+    },
+    Transient {
+        time_step: f64,
+        stop_time: f64,
+    },
+    Noise {
+        start: f64,
+        stop: f64,
+        points: usize,
+        output_node: String,
+        ref_node: String,
+    },
+    PoleZero {
+        input_node: Option<String>,
+        output_node: Option<String>,
+        input_source: Option<String>,
+    },
+    TransferFunction {
+        input_source: String,
+        output_node: String,
+    },
+    Sensitivity {
+        output_node: String,
+    },
+    Fourier {
+        node: String,
+        time_step: f64,
+        stop_time: f64,
+        fundamental_frequency: f64,
+        num_harmonics: usize,
+        window_type: WindowType,
+    },
+    Distortion {
+        start: f64,
+        stop: f64,
+        points: usize,
+        reference_signal: String,
+    },
+    MonteCarlo {
+        output_node: String,
+        runs: usize,
+        tolerance: f64,
+        limit: Option<f64>,
+    },
+    WorstCase {
+        output_node: String,
+        tolerance: f64,
+    },
+    ParameterSweep {
+        sweep: ParameterSweepKind,
+        start: f64,
+        stop: f64,
+        points: usize,
+    },
+    TransientMeasurements {
+        time_step: f64,
+        stop_time: f64,
+        measurements: Vec<TransientMeasurementRequest>,
+    },
+}
+
+impl AnalysisRequest {
+    pub fn infer_from_specs(specs: &[AnalysisSpec]) -> Self {
+        for spec in specs {
+            match spec {
+                AnalysisSpec::AcSweep {
+                    sweep,
+                    points,
+                    start,
+                    stop,
+                } => {
+                    return Self::Ac {
+                        start: *start,
+                        stop: *stop,
+                        points: *points,
+                        sweep_mode: ac_sweep_mode(*sweep),
+                    };
+                }
+                AnalysisSpec::Transient { step, stop } => {
+                    return Self::Transient {
+                        time_step: *step,
+                        stop_time: *stop,
+                    };
+                }
+                AnalysisSpec::DcSweep {
+                    source,
+                    start,
+                    stop,
+                    step,
+                } => {
+                    return Self::DcSweep {
+                        source: source.clone(),
+                        start: *start,
+                        stop: *stop,
+                        points: points_from_step(*start, *stop, *step),
+                    };
+                }
+                AnalysisSpec::OperatingPoint => return Self::OperatingPoint,
+                _ => {}
+            }
+        }
+        Self::OperatingPoint
+    }
+}

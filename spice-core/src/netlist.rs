@@ -1,0 +1,416 @@
+pub(crate) mod assembler;
+pub(crate) mod subcircuit;
+
+pub(crate) use assembler::analysis_specs_to_directives;
+pub use assembler::{assemble_document, assemble_document_with_source_fallback, AssemblyResult};
+
+use crate::circuit::elements::SourceWaveform;
+use crate::parser::{AcSweep, AnalysisDirective, ControlBlock};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone)]
+pub struct NetlistDocument {
+    pub title: String,
+    pub components: Vec<ComponentSpec>,
+    pub models: Vec<ModelSpec>,
+    pub subcircuits: Vec<SubcircuitSpec>,
+    pub analyses: Vec<AnalysisSpec>,
+    pub control_block: Option<ControlBlock>,
+    pub parameters: ParameterSet,
+    pub source_text: String,
+}
+
+impl NetlistDocument {
+    pub fn new(source_text: impl Into<String>) -> Self {
+        Self {
+            title: "untitled".to_string(),
+            components: Vec::new(),
+            models: Vec::new(),
+            subcircuits: Vec::new(),
+            analyses: Vec::new(),
+            control_block: None,
+            parameters: ParameterSet::default(),
+            source_text: source_text.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComponentSpec {
+    pub name: String,
+    pub kind: ComponentKind,
+    pub pins: Vec<String>,
+    pub payload: ComponentPayload,
+    pub raw_fields: Vec<String>,
+    pub source_line: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ComponentKind {
+    Resistor,
+    Capacitor,
+    Inductor,
+    VoltageSource,
+    CurrentSource,
+    Diode,
+    VoltageControlledVoltageSource,
+    VoltageControlledCurrentSource,
+    CurrentControlledCurrentSource,
+    CurrentControlledVoltageSource,
+    BehavioralSource,
+    Mosfet,
+    Bjt,
+    Jfet,
+    VoltageControlledSwitch,
+    CurrentControlledSwitch,
+    LosslessTransmissionLine,
+    LossyTransmissionLine,
+    MutualInductor,
+    SubcircuitInstance,
+    Unknown(char),
+}
+
+impl ComponentKind {
+    pub fn from_designator(name: &str) -> Self {
+        match name.chars().next().map(|value| value.to_ascii_uppercase()) {
+            Some('R') => Self::Resistor,
+            Some('C') => Self::Capacitor,
+            Some('L') => Self::Inductor,
+            Some('V') => Self::VoltageSource,
+            Some('I') => Self::CurrentSource,
+            Some('D') => Self::Diode,
+            Some('E') => Self::VoltageControlledVoltageSource,
+            Some('G') => Self::VoltageControlledCurrentSource,
+            Some('F') => Self::CurrentControlledCurrentSource,
+            Some('H') => Self::CurrentControlledVoltageSource,
+            Some('B') => Self::BehavioralSource,
+            Some('M') => Self::Mosfet,
+            Some('Q') => Self::Bjt,
+            Some('J') => Self::Jfet,
+            Some('S') => Self::VoltageControlledSwitch,
+            Some('W') => Self::CurrentControlledSwitch,
+            Some('T') => Self::LosslessTransmissionLine,
+            Some('O') => Self::LossyTransmissionLine,
+            Some('K') => Self::MutualInductor,
+            Some('X') => Self::SubcircuitInstance,
+            Some(other) => Self::Unknown(other),
+            None => Self::Unknown(' '),
+        }
+    }
+
+    pub fn pin_count_hint(&self) -> usize {
+        match self {
+            Self::Resistor
+            | Self::Capacitor
+            | Self::Inductor
+            | Self::VoltageSource
+            | Self::CurrentSource
+            | Self::Diode
+            | Self::CurrentControlledCurrentSource
+            | Self::CurrentControlledVoltageSource
+            | Self::VoltageControlledSwitch
+            | Self::CurrentControlledSwitch => 2,
+            Self::VoltageControlledVoltageSource
+            | Self::VoltageControlledCurrentSource
+            | Self::Mosfet
+            | Self::Bjt
+            | Self::LosslessTransmissionLine
+            | Self::LossyTransmissionLine => 4,
+            Self::BehavioralSource => 2,
+            Self::Jfet => 3,
+            Self::MutualInductor => 0,
+            Self::SubcircuitInstance | Self::Unknown(_) => usize::MAX,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ComponentPayload {
+    Passive {
+        value: f64,
+    },
+    IndependentSource {
+        signal: SourceSignal,
+    },
+    Diode {
+        model: Option<String>,
+    },
+    Mosfet {
+        model: String,
+        parameters: HashMap<String, f64>,
+    },
+    Bjt {
+        substrate: String,
+        model: Option<String>,
+    },
+    Jfet {
+        model: Option<String>,
+    },
+    ControlledSource {
+        control: ControlSpec,
+        gain: f64,
+    },
+    Switch {
+        model: String,
+        control: SwitchControlSpec,
+    },
+    TransmissionLine {
+        characteristic_impedance: Option<f64>,
+        delay: Option<f64>,
+    },
+    LossyTransmissionLine {
+        resistance: f64,
+        inductance: f64,
+        conductance: f64,
+        capacitance: f64,
+        delay: f64,
+        length: f64,
+    },
+    MutualInductor {
+        primary: String,
+        secondary: String,
+        coupling: f64,
+    },
+    Raw,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct LossyLineParams {
+    pub(crate) resistance: f64,
+    pub(crate) inductance: f64,
+    pub(crate) conductance: f64,
+    pub(crate) capacitance: f64,
+    pub(crate) delay: f64,
+    pub(crate) length: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ControlSpec {
+    Voltage { positive: String, negative: String },
+    Current { source: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SwitchControlSpec {
+    Voltage { positive: String, negative: String },
+    Current { source: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourceSignal {
+    pub dc_value: f64,
+    pub ac_magnitude: f64,
+    pub ac_phase: f64,
+    pub waveform: Option<SourceWaveform>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelSpec {
+    pub name: String,
+    pub kind: String,
+    pub parameters: HashMap<String, f64>,
+    pub source_line: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubcircuitSpec {
+    pub name: String,
+    pub external_nodes: Vec<String>,
+    pub body: Vec<SubcircuitBodySpec>,
+}
+
+impl SubcircuitSpec {
+    pub fn from_body_lines(
+        name: impl Into<String>,
+        external_nodes: Vec<String>,
+        lines: Vec<String>,
+    ) -> Self {
+        let body = lines
+            .iter()
+            .filter_map(|line| SubcircuitBodySpec::parse(line))
+            .collect();
+        Self {
+            name: name.into(),
+            external_nodes,
+            body,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubcircuitBodySpec {
+    pub name: String,
+    pub kind: SubcircuitBodyKind,
+    pub fields: Vec<String>,
+    pub source_line: String,
+}
+
+impl SubcircuitBodySpec {
+    pub fn parse(line: &str) -> Option<Self> {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('*') {
+            return None;
+        }
+
+        let fields = crate::parser::NetlistParser::split_line(trimmed)
+            .into_iter()
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        let name = fields.first()?.clone();
+        let designator = name
+            .chars()
+            .next()
+            .map(|value| value.to_ascii_uppercase())?;
+        let kind = match designator {
+            'R' if fields.len() >= 4 => {
+                SubcircuitBodyKind::Passive(SubcircuitPassiveKind::Resistor)
+            }
+            'C' if fields.len() >= 4 => {
+                SubcircuitBodyKind::Passive(SubcircuitPassiveKind::Capacitor)
+            }
+            'L' if fields.len() >= 4 => {
+                SubcircuitBodyKind::Passive(SubcircuitPassiveKind::Inductor)
+            }
+            'V' if fields.len() >= 4 => SubcircuitBodyKind::VoltageSource,
+            'I' if fields.len() >= 4 => SubcircuitBodyKind::CurrentSource,
+            'B' if fields.len() >= 4 => SubcircuitBodyKind::BehavioralSource,
+            'Q' if fields.len() >= 5 => SubcircuitBodyKind::Bjt,
+            'M' if fields.len() >= 6 => SubcircuitBodyKind::Mosfet,
+            _ => SubcircuitBodyKind::Unsupported { designator },
+        };
+
+        Some(Self {
+            name,
+            kind,
+            fields,
+            source_line: trimmed.to_string(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SubcircuitBodyKind {
+    Passive(SubcircuitPassiveKind),
+    VoltageSource,
+    CurrentSource,
+    BehavioralSource,
+    Bjt,
+    Mosfet,
+    Unsupported { designator: char },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubcircuitPassiveKind {
+    Resistor,
+    Capacitor,
+    Inductor,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AnalysisSpec {
+    OperatingPoint,
+    DcSweep {
+        source: String,
+        start: f64,
+        stop: f64,
+        step: f64,
+    },
+    AcSweep {
+        sweep: AcSweep,
+        points: usize,
+        start: f64,
+        stop: f64,
+    },
+    Transient {
+        step: f64,
+        stop: f64,
+    },
+    Measure(String),
+    Step(String),
+    Noise(String),
+    Fourier(String),
+    Distortion(String),
+    Sensitivity(String),
+    PoleZero(String),
+}
+
+impl From<AnalysisDirective> for AnalysisSpec {
+    fn from(directive: AnalysisDirective) -> Self {
+        match directive {
+            AnalysisDirective::Op => Self::OperatingPoint,
+            AnalysisDirective::Dc {
+                source,
+                start,
+                stop,
+                step,
+            } => Self::DcSweep {
+                source,
+                start,
+                stop,
+                step,
+            },
+            AnalysisDirective::Ac {
+                sweep,
+                points,
+                start,
+                stop,
+            } => Self::AcSweep {
+                sweep,
+                points,
+                start,
+                stop,
+            },
+            AnalysisDirective::Tran { step, stop } => Self::Transient { step, stop },
+            AnalysisDirective::Measure(line) => Self::Measure(line),
+            AnalysisDirective::Step(line) => Self::Step(line),
+            AnalysisDirective::Noise(line) => Self::Noise(line),
+            AnalysisDirective::Fourier(line) => Self::Fourier(line),
+            AnalysisDirective::Disto(line) => Self::Distortion(line),
+            AnalysisDirective::Sens(line) => Self::Sensitivity(line),
+            AnalysisDirective::Pz(line) => Self::PoleZero(line),
+        }
+    }
+}
+
+impl From<AnalysisSpec> for AnalysisDirective {
+    fn from(spec: AnalysisSpec) -> Self {
+        match spec {
+            AnalysisSpec::OperatingPoint => Self::Op,
+            AnalysisSpec::DcSweep {
+                source,
+                start,
+                stop,
+                step,
+            } => Self::Dc {
+                source,
+                start,
+                stop,
+                step,
+            },
+            AnalysisSpec::AcSweep {
+                sweep,
+                points,
+                start,
+                stop,
+            } => Self::Ac {
+                sweep,
+                points,
+                start,
+                stop,
+            },
+            AnalysisSpec::Transient { step, stop } => Self::Tran { step, stop },
+            AnalysisSpec::Measure(line) => Self::Measure(line),
+            AnalysisSpec::Step(line) => Self::Step(line),
+            AnalysisSpec::Noise(line) => Self::Noise(line),
+            AnalysisSpec::Fourier(line) => Self::Fourier(line),
+            AnalysisSpec::Distortion(line) => Self::Disto(line),
+            AnalysisSpec::Sensitivity(line) => Self::Sens(line),
+            AnalysisSpec::PoleZero(line) => Self::Pz(line),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ParameterSet {
+    pub scalars: HashMap<String, f64>,
+}
