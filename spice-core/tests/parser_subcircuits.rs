@@ -333,6 +333,29 @@ Bbad out 0 V={@}
 }
 
 #[test]
+fn native_assembly_reports_an_unknown_parameter_with_its_instance_path() {
+    assert_assembly_error(
+        assemble_without_source_text(
+            ".TITLE Unknown global parameter\nX1 out Driver\n.SUBCKT Driver out\n\
+             Bbad out 0 V={MISSING + 1}\n.ENDS\n",
+        ),
+        &["X1.Bbad", "unknown global parameter 'MISSING'"],
+    );
+}
+
+#[test]
+fn parse_refuses_local_parameters_instead_of_overwriting_globals() {
+    let source = ".TITLE Unsupported local parameters\n.PARAM LEVEL=2\nX1 out Driver\n\
+                  .SUBCKT Driver out\n.param LEVEL=7\nB1 out 0 V={LEVEL}\n.ENDS\n";
+    let Err(error) = parse_netlist_document(source) else {
+        panic!("a local parameter must not replace the global LEVEL");
+    };
+    let message = error.to_string();
+    assert!(message.contains("subcircuit 'Driver'"), "{message}");
+    assert!(message.contains("local .PARAM"), "{message}");
+}
+
+#[test]
 fn native_assembly_reports_undefined_child_definitions() {
     assert_assembly_error(
         assemble_without_source_text(

@@ -1,6 +1,7 @@
 use super::types::*;
 use super::{ControlBlock, NetlistParser};
 use crate::netlist::{ModelSpec, SubcircuitSpec};
+use crate::{Result, SpicError};
 use std::collections::HashMap;
 
 pub(crate) struct NetlistCatalog {
@@ -13,7 +14,7 @@ pub(crate) struct NetlistCatalog {
 }
 
 impl<'a> NetlistParser<'a> {
-    pub(crate) fn collect_catalog(&self) -> NetlistCatalog {
+    pub(crate) fn collect_catalog(&self) -> Result<NetlistCatalog> {
         let mut params: HashMap<String, f64> = HashMap::new();
         let mut subcircuit_defs = Vec::new();
         let mut subcircuit_lines: Vec<String> = Vec::new();
@@ -35,7 +36,13 @@ impl<'a> NetlistParser<'a> {
 
             let upper = trimmed.to_uppercase();
 
-            if upper.starts_with(".PARAM") {
+            if upper.split_whitespace().next() == Some(".PARAM") {
+                if in_subckt {
+                    return Err(SpicError::Parse(format!(
+                        "subcircuit '{current_subckt_name}' uses a local .PARAM directive. \
+                         Only global parameters are supported."
+                    )));
+                }
                 Self::parse_param_line(trimmed, &mut params);
                 continue;
             }
@@ -108,13 +115,13 @@ impl<'a> NetlistParser<'a> {
             }
         }
 
-        NetlistCatalog {
+        Ok(NetlistCatalog {
             params,
             subcircuit_defs,
             control_block,
             analyses,
             default_ac_source,
             models,
-        }
+        })
     }
 }

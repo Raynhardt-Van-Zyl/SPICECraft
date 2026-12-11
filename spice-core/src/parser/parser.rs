@@ -45,7 +45,7 @@ impl<'a> NetlistParser<'a> {
 
     pub fn parse_document(&mut self) -> Result<NetlistDocument> {
         let source_text = self.lines.join("\n");
-        let catalog = self.collect_catalog();
+        let catalog = self.collect_catalog()?;
         let title_line_index = self
             .lines
             .iter()

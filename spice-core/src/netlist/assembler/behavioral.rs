@@ -57,6 +57,7 @@ impl BehavioralSignal {
             };
             return parse_behavioral_expr(value)
                 .and_then(|expression| expression.evaluate(&context))
+                .filter(|value| value.is_finite())
                 .map(Self::Dc)
                 .ok_or_else(|| {
                     SpicError::Parse(format!("invalid behavioral source DC value '{value}'"))
@@ -71,6 +72,12 @@ impl BehavioralSignal {
         let expression = parse_behavioral_expr(expr_text.trim()).ok_or_else(|| {
             SpicError::Parse(format!(
                 "invalid behavioral source expression '{}'",
+                expr_text.trim()
+            ))
+        })?;
+        expression.validate_behavioral(params).map_err(|reason| {
+            SpicError::Parse(format!(
+                "invalid behavioral source expression '{}': {reason}",
                 expr_text.trim()
             ))
         })?;
@@ -138,7 +145,7 @@ mod tests {
 
     #[test]
     fn rejects_missing_or_invalid_dc_value() {
-        for spec in ["DC", "DC @", "DC 1 garbage", "DC {UNKNOWN}"] {
+        for spec in ["DC", "DC @", "DC 1 garbage", "DC {UNKNOWN}", "DC 1e309"] {
             assert!(
                 matches!(
                     BehavioralSignal::parse(&[spec], &HashMap::new()),
@@ -147,6 +154,26 @@ mod tests {
                 "{spec}"
             );
         }
+    }
+
+    #[test]
+    fn validates_static_terms_with_or_without_live_references() {
+        let params = HashMap::from([("LEVEL".to_string(), 3.0)]);
+        for (spec, diagnostic) in [
+            ("V={V(in) + MISSING}", "unknown global parameter 'MISSING'"),
+            ("I={BOGUS(1)}", "unsupported function 'BOGUS'"),
+            ("V={SIN(1,2)}", "'SIN' with two arguments"),
+            ("V={4/0}", "constant expression has no finite value"),
+            ("V={1e309}", "numeric literal has no finite value"),
+        ] {
+            assert!(
+                matches!(BehavioralSignal::parse(&[spec], &params), Err(SpicError::Parse(message)) if message.contains(diagnostic)),
+                "{spec}"
+            );
+        }
+
+        assert!(BehavioralSignal::parse(&["V={IF(TIME, V(in), PI(LEVEL))}"], &params).is_ok());
+        assert!(BehavioralSignal::parse(&["I={MAX(2, LEVEL)}"], &params).is_ok());
     }
 
     #[test]

@@ -54,6 +54,66 @@ impl EvalContext {
 }
 
 impl Expr {
+    pub(crate) fn validate_behavioral(&self, params: &HashMap<String, f64>) -> Result<(), String> {
+        if !self.requires_runtime_values(params)? {
+            let ctx = EvalContext {
+                params: params.clone(),
+                ..EvalContext::default()
+            };
+            if self
+                .evaluate(&ctx)
+                .filter(|value| value.is_finite())
+                .is_none()
+            {
+                return Err("constant expression has no finite value".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn requires_runtime_values(&self, params: &HashMap<String, f64>) -> Result<bool, String> {
+        let any_live = |terms: &[&Expr]| {
+            terms.iter().try_fold(false, |live, term| {
+                Ok(term.requires_runtime_values(params)? || live)
+            })
+        };
+        match self {
+            Expr::Number(value) if value.is_finite() => Ok(false),
+            Expr::Number(_) => Err("numeric literal has no finite value".into()),
+            Expr::Parameter(name) | Expr::Var(name) if name == "TIME" => Ok(true),
+            Expr::Parameter(name) | Expr::Var(name) => match params.get(name) {
+                Some(value) if value.is_finite() => Ok(false),
+                Some(_) => Err(format!("global parameter '{name}' has no finite value")),
+                None => Err(format!("unknown global parameter '{name}'")),
+            },
+            Expr::VoltageAt(_) | Expr::CurrentAt(_) => Ok(true),
+            Expr::Neg(arg) => arg.requires_runtime_values(params),
+            Expr::Add(left, right)
+            | Expr::Sub(left, right)
+            | Expr::Mul(left, right)
+            | Expr::Div(left, right)
+            | Expr::Pow(left, right) => any_live(&[left, right]),
+            Expr::Func(name, arg) => {
+                match name.as_str() {
+                    "SIN" | "COS" | "TAN" | "EXP" | "LOG" | "LN" | "LOG10" | "SQRT" | "ABS"
+                    | "ATAN" | "SINH" | "COSH" | "TANH" | "PI" | "TIME" => {}
+                    _ => return Err(format!("unsupported function '{name}' with one argument")),
+                }
+                Ok(arg.requires_runtime_values(params)? || name == "TIME")
+            }
+            Expr::Func2(name, first, second) => match name.as_str() {
+                "MIN" | "MAX" | "ATAN2" | "PWR" | "PWRS" => any_live(&[first, second]),
+                _ => Err(format!("unsupported function '{name}' with two arguments")),
+            },
+            Expr::Func3(name, first, second, third) => match name.as_str() {
+                "IF" | "TABLE" => any_live(&[first, second, third]),
+                _ => Err(format!(
+                    "unsupported function '{name}' with three arguments"
+                )),
+            },
+        }
+    }
+
     pub(crate) fn bind_circuit_references(
         &mut self,
         node: &mut impl FnMut(&str) -> String,
