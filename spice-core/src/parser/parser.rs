@@ -14,8 +14,8 @@ pub use types::{AcSweep, AnalysisDirective, ParsedNetlist};
 use crate::circuit::Circuit;
 use crate::netlist::{
     analysis_specs_to_directives, assemble_document, AnalysisSpec, ComponentKind, ComponentPayload,
-    ComponentSpec, ControlSpec, ModelSpec, NetlistDocument, ParameterSet, PreparedNetlist,
-    SourceSignal, SwitchControlSpec,
+    ComponentSpec, ControlSpec, NetlistDocument, ParameterSet, PreparedNetlist, SourceSignal,
+    SwitchControlSpec,
 };
 use crate::Result;
 use std::collections::HashMap;
@@ -165,16 +165,10 @@ impl<'a> NetlistParser<'a> {
             }
         }
 
-        let models = self
-            .lines
-            .iter()
-            .filter_map(|line| parse_model_spec(line.trim(), &catalog.params))
-            .collect();
-
         Ok(NetlistDocument {
             title: title.to_string(),
             components,
-            models,
+            models: catalog.models,
             subcircuits: catalog.subcircuit_defs,
             analyses: catalog
                 .analyses
@@ -288,25 +282,6 @@ fn component_pins(kind: &ComponentKind, fields: &[&str]) -> Vec<String> {
             .map(|field| field.to_string())
             .collect()
     }
-}
-
-pub(super) fn parse_model_spec(line: &str, parameters: &HashMap<String, f64>) -> Option<ModelSpec> {
-    let upper = line.to_uppercase();
-    if !upper.starts_with(".MODEL") {
-        return None;
-    }
-
-    let fields = NetlistParser::split_line(line);
-    let name = fields.get(1)?.to_string();
-    let kind = fields.get(2).copied().unwrap_or("unknown").to_string();
-    Some(ModelSpec {
-        name,
-        kind,
-        parameters: NetlistParser::parse_model_assignments(&fields[2..], parameters)
-            .into_iter()
-            .collect(),
-        source_line: line.to_string(),
-    })
 }
 
 fn component_payload(

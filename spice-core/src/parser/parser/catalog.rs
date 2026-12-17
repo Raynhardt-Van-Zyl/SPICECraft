@@ -38,7 +38,7 @@ impl<'a> NetlistParser<'a> {
         let mut control_lines: Vec<String> = Vec::new();
         let mut analyses: Vec<AnalysisDirective> = Vec::new();
         let mut default_ac_source: Option<(f64, f64)> = None;
-        let mut models: Vec<ModelSpec> = Vec::new();
+        let mut model_lines = Vec::new();
         let mut parameter_declarations = Ok(Vec::new());
         let mut step_directives = Vec::new();
         let mut incompatible_step_analysis = None;
@@ -103,8 +103,8 @@ impl<'a> NetlistParser<'a> {
                 step_directives.push(directive_operands(trimmed));
             }
 
-            if let Some(model) = super::parse_model_spec(trimmed, &params) {
-                models.push(model);
+            if keyword == Some(".MODEL") {
+                model_lines.push(trimmed);
                 continue;
             }
 
@@ -185,6 +185,9 @@ impl<'a> NetlistParser<'a> {
             }
         }
 
+        // Model values can reference globals declared later in the deck.
+        // Resolve once for both the typed and source assembly paths.
+        let models = Self::parse_models(&model_lines, &params)?;
         Ok(NetlistCatalog {
             params,
             subcircuit_defs,

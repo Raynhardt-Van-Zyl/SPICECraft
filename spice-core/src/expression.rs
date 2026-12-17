@@ -78,6 +78,16 @@ impl Expr {
             .ok_or_else(|| "constant expression has no finite value".into())
     }
 
+    pub(crate) fn evaluate_constant(&self, ctx: &EvalContext) -> Result<f64, String> {
+        self.check_limits().map_err(|error| error.to_string())?;
+        if self.requires_runtime_values(ctx)? {
+            return Err("constant expression cannot use time or circuit references".into());
+        }
+        self.evaluate_bounded(ctx)
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| "constant expression has no finite value".into())
+    }
+
     fn requires_runtime_values(&self, ctx: &EvalContext) -> Result<bool, String> {
         match self {
             Expr::Number(value) if value.is_finite() => Ok(false),
