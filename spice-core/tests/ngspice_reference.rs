@@ -1,4 +1,5 @@
 //! Optional comparisons against the ngspice executable. See NGSPICE.md.
+use spice_core::analysis::PZResult;
 use spice_core::engine::{
     real_node_value, AnalysisRequest, ParameterSweepKind, RunOutput, SimulationSession,
 };
@@ -458,6 +459,155 @@ fn coupled_windings_match_both_rl_modes() {
         assert!(
             (value - expected).abs() < 5e-6,
             "t={t}: {value} vs {expected}"
+        );
+    }
+}
+
+const PZ: &str = "pz in 0 out 0 vol pz";
+const BIASED_DIODE: &str = "* Biased diode\nV1 in 0 DC 0.9 AC 1m\nR1 in out 1k\n\
+    C1 out 0 10n\nD1 out 0 DM\n.model DM D(IS=1e-14 N=1.15)\n";
+
+fn voltage_roots(deck: &str) -> PZResult {
+    let mut session = SimulationSession::from_netlist(deck).unwrap();
+    let RunOutput::PoleZero { result } = session
+        .run(AnalysisRequest::PoleZero {
+            input_source: Some("V1".into()),
+            input_node: Some("in".into()),
+            output_node: Some("out".into()),
+        })
+        .unwrap()
+    else {
+        panic!("expected pole-zero output")
+    };
+    result
+}
+
+// Match each complex pole once, independent of solver ordering.
+fn compare_poles(result: &PZResult, reference: &[[f64; 2]], relative: f64) {
+    assert_eq!(result.pole_real.len(), reference.len());
+    assert_eq!(result.pole_imag.len(), reference.len());
+    let mut poles: Vec<_> = result.pole_real.iter().zip(&result.pole_imag).collect();
+    for &[re, im] in reference {
+        let nearest = poles
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                (a.0 - re)
+                    .hypot(a.1 - im)
+                    .total_cmp(&(b.0 - re).hypot(b.1 - im))
+            })
+            .unwrap()
+            .0;
+        let (&x, &y) = poles.swap_remove(nearest);
+        compare("pole real rad/s", x, re, 1e-6, relative);
+        compare("pole imaginary rad/s", y, im, 1e-6, relative);
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn grounded_rlc_conjugate_poles() {
+    let deck = "* RLC low pass\nV1 in 0 DC 0 AC 1\nR1 in mid 100\nL1 mid out 10m\nC1 out 0 1u\n";
+    let result = voltage_roots(deck);
+    let [re1, im1, re2, im2] = ngspice(
+        deck,
+        PZ,
+        [
+            "real(pole(1))",
+            "imag(pole(1))",
+            "real(pole(2))",
+            "imag(pole(2))",
+        ],
+    );
+    compare_poles(&result, &[[re1, im1], [re2, im2]], 1e-7);
+    assert!(result.zero_real.is_empty() && result.zero_imag.is_empty());
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn grounded_rc_finite_zero_and_poles() {
+    let deck =
+        "* RC ladder\nV1 in 0 DC 1 AC 1\nR1 in out 1k\nC1 out 0 1u\nR2 out mid 1k\nC2 mid 0 1u\n";
+    let result = voltage_roots(deck);
+    let [re1, im1, re2, im2, zr, zi] = ngspice(
+        deck,
+        PZ,
+        [
+            "real(pole(1))",
+            "imag(pole(1))",
+            "real(pole(2))",
+            "imag(pole(2))",
+            "real(zero(1))",
+            "imag(zero(1))",
+        ],
+    );
+    compare_poles(&result, &[[re1, im1], [re2, im2]], 1e-7);
+    assert_eq!(result.zero_real.len(), 1);
+    assert_eq!(result.zero_imag.len(), 1);
+    compare("zero real rad/s", result.zero_real[0], zr, 1e-6, 1e-7);
+    compare("zero imaginary rad/s", result.zero_imag[0], zi, 1e-6, 1e-7);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn biased_diode_pole_and_weak_signal_harmonics() {
+    let roots = voltage_roots(BIASED_DIODE);
+    let [re, im] = ngspice(BIASED_DIODE, PZ, ["real(pole(1))", "imag(pole(1))"]);
+    compare_poles(&roots, &[[re, im]], 1e-4);
+    assert!(roots.zero_real.is_empty() && roots.zero_imag.is_empty());
+
+    let mut session = SimulationSession::from_netlist(BIASED_DIODE).unwrap();
+    let RunOutput::Distortion { results, .. } = session
+        .run(AnalysisRequest::Distortion {
+            start: 100.0,
+            stop: 10_000.0,
+            points: 3,
+            reference_signal: "out".into(),
+        })
+        .unwrap()
+    else {
+        panic!("expected distortion output")
+    };
+    // ngspice needs a dedicated source amplitude for its single-tone analysis.
+    let deck = BIASED_DIODE.replace("AC 1m", "AC 1m DISTOF1 1m");
+    let reference = ngspice(
+        &deck,
+        "ac dec 1 100 10k\ndisto dec 1 100 10k",
+        [
+            "mag(ac1.out[0])",
+            "mag(disto1.out[0])",
+            "mag(disto2.out[0])",
+            "mag(ac1.out[1])",
+            "mag(disto1.out[1])",
+            "mag(disto2.out[1])",
+            "mag(ac1.out[2])",
+            "mag(disto1.out[2])",
+            "mag(disto2.out[2])",
+        ],
+    );
+    assert_eq!(results.len(), 3);
+    for (point, &[fundamental, second, third]) in results.iter().zip(reference.as_chunks::<3>().0) {
+        let freq = point.frequency;
+        compare(
+            &format!("H2 V at {freq} Hz"),
+            point.second_harmonic_amplitude,
+            second,
+            0.0,
+            1e-4,
+        );
+        compare(
+            &format!("H3 V at {freq} Hz"),
+            point.third_harmonic_amplitude,
+            third,
+            0.0,
+            1e-4,
+        );
+        compare(
+            &format!("THD % at {freq} Hz"),
+            point.total_distortion_percent,
+            100.0 * second.hypot(third) / fundamental,
+            0.0,
+            1e-4,
         );
     }
 }

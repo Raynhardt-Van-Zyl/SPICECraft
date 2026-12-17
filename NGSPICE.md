@@ -23,6 +23,9 @@ control commands or output conventions.
 | RC output voltage at 10, 100 and 1000 Hz | 1e−8 relative on each real and imaginary component |
 | RC output noise at the same frequencies and 300 K | 20 ppm relative in V/√Hz |
 | Affine voltage source with current feedback at 200 Hz | 2 nV on output voltage and 2 pA on sense current, per component |
+| RLC conjugate poles, RC ladder poles and finite zero | Larger of 1e−6 rad/s and 1e−7 relative per component |
+| Biased diode RC pole | Larger of 1e−6 rad/s and 100 ppm relative per component |
+| Biased diode second and third harmonic amplitudes and THD at 100 Hz, 1 kHz and 10 kHz | 100 ppm relative |
 | RC voltage after charging for 1 ms | 0.1 mV absolute |
 | Diode-clamped RC pulse, 7 samples during charging, clamping and discharge | 10 µV absolute |
 | Antiparallel diode clipper, 12 samples with ±10 V drive | 10 µV absolute |
@@ -34,6 +37,24 @@ constants used for thermal voltage. The noise test sets ngspice to 26.85 °C to 
 SPICECraft's 300 K resistor noise model. The charging test starts with a discharged
 1 µF capacitor, uses ngspice's `uic` option and compares the endpoint despite the
 two integrators choosing different time grids.
+
+## Poles, zeros and harmonic distortion
+
+The pole-zero tests use a grounded input source and measure `v(out)` relative
+to ground. Each complex pole matches one ngspice root, regardless of order.
+The RLC low-pass filter has a conjugate pair near −5000 ± j8660 rad/s. The RC
+ladder adds a finite zero near −1000 rad/s.
+
+The diode circuit has a 0.9 V supply, a 1 kΩ series resistor and a 10 nF
+capacitor across the junction. The operating point determines both its pole
+and its weak-signal response. The 100 ppm tolerance allows for the sensitivity
+of the junction derivatives to microvolt-scale changes in DC bias.
+
+Both simulators use a 1 mV peak source. The ngspice deck adds `DISTOF1 1m`
+to specify that amplitude for the distortion analysis. The tests compare
+second and third harmonic peak voltages with `disto1` and `disto2`, respectively.
+The reference distortion percentage is `100 × hypot(H2, H3) / H1`, with
+the fundamental amplitude H1 taken from the separate ngspice AC solve.
 
 ## Transient comparisons
 
