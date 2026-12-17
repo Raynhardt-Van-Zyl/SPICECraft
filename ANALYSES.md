@@ -230,6 +230,13 @@ to `sqrt(8 × reltol) / (2πf)` when smaller, to bound the piecewise-linear
 interpolation error for an undamped sine. This cap can override the usual
 minimum step. A run that would exceed the step budget returns an error.
 
+At an [ideal pulse edge or delayed sine phase jump](spice-core/tests/integration_transient_jumps.rs),
+the sample at the edge carries the new drive. Circuits with energy storage
+also take a sample just before the edge to limit spurious charging over the
+previous interval. The separation targets one millionth of the smaller of
+the initial step and the adjacent event intervals, subject to floating-point
+resolution. Integration restarts with backward Euler after the jump.
+
 [Piecewise-linear inputs](spice-core/tests/integration_pwl.rs) use the left
 value at repeated timestamps and the right value for the following segment.
 After a jump the solver restarts with backward Euler and retains stored charge

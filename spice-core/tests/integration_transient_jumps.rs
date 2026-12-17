@@ -1,0 +1,130 @@
+use spice_core::{
+    analysis::{TransientAnalysis, TransientResult},
+    parser::parse_netlist,
+    solver::IntegrationMethod,
+};
+
+fn at(trace: &TransientResult, target: f64) -> usize {
+    trace
+        .time_points
+        .iter()
+        .position(|&t| t == target)
+        .unwrap_or_else(|| panic!("no sample at {target:e} s"))
+}
+
+#[test]
+fn an_ideal_pulse_does_not_precharge_a_diode_clamp() {
+    // After 100 us of inactivity the adaptive step has grown from 50 ns
+    // to 5 us. Applying the high level over the last step before the
+    // switch used to charge the 10 nF capacitor to 480 mV at the edge.
+    let circuit = parse_netlist(
+        "V1 in 0 PULSE(0 5 100u 0 0 10u 500u)\nR1 in out 1k\n\
+         C1 out 0 10n\nD1 out 0 DM\n.MODEL DM D(IS=1e-14 N=1)\n",
+    )
+    .unwrap();
+    let input = circuit.get_node_index("in").unwrap() - 1;
+    let out = circuit.get_node_index("out").unwrap() - 1;
+    let trace = TransientAnalysis::new(110e-6, 50e-9).run(&circuit).unwrap();
+    let rise = at(&trace, 100e-6);
+    let fall = at(&trace, 110e-6);
+    for (index, before, after) in [(rise, 0.0, 5.0), (fall, 5.0, 0.0)] {
+        assert_eq!(trace.voltages[index - 1][input], before);
+        assert_eq!(trace.voltages[index][input], after);
+        assert!((trace.voltages[index][out] - trace.voltages[index - 1][out]).abs() < 5e-8);
+    }
+    assert!(trace.voltages[rise][out].abs() < 5e-8);
+    assert!((trace.voltages[fall][out] - 0.692888).abs() < 1e-6);
+    // At 100 ns after turn-on the diode current is still negligible.
+    let sample = trace.time_points.partition_point(|&t| t < 100.1e-6);
+    let elapsed = trace.time_points[sample] - 100e-6;
+    let expected = -5.0 * (-elapsed / 10e-6).exp_m1();
+    assert!((trace.voltages[sample][out] - expected).abs() < 1e-7);
+}
+
+#[test]
+fn repeated_ideal_current_pulses_deliver_only_their_specified_charge() {
+    let circuit = parse_netlist("I1 0 out PULSE(0 1m 100u 0 0 10u 50u)\nC1 out 0 1u\n").unwrap();
+    for method in [
+        IntegrationMethod::BackwardEuler,
+        IntegrationMethod::Trapezoidal,
+        IntegrationMethod::Gear,
+    ] {
+        let trace = TransientAnalysis::new(245e-6, 5e-6)
+            .with_method(method)
+            .run(&circuit)
+            .unwrap();
+        // Each 1 mA × 10 us pulse deposits 10 nC on the 1 uF capacitor.
+        for cycle in 0..3 {
+            for (edge, pulses) in [(100e-6, cycle), (110e-6, cycle + 1)] {
+                let t = edge + f64::from(cycle) * 50e-6;
+                let voltage = trace.voltages[at(&trace, t)][0];
+                let expected = f64::from(pulses) * 0.01;
+                assert!(
+                    (voltage - expected).abs() < 1e-8,
+                    "{method:?} at {t}: {voltage} vs {expected}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_delayed_cosine_preserves_inductor_current_at_the_phase_jump() {
+    let circuit =
+        parse_netlist("V1 in 0 SIN(0 1 1k 100u 0 90)\nL1 in out 10m\nR1 out 0 1k\n").unwrap();
+    let input = circuit.get_node_index("in").unwrap() - 1;
+    let out = circuit.get_node_index("out").unwrap() - 1;
+    let trace = TransientAnalysis::new(102e-6, 50e-9).run(&circuit).unwrap();
+    let edge = at(&trace, 100e-6);
+    assert_eq!(trace.voltages[edge - 1][input], 0.0);
+    assert_eq!(trace.voltages[edge][input], 1.0);
+    assert!(trace.voltages[edge][out].abs() < 1e-8);
+    // tau dy/dt + y = cos(omega*t), with y = I(L1)*R1 and y(0) = 0.
+    let tau = 10e-6;
+    let omega = std::f64::consts::TAU * 1e3;
+    for (&t, v) in trace.time_points[edge..]
+        .iter()
+        .zip(&trace.voltages[edge..])
+    {
+        let elapsed = t - 100e-6;
+        let (sin, cos) = (omega * elapsed).sin_cos();
+        let expected =
+            (cos + omega * tau * sin - (-elapsed / tau).exp()) / (1.0 + (omega * tau).powi(2));
+        assert!(
+            (v[out] - expected).abs() < 1e-7,
+            "at {t}: {} vs {expected}",
+            v[out]
+        );
+    }
+}
+
+#[test]
+fn a_narrow_one_shot_keeps_its_charge_when_the_initial_step_exceeds_its_width() {
+    // Width is 1/10,000 of the initial step. The sample before the falling
+    // edge must be sized from the pulse width even if no later edge exists.
+    let circuit = parse_netlist("I1 0 out PULSE(0 1m 100u 0 0 10n)\nC1 out 0 1n\n").unwrap();
+    let trace = TransientAnalysis::new(105e-6, 100e-6)
+        .run(&circuit)
+        .unwrap();
+    let voltage = trace.voltages.last().unwrap()[0];
+    assert!((voltage - 0.01).abs() < 1e-8, "{voltage}");
+}
+
+#[test]
+fn junction_storage_alone_preserves_continuity_at_an_ideal_edge() {
+    let circuit = parse_netlist(
+        "V1 in 0 PULSE(0 -100m 100u 0 0 10u 0)\nR1 in b 100k\n\
+         Q1 0 b 0 QN\n.MODEL QN NPN(IS=1e-15 CJE=10p CJC=0)\n",
+    )
+    .unwrap();
+    let trace = TransientAnalysis::new(110e-6, 50e-9).run(&circuit).unwrap();
+    let base = circuit.get_node_index("b").unwrap() - 1;
+    let input = circuit.get_node_index("in").unwrap() - 1;
+    for (time, drive) in [(100e-6, -0.1), (110e-6, 0.)] {
+        let edge = at(&trace, time);
+        assert_eq!(trace.voltages[edge][input], drive);
+        assert!((trace.voltages[edge][base] - trace.voltages[edge - 1][base]).abs() < 1e-8);
+    }
+    assert!(trace.voltages[at(&trace, 100e-6)][base].abs() < 1e-8);
+    assert!((trace.voltages[at(&trace, 110e-6)][base] + 0.1).abs() < 1e-5);
+}

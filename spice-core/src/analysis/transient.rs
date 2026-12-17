@@ -16,6 +16,9 @@ const MAX_RETRIES: usize = 32;
 #[derive(Default)]
 struct SourceEvents {
     breakpoints: BreakpointTable,
+    // Right-continuous source jumps need a sample on each side in a
+    // reactive circuit. Repeated PWL knots already sample the left limit.
+    jumps: BreakpointTable,
     // Sorted latest first. Each cap is activated exactly once, at its
     // source delay. A future high-frequency source must not limit earlier steps.
     sine_limits: Vec<(f64, f64)>,
@@ -28,6 +31,54 @@ struct SourceEvents {
 }
 
 impl SourceEvents {
+    fn schedule_jumps(&mut self, waveform: &SourceWaveform, times: &[f64]) {
+        match waveform {
+            SourceWaveform::Sin {
+                amplitude,
+                phase_deg,
+                ..
+            } if *amplitude != 0.0 && phase_deg % 180.0 != 0.0 => {
+                self.jumps.add_breakpoints(times);
+            }
+            SourceWaveform::Pulse { rise, fall, .. } if *rise == 0.0 || *fall == 0.0 => {
+                // Before deduplication a zero-duration edge contributes two
+                // identical times. Reuse the pulse clock's exact rounded times
+                // on every cycle. Ignore e.g. a zero-width pulse with no jump.
+                for pair in times.windows(2) {
+                    let time = pair[0];
+                    if time == pair[1]
+                        && waveform.value_at(time.next_down()) != waveform.value_at(time)
+                    {
+                        self.jumps.add_breakpoint(time);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn before_jump(&self, edge: f64, time: f64, previous: f64, initial_step: f64) -> f64 {
+        // A right-endpoint stamp at the edge would integrate the new drive
+        // over a possibly long preceding plateau. Confine it to a millionth
+        // of the requested step or either neighboring interval, whichever
+        // is shortest. For a current step that limits extra charge to 1 ppm
+        // of one such interval. When time resolution is limiting, allow
+        // 16 ulps where possible to avoid an unnecessarily large C/dt.
+        let next = self
+            .breakpoints
+            .next_breakpoint(edge)
+            .unwrap_or(f64::INFINITY);
+        let scale = initial_step.min(edge - previous).min(next - edge);
+        let spacing = edge - edge.next_down();
+        let span = (1e-6 * scale).max(16.0 * spacing).min(scale);
+        let before = edge - span;
+        if time < before {
+            before
+        } else {
+            edge
+        }
+    }
+
     fn schedule_pwl(&mut self, points: &[(f64, f64)], initial: f64, stop: f64, reltol: f64) {
         let mut knots = points
             .chunk_by(|a, b| a.0 == b.0)
@@ -242,6 +293,7 @@ impl TransientAnalysis {
 
         let mut events = self.source_events(circuit)?;
         let mut active_limit = max_step;
+        let mut previous_event = 0.0;
 
         if start_time == 0.0 {
             time_points.push(t);
@@ -269,7 +321,12 @@ impl TransientAnalysis {
             }
             dt = dt.min(clamp_step(pwl_limit.max(t.next_up() - t)));
             let event = events.breakpoints.next_breakpoint(t);
+            let jump = events.jumps.next_breakpoint(t);
             let mut boundary = event.unwrap_or(self.stop_time);
+            if jump == Some(boundary) {
+                boundary =
+                    events.before_jump(boundary, t, previous_event, clamp_step(self.time_step));
+            }
             if t < start_time {
                 boundary = boundary.min(start_time);
             }
@@ -310,11 +367,17 @@ impl TransientAnalysis {
                     // slope on the other side of a source corner. Resume at
                     // most at the initial step without growing a shorter retry.
                     if event == Some(t_next) {
+                        previous_event = t_next;
                         dt = dt.min(clamp_step(self.time_step));
                     }
                     retries = 0;
                     t = t_next;
                     Self::update_device_state(circuit, &sol, step_dt, &mut state);
+                    if jump == Some(t) {
+                        // Do not reuse an impulse as a trapezoidal derivative
+                        // or a Gear history sample on the new plateau.
+                        state.integration.previous_step = None;
+                    }
                     solution_old = sol;
                 }
                 Err(e @ SpicError::Analysis(_)) => return Err(e),
@@ -452,10 +515,15 @@ impl TransientAnalysis {
                         );
                     }
                 }
+                let times = waveform.breakpoints_until(self.stop_time);
+                if reactive {
+                    events.schedule_jumps(waveform, &times);
+                }
                 let bp = &mut events.breakpoints;
-                bp.add_breakpoints(&waveform.breakpoints_until(self.stop_time));
+                bp.add_breakpoints(&times);
                 if bp.len() > MAX_STEPS {
                     bp.finalize();
+                    events.jumps.finalize();
                     if bp.len() > MAX_STEPS {
                         return Err(SpicError::Analysis(format!(
                             "transient breakpoints exceed the {MAX_STEPS} step limit"
@@ -465,6 +533,7 @@ impl TransientAnalysis {
             }
         }
         events.breakpoints.finalize();
+        events.jumps.finalize();
         events.pwl_ramps.sort_by(|a, b| b.0.total_cmp(&a.0));
         events.pwl_restarts.sort_by(|a, b| b.0.total_cmp(&a.0));
         events.sine_limits.sort_by(|a, b| b.0.total_cmp(&a.0));
