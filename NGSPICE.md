@@ -22,7 +22,11 @@ control commands or output conventions.
 | Diode-connected NPN at 1 mA and 20, 60 and 100 °C | 2 µV absolute and on changes from 20 °C |
 | RC output voltage at 10, 100 and 1000 Hz | 1e−8 relative on each real and imaginary component |
 | RC output noise at the same frequencies and 300 K | 20 ppm relative in V/√Hz |
+| Affine voltage source with current feedback at 200 Hz | 2 nV on output voltage and 2 pA on sense current, per component |
 | RC voltage after charging for 1 ms | 0.1 mV absolute |
+| Diode-clamped RC pulse, 7 samples during charging, clamping and discharge | 10 µV absolute |
+| Antiparallel diode clipper, 12 samples with ±10 V drive | 10 µV absolute |
+| Two coupled 1 mH windings with 10 Ω resistors, 6 samples | 5 µV absolute |
 
 The linear tests allow for SPICECraft's 1 pS node shunts. The semiconductor tests
 allow for solver convergence tolerances and small differences in the physical
@@ -30,6 +34,28 @@ constants used for thermal voltage. The noise test sets ngspice to 26.85 °C to 
 SPICECraft's 300 K resistor noise model. The charging test starts with a discharged
 1 µF capacitor, uses ngspice's `uic` option and compares the endpoint despite the
 two integrators choosing different time grids.
+
+## Transient comparisons
+
+The three multi-sample tests use SPICECraft's adaptive transient analysis with
+initial steps of 50 ns for the RC pulse, 1 ns for the clipper and 100 ns for
+the coupled windings. The engine chooses subsequent steps. Each test starts
+from zero and compares linearly interpolated values at the same physical times.
+For a finer reference grid, ngspice's maximum internal step is one tenth of the
+initial SPICECraft step. The tolerances allow for both integration and interpolation.
+
+Each circuit also has a check independent of ngspice.
+
+- The pulse test checks the ramp response before appreciable diode current and
+  the exponential tail over two RC time constants. Both diode circuits check
+  the settled clamp voltage against the inverse Shockley equation within 2 µV.
+- The clipper's 100 pF capacitance sees 100 Ω with the diodes off and roughly
+  0.28 Ω during strong conduction. Reversing the ramp must reverse the output
+  at equal time offsets, even across this change in time scale.
+- With coupling coefficient 0.6, the inductance modes are 1.6 mH and 0.4 mH.
+  For a 1 V step the secondary voltage in volts is
+  `0.5 × (exp(−t / 160 µs) − exp(−t / 40 µs))`. All six samples must also
+  match this response within 5 µV.
 
 These thresholds apply to the specified fixtures. A passing run only checks the
 quantities and operating points in the table.

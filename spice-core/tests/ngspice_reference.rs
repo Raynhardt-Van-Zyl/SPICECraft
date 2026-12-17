@@ -15,12 +15,13 @@ const DIODE: &str = "* Diode\nV1 in 0 DC 5\nR1 in out 1k\nD1 out 0 DM\n\
 
 // Run fixed test decks with no personal startup file. Printing named scalars
 // avoids temporary files and dependence on ngspice's tabular output layout.
-fn ngspice<const N: usize>(deck: &str, analysis: &str, probes: [&str; N]) -> [f64; N] {
+fn ngspice<const N: usize>(deck: &str, analysis: &str, probes: [impl AsRef<str>; N]) -> [f64; N] {
     let mut input = format!(
         "{deck}.options reltol=1e-9 abstol=1e-14 vntol=1e-10\n\
          .control\nset numdgt=16\n{analysis}\n"
     );
     for (i, probe) in probes.iter().enumerate() {
+        let probe = probe.as_ref();
         input.push_str(&format!("let ref{i} = {probe}\nprint ref{i}\n"));
     }
     input.push_str("quit\n.endc\n.end\n");
@@ -57,7 +58,7 @@ fn ngspice<const N: usize>(deck: &str, analysis: &str, probes: [&str; N]) -> [f6
             .unwrap_or_else(|| {
                 panic!(
                     "missing or invalid {} for {analysis}\n{stdout}\n{stderr}",
-                    probes[i]
+                    probes[i].as_ref()
                 )
             })
     })
@@ -308,4 +309,155 @@ fn rc_charging_at_one_time_constant() {
         1e-4,
         0.0,
     );
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn affine_feedback_with_signed_sense_current() {
+    let deck = "* Feedback\nVin in 0 DC 0 AC 1 45\n\
+        Bdrive out 0 V={2*V(in)+1000*I(Vsense)+7}\nVsense load out 0\n\
+        Rload load 0 1k\nCload load 0 1u\n";
+    let mut session =
+        SimulationSession::from_netlist(&format!("{deck}.AC LIN 1 200 200\n")).unwrap();
+    let RunOutput::Ac { results, .. } = session.run(AnalysisRequest::Infer).unwrap() else {
+        panic!("expected AC output")
+    };
+    assert_eq!(results.len(), 1);
+    let [vr, vi, ir, ii] = ngspice(
+        deck,
+        "ac lin 1 200 200",
+        [
+            "real(v(out))",
+            "imag(v(out))",
+            "real(i(Vsense))",
+            "imag(i(Vsense))",
+        ],
+    );
+    let voltage = results[0].voltages[session.circuit().get_node_index("out").unwrap() - 1];
+    let current = results[0].branch_currents["vsense"];
+    compare("feedback real V", voltage.re, vr, 2e-9, 0.0);
+    compare("feedback imaginary V", voltage.im, vi, 2e-9, 0.0);
+    compare("sense real A", current.re, ir, 2e-12, 0.0);
+    compare("sense imaginary A", current.im, ii, 2e-12, 0.0);
+}
+
+// Compare at the same times, independent of each solver's adaptive grid.
+// ngspice linearize samples the requested output grid, starting at zero.
+fn transient_samples<const N: usize>(
+    deck: &str,
+    step: f64,
+    stop: f64,
+    ticks: [usize; N],
+    tolerance: f64,
+) -> [f64; N] {
+    let mut session = SimulationSession::from_netlist(deck).unwrap();
+    let RunOutput::Transient { result, .. } = session
+        .run(AnalysisRequest::Transient {
+            stop_time: stop,
+            time_step: step,
+        })
+        .unwrap()
+    else {
+        panic!("expected transient output")
+    };
+    assert_eq!(result.time_points.last(), Some(&stop));
+    let out = session.circuit().get_node_index("out").unwrap() - 1;
+    let reference = ngspice(
+        deck,
+        &format!(
+            "tran {step:e} {stop:e} 0 {:e} uic\nlinearize v(out)",
+            step / 10.0
+        ),
+        ticks.map(|i| format!("v(out)[{i}]")),
+    );
+    std::array::from_fn(|i| {
+        let t = ticks[i] as f64 * step;
+        let right = result.time_points.partition_point(|&time| time < t);
+        let t0 = result.time_points[right - 1];
+        let t1 = result.time_points[right];
+        let v0 = result.voltages[right - 1][out];
+        let v1 = result.voltages[right][out];
+        let voltage = v0 + (v1 - v0) * (t - t0) / (t1 - t0);
+        compare(
+            &format!("v(out) at {t:.5e} s"),
+            voltage,
+            reference[i],
+            tolerance,
+            0.0,
+        );
+        voltage
+    })
+}
+
+// At a settled plateau the resistor current flows through the conducting
+// diode. Reverse leakage from an antiparallel diode is at most 10 fA.
+fn check_clamp(drive: f64, resistance: f64, output: f64) {
+    let current = (drive - output) / resistance;
+    let vt = 1.380649e-23 * 300.15 / 1.602176634e-19;
+    let expected = current.signum() * vt * (current.abs() / 1e-14).ln_1p();
+    assert!(
+        (output - expected).abs() < 2e-6,
+        "clamp: {output} vs {expected}"
+    );
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn pulsed_diode_rc_charges_clamps_and_discharges() {
+    let deck = "* Diode clamp\nV1 in 0 PULSE(0 5 1u 1u 1u 50u 500u)\n\
+        R1 in out 1k\nC1 out 0 10n\nD1 out 0 DM\n.model DM D(IS=1e-14 N=1)\n";
+    let samples = transient_samples(
+        deck,
+        50e-9,
+        90e-6,
+        [30, 45, 60, 1020, 1100, 1300, 1700],
+        10e-6,
+    );
+    // Before conduction the linear ramp response is S[t - τ(1 - exp(-t/τ))].
+    let early = 5e6 * (0.5e-6 + 10e-6 * (-0.05_f64).exp_m1());
+    assert!((samples[0] - early).abs() < 10e-6);
+    check_clamp(5.0, 1e3, samples[3]);
+    // Both late samples are below 0.2 V, two RC time constants apart.
+    assert!((samples[6] - samples[5] * (-2.0_f64).exp()).abs() < 10e-6);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn stiff_antiparallel_clipper_reverses_bias() {
+    let deck = "* Stiff clipper\nV1 in 0 PWL(0 0 200n 10 2u 10 2.4u -10 4u -10 4.4u 10 6u 10)\n\
+        R1 in out 100\nC1 out 0 100p\nD1 out 0 DM\nD2 0 out DM\n.model DM D(IS=1e-14 N=1)\n";
+    let samples = transient_samples(
+        deck,
+        1e-9,
+        6e-6,
+        [
+            100, 500, 1900, 2200, 2210, 2250, 2500, 3900, 4200, 4210, 4250, 4500,
+        ],
+        10e-6,
+    );
+    check_clamp(10.0, 100.0, samples[2]);
+    check_clamp(-10.0, 100.0, samples[7]);
+    check_clamp(10.0, 100.0, samples[11]);
+    // Opposite ramp directions give equal and opposite values at matching offsets.
+    for i in 3..=5 {
+        assert!((samples[i] + samples[i + 5]).abs() < 10e-6);
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn coupled_windings_match_both_rl_modes() {
+    let deck = "* Coupled windings\nV1 in 0 DC 1\nR1 in p 10\nL1 p 0 1m\nL2 out 0 1m\n\
+        K1 L1 L2 0.6\nR2 out 0 10\n";
+    let ticks = [100, 400, 800, 1600, 3200, 4800];
+    let values = transient_samples(deck, 100e-9, 500e-6, ticks, 5e-6);
+    for (i, value) in ticks.into_iter().zip(values) {
+        let t = i as f64 * 100e-9;
+        // The sum and difference of currents settle with τ = (L ± M)/R.
+        let expected = 0.5 * ((-t / 160e-6).exp() - (-t / 40e-6).exp());
+        assert!(
+            (value - expected).abs() < 5e-6,
+            "t={t}: {value} vs {expected}"
+        );
+    }
 }
