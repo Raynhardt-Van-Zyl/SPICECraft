@@ -215,8 +215,8 @@ impl BJT {
                     collector: self.node_c,
                 })
             };
-            branches[0].diffusion = diffusion(self.model.tf, self.early());
-            branches[1].diffusion = diffusion(self.model.tr, EarlyEffect::default());
+            branches[0].set_diffusion(diffusion(self.model.tf, self.early()));
+            branches[1].set_diffusion(diffusion(self.model.tr, EarlyEffect::default()));
         }
         branches
     }

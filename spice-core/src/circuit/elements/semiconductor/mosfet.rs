@@ -40,14 +40,20 @@ pub struct MosfetModel {
     pub cgdo: f64,
     /// Gate-to-bulk overlap capacitance per metre of effective channel length.
     pub cgbo: f64,
-    /// Zero-bias bulk-drain capacitance of one device in farads.
+    /// Zero-bias bulk-drain bottom capacitance of one device in farads.
     pub cbd: f64,
-    /// Zero-bias bulk-source capacitance of one device in farads.
+    /// Zero-bias bulk-source bottom capacitance of one device in farads.
     pub cbs: f64,
+    /// Zero-bias drain sidewall capacitance of one device in farads.
+    pub cbd_sidewall: f64,
+    /// Zero-bias source sidewall capacitance of one device in farads.
+    pub cbs_sidewall: f64,
     /// Built-in bulk junction potential in volts.
     pub pb: f64,
-    /// Bulk junction grading coefficient.
+    /// Bottom junction grading coefficient.
     pub mj: f64,
+    /// Sidewall grading coefficient, independent of MJ.
+    pub mjsw: f64,
     /// Forward bias depletion continuation as a fraction of PB.
     pub fc: f64,
     /// Reference temperature for channel and junction parameters, in degrees Celsius.
@@ -74,8 +80,11 @@ impl Default for MosfetModel {
             cgbo: 0.0,
             cbd: 0.0,
             cbs: 0.0,
+            cbd_sidewall: 0.0,
+            cbs_sidewall: 0.0,
             pb: 0.8,
             mj: 0.5,
+            mjsw: 0.5,
             fc: 0.5,
             tnom: 27.0,
             temperature_c: 27.0,
@@ -145,17 +154,25 @@ impl MosfetModel {
         .map(|(coefficient, extent)| (coefficient, coefficient * extent * self.multiplier))
     }
 
-    fn body_capacitances(&self) -> [JunctionCapacitance; 2] {
-        [self.cbs, self.cbd].map(|capacitance| {
+    // Each diffusion has two grading coefficients. Apply the temperature
+    // correction independently before combining the terminal charges.
+    fn nominal_body_capacitances(&self) -> [[f64; 2]; 2] {
+        [[self.cbs, self.cbs_sidewall], [self.cbd, self.cbd_sidewall]]
+    }
+
+    fn body_capacitances(&self) -> [[JunctionCapacitance; 2]; 2] {
+        let junction = |capacitance: f64, grading| {
             JunctionCapacitance {
                 zero_bias: capacitance * self.multiplier,
                 potential: self.pb,
-                grading: self.mj,
+                grading,
                 fc: self.fc,
                 polarity: self.polarity_sign(),
             }
             .at_temperature(self.tnom, self.temperature_c)
-        })
+        };
+        self.nominal_body_capacitances()
+            .map(|[bottom, sidewall]| [junction(bottom, self.mj), junction(sidewall, self.mjsw)])
     }
 
     pub(crate) fn valid_temperature_model(&self) -> bool {
@@ -185,13 +202,17 @@ impl MosfetModel {
                 .all(|(coefficient, capacitance)| {
                     coefficient == 0.0 || (capacitance.is_finite() && capacitance > 0.0)
                 })
-            && [self.cbs, self.cbd]
+            && self
+                .nominal_body_capacitances()
                 .into_iter()
                 .zip(self.body_capacitances())
-                .all(|(nominal, junction)| {
-                    nominal >= 0.0
-                        && junction.valid()
-                        && (nominal == 0.0 || junction.zero_bias > 0.0)
+                .all(|(nominal, pair)| {
+                    (pair[0].zero_bias + pair[1].zero_bias).is_finite()
+                        && nominal.into_iter().zip(pair).all(|(value, junction)| {
+                            value >= 0.0
+                                && junction.valid()
+                                && (value == 0.0 || junction.zero_bias > 0.0)
+                        })
                 })
             && parameters.threshold.is_finite()
     }
@@ -335,10 +356,12 @@ impl Mosfet {
 
     /// Physical bulk junctions remain on the same pins in reverse operation.
     pub(crate) fn body_capacitors(&self, id: usize) -> [JunctionBranch; 2] {
-        let [bs, bd] = self.model.body_capacitances();
+        let [[bs, bs_wall], [bd, bd_wall]] = self.model.body_capacitances();
         [
-            JunctionBranch::new(CapacitorKey::BulkSource(id), self.node_b, self.node_s, bs),
-            JunctionBranch::new(CapacitorKey::BulkDrain(id), self.node_b, self.node_d, bd),
+            JunctionBranch::new(CapacitorKey::BulkSource(id), self.node_b, self.node_s, bs)
+                .with_sidewall(bs_wall),
+            JunctionBranch::new(CapacitorKey::BulkDrain(id), self.node_b, self.node_d, bd)
+                .with_sidewall(bd_wall),
         ]
     }
 

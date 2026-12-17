@@ -341,8 +341,11 @@ temperature-dependent load and amplifier produce 2, 6.12 and 12.48 V.
 Supported operands include R/C/L values, inline resistor temperature coefficients,
 DC voltage and current supplies, E/G/F/H gains, behavioral `V=` and `I=` expressions
 and the ambient `.TEMP`. A sweep can also change values inside a named resistor,
-diode, BJT, JFET or Level 1 MOSFET model. MOSFET `W`, `L` and `M` and JFET `AREA` and
-`M` can vary by instance. See the [parallel MOSFET sweep](spice-core/examples/mosfet_parallel.cir). Each nonlinear trial solves a fresh DC operating point.
+diode, BJT, JFET or Level 1 MOSFET model. A MOSFET instance can vary `W`, `L`, `M`,
+`AD`, `AS`, `PD` and `PS`. A JFET instance can vary `AREA` and `M`. See the
+[parallel MOSFET sweep](spice-core/examples/mosfet_parallel.cir). Each nonlinear
+trial solves a fresh DC operating point. Changes that affect only
+[junction capacitance](ANALYSES.md#mosfet-body-junctions) leave that point unchanged.
 
 In the [diode area sweep](spice-core/examples/diode_area.cir), increasing the number
 of parallel cells from 1 to 8 increases saturation current and reduces series

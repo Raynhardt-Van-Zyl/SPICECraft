@@ -4,6 +4,14 @@
 use super::{bjt::DiffusionCharge, CapacitorKey, ElementState};
 use crate::stamping::EquationSystem;
 
+// A composite junction stores the sum of both charges in one history.
+// Only the BJT diffusion term may depend on a second voltage.
+#[derive(Clone, Copy)]
+enum AdditionalCharge {
+    Diffusion(DiffusionCharge),
+    Sidewall(JunctionCapacitance),
+}
+
 /// Physical terminals of a device capacitor and its storage history. Orientation stays
 /// fixed when a channel reverses or a transistor switches operating regions.
 pub(crate) struct JunctionBranch {
@@ -11,7 +19,7 @@ pub(crate) struct JunctionBranch {
     pub p: usize,
     pub n: usize,
     model: JunctionCapacitance,
-    pub(super) diffusion: Option<DiffusionCharge>,
+    extra: Option<AdditionalCharge>,
 }
 
 impl JunctionBranch {
@@ -21,8 +29,19 @@ impl JunctionBranch {
             p,
             n,
             model,
-            diffusion: None,
+            extra: None,
         }
+    }
+
+    pub(super) fn set_diffusion(&mut self, diffusion: Option<DiffusionCharge>) {
+        self.extra = diffusion.map(AdditionalCharge::Diffusion);
+    }
+
+    pub(super) fn with_sidewall(mut self, sidewall: JunctionCapacitance) -> Self {
+        if sidewall.zero_bias != 0.0 {
+            self.extra = Some(AdditionalCharge::Sidewall(sidewall));
+        }
+        self
     }
 
     /// With zero grading the junction law reduces to Q = C V at every
@@ -43,7 +62,7 @@ impl JunctionBranch {
     }
 
     pub fn active(&self) -> bool {
-        self.p != self.n && (self.model.zero_bias != 0.0 || self.diffusion.is_some())
+        self.p != self.n && (self.model.zero_bias != 0.0 || self.extra.is_some())
     }
 
     /// Total charge and its two partial derivatives. Only forward BJT
@@ -51,16 +70,27 @@ impl JunctionBranch {
     /// depletion, including during a rejected Newton step.
     pub(crate) fn linearize(&self, voltage: f64, control: f64) -> (f64, f64, f64) {
         let (q, c) = self.model.charge_and_slope(voltage);
-        if let Some(diffusion) = self.diffusion {
-            let (qd, cd, cross) = diffusion.linearize(voltage, control, self.model.polarity);
-            (q + qd, c + cd, cross)
-        } else {
-            (q, c, 0.0)
+        match self.extra {
+            Some(AdditionalCharge::Diffusion(diffusion)) => {
+                let (qd, cd, cross) = diffusion.linearize(voltage, control, self.model.polarity);
+                (q + qd, c + cd, cross)
+            }
+            Some(AdditionalCharge::Sidewall(sidewall)) => {
+                let (qs, cs) = sidewall.charge_and_slope(voltage);
+                (q + qs, c + cs, 0.0)
+            }
+            None => (q, c, 0.0),
         }
     }
 
     pub fn depletion_derivatives(&self, voltage: f64) -> Option<(f64, f64)> {
-        self.model.derivatives(voltage)
+        let (second, third) = self.model.derivatives(voltage)?;
+        if let Some(AdditionalCharge::Sidewall(sidewall)) = self.extra {
+            let (s2, s3) = sidewall.derivatives(voltage)?;
+            Some((second + s2, third + s3))
+        } else {
+            Some((second, third))
+        }
     }
 
     pub fn voltage(&self, state: &ElementState) -> f64 {
@@ -69,7 +99,10 @@ impl JunctionBranch {
     }
 
     pub(crate) fn control_node(&self) -> Option<usize> {
-        self.diffusion.map(|diffusion| diffusion.collector)
+        match self.extra {
+            Some(AdditionalCharge::Diffusion(diffusion)) => Some(diffusion.collector),
+            _ => None,
+        }
     }
 
     fn control_voltage(&self, state: &ElementState) -> f64 {
@@ -86,7 +119,7 @@ impl JunctionBranch {
         if gm == 0.0 {
             return;
         }
-        if let Some(diffusion) = self.diffusion {
+        if let Some(collector) = self.control_node() {
             for (row, sign) in [(self.p, 1.), (self.n, -1.)] {
                 if row == 0 {
                     continue;
@@ -94,8 +127,8 @@ impl JunctionBranch {
                 if self.p > 0 {
                     eq.add_matrix(row - 1, self.p - 1, sign * gm);
                 }
-                if diffusion.collector > 0 {
-                    eq.add_matrix(row - 1, diffusion.collector - 1, -sign * gm);
+                if collector > 0 {
+                    eq.add_matrix(row - 1, collector - 1, -sign * gm);
                 }
             }
         }

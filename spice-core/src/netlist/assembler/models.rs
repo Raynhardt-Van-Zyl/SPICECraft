@@ -153,7 +153,8 @@ impl<'a> ModelRegistry<'a> {
         // Keep the generic NMOS for legacy decks with no declaration.
         // Never replace a declared but invalid model with that default.
         let mut mos = MosfetModel::default();
-        if let Some(&model) = self.models.get(&model_name.to_uppercase()) {
+        let declaration = self.models.get(&model_name.to_uppercase()).copied();
+        if let Some(model) = declaration {
             require_model_kind(model, &["NMOS", "PMOS"])?;
             if model_parameter(model, &["LEVEL"]).is_some_and(|level| level != 1.0) {
                 return Err(SpicError::Circuit(format!(
@@ -174,10 +175,9 @@ impl<'a> ModelRegistry<'a> {
             mos.cgso = model_parameter(model, &["CGSO"]).unwrap_or(mos.cgso);
             mos.cgdo = model_parameter(model, &["CGDO"]).unwrap_or(mos.cgdo);
             mos.cgbo = model_parameter(model, &["CGBO"]).unwrap_or(mos.cgbo);
-            mos.cbd = model_parameter(model, &["CBD"]).unwrap_or(mos.cbd);
-            mos.cbs = model_parameter(model, &["CBS"]).unwrap_or(mos.cbs);
             mos.pb = model_parameter(model, &["PB"]).unwrap_or(mos.pb);
             mos.mj = model_parameter(model, &["MJ"]).unwrap_or(mos.mj);
+            mos.mjsw = model_parameter(model, &["MJSW"]).unwrap_or(mos.mjsw);
             mos.fc = model_parameter(model, &["FC"]).unwrap_or(mos.fc);
             mos.width = model_parameter(model, &["W"]).unwrap_or(mos.width);
             mos.length = model_parameter(model, &["L"]).unwrap_or(mos.length);
@@ -192,6 +192,40 @@ impl<'a> ModelRegistry<'a> {
         mos.length = geometry("L").unwrap_or(mos.length);
         mos.multiplier = geometry("M").unwrap_or(mos.multiplier);
         mos.temperature_c = self.temperature_c.unwrap_or(mos.temperature_c);
+
+        let parameter = |key: &str| declaration.and_then(|model| model_parameter(model, &[key]));
+        let nonnegative = |key: &str, value: Option<f64>| {
+            let value = value.unwrap_or_default();
+            if value.is_finite() && value >= 0.0 {
+                Ok(value)
+            } else {
+                Err(SpicError::Circuit(format!(
+                    "MOSFET {key} must be finite and nonnegative in model '{model_name}' for '{name}'"
+                )))
+            }
+        };
+        let cj = nonnegative("CJ", parameter("CJ"))?;
+        let cjsw = nonnegative("CJSW", parameter("CJSW"))?;
+        let capacitance = |key: &str, density: f64, absolute: Option<f64>| {
+            let extent = nonnegative(key, geometry(key))?;
+            // An explicit bottom capacitance (including zero) takes precedence
+            // over area density on this pin only. Sidewalls always add.
+            if let Some(capacitance) = absolute {
+                return Ok(capacitance);
+            }
+            let value = density * extent;
+            if !value.is_finite() || (value == 0.0 && density > 0.0 && extent > 0.0) {
+                return Err(SpicError::Circuit(format!(
+                    "unrepresentable MOSFET capacitance from {key} in model '{model_name}' for '{name}'"
+                )));
+            }
+            Ok(value)
+        };
+        mos.cbd = capacitance("AD", cj, parameter("CBD"))?;
+        mos.cbs = capacitance("AS", cj, parameter("CBS"))?;
+        mos.cbd_sidewall = capacitance("PD", cjsw, None)?;
+        mos.cbs_sidewall = capacitance("PS", cjsw, None)?;
+
         if !mos.ld.is_finite() || mos.ld < 0.0 || mos.effective_length() <= 0.0 {
             return Err(SpicError::Circuit(format!(
                 "invalid MOSFET geometry in model '{model_name}' for '{name}': LD must be nonnegative and L - 2*LD must be positive"

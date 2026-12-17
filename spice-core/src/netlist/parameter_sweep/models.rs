@@ -113,6 +113,7 @@ fn active_parameter(
         ("NMOS" | "PMOS", "W" | "L") => instances.iter().any(|instance| {
             matches!(instance, ComponentPayload::Mosfet { parameters, .. } if !parameters.contains_key(key))
         }),
+        ("NMOS" | "PMOS", "CJ") => !has("CBD") || !has("CBS"),
         ("D" | "DIODE" | "NPN" | "PNP", "JS") => !has("IS"),
         ("D" | "DIODE", "CJ0") => !has("CJO"),
         ("D" | "DIODE", "CJ") => !has("CJO") && !has("CJ0"),
@@ -130,7 +131,7 @@ fn active_parameter(
         ("R" | "RES" | "NJF" | "NJFET" | "JFET" | "PJF" | "PJFET", _) => true,
         ("D" | "DIODE", "IS" | "N" | "RS" | "CJO" | "VJ" | "M" | "FC" | "TT" | "TNOM" | "EG" | "XTI" | "VT") => true,
         ("NPN" | "PNP", "IS" | "BF" | "BR" | "VJE" | "VJC" | "MJE" | "MJC" | "FC" | "CJE" | "CJC" | "TF" | "TR" | "VAF" | "VA" | "VAR" | "VB" | "TNOM" | "EG" | "XTI" | "XTB") => true,
-        ("NMOS" | "PMOS", "VTO" | "KP" | "LAMBDA" | "GAMMA" | "PHI" | "TNOM" | "LD" | "CGSO" | "CGDO" | "CGBO" | "CBS" | "CBD" | "PB" | "MJ" | "FC") => true,
+        ("NMOS" | "PMOS", "VTO" | "KP" | "LAMBDA" | "GAMMA" | "PHI" | "TNOM" | "LD" | "CGSO" | "CGDO" | "CGBO" | "CBS" | "CBD" | "CJSW" | "PB" | "MJ" | "MJSW" | "FC") => true,
         _ => return Err(format!("parameter sweep does not support .MODEL '{}' parameter '{key}'", model.name)),
     };
     Ok(supported)

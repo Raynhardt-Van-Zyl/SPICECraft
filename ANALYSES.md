@@ -207,19 +207,38 @@ voltage peaks at 48.507 mV and decays with a 360 ns time constant.
 
 ## MOSFET body junctions
 
-The Level 1 model accepts `CBD` and `CBS` in farads. These are the zero-bias
-capacitances of the bulk-drain and bulk-source junctions of one device at
-the nominal temperature. Both default to zero. The instance multiplier `M`
-scales each one. The junctions remain tied to the physical terminals when
-the channel reverses.
+Each Level 1 junction has a bottom and a sidewall. The instance supplies
+drain and source areas `AD` and `AS` in m² and perimeters `PD` and `PS` in m.
+The model supplies `CJ` in F/m² and `CJSW` in F/m. All six values default to
+zero and must be finite and nonnegative. Channel width and length do not
+supply missing diffusion dimensions.
 
-The built-in potential `PB` defaults to 0.8 V. The grading coefficient `MJ`
-and forward-bias fraction `FC` both default to 0.5. Use a positive `PB`,
-`MJ` between 0 and 1 inclusive, and `0 ≤ FC < 1`. Let `v` be the voltage of
-the bulk relative to the diffusion for NMOS, or its negative for PMOS.
-Up to `FC × PB` the differential capacitance is `C₀ × (1 − v/PB)^(-MJ)`.
-Beyond that point the capacitance follows its tangent. Use `MJ=0` for
-constant capacitance.
+| Junction | Zero-bias bottom capacitance | Zero-bias sidewall capacitance |
+| --- | --- | --- |
+| Bulk to drain | `CBD` if specified, otherwise `CJ × AD` | `CJSW × PD` |
+| Bulk to source | `CBS` if specified, otherwise `CJ × AS` | `CJSW × PS` |
+
+The absolute bottom capacitances `CBD` and `CBS` are in farads. An explicit
+zero suppresses the area term on that terminal and retains its sidewall.
+The instance multiplier `M` scales both terms. The junctions stay on their
+physical pins when the channel reverses.
+
+The built-in potential `PB` defaults to 0.8 V. The bottom and sidewall
+grading coefficients `MJ` and `MJSW` each default to 0.5, independently.
+The forward-bias fraction `FC` defaults to 0.5. Use positive `PB`, coefficients
+between 0 and 1 inclusive, and `0 ≤ FC < 1`. Let `v` be the bulk voltage
+relative to the diffusion for NMOS, or its negative for PMOS. Up to
+`FC × PB` each term contributes `C₀ × (1 − v/PB)^(-m)` with its own grading
+coefficient `m`. Beyond that point its capacitance follows the tangent.
+Set a grading coefficient to zero for constant capacitance. The engine
+adjusts each contribution for temperature before adding their charges.
+
+In the [drain geometry example](spice-core/examples/mosfet_geometry.cir),
+100 µm² of area and 50 µm of perimeter contribute 10 pF and 5 pF at zero
+bias. With `M=2.5`, the total of 37.5 pF and the 1 kΩ resistor give a
+half-power frequency of 4.244 MHz. The [mixed grading tests](spice-core/tests/integration_mosfet_sidewall.rs)
+also check the charge under bias reversal. The [harmonic tests](spice-core/tests/integration_mosfet_sidewall_disto.rs)
+verify second- and third-order distortion when the two coefficients differ.
 
 [AC and pole-zero analyses](spice-core/tests/integration_mosfet_depletion_ac.rs)
 use the slope of charge at the DC bias. [Transient analysis](spice-core/tests/integration_mosfet_depletion_transient.rs)
