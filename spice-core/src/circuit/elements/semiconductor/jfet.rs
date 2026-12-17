@@ -33,6 +33,22 @@ pub struct JFETModel {
     pub cgd: f64,
     pub cgs: f64,
     pub pb: f64,
+    /// Reference and operating temperatures in °C.
+    pub tnom: f64,
+    pub temperature_c: f64,
+    /// Gate-junction emission coefficient, activation energy in eV and
+    /// exponent of the absolute temperature ratio.
+    pub n: f64,
+    pub eg: f64,
+    pub xti: f64,
+    /// Normalized pinch-off temperature coefficients in V/K. An explicit
+    /// VTOTC (even zero) takes precedence over TCV with the opposite sign.
+    pub tcv: f64,
+    pub vtotc: Option<f64>,
+    /// Channel mobility exponent and optional exponential percent change
+    /// per kelvin, with BETATCE taking precedence over BEX.
+    pub bex: f64,
+    pub betatce: Option<f64>,
 }
 
 impl Default for JFETModel {
@@ -48,7 +64,64 @@ impl Default for JFETModel {
             cgd: 0.0,
             cgs: 0.0,
             pb: 1.0,
+            tnom: 27.0,
+            temperature_c: 27.0,
+            n: 1.0,
+            eg: 1.11,
+            // In SPICE's JFET model an omitted XTI contributes no ratio factor.
+            xti: 0.0,
+            tcv: 0.0,
+            vtotc: None,
+            bex: 0.0,
+            betatce: None,
         }
+    }
+}
+
+impl JFETModel {
+    fn channel_parameters(&self) -> (f64, f64) {
+        let delta = self.temperature_c - self.tnom;
+        if delta == 0.0 {
+            return (self.beta, self.vto);
+        }
+        let threshold = self.vto + self.vtotc.unwrap_or(-self.tcv) * delta;
+        let factor = match self.betatce {
+            Some(percent) => 1.01_f64.powf(percent * delta),
+            None => ((self.temperature_c + 273.15) / (self.tnom + 273.15)).powf(self.bex),
+        };
+        (self.beta * factor, threshold)
+    }
+
+    fn junction_parameters(&self) -> (f64, f64) {
+        let kelvin = self.temperature_c + 273.15;
+        let nvt = self.n * (VT * (kelvin / 300.15));
+        if self.temperature_c == self.tnom || self.is == 0.0 {
+            return (self.is, nvt);
+        }
+        let ratio = kelvin / (self.tnom + 273.15);
+        let scale = self.xti * ratio.ln() + self.eg * (ratio - 1.0) / nvt;
+        (self.is * scale.exp(), nvt)
+    }
+
+    pub(crate) fn valid_temperature_model(&self) -> bool {
+        let (beta, threshold) = self.channel_parameters();
+        let (is, nvt) = self.junction_parameters();
+        [self.temperature_c, self.tnom]
+            .into_iter()
+            .all(|t| t.is_finite() && t > -273.15)
+            && [self.n, self.beta, beta, nvt]
+                .into_iter()
+                .all(|x| x.is_finite() && x > 0.0)
+            && [self.eg, self.is, self.lambda]
+                .into_iter()
+                .all(|x| x.is_finite() && x >= 0.0)
+            && [self.vto, self.xti, self.tcv, self.bex, threshold]
+                .into_iter()
+                .all(f64::is_finite)
+            && self.vtotc.is_none_or(f64::is_finite)
+            && self.betatce.is_none_or(f64::is_finite)
+            && is.is_finite()
+            && (is > 0.0 || self.is == 0.0)
     }
 }
 
@@ -74,10 +147,11 @@ impl JFET {
     /// with respect to Vgs and Vds, excluding the gate junctions.
     pub fn ids(&self, vgs: f64, vds: f64) -> (f64, f64, f64) {
         let polarity = self.polarity();
+        let (beta, threshold) = self.model.channel_parameters();
         let drain = polarity * vds;
         // The injecting terminal is the local source. Reverse operation uses
         // Vgd for gate drive, so dId/dVds also includes the local gm.
-        let overdrive = polarity * vgs - drain.min(0.0) - self.model.vto;
+        let overdrive = polarity * vgs - drain.min(0.0) - threshold;
         if overdrive <= 0.0 {
             return (0.0, 0.0, 0.0);
         }
@@ -86,9 +160,9 @@ impl JFET {
         let modulation = 1.0 + self.model.lambda * x;
         // In the ohmic region I0 = β x (2u − x). Both current and slope
         // meet the saturation law β u² at x = u.
-        let base = self.model.beta * h * (2.0 * overdrive - h);
-        let gm = 2.0 * self.model.beta * h * modulation;
-        let gds = 2.0 * self.model.beta * (overdrive - h) * modulation + self.model.lambda * base;
+        let base = beta * h * (2.0 * overdrive - h);
+        let gm = 2.0 * beta * h * modulation;
+        let gds = 2.0 * beta * (overdrive - h) * modulation + self.model.lambda * base;
         let current = polarity * base * modulation;
         if drain < 0.0 {
             (-current, -gm, gds + gm)
@@ -97,17 +171,23 @@ impl JFET {
         }
     }
 
-    fn gate_junction(&self, voltage: f64) -> (f64, f64) {
+    fn gate_junction(&self, voltage: f64, (is, nvt): (f64, f64)) -> (f64, f64) {
         // Positive current flows from the gate into an N channel. Mirror
         // both voltage and current for a P channel, preserving conductance.
         let sign = self.polarity();
         // A first trial under current drive may span megavolts. Evaluate
         // both the slope and the tangent intercept at the same limited
         // voltage so Newton can return to the junction's forward region.
-        let voltage = sign * (sign * voltage).min(80.0 * VT);
-        let exponent = sign * voltage / VT;
-        let current = sign * self.model.is * exponent.exp_m1();
-        let conductance = self.model.is * exponent.exp() / VT;
+        let voltage = sign * (sign * voltage).min(80.0 * nvt);
+        let x = sign * voltage / nvt;
+        let (current, conductance) = if x >= -3.0 {
+            (sign * is * x.exp_m1(), is * x.exp() / nvt)
+        } else {
+            // The level-1 reverse branch joins the exponential in both
+            // value and first derivative at three thermal voltages.
+            let a = (3.0 / (std::f64::consts::E * x)).powi(3);
+            (-sign * is * (1.0 + a), 3.0 * is * a / (x * nvt))
+        };
         (current - conductance * voltage, conductance)
     }
 
@@ -124,8 +204,9 @@ impl JFET {
         let [d, g, s] = [self.node_d, self.node_g, self.node_s].map(voltage);
         let (vgs, vgd, vds) = (g - s, g - d, d - s);
         let (ids, gm, gds) = self.ids(vgs, vds);
-        let (gs_offset, ggs) = self.gate_junction(vgs);
-        let (gd_offset, ggd) = self.gate_junction(vgd);
+        let junction = self.model.junction_parameters();
+        let (gs_offset, ggs) = self.gate_junction(vgs, junction);
+        let (gd_offset, ggd) = self.gate_junction(vgd, junction);
         [
             Branch {
                 from: self.node_d,
@@ -235,6 +316,14 @@ impl Element for JFET {
 
     fn stamp_transient(&self, eq: &mut EquationSystem, _: f64, state: &ElementState) {
         self.stamp_real(eq, Some(state));
+    }
+
+    fn set_temperature(&mut self, celsius: f64) {
+        self.model.temperature_c = celsius;
+    }
+
+    fn get_temperature(&self) -> f64 {
+        self.model.temperature_c
     }
 
     fn as_any(&self) -> &dyn Any {

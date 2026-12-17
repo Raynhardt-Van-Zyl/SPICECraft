@@ -1,7 +1,7 @@
 use spice_core::{
     analysis::{DCAnalysis, ParamSweepAnalysis},
     circuit::{
-        elements::{Diode, JFET},
+        elements::{Diode, BSIM3},
         Circuit, Element, ElementState, ElementType,
     },
     parser::parse_netlist,
@@ -64,10 +64,10 @@ fn invalid_settings_and_unsupported_devices_leave_previous_state_intact() {
     let node = circuit.get_or_create_node("in");
     let id = circuit.add_element(Box::new(Diode::new("D1", node, 0)));
     assert_eq!(circuit.elements()[id].get_temperature(), 27.);
-    circuit.add_element(Box::new(JFET::new("J1", node, node, 0)));
+    circuit.add_element(Box::new(BSIM3::new("M1", node, node, 0, 0)));
     let error = circuit.set_temperature(90.).unwrap_err().to_string();
     assert!(
-        error.contains("unsupported") && error.contains("J1"),
+        error.contains("unsupported") && error.contains("M1"),
         "{error}"
     );
     assert_eq!(circuit.ambient_temperature_c(), Some(35.));

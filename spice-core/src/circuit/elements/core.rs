@@ -81,7 +81,7 @@ impl ElementCapabilities {
                 ),
                 supports_temperature: matches!(
                     element_type,
-                    ElementType::Diode | ElementType::BJT | ElementType::Mosfet
+                    ElementType::Diode | ElementType::BJT | ElementType::Mosfet | ElementType::JFET
                 ),
                 ..Self::default()
             },

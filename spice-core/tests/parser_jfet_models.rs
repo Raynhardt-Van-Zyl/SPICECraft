@@ -72,7 +72,7 @@ fn default_and_legacy_forms_preserve_polarity_and_explicit_declarations_take_pri
         ("JFET", NChannel),
         (
             "declared\n.MODEL declared NJF LEVEL=1 RD=0 RS=0 CGD=0 CGS=0 B=1 N=1 FC=.5 \
-             TNOM=27 XTI=3 EG=1.11 KF=0 AF=1 NLEV=2 GDSNOI=1",
+             TNOM=27 XTI=0 EG=1.11 KF=0 AF=1 NLEV=2 GDSNOI=1",
             NChannel,
         ),
     ] {
@@ -85,6 +85,11 @@ fn default_and_legacy_forms_preserve_polarity_and_explicit_declarations_take_pri
         assert_eq!(model.is, 1e-14);
         assert_eq!(model.pb, 1.);
         assert_eq!((model.rd, model.rs, model.cgd, model.cgs), (0., 0., 0., 0.));
+        assert_eq!((model.tnom, model.temperature_c), (27., 27.));
+        assert_eq!((model.n, model.eg), (1., 1.11));
+        assert_eq!(model.xti, 0.);
+        assert_eq!((model.tcv, model.bex), (0., 0.));
+        assert_eq!((model.vtotc, model.betatce), (None, None));
     }
     let circuit = parse_netlist("Jinv d g 0 NJF\n.model njf PJFET beta=5m vto=-3\n").unwrap();
     let model = &jfet(&circuit, "Jinv").model;
@@ -137,8 +142,11 @@ fn invalid_models_identify_the_scoped_device_and_parameter() {
         "CGD=1p",
         "CGS=1p",
         "B=.9",
-        "TNOM=35",
-        "N=2",
+        "TNOM=-273.15",
+        "TNOM=-274",
+        "N=0",
+        "N=-1",
+        "EG=-0.1",
         "AF=2",
         "BETA2=2m",
     ] {
@@ -202,10 +210,59 @@ fn invalid_models_and_instance_options_never_fall_back_to_defaults() {
     }
 
     let mut doc = parse_netlist_document("J1 d g 0 OK\n.MODEL OK NJF\n").unwrap();
-    doc.models[0].parameters.insert("VTO".into(), f64::NAN);
+    for key in [
+        "VTO", "TNOM", "N", "XTI", "EG", "TCV", "VTOTC", "BEX", "BETATCE",
+    ] {
+        doc.models[0].parameters.insert(key.into(), f64::NAN);
+        assert!(matches!(
+            assemble_document_with_source_fallback(&doc),
+            Err(SpicError::Circuit(message)) if message.contains(key) && message.contains("J1")
+        ));
+        doc.models[0].parameters.remove(key);
+    }
+}
+
+#[test]
+fn temperature_coefficients_survive_typed_and_legacy_assembly_and_instance_scaling() {
+    let deck = "Jp d g 0 warm 2 M=3\nJn d g 0 cool\n\
+                .model warm PJF (tnom={t + 5} n=2 eg=0 xti=-1.25 tcv=2m bex=-1.5 vtotc=0 betatce=0)\n\
+                .model cool NJF (TNOM=0 N=0.75 EG=.9 XTI=3 VTOTC=-500u BETATCE=.1)\n\
+                .param t=30\n";
+    let mut doc = parse_netlist_document(deck).unwrap();
+    doc.source_text.clear();
+    let legacy = NetlistDocument::new(format!("{deck}D1 d 0\n"));
+    for circuit in [
+        assemble_document(&doc).unwrap().circuit,
+        assemble_document_with_source_fallback(&legacy)
+            .unwrap()
+            .circuit,
+    ] {
+        let p = &jfet(&circuit, "Jp").model;
+        assert_eq!((p.tnom, p.temperature_c), (35., 27.));
+        assert_eq!((p.n, p.eg, p.xti), (2., 0., -1.25));
+        assert_eq!((p.tcv, p.bex), (2e-3, -1.5));
+        assert_eq!((p.vtotc, p.betatce), (Some(0.), Some(0.)));
+        assert_eq!((p.beta, p.is), (6. * 1e-4, 6. * 1e-14));
+        let n = &jfet(&circuit, "Jn").model;
+        assert_eq!((n.tnom, n.temperature_c), (0., 27.));
+        assert_eq!((n.n, n.eg, n.xti), (0.75, 0.9, 3.));
+        assert_eq!((n.tcv, n.bex), (0., 0.));
+        assert_eq!((n.vtotc, n.betatce), (Some(-0.0005), Some(0.1)));
+    }
+}
+
+#[test]
+fn temperature_validation_uses_the_effective_instance_beta() {
+    // Each multiplier is finite on its own. Applying BEX at 27 °C to the
+    // larger instance makes its effective channel coefficient overflow.
+    let deck = "X1 d g Cell\n.subckt Cell d g\nJ1 d g 0 hot AREA=1\n.ends\n\
+                .model hot NJF BETA=1e300 TNOM=0 BEX=150\n";
+    parse_netlist(deck).unwrap();
+    let scaled = deck.replace("AREA=1", "AREA=1e4");
     assert!(matches!(
-        assemble_document_with_source_fallback(&doc),
-        Err(SpicError::Circuit(message)) if message.contains("VTO") && message.contains("J1")
+        parse_netlist(&scaled),
+        Err(SpicError::Circuit(message))
+            if message.contains("temperature") && message.contains("X1.J1")
     ));
 }
 

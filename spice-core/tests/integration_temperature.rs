@@ -1,6 +1,9 @@
 use spice_core::{
     analysis::{DCAnalysis, ParamSweepAnalysis},
-    circuit::{elements::Diode, Element},
+    circuit::{
+        elements::{Diode, BSIM3},
+        Circuit, Element,
+    },
     engine::{AnalysisRequest, ParameterSweepKind, RunOutput, SimulationSession},
     parser::parse_netlist,
     SpicError,
@@ -90,13 +93,16 @@ fn temperature_sweep_uses_consistent_dc_bias_and_returns_only_node_voltages() {
 
 #[test]
 fn unsupported_devices_and_bad_temperature_bounds_are_rejected() {
-    let mut circuit = parse_netlist("* Transistor\nJ1 d g s JN\n.MODEL JN NJF\n").unwrap();
+    let mut circuit = Circuit::default();
+    let drain = circuit.get_or_create_node("d");
+    let gate = circuit.get_or_create_node("g");
+    circuit.add_element(Box::new(BSIM3::new("M1", drain, gate, 0, 0)));
     let sweep = ParamSweepAnalysis::new();
     let err = sweep
         .sweep_temp(&mut circuit, 10.0, 20.0, 2)
         .unwrap_err()
         .to_string();
-    assert!(err.contains("J1") && err.contains("unsupported"), "{err}");
+    assert!(err.contains("M1") && err.contains("unsupported"), "{err}");
 
     let mut circuit = parse_netlist(DIODE).unwrap();
     for points in [0, 1_000_001, usize::MAX] {

@@ -217,6 +217,12 @@ impl<'a> ModelRegistry<'a> {
         }
         model.beta = beta;
         model.is = is;
+        if !model.valid_temperature_model() {
+            return Err(SpicError::Circuit(format!(
+                "invalid JFET temperature parameters in model '{}' for '{name}'",
+                model_name.unwrap_or("NJF")
+            )));
+        }
         let mut jfet = JFET::new(name, d, g, s);
         jfet.model = model;
         Ok(jfet)
@@ -269,15 +275,21 @@ impl<'a> ModelRegistry<'a> {
                 "BETA" if value > 0.0 => model.beta = value,
                 "LAMBDA" if value >= 0.0 => model.lambda = value,
                 "PB" if value > 0.0 => model.pb = value,
+                "TNOM" if value > -273.15 => model.tnom = value,
+                "N" if value > 0.0 => model.n = value,
+                "EG" if value >= 0.0 => model.eg = value,
+                "XTI" => model.xti = value,
+                "TCV" => model.tcv = value,
+                "BEX" => model.bex = value,
+                // An explicitly zero alternative coefficient still takes
+                // precedence over the corresponding TCV or BEX value.
+                "VTOTC" => model.vtotc = Some(value),
+                "BETATCE" => model.betatce = Some(value),
                 // Level-1 SPICE defaults are harmless when explicitly listed.
-                "LEVEL" | "B" | "N" | "AF" | "GDSNOI" if value == 1.0 => {}
-                "RD" | "RS" | "CGD" | "CGS" | "TCV" | "VTOTC" | "BEX" | "BETATCE" | "KF"
-                    if value == 0.0 => {}
+                "LEVEL" | "B" | "AF" | "GDSNOI" if value == 1.0 => {}
+                "RD" | "RS" | "CGD" | "CGS" | "KF" if value == 0.0 => {}
                 "FC" if value == 0.5 => {}
-                "XTI" if value == 3.0 => {}
-                "EG" if value == 1.11 => {}
                 "NLEV" if value == 2.0 => {}
-                "TNOM" if value == 27.0 => {}
                 _ => return Err(invalid()),
             }
         }

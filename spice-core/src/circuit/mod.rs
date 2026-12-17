@@ -22,7 +22,7 @@ pub use switches::{parse_switch, CurrentControlledSwitch, SwitchState, VoltageCo
 pub use urc::{URCLine, URCParameters};
 
 use crate::{Result, SpicError};
-use elements::{Diode, Mosfet, BJT};
+use elements::{Diode, Mosfet, BJT, JFET};
 
 pub struct Circuit {
     pub name: String,
@@ -179,7 +179,10 @@ impl TemperatureChange<'_> {
                     .is_some_and(|q| !q.model.valid_temperature_model())
                 || device
                     .downcast_ref::<Mosfet>()
-                    .is_some_and(|m| !m.model.valid_temperature_model());
+                    .is_some_and(|m| !m.model.valid_temperature_model())
+                || device
+                    .downcast_ref::<JFET>()
+                    .is_some_and(|j| !j.model.valid_temperature_model());
             if invalid {
                 return Err(SpicError::Analysis(format!(
                     "{:?} '{}' model out of range at {celsius} °C",
