@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 36 [reference tests](spice-core/tests/ngspice_reference.rs) compare 500 scalar
+The 40 [reference tests](spice-core/tests/ngspice_reference.rs) compare 545 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -42,6 +42,8 @@ control commands or output conventions.
 | Netlist `.PZ` with grounded voltage or current input and a differential RC network | Larger of 1e−6 rad/s and 1e−7 relative per component |
 | Biased diode RC pole | Larger of 1e−6 rad/s and 100 ppm relative per component |
 | Biased diode second and third harmonic amplitudes and THD at 100 Hz, 1 kHz and 10 kHz | 100 ppm relative |
+| Diode `.DISTO` with LIN, DEC and OCT sweeps and explicit `DISTOF1` sources | 1e−12 relative on frequency and 100 ppm on each harmonic peak amplitude |
+| NJF and PJF `.DISTO` in saturation and the ohmic region | 1e−12 relative on frequency and 1 ppm on each harmonic peak amplitude |
 | RC voltage after charging for 1 ms | 0.1 mV absolute |
 | Diode-clamped RC pulse, 7 samples during charging, clamping and discharge | 10 µV absolute |
 | Antiparallel diode clipper, 12 samples with ±10 V drive | 10 µV absolute |
@@ -200,11 +202,31 @@ capacitor across the junction. The operating point determines both its pole
 and its weak-signal response. The 100 ppm tolerance allows for the sensitivity
 of the junction derivatives to microvolt-scale changes in DC bias.
 
-Both simulators use a 1 mV peak source. The ngspice deck adds `DISTOF1 1m`
-to specify that amplitude for the distortion analysis. The tests compare
+The programmatic test uses a 1 mV peak AC source. The ngspice deck adds
+`DISTOF1 1m` to set the distortion drive. The tests compare
 second and third harmonic peak voltages with `disto1` and `disto2`, respectively.
 The reference distortion percentage is `100 × hypot(H2, H3) / H1`, with
 the fundamental amplitude H1 taken from the separate ngspice AC solve.
+
+Three diode tests give both simulators the same source cards, `.DISTO`
+directive and `.PRINT DISTO V(out)` selection. They compare the fundamental
+frequencies and the magnitudes of the two complex ngspice harmonics.
+
+- `DEC 1 100 10k` uses `AC 8m 20 DISTOF1 1m 45` to check that the 1 mV
+  distortion drive is independent of the AC drive.
+- `LIN 1 100 300` uses a 1 µA peak current source. For this analysis,
+  ngspice 44.2 counts interior points, giving 100, 200 and 300 Hz.
+- `OCT 1 100 750` stops at 400 Hz. Two series voltage sources at 45° and
+  −45° test the effect of relative phase on their combined peak amplitude.
+
+In ngspice 44.2, a current source's `DISTOF1` drive gave the opposite sign
+to its AC drive in the diode fixture. The single current drive has the same
+harmonic magnitudes under either convention. These tests exclude mixed
+voltage and current drives where the sign can change the combined amplitude.
+
+The JFET distortion test applies a 1 mV peak gate drive at 100 Hz, 1 kHz
+and 10 kHz. It covers the N-channel amplifier in saturation and the P-channel
+amplifier in the ohmic region with drain and source reversed.
 
 ## Transient comparisons
 

@@ -1083,6 +1083,96 @@ fn biased_diode_pole_and_weak_signal_harmonics() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn disto_directive_decade_uses_distof1_instead_of_ac() {
+    compare_diode_disto("V1 in 0 DC 0.9 AC 8m 20 DISTOF1 1m 45", "DEC 1 100 10k");
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn disto_directive_linear_current_input() {
+    // LIN counts interior frequencies. This yields 100, 200 and 300 Hz.
+    compare_diode_disto(
+        "V1 in 0 DC 0.9\nI1 0 out DC 0 DISTOF1 1u 35",
+        "LIN 1 100 300",
+    );
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn disto_directive_octave_with_quadrature_voltage_sources() {
+    // A relative phase shift changes the peak amplitude of the combined drive.
+    compare_diode_disto(
+        "V1 upstream 0 DC 0.9 DISTOF1 1m 45\nV2 in upstream DC 0 DISTOF1 0.5m -45",
+        "OCT 1 100 750",
+    );
+}
+
+fn compare_diode_disto(sources: &str, sweep: &str) {
+    let deck = format!(
+        "* Single-tone diode distortion\n{sources}\nR1 in out 1k\nC1 out 0 10n\n\
+         D1 out 0 DM\n.MODEL DM D(IS=1e-14 N=1.15)\n.DISTO {sweep}\n.PRINT DISTO V(out)\n"
+    );
+    compare_disto_peaks(&deck, sweep, 1e-4);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn disto_directive_jfet_channel_regions() {
+    for (model, terminals, rail) in [("NJF", "out gate 0", 10.0), ("PJF", "0 gate out", -0.5)] {
+        let amplifier = jfet_amplifier(model, terminals, rail, "DISTOF1 1m");
+        let deck = format!("{amplifier}.DISTO DEC 1 100 10k\n.PRINT DISTO V(out)\n");
+        compare_disto_peaks(&deck, model, 1e-6);
+    }
+}
+
+fn compare_disto_peaks(deck: &str, label: &str, relative: f64) {
+    let mut session = SimulationSession::from_netlist(deck).unwrap();
+    let RunOutput::Distortion {
+        results,
+        reference_signal,
+        ..
+    } = session.run(AnalysisRequest::Infer).unwrap()
+    else {
+        panic!("expected distortion output from {deck}")
+    };
+    assert_eq!(reference_signal, "out");
+    let probes: [String; 9] = std::array::from_fn(|i| {
+        let index = i / 3;
+        match i % 3 {
+            0 => format!("real(disto1.frequency[{index}])"),
+            1 => format!("mag(disto1.out[{index}])"),
+            _ => format!("mag(disto2.out[{index}])"),
+        }
+    });
+    let reference = ngspice(deck, "run", probes);
+    assert_eq!(results.len(), 3);
+    for (point, &[frequency, second, third]) in results.iter().zip(reference.as_chunks::<3>().0) {
+        compare(
+            &format!("{label} frequency Hz"),
+            point.frequency,
+            frequency,
+            0.0,
+            1e-12,
+        );
+        compare(
+            &format!("{label} H2 V at {frequency:.6} Hz"),
+            point.second_harmonic_amplitude,
+            second,
+            0.0,
+            relative,
+        );
+        compare(
+            &format!("{label} H3 V at {frequency:.6} Hz"),
+            point.third_harmonic_amplitude,
+            third,
+            0.0,
+            relative,
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn njf_common_source_bias_and_gain() {
     compare_jfet_amplifier("NJF", 1.0);
 }
@@ -1093,11 +1183,11 @@ fn pjf_common_source_bias_and_gain() {
     compare_jfet_amplifier("PJF", -1.0);
 }
 
-fn jfet_amplifier(model: &str, terminals: &str, rail: f64) -> String {
+fn jfet_amplifier(model: &str, terminals: &str, rail: f64, drive: &str) -> String {
     // ngspice uses VTO=-2 for both depletion-mode polarities. Keep the
     // positive AC drive while reversing the DC supplies for the P-channel case.
     format!(
-        "* Common-source JFET\nVdd rail 0 DC {rail}\nVg gate 0 DC {} AC 1\n\
+        "* Common-source JFET\nVdd rail 0 DC {rail}\nVg gate 0 DC {} {drive}\n\
          R1 rail out 1k\nC1 out 0 100n\nJ1 {terminals} MOD\n\
          .MODEL MOD {model}(LEVEL=1 BETA=200u VTO=-2 LAMBDA=0.02 IS=1e-14 NLEV=2)\n",
         -0.5 * rail.signum()
@@ -1108,7 +1198,7 @@ fn compare_jfet_amplifier(model: &str, sign: f64) {
     for terminals in ["out gate 0", "0 gate out"] {
         for supply in [10.0, 0.5] {
             let rail = sign * supply;
-            let deck = jfet_amplifier(model, terminals, rail);
+            let deck = jfet_amplifier(model, terminals, rail, "AC 1");
             let session = SimulationSession::from_netlist(&deck).unwrap();
             let circuit = session.circuit();
             let out = circuit.get_node_index("out").unwrap() - 1;
@@ -1169,7 +1259,7 @@ fn compare_jfet_noise(model: &str, sign: f64) {
     for terminals in ["out gate 0", "0 gate out"] {
         for supply in [10.0, 0.5] {
             let rail = sign * supply;
-            let deck = jfet_amplifier(model, terminals, rail);
+            let deck = jfet_amplifier(model, terminals, rail, "AC 1");
             let session = SimulationSession::from_netlist(&deck).unwrap();
             let samples = NoiseAnalysis::new(100.0, 1e4, 1)
                 .run_sweep_with_input(session.circuit(), "Vg", ACSweepMode::Decade)
