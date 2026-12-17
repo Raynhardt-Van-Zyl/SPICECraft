@@ -12,7 +12,9 @@ use std::collections::HashSet;
 
 impl SimulationSession {
     pub(super) fn infer_report(&mut self) -> Result<Option<RunOutput>> {
-        use AnalysisSpec::{AcSweep, Fourier, Measure, Transient, TransientUic, TransientWindow};
+        use AnalysisSpec::{
+            AcSweep, DcSweep, Fourier, Measure, Transient, TransientUic, TransientWindow,
+        };
 
         if !self
             .analyses
@@ -30,11 +32,15 @@ impl SimulationSession {
                 Some(plot @ (Transient { .. } | TransientWindow { .. } | TransientUic { .. })),
                 None,
             ) => (AnalysisKind::Tran, plot),
+            (Some(plot @ DcSweep { .. }), None) => (AnalysisKind::Dc, plot),
             (Some(plot @ AcSweep { .. }), None) => (AnalysisKind::Ac, plot),
             _ => {
-                return Err(SpicError::Analysis(
-                    ".MEAS or .FOUR requires one matching .TRAN or .AC analysis".into(),
-                ))
+                let message = if self.analyses.iter().any(|a| matches!(a, Fourier(_))) {
+                    ".FOUR requires exactly one .TRAN analysis"
+                } else {
+                    ".MEAS requires one .TRAN, .AC or single-target .DC analysis"
+                };
+                return Err(SpicError::Analysis(message.into()));
             }
         };
         let request = AnalysisRequest::infer_from_specs(std::slice::from_ref(plot));
@@ -81,6 +87,9 @@ impl SimulationSession {
         }
 
         let results = match self.run(request)? {
+            RunOutput::DcSweep { result, .. } => {
+                measurements.evaluate_dc_with_circuit(&self.circuit, &result)?
+            }
             RunOutput::Ac { results, .. } => {
                 measurements.evaluate_ac_with_circuit(&self.circuit, &results)?
             }
@@ -108,7 +117,7 @@ impl SimulationSession {
                 }
                 measurements.evaluate_transient_with_circuit(&self.circuit, &result)?
             }
-            _ => unreachable!("the report request was validated as a transient or AC plot"),
+            _ => unreachable!("the report request was validated as a DC, AC or transient plot"),
         };
         Ok(Some(RunOutput::Measurements {
             analysis: kind,

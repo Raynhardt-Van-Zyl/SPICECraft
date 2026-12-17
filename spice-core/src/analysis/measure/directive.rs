@@ -21,13 +21,17 @@ impl Measurement {
         let analysis_type = match analysis.to_ascii_uppercase().as_str() {
             "TRAN" => AnalysisKind::Tran,
             "AC" => AnalysisKind::Ac,
-            _ => return Err(invalid("only TRAN and AC are supported")),
+            "DC" => AnalysisKind::Dc,
+            _ => return Err(invalid("only TRAN, AC and DC are supported")),
         };
         if !valid_name(name) {
             return Err(invalid("invalid measurement name"));
         }
         let tail = tail.join(" ");
-        if analysis_type == AnalysisKind::Tran && operation.eq_ignore_ascii_case("TRIG") {
+        if operation.eq_ignore_ascii_case("TRIG") {
+            if analysis_type != AnalysisKind::Tran {
+                return Err(invalid("TRIG and TARG require TRAN"));
+            }
             // Only search for the separator after the trigger probe. Its
             // node name could itself be TARG, even with internal spaces.
             let options = if tail.starts_with(['V', 'v']) {
@@ -51,39 +55,41 @@ impl Measurement {
                 analysis_type,
             });
         }
-        let (expr, options) = super::voltage_probe(&tail)?;
-        let operation = operation.to_ascii_uppercase();
-        let measure_type = match (analysis_type, operation.as_str()) {
-            (AnalysisKind::Ac, "MAX" | "MIN") if !options.is_empty() => {
-                return Err(invalid("unexpected options after AC voltage probe"));
+        let (expr, options) = measurement_probe(&tail, analysis_type)?;
+        let condition = |probe, options: &str| {
+            let event = crossing(probe, options)?;
+            if analysis_type != AnalysisKind::Tran && event.delay.is_some() {
+                return Err(invalid("TD requires TRAN"));
             }
-            (AnalysisKind::Ac, "MAX") => MeasureType::Max,
-            (AnalysisKind::Ac, "MIN") => MeasureType::Min,
-            (AnalysisKind::Tran, "MAX") => statistic(WindowStatistic::Max, options)?,
-            (AnalysisKind::Tran, "MIN") => statistic(WindowStatistic::Min, options)?,
-            (AnalysisKind::Tran, "PP") => statistic(WindowStatistic::PeakToPeak, options)?,
-            (AnalysisKind::Tran, "RMS") => statistic(WindowStatistic::Rms, options)?,
-            (AnalysisKind::Tran, "AVG") => statistic(WindowStatistic::Average, options)?,
-            (AnalysisKind::Tran, "INTEG") => statistic(WindowStatistic::Integral, options)?,
-            (AnalysisKind::Tran, "WHEN") => MeasureType::When {
-                condition: crossing(expr.clone(), options)?,
+            Ok(event)
+        };
+        let operation = operation.to_ascii_uppercase();
+        let measure_type = match operation.as_str() {
+            "MAX" => statistic(WindowStatistic::Max, options, analysis_type)?,
+            "MIN" => statistic(WindowStatistic::Min, options, analysis_type)?,
+            "PP" => statistic(WindowStatistic::PeakToPeak, options, analysis_type)?,
+            "RMS" => statistic(WindowStatistic::Rms, options, analysis_type)?,
+            "AVG" => statistic(WindowStatistic::Average, options, analysis_type)?,
+            "INTEG" => statistic(WindowStatistic::Integral, options, analysis_type)?,
+            "WHEN" => MeasureType::When {
+                condition: condition(expr.clone(), options)?,
                 find: None,
             },
-            (AnalysisKind::Tran, "FIND") => {
+            "FIND" => {
                 let when = options
                     .strip_prefix(' ')
                     .and_then(|s| s.split_once(' '))
                     .filter(|(keyword, _)| keyword.eq_ignore_ascii_case("WHEN"));
                 if let Some((_, tail)) = when {
-                    let (probe, options) = voltage_probe(tail)?;
+                    let (probe, options) = measurement_probe(tail, analysis_type)?;
                     MeasureType::When {
-                        condition: crossing(probe, options)?,
+                        condition: condition(probe, options)?,
                         find: Some(expr.clone()),
                     }
                 } else {
                     MeasureType::FindAt {
                         expr: expr.clone(),
-                        at: find_time(options)?,
+                        at: find_at(options, analysis_type)?,
                     }
                 }
             }
@@ -122,14 +128,43 @@ pub(crate) fn voltage_probe(text: &str) -> Result<(String, &str)> {
     Ok((expr, tail))
 }
 
-fn find_time(options: &str) -> Result<f64> {
-    options
+pub(super) fn measurement_probe(text: &str, analysis: AnalysisKind) -> Result<(String, &str)> {
+    if analysis != AnalysisKind::Ac {
+        return voltage_probe(text);
+    }
+    let (function, rest) = text
+        .split_once('(')
+        .ok_or_else(|| invalid("expected an AC voltage probe"))?;
+    let function = function.trim_end().to_ascii_uppercase();
+    super::Projection::parse(&function)
+        .ok_or_else(|| invalid("expected V, VM, VDB, VR, VI or VP for AC"))?;
+    let (args, tail) = rest
+        .split_once(')')
+        .ok_or_else(|| invalid("unterminated AC voltage probe"))?;
+    // Use the same node validation as V(), without allowing AC projections
+    // in other directives or changing the spelling of the node names.
+    let (mut probe, _) = voltage_probe(&format!("V({args})"))?;
+    probe.replace_range(..1, &function);
+    Ok((probe, tail))
+}
+
+fn coordinate(literal: &str, analysis: AnalysisKind) -> Result<f64> {
+    let value = literal_value(literal)
+        .ok_or_else(|| invalid("AT, FROM and TO require finite numeric literals"))?;
+    match analysis {
+        AnalysisKind::Tran if value < 0.0 => Err(invalid("TRAN times must be nonnegative")),
+        AnalysisKind::Ac if value < 0.0 => Err(invalid("AC frequencies must be nonnegative")),
+        _ => Ok(value),
+    }
+}
+
+fn find_at(options: &str, analysis: AnalysisKind) -> Result<f64> {
+    let (_, value) = options
         .strip_prefix(' ')
         .and_then(|rest| rest.split_once('='))
         .filter(|(key, _)| key.trim().eq_ignore_ascii_case("AT"))
-        .and_then(|(_, value)| literal_value(value.trim()))
-        .filter(|at| *at >= 0.0)
-        .ok_or_else(|| invalid("TRAN FIND requires AT=<nonnegative time literal> or WHEN"))
+        .ok_or_else(|| invalid("FIND requires AT=<value> or WHEN"))?;
+    coordinate(value.trim(), analysis)
 }
 
 fn operand(input: &str) -> (&str, &str) {
@@ -137,7 +172,11 @@ fn operand(input: &str) -> (&str, &str) {
     input.split_once(char::is_whitespace).unwrap_or((input, ""))
 }
 
-fn statistic(statistic: WindowStatistic, mut options: &str) -> Result<MeasureType> {
+fn statistic(
+    statistic: WindowStatistic,
+    mut options: &str,
+    analysis: AnalysisKind,
+) -> Result<MeasureType> {
     if options.is_empty() {
         return Ok(statistic.into());
     }
@@ -149,20 +188,22 @@ fn statistic(statistic: WindowStatistic, mut options: &str) -> Result<MeasureTyp
     while !options.is_empty() {
         let (key, tail) = options
             .split_once('=')
-            .ok_or_else(|| invalid("expected FROM=time or TO=time"))?;
+            .ok_or_else(|| invalid("expected FROM=<value> or TO=<value>"))?;
         let (literal, rest) = operand(tail);
         options = rest;
-        let bound = literal_value(literal)
-            .filter(|t| *t >= 0.0)
-            .ok_or_else(|| invalid("FROM and TO require nonnegative time literals"))?;
+        let bound = coordinate(literal, analysis)?;
         match key.trim().to_ascii_uppercase().as_str() {
             "FROM" if from.is_none() => from = Some(bound),
             "TO" if to.is_none() => to = Some(bound),
             _ => return Err(invalid("expected at most one FROM and one TO")),
         }
     }
-    if to.is_some_and(|end| end <= from.unwrap_or(0.0)) {
-        return Err(invalid("TO must be later than FROM"));
+    if analysis == AnalysisKind::Dc {
+        if from.is_some() && from == to {
+            return Err(invalid("DC FROM and TO must be distinct"));
+        }
+    } else if to.is_some_and(|end| end <= from.unwrap_or(0.0)) {
+        return Err(invalid("TO must be greater than FROM"));
     }
     Ok(MeasureType::Window {
         statistic,
@@ -177,8 +218,8 @@ pub(super) fn crossing(probe: String, options: &str) -> Result<Crossing> {
         .strip_prefix('=')
         .ok_or_else(|| invalid("WHEN requires a voltage probe equal to a threshold"))?;
     let (level, rest) = operand(condition);
-    let threshold = literal_value(level)
-        .ok_or_else(|| invalid("WHEN requires a finite voltage threshold literal"))?;
+    let threshold =
+        literal_value(level).ok_or_else(|| invalid("WHEN requires a finite threshold literal"))?;
     edge_options(probe, rest, Some(threshold))
 }
 

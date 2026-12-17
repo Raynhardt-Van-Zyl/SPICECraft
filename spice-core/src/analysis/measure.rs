@@ -1,15 +1,17 @@
 mod crossing;
 mod directive;
+mod samples;
 mod window;
 
 pub use crossing::{Crossing, TimingEvent};
 pub(crate) use directive::voltage_probe;
 pub use window::WindowStatistic;
 
-use crate::analysis::{ACResult, TransientResult};
+use crate::analysis::{ACResult, DCSweepResult, TransientResult};
 use crate::circuit::Circuit;
 use crate::{Result, SpicError};
 use nalgebra::DVector;
+use samples::{Projection, Samples};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
@@ -22,7 +24,7 @@ pub enum MeasureType {
     Peak,
     Sum,
     Integr,
-    /// A transient statistic on a nonempty interval, in absolute seconds.
+    /// A statistic over a nonempty interval of recorded time, frequency or DC sweep values.
     /// Omitted endpoints default to the first or last recorded sample.
     Window {
         statistic: WindowStatistic,
@@ -39,7 +41,7 @@ pub enum MeasureType {
         trigger: TimingEvent,
         target: TimingEvent,
     },
-    /// The crossing time itself, or a second voltage sampled at that crossing.
+    /// The crossing coordinate, or a second signal sampled at that crossing.
     When {
         condition: Crossing,
         find: Option<String>,
@@ -170,14 +172,25 @@ fn validate_trace(times: Option<&[f64]>, values: &[f64]) -> Result<()> {
         ));
     }
     if let Some(t) = times {
-        if t.len() != values.len()
-            || !t.iter().all(|x| x.is_finite())
-            || t.windows(2).any(|w| w[0] >= w[1])
-        {
-            return Err(SpicError::Analysis(
-                "measurement requires one strictly increasing, finite timestamp per sample".into(),
-            ));
-        }
+        validate_axis(t, values.len(), false)?;
+    }
+    Ok(())
+}
+
+fn validate_axis(axis: &[f64], count: usize, descending: bool) -> Result<()> {
+    if axis.len() != count
+        || !axis.iter().all(|x| x.is_finite())
+        || axis.windows(2).any(|w| {
+            if descending {
+                w[0] <= w[1]
+            } else {
+                w[0] >= w[1]
+            }
+        })
+    {
+        return Err(SpicError::Analysis(
+            "measurement requires a finite, strictly monotone coordinate for each sample".into(),
+        ));
     }
     Ok(())
 }
@@ -193,7 +206,7 @@ pub(crate) fn measure_trace(
     if let Some(t) = times {
         if t.len() < 2 && matches!(kind, MeasureType::Avg | MeasureType::Rms) {
             return Err(SpicError::Analysis(
-                "transient average and RMS require a nonzero time interval".into(),
+                "average and RMS require a nonzero interval".into(),
             ));
         }
         match kind {
@@ -203,7 +216,7 @@ pub(crate) fn measure_trace(
         }
     } else if matches!(kind, MeasureType::Integr | MeasureType::FindAt { .. }) {
         return Err(SpicError::Analysis(
-            "INTEG and FIND AT require transient timestamps".into(),
+            "INTEG and FIND AT require sample coordinates".into(),
         ));
     }
 
@@ -241,7 +254,7 @@ fn integral(times: &[f64], values: &[f64]) -> Result<f64> {
     let last = times.len() - 1;
     if last == 0 {
         return Err(SpicError::Analysis(
-            "transient INTEG requires a nonzero time interval".into(),
+            "INTEG requires a nonzero interval".into(),
         ));
     }
 
@@ -275,7 +288,7 @@ fn integral(times: &[f64], values: &[f64]) -> Result<f64> {
     if area.is_finite() {
         Ok(area)
     } else {
-        Err(SpicError::Analysis("transient INTEG overflowed".into()))
+        Err(SpicError::Analysis("INTEG overflowed".into()))
     }
 }
 
@@ -284,7 +297,7 @@ fn interpolate(times: &[f64], values: &[f64], at: f64) -> Result<f64> {
     let end = times[times.len() - 1];
     if !at.is_finite() || !(start..=end).contains(&at) {
         return Err(SpicError::Analysis(format!(
-            "FIND AT={at} must be finite and within the recorded interval [{start}, {end}] s"
+            "FIND AT={at} must be finite and within the recorded interval [{start}, {end}]"
         )));
     }
     let right = times.partition_point(|&t| t < at);
@@ -431,26 +444,25 @@ pub(crate) fn node_trace(
     voltages: &[DVector<f64>],
     node: &str,
 ) -> Result<Vec<f64>> {
-    let node = VoltageProbe::parse(Some(circuit), node)?;
-    voltages
-        .iter()
-        .enumerate()
-        .map(|(sample, row)| node.read(row.as_slice(), sample))
-        .collect()
+    VoltageProbe::parse(Some(circuit), node, false)?.trace(voltages)
 }
 
 struct VoltageProbe<'a> {
     positive: Node<'a>,
     negative: Node<'a>,
+    projection: Projection,
 }
 
 impl<'a> VoltageProbe<'a> {
-    fn parse(circuit: Option<&Circuit>, expr: &'a str) -> Result<Self> {
+    fn parse(circuit: Option<&Circuit>, expr: &'a str, ac: bool) -> Result<Self> {
         let expr = expr.trim();
         let invalid =
             || SpicError::Analysis(format!("expected a node, V(node), or V(a,b), got '{expr}'"));
+        let mut projection = Projection::Magnitude;
         let (positive, negative) = if let Some((function, args)) = expr.split_once('(') {
-            if !function.trim().eq_ignore_ascii_case("v") {
+            if ac {
+                projection = Projection::parse(function.trim()).ok_or_else(invalid)?;
+            } else if !function.trim().eq_ignore_ascii_case("v") {
                 return Err(invalid());
             }
             let args = args.strip_suffix(')').ok_or_else(invalid)?;
@@ -477,6 +489,7 @@ impl<'a> VoltageProbe<'a> {
         Ok(Self {
             positive: Node::resolve(circuit, positive)?,
             negative: Node::resolve(circuit, negative)?,
+            projection,
         })
     }
 
@@ -487,103 +500,12 @@ impl<'a> VoltageProbe<'a> {
         Ok(self.positive.read(row, sample)? - self.negative.read(row, sample)?)
     }
 
-    fn trace(&self, result: &TransientResult) -> Result<Vec<f64>> {
-        result
-            .voltages
+    fn trace(&self, voltages: &[DVector<f64>]) -> Result<Vec<f64>> {
+        voltages
             .iter()
             .enumerate()
             .map(|(i, row)| self.read(row.as_slice(), i))
             .collect()
-    }
-}
-
-enum Samples<'a> {
-    Transient(&'a TransientResult),
-    Ac(&'a [ACResult]),
-}
-
-impl Samples<'_> {
-    fn evaluate(&self, circuit: Option<&Circuit>, measurement: &Measurement) -> Result<f64> {
-        let kind = &measurement.measure_type;
-        let expr = match kind {
-            MeasureType::Delay { trigger, target } => {
-                return trigger.delay_to(target, circuit, self);
-            }
-            MeasureType::When { condition, find } => {
-                return condition.evaluate(circuit, self, find.as_deref());
-            }
-            MeasureType::FindWhen {
-                expr,
-                condition,
-                edge,
-            } => {
-                let (probe, options) = voltage_probe(condition.trim())?;
-                let mut crossing = directive::crossing(probe, options)?;
-                crossing.edge = *edge;
-                return crossing.evaluate(circuit, self, Some(expr));
-            }
-            MeasureType::Rise { count, threshold } | MeasureType::Fall { count, threshold } => {
-                let edge = if matches!(kind, MeasureType::Rise { .. }) {
-                    Edge::Rising
-                } else {
-                    Edge::Falling
-                };
-                return Crossing {
-                    probe: measurement.expr.clone(),
-                    threshold: *threshold,
-                    edge,
-                    count: Some(*count),
-                    delay: None,
-                }
-                .evaluate(circuit, self, None);
-            }
-            MeasureType::FindAt { expr, .. } => expr,
-            _ => &measurement.expr,
-        };
-        self.measure(&VoltageProbe::parse(circuit, expr)?, kind)
-    }
-
-    fn measure(&self, probe: &VoltageProbe<'_>, kind: &MeasureType) -> Result<f64> {
-        match self {
-            Self::Transient(result) => {
-                let mut values = probe.trace(result)?;
-                let times = &result.time_points;
-                match kind {
-                    MeasureType::Window {
-                        statistic,
-                        from,
-                        to,
-                    } => statistic.measure(times, &mut values, *from, *to),
-                    _ => measure_trace(kind, Some(times), &values),
-                }
-            }
-            Self::Ac(results) => {
-                if !matches!(kind, MeasureType::Max | MeasureType::Min) {
-                    return Err(SpicError::Analysis(
-                        "AC measurements support only minimum and maximum voltage magnitude".into(),
-                    ));
-                }
-                let values = results
-                    .iter()
-                    .enumerate()
-                    .map(|(i, sample)| {
-                        if !sample.frequency.is_finite()
-                            || sample.frequency < 0.0
-                            || !sample.omega.is_finite()
-                            || sample.omega < 0.0
-                        {
-                            return Err(SpicError::Analysis(format!(
-                                "invalid AC frequency at sample {i}"
-                            )));
-                        }
-                        // Preserve phase cancellation by subtracting the complex
-                        // phasors before taking the magnitude.
-                        Ok(probe.read(sample.voltages.as_slice(), i)?.norm())
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                measure_trace(kind, None, &values)
-            }
-        }
     }
 }
 
@@ -627,24 +549,34 @@ impl MeasureEvaluator {
         self.evaluate(Some(circuit), Samples::Transient(result))
     }
 
-    /// Measure the minimum or maximum magnitude of one unnamed AC signal.
+    /// Evaluate voltages along a single DC sweep. Crossings follow the
+    /// original traversal, including decreasing source values.
+    pub fn evaluate_dc_with_circuit(
+        &mut self,
+        circuit: &Circuit,
+        result: &DCSweepResult,
+    ) -> Result<Vec<MeasureResult>> {
+        self.evaluate(Some(circuit), Samples::Dc(result))
+    }
+
+    /// Measure one unnamed AC signal.
     /// Unsupported requests are skipped. Multiple columns require
     /// [Self::evaluate_ac_with_circuit] to resolve node references.
     pub fn evaluate_ac(&mut self, results: &[ACResult]) -> Vec<MeasureResult> {
-        self.evaluate(None, Samples::Ac(results))
+        self.evaluate(None, Samples::ac(results))
             .unwrap_or_default()
     }
 
-    /// Measure the minimum or maximum recorded voltage magnitude across an AC
-    /// sweep. Bare nodes and V(node) are ground-referenced. V(a,b) measures
-    /// the magnitude of the complex difference. No peaks are interpolated.
+    /// Measure an AC sweep. Bare nodes, V and VM give magnitude. VR and VI
+    /// give real and imaginary parts, VDB gives dB relative to one volt, and
+    /// VP gives principal phase in radians. Interpolation is linear in hertz.
     /// A failed request clears the result cache without publishing partial data.
     pub fn evaluate_ac_with_circuit(
         &mut self,
         circuit: &Circuit,
         results: &[ACResult],
     ) -> Result<Vec<MeasureResult>> {
-        self.evaluate(Some(circuit), Samples::Ac(results))
+        self.evaluate(Some(circuit), Samples::ac(results))
     }
 
     fn evaluate(
@@ -658,7 +590,11 @@ impl MeasureEvaluator {
                 AnalysisKind::Tran,
                 result.voltages.iter().all(|v| v.len() == 1),
             ),
-            Samples::Ac(results) => (
+            Samples::Dc(result) => (
+                AnalysisKind::Dc,
+                result.node_voltages.iter().all(|v| v.len() == 1),
+            ),
+            Samples::Ac(results, _) => (
                 AnalysisKind::Ac,
                 results.iter().all(|r| r.voltages.len() == 1),
             ),

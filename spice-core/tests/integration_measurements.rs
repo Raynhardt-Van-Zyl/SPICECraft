@@ -227,7 +227,7 @@ fn ac_rejects_unknown_or_malformed_requests_without_partial_results() {
         evaluator.measurements.pop();
     }
     let mut unsupported = Measurement::new_ac_max("bad", "out");
-    unsupported.measure_type = MeasureType::Rms;
+    unsupported.measure_type = MeasureType::Sum;
     evaluator.add_measurement(unsupported);
     assert!(evaluator
         .evaluate_ac_with_circuit(&circuit, &sweep)

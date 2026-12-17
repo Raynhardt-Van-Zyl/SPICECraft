@@ -1,4 +1,4 @@
-use super::{interpolate_segment, validate_trace, Edge, Samples, VoltageProbe};
+use super::{interpolate_segment, validate_axis, validate_trace, Edge, Samples, VoltageProbe};
 use crate::{circuit::Circuit, Result, SpicError};
 
 /// An independent time reference for a TRIG or TARG event.
@@ -23,8 +23,8 @@ impl TimingEvent {
         }
         if let (None, Self::Crossing(a), Self::Crossing(b)) = (circuit, self, target) {
             if !same_signal(
-                &VoltageProbe::parse(None, &a.probe)?,
-                &VoltageProbe::parse(None, &b.probe)?,
+                &samples.probe(None, &a.probe)?,
+                &samples.probe(None, &b.probe)?,
             ) {
                 return Err(SpicError::Analysis(
                     "TRIG and TARG with two signals require a circuit".into(),
@@ -55,7 +55,7 @@ impl TimingEvent {
     }
 }
 
-/// A transient voltage threshold. Count matching arrivals after TD.
+/// A threshold on a scalar trace. Only transient crossings support TD.
 /// Remaining at the threshold for several samples counts as one arrival.
 #[derive(Debug, Clone)]
 pub struct Crossing {
@@ -75,11 +75,9 @@ impl Crossing {
         samples: &Samples<'_>,
         find: Option<&str>,
     ) -> Result<f64> {
-        let Samples::Transient(result) = samples else {
-            return Err(SpicError::Analysis(
-                "WHEN requires transient samples".into(),
-            ));
-        };
+        if self.delay.is_some() && !matches!(samples, Samples::Transient(_)) {
+            return Err(SpicError::Analysis("TD requires transient samples".into()));
+        }
         if !self.threshold.is_finite()
             || self.delay.is_some_and(|td| !td.is_finite() || td < 0.0)
             || self.count == Some(0)
@@ -88,18 +86,19 @@ impl Crossing {
                 "invalid WHEN threshold, delay or crossing count".into(),
             ));
         }
-        let times = &result.time_points;
-        let trigger = VoltageProbe::parse(circuit, &self.probe)?;
-        let levels = trigger.trace(result)?;
-        validate_trace(Some(times), &levels)?;
+        let axis = samples.axis();
+        let trigger = samples.probe(circuit, &self.probe)?;
+        let levels = samples.trace(&trigger)?;
+        validate_trace(None, &levels)?;
+        validate_axis(axis, levels.len(), samples.descending())?;
         let signal = if let Some(expr) = find {
-            let probe = VoltageProbe::parse(circuit, expr)?;
+            let probe = samples.probe(circuit, expr)?;
             if circuit.is_none() && !same_signal(&trigger, &probe) {
                 return Err(SpicError::Analysis(
                     "FIND WHEN with two signals requires a circuit".into(),
                 ));
             }
-            let values = probe.trace(result)?;
+            let values = samples.trace(&probe)?;
             validate_trace(None, &values)?;
             Some(values)
         } else {
@@ -126,14 +125,14 @@ impl Crossing {
             };
             let at_crossing =
                 |values: &[f64]| interpolate_segment(&levels, values, low, high, self.threshold);
-            let time = at_crossing(times);
-            if self.delay.is_some_and(|td| time <= td) {
+            let coordinate = at_crossing(axis);
+            if self.delay.is_some_and(|td| coordinate <= td) {
                 continue;
             }
             matches += 1;
             // Interpolate with the original voltage fraction. The crossing
-            // time can round to one endpoint on a very short interval.
-            let value = signal.as_deref().map_or(time, at_crossing);
+            // coordinate can round to one endpoint on a very short interval.
+            let value = signal.as_deref().map_or(coordinate, at_crossing);
             if self.count == Some(matches) {
                 return Ok(value);
             }

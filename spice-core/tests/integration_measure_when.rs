@@ -79,8 +79,8 @@ fn malformed_or_ambiguous_conditions_are_parse_errors() {
         }
     }
     for line in [
-        ".MEAS AC x WHEN V(out)=1",
-        ".MEAS AC x FIND V(a) WHEN V(out)=1",
+        ".MEAS AC x WHEN V(out)=1 TD=0",
+        ".MEAS AC x FIND V(a) WHEN V(out)=1 RISE=1 TD=1",
         ".MEAS TRAN x FIND V(a)WHEN V(out)=1",
         ".MEAS TRAN x FIND V(a) WHEN",
         ".MEAS TRAN x FIND V(a) AT=1 WHEN V(out)=1",

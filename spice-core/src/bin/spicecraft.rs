@@ -19,7 +19,8 @@ Read a UTF-8 SPICE netlist from a file or use - for standard input.
 Write the first inferred analysis as CSV to standard output.
 
 Supported analyses: .OP (default), .DC, .AC, .TRAN, .TF, .NOISE, .PZ, .SENS, .DISTO,
-.STEP PARAM and .STEP TEMP. Reports: .MEAS with .TRAN or .AC, .FOUR with .TRAN.
+.STEP PARAM and .STEP TEMP. Use .MEAS with .TRAN, .AC or a single-target .DC sweep.
+Use .FOUR with .TRAN.
 Use --help for this message or --version for the version.";
 
 fn main() -> ExitCode {

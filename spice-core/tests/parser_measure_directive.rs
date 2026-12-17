@@ -1,28 +1,70 @@
 use spice_core::{
-    analysis::{measure::AnalysisKind, MeasureType, Measurement},
+    analysis::{
+        measure::{AnalysisKind, Edge, WindowStatistic},
+        MeasureType, Measurement,
+    },
     SpicError,
 };
 
 #[test]
-fn transient_operations_preserve_identifiers_and_normalize_differential_probes() {
-    for operation in ["MAX", "MIN", "PP", "RMS", "AVG", "INTEG"] {
-        let line = format!(
-            "  .MeAsUrE \t TrAn Peak_2 {} v  (  X1.Out , Ref  ); comment AT=100n\r\n",
-            operation.to_lowercase()
-        );
-        let measurement = Measurement::from_directive(&line).unwrap();
-        assert_eq!(measurement.name, "Peak_2");
-        assert_eq!(measurement.analysis_type, AnalysisKind::Tran);
-        assert_eq!(measurement.expr, "V(X1.Out,Ref)");
-        assert!(matches!(
-            (operation, measurement.measure_type),
-            ("MAX", MeasureType::Max)
-                | ("MIN", MeasureType::Min)
-                | ("PP", MeasureType::Pp)
-                | ("RMS", MeasureType::Rms)
-                | ("AVG", MeasureType::Avg)
-                | ("INTEG", MeasureType::Integr)
-        ));
+fn statistics_preserve_identifiers_and_normalize_differential_probes() {
+    for (analysis, kind) in [
+        ("TrAn", AnalysisKind::Tran),
+        ("Dc", AnalysisKind::Dc),
+        ("aC", AnalysisKind::Ac),
+    ] {
+        for operation in ["MAX", "MIN", "PP", "RMS", "AVG", "INTEG"] {
+            let line = format!(
+                "  .MeAsUrE \t {analysis} Peak_2 {} v  (  X1.Out , Ref  ); comment AT=100n\r\n",
+                operation.to_lowercase()
+            );
+            let measurement = Measurement::from_directive(&line).unwrap();
+            assert_eq!(measurement.name, "Peak_2");
+            assert_eq!(measurement.analysis_type, kind);
+            assert_eq!(measurement.expr, "V(X1.Out,Ref)");
+            assert!(matches!(
+                (operation, measurement.measure_type),
+                ("MAX", MeasureType::Max)
+                    | ("MIN", MeasureType::Min)
+                    | ("PP", MeasureType::Pp)
+                    | ("RMS", MeasureType::Rms)
+                    | ("AVG", MeasureType::Avg)
+                    | ("INTEG", MeasureType::Integr)
+            ));
+        }
+    }
+}
+
+#[test]
+fn sweep_statistics_keep_signed_dc_windows_and_increasing_ac_frequencies() {
+    for (operation, expected) in [
+        ("MAX", WindowStatistic::Max),
+        ("MIN", WindowStatistic::Min),
+        ("PP", WindowStatistic::PeakToPeak),
+        ("RMS", WindowStatistic::Rms),
+        ("AVG", WindowStatistic::Average),
+        ("INTEG", WindowStatistic::Integral),
+    ] {
+        for (analysis, options, start, end) in [
+            ("DC", "FROM=-2m TO=-7m", Some(-0.002), Some(-0.007)),
+            ("DC", "TO=0 FROM=-1", Some(-1.), Some(0.)),
+            ("DC", "FROM=-5", Some(-5.), None),
+            ("DC", "TO=-3", None, Some(-3.)),
+            ("AC", "tO=2MegHz FrOm = 1kHz", Some(1e3), Some(2e6)),
+            ("AC", "FROM=0", Some(0.), None),
+            ("AC", "TO=2MegHz", None, Some(2e6)),
+        ] {
+            let line = format!(".MEAS {analysis} x {operation} V(Out) {options}");
+            let MeasureType::Window {
+                statistic,
+                from,
+                to,
+            } = Measurement::from_directive(&line).unwrap().measure_type
+            else {
+                panic!("expected a window for {line}");
+            };
+            assert_eq!((statistic, from, to), (expected, start, end), "{line}");
+        }
     }
 }
 
@@ -62,6 +104,58 @@ fn ac_min_and_max_decode_single_and_differential_voltages() {
     assert_eq!(max.expr, "V(2,0)");
 }
 
+#[test]
+fn ac_projections_apply_to_both_find_and_crossing_probes() {
+    for function in ["v", "Vm", "vDb", "vr", "Vi", "vP"] {
+        let line = format!(".measure AC x FIND {function} ( X.Out , Ref ) AT = 0");
+        let request = Measurement::from_directive(&line).unwrap();
+        let expected = format!("{}(X.Out,Ref)", function.to_ascii_uppercase());
+        assert_eq!(request.expr, expected);
+        assert!(
+            matches!(request.measure_type, MeasureType::FindAt { expr, at: 0. } if expr == expected)
+        );
+
+        let line = format!(".meas ac y FIND vP(Out) when {function}(X.Out, Ref) = -3 fall=LAST");
+        let request = Measurement::from_directive(&line).unwrap();
+        assert_eq!(request.expr, "VP(Out)");
+        let MeasureType::When { condition, find } = request.measure_type else {
+            panic!("expected a FIND WHEN");
+        };
+        assert_eq!(find.as_deref(), Some("VP(Out)"));
+        assert_eq!(condition.probe, expected);
+        assert_eq!(condition.threshold, -3.);
+        assert!(matches!(condition.edge, Edge::Falling));
+        assert_eq!(condition.count, None);
+        assert_eq!(condition.delay, None);
+    }
+}
+
+#[test]
+fn find_at_and_when_decode_signed_dc_values_and_ac_frequencies() {
+    for (analysis, at, expected, probe) in [
+        ("DC", "-1.5m", -1.5e-3, "V(Out)"),
+        ("AC", "3.25kHz", 3250., "VR(Out)"),
+    ] {
+        let line = format!(".MEASURE {analysis} x find {probe} at={at}");
+        let request = Measurement::from_directive(&line).unwrap();
+        assert!(
+            matches!(request.measure_type, MeasureType::FindAt { expr, at } if expr == probe && at == expected)
+        );
+        for (prefix, expected_find) in [("", None), ("FIND V(Y) ", Some("V(Y)"))] {
+            let line = format!(".MEAS {analysis} x {prefix}WHEN {probe}=-3m RISE=2");
+            let request = Measurement::from_directive(&line).unwrap();
+            let MeasureType::When { condition, find } = request.measure_type else {
+                panic!("expected a crossing for {line}");
+            };
+            assert_eq!(find.as_deref(), expected_find);
+            assert_eq!(condition.probe, probe);
+            assert_eq!(condition.threshold, -3e-3);
+            assert!(matches!(condition.edge, Edge::Rising));
+            assert_eq!(condition.count, Some(2));
+        }
+    }
+}
+
 fn rejects(line: &str) {
     let error = Measurement::from_directive(line).unwrap_err();
     assert!(
@@ -78,7 +172,7 @@ fn rejects_unsupported_analyses_operations_and_trailing_options() {
         ".MEAS",
         "MEAS TRAN peak MAX V(out)",
         ".MEASURES TRAN peak MAX V(out)",
-        ".MEAS DC peak MAX V(out)",
+        ".MEAS NOISE peak MAX V(out)",
         ".MEAS TRAN MAX V(out)",
         ".MEAS TRAN x=1 MAX V(out)",
         ".MEAS TRAN x MAX",
@@ -87,11 +181,49 @@ fn rejects_unsupported_analyses_operations_and_trailing_options() {
         ".MEAS TRAN x RMS V(out) FROM=3n TO=1n",
         ".MEAS TRAN x MAX V(out) AT=1n",
         ".MEAS TRAN x MAX V(out) ; comment\n.MEAS AC y MAX V(out)",
-        ".MEAS AC x PP V(out)",
-        ".MEAS AC x FIND V(out) AT=1k",
+        ".MEAS AC x PP V(out) FROM=2k TO=1k",
+        ".MEAS AC x FIND V(out) AT=-1k",
         ".MEAS AC x MAX V(out) extra",
     ] {
         rejects(line);
+    }
+}
+
+#[test]
+fn sweeps_reject_invalid_windows_and_transient_timing_options() {
+    for analysis in ["AC", "DC"] {
+        for query in [
+            "TRIG AT=0 TARG AT=1",
+            "TRIG V(a) RISE=1 TARG V(b) RISE=1",
+            "WHEN V(a)=2 TD=0",
+            "FIND V(out) WHEN V(in)=1 RISE=1 TD=1n",
+            "MAX V(a) FROM=1 TO=1",
+            "PP V(a) TO=1 TO=2",
+            "RMS V(a) FROM=1e999",
+            "INTEG V(a) TO={end}",
+            "FIND V(a) AT=1e-999",
+        ] {
+            rejects(&format!(".MEAS {analysis} x {query}"));
+        }
+    }
+    for query in [
+        "MIN V(a) FROM=-1",
+        "AVG V(a) TO=-1",
+        "WHEN VDB(,a)=-3",
+        "FIND VP(a) WHEN VI(a,,b)=1",
+        "MAX V DB(a)",
+        "MAX VMAG(a)",
+        "MAX VDB(V(a))",
+    ] {
+        rejects(&format!(".MEAS AC x {query}"));
+    }
+    for analysis in ["DC", "TRAN"] {
+        for function in ["VM", "VDB", "VR", "VI", "VP"] {
+            rejects(&format!(".MEAS {analysis} x MAX {function}(a)"));
+            rejects(&format!(
+                ".MEAS {analysis} x FIND V(a) WHEN {function}(b)=2"
+            ));
+        }
     }
 }
 

@@ -138,8 +138,8 @@ fn malformed_bounds_and_unsupported_operations_are_parse_errors() {
         );
     }
     for operation in [
-        "AC m MAX V(x)",
-        "AC m MIN V(x)",
+        "AC m FIND VM(x) AT=1",
+        "AC m WHEN VR(x)=1",
         "TRAN m FIND V(x) AT=1",
         "TRAN m FIND V(y) WHEN V(x)=1",
         "TRAN m WHEN V(x)=1",
