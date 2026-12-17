@@ -1,5 +1,7 @@
 use crate::{
-    circuit::elements::{BJTModel, BJTPolarity, Diode, JFETModel, MosfetModel, MosfetPolarity, VT},
+    circuit::elements::{
+        BJTModel, BJTPolarity, Diode, JFETModel, JFETPolarity, MosfetModel, MosfetPolarity, VT,
+    },
     netlist::{ModelSpec, NetlistDocument},
     Result, SpicError,
 };
@@ -176,10 +178,66 @@ impl<'a> ModelRegistry<'a> {
         Ok(bjt_model)
     }
 
-    pub(super) fn jfet_model(&self, model_name: &str) -> Result<JFETModel> {
-        let model = self.model(model_name)?;
-        require_model_kind(model, &["NJF", "PJF", "JFET"])?;
-        Ok(JFETModel::default())
+    pub(super) fn jfet_model(&self, name: &str, model_name: Option<&str>) -> Result<JFETModel> {
+        let Some(model_name) = model_name else {
+            return Ok(JFETModel::default());
+        };
+        let key = model_name.to_uppercase();
+        let Some(&spec) = self.models.get(&key) else {
+            // Only generic names may be used without a declaration. An
+            // actual .MODEL must take precedence even when named NJF or PJF.
+            let polarity = jfet_polarity(&key).ok_or_else(|| {
+                SpicError::Circuit(format!(
+                    "JFET model '{model_name}' for '{name}' is not defined"
+                ))
+            })?;
+            return Ok(JFETModel {
+                polarity,
+                ..JFETModel::default()
+            });
+        };
+        let polarity = jfet_polarity(&normalized_model_kind(spec)).ok_or_else(|| {
+            SpicError::Circuit(format!(
+                "JFET model '{}' for '{name}' has unsupported kind '{}'",
+                spec.name, spec.kind
+            ))
+        })?;
+        let mut model = JFETModel {
+            polarity,
+            ..JFETModel::default()
+        };
+        let mut parameters = spec.parameters.iter().collect::<Vec<_>>();
+        parameters.sort_unstable_by_key(|(key, _)| *key);
+        for (key, &value) in parameters {
+            let invalid = || {
+                SpicError::Circuit(format!(
+                    "invalid JFET parameter {key}={value} in model '{}' for '{name}'",
+                    spec.name
+                ))
+            };
+            if !value.is_finite() {
+                return Err(invalid());
+            }
+            match key.to_ascii_uppercase().as_str() {
+                // Both NJF and PJF use the normalized pinch-off voltage.
+                "VTO" | "VT0" => model.vto = value,
+                "IS" if value >= 0.0 => model.is = value,
+                "BETA" if value > 0.0 => model.beta = value,
+                "LAMBDA" if value >= 0.0 => model.lambda = value,
+                "PB" if value > 0.0 => model.pb = value,
+                // Level-1 SPICE defaults are harmless when explicitly listed.
+                "LEVEL" | "B" | "N" | "AF" | "GDSNOI" if value == 1.0 => {}
+                "RD" | "RS" | "CGD" | "CGS" | "TCV" | "VTOTC" | "BEX" | "BETATCE" | "KF"
+                    if value == 0.0 => {}
+                "FC" if value == 0.5 => {}
+                "XTI" if value == 3.0 => {}
+                "EG" if value == 1.11 => {}
+                "NLEV" if value == 2.0 => {}
+                "TNOM" if value == 27.0 => {}
+                _ => return Err(invalid()),
+            }
+        }
+        Ok(model)
     }
 
     pub(super) fn contains_model_kind(&self, model_name: &str, kinds: &[&str]) -> bool {
@@ -229,6 +287,14 @@ pub(super) struct SwitchModel {
     pub(super) on_resistance: f64,
     pub(super) off_resistance: f64,
     pub(super) threshold: f64,
+}
+
+fn jfet_polarity(kind: &str) -> Option<JFETPolarity> {
+    match kind {
+        "NJF" | "NJFET" | "JFET" => Some(JFETPolarity::NChannel),
+        "PJF" | "PJFET" => Some(JFETPolarity::PChannel),
+        _ => None,
+    }
 }
 
 fn model_parameter(model: &ModelSpec, names: &[&str]) -> Option<f64> {

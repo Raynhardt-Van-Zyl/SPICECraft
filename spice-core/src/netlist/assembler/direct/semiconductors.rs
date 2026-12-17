@@ -81,20 +81,16 @@ pub(super) fn add_jfet(
     pins: &[String],
     model_name: Option<&str>,
 ) -> Result<()> {
-    if pins.len() < 3 {
-        return Err(crate::SpicError::Circuit(
-            "JFET component requires drain, gate, and source pins".to_string(),
-        ));
+    if pins.len() != 3 {
+        return Err(crate::SpicError::Circuit(format!(
+            "JFET '{name}' requires drain, gate, and source pins"
+        )));
     }
     let node_d = get_or_create_node(circuit, node_map, &pins[0]);
     let node_g = get_or_create_node(circuit, node_map, &pins[1]);
     let node_s = get_or_create_node(circuit, node_map, &pins[2]);
     let mut jfet = JFET::new(name, node_d, node_g, node_s);
-    if let Some(model_name) = model_name {
-        if let Ok(model) = model_registry.jfet_model(model_name) {
-            jfet.model = model;
-        }
-    }
+    jfet.model = model_registry.jfet_model(name, model_name)?;
     circuit.add_element(Box::new(jfet));
     Ok(())
 }

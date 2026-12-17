@@ -280,6 +280,7 @@ impl SubcircuitBodySpec {
             'D' => SubcircuitBodyKind::Diode,
             'Q' => SubcircuitBodyKind::Bjt,
             'M' => SubcircuitBodyKind::Mosfet,
+            'J' => SubcircuitBodyKind::Jfet,
             'X' => SubcircuitBodyKind::SubcircuitInstance,
             _ => SubcircuitBodyKind::Unsupported { designator },
         };
@@ -306,6 +307,7 @@ pub enum SubcircuitBodyKind {
     Diode,
     Bjt,
     Mosfet,
+    Jfet,
     SubcircuitInstance,
     Unsupported { designator: char },
 }
@@ -316,7 +318,8 @@ impl SubcircuitBodyKind {
             Self::Passive(_)
             | Self::VoltageSource
             | Self::CurrentSource
-            | Self::BehavioralSource => 4,
+            | Self::BehavioralSource
+            | Self::Jfet => 4,
             Self::Diode => 3,
             Self::Bjt
             | Self::CurrentControlledCurrentSource

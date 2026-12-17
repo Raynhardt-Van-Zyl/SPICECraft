@@ -19,6 +19,53 @@ impl<'a> super::NetlistParser<'a> {
             .collect()
     }
 
+    pub(crate) fn jfet_instance_model(
+        name: &str,
+        operands: &[&str],
+        params: &HashMap<String, f64>,
+    ) -> Result<Option<String>> {
+        // The model follows the three J pins. Older decks can include an
+        // extra ground placeholder before the model, e.g. J1 d g 0 0 NJFET.
+        let operands = match operands {
+            ["0", model, ..] if !model.contains('=') => &operands[1..],
+            _ => operands,
+        };
+        let Some((model, options)) = operands.split_first() else {
+            return Ok(None);
+        };
+        if model.contains('=') {
+            return Err(SpicError::Parse(format!(
+                "JFET '{name}' requires a model before '{model}'"
+            )));
+        }
+        // Area and parallel-device scaling affect all currents. Retain only
+        // explicit defaults until those instance parameters are implemented.
+        let mut area = false;
+        let mut multiplier = false;
+        for (index, option) in options.iter().enumerate() {
+            let invalid = || {
+                SpicError::Parse(format!(
+                    "unsupported JFET option '{option}' for '{name}' (only AREA=1 or M=1)"
+                ))
+            };
+            let (key, value) = match option.split_once('=') {
+                Some(pair) => pair,
+                None if index == 0 => ("AREA", *option),
+                _ => return Err(invalid()),
+            };
+            let used = match key.to_ascii_uppercase().as_str() {
+                "AREA" => &mut area,
+                "M" => &mut multiplier,
+                _ => return Err(invalid()),
+            };
+            if *used || Self::scalar_value(value, params) != Ok(1.0) {
+                return Err(invalid());
+            }
+            *used = true;
+        }
+        Ok(Some(model.to_uppercase()))
+    }
+
     pub(super) fn parse_models(
         lines: &[&str],
         params: &HashMap<String, f64>,

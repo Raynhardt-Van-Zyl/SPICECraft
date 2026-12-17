@@ -393,7 +393,9 @@ impl<'a> NetlistParser<'a> {
                         let node_s =
                             nodes::get_or_create_node(node_s_name, &mut node_map, &mut flattened);
 
-                        let jfet = JFET::new(name, node_d, node_g, node_s);
+                        let model = Self::jfet_instance_model(name, &parts[4..], &params)?;
+                        let mut jfet = JFET::new(name, node_d, node_g, node_s);
+                        jfet.model = model_registry.jfet_model(name, model.as_deref())?;
                         flattened.add_element(Box::new(jfet));
                     }
                 }
