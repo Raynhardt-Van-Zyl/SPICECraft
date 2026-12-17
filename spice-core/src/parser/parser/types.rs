@@ -49,7 +49,9 @@ pub enum AnalysisDirective {
     Noise(String),
     NoiseSweep(crate::netlist::VoltageNoiseSweep),
     Fourier(String),
+    /// Legacy raw .DISTO line. New netlists use DistoSweep.
     Disto(String),
+    DistoSweep(crate::netlist::DistortionSweep),
     Sens(String),
     Pz(String),
 }

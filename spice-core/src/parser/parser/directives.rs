@@ -1,6 +1,6 @@
 use super::{AcSweep, AnalysisDirective};
 use crate::expression::{parse_behavioral_expr, EvalContext, Expr};
-use crate::netlist::{ParameterStep, VoltageNoiseSweep};
+use crate::netlist::{DistortionSweep, ParameterStep, VoltageNoiseSweep};
 use crate::SpicError;
 use std::collections::HashMap;
 
@@ -45,7 +45,27 @@ impl<'a> super::NetlistParser<'a> {
             "STEP" => Some(AnalysisDirective::Step(line.to_string())),
             "NOISE" => Some(parse_noise_sweep(&parts, params)?),
             "FOUR" => Some(AnalysisDirective::Fourier(line.to_string())),
-            "DISTO" => Some(AnalysisDirective::Disto(line.to_string())),
+            "DISTO" => {
+                if parts.len() > 5 {
+                    return Err(SpicError::Parse(
+                        ".DISTO supports only single-tone sweeps without a frequency ratio".into(),
+                    ));
+                }
+                let (sweep, points, start, stop) =
+                    parse_frequency_sweep(".DISTO", &parts[1..], params)?;
+                if start == 0.0 || (sweep == AcSweep::Linear && start == stop) {
+                    return Err(SpicError::Parse(
+                        ".DISTO requires positive frequencies and distinct LIN bounds".into(),
+                    ));
+                }
+                Some(AnalysisDirective::DistoSweep(DistortionSweep {
+                    sweep,
+                    points,
+                    start,
+                    stop,
+                    reference_signal: None,
+                }))
+            }
             "SENS" => Some(AnalysisDirective::Sens(line.to_string())),
             "PZ" => Some(AnalysisDirective::Pz(line.to_string())),
             _ => None,

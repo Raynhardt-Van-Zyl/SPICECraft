@@ -1,7 +1,7 @@
 use super::{ac_sweep_mode, ParameterSweepKind, TransientMeasurementRequest};
 use crate::{
     analysis::{ACSweepMode, WindowType},
-    netlist::{AnalysisSpec, VoltageNoiseSweep},
+    netlist::{AnalysisSpec, DistortionSweep, VoltageNoiseSweep},
     parser::AcSweep,
 };
 
@@ -88,6 +88,11 @@ pub enum AnalysisRequest {
         num_harmonics: usize,
         window_type: WindowType,
     },
+    /// Single-tone .DISTO sweep driven by independent DISTOF1 phasors.
+    DistortionSweep(DistortionSweep),
+    /// Legacy materialized .DISTO line.
+    DistortionLine(String),
+    /// Fixed total sample count with the circuit's AC source phasors.
     Distortion {
         start: f64,
         stop: f64,
@@ -197,6 +202,10 @@ impl AnalysisRequest {
                 AnalysisSpec::OperatingPoint => return Self::OperatingPoint,
                 AnalysisSpec::NoiseSweep(sweep) => return Self::NoiseSweep(sweep.clone()),
                 AnalysisSpec::Noise(line) => return Self::NoiseLine(line.clone()),
+                AnalysisSpec::DistortionSweep(sweep) => {
+                    return Self::DistortionSweep(sweep.clone())
+                }
+                AnalysisSpec::Distortion(line) => return Self::DistortionLine(line.clone()),
                 AnalysisSpec::PoleZero(line) => return Self::PoleZeroLine(line.clone()),
                 AnalysisSpec::Sensitivity(line) => return Self::SensitivityLine(line.clone()),
                 _ => {}

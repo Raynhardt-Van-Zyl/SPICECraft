@@ -2,7 +2,6 @@
 use spice_core::{
     engine::{AnalysisRequest, SimulationSession},
     export::write_csv,
-    netlist::AnalysisSpec,
 };
 use std::{
     env,
@@ -19,7 +18,7 @@ Usage: spicecraft <netlist.cir | ->
 Read a UTF-8 SPICE netlist from a file or use - for standard input.
 Write the first inferred analysis as CSV to standard output.
 
-Supported analyses: .OP (default), .DC, .AC, .TRAN, .TF, .NOISE, .PZ, .SENS,
+Supported analyses: .OP (default), .DC, .AC, .TRAN, .TF, .NOISE, .PZ, .SENS, .DISTO,
 .STEP PARAM and .STEP TEMP. Reports: .MEAS with .TRAN or .AC, .FOUR with .TRAN.
 Use --help for this message or --version for the version.";
 
@@ -69,16 +68,6 @@ fn simulate(input: &OsStr, writer: &mut impl Write) -> io::Result<()> {
         return Err(io::Error::other(
             "the command does not execute .CONTROL blocks",
         ));
-    }
-    // The library retains some unimplemented directives for callers that
-    // plan their own analyses. A CLI should never print an implicit DC
-    // operating point as if it were the requested plot.
-    for spec in session.analyses() {
-        if let AnalysisSpec::Distortion(statement) = spec {
-            return Err(io::Error::other(format!(
-                "unsupported directive: {statement}"
-            )));
-        }
     }
     let output = session
         .run(AnalysisRequest::Infer)

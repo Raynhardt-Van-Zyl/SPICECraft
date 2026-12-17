@@ -42,6 +42,7 @@ impl<'a> NetlistParser<'a> {
         let mut in_control = false;
         let mut control_lines: Vec<String> = Vec::new();
         let mut analyses: Vec<AnalysisDirective> = Vec::new();
+        let mut disto_output = None;
         let mut default_ac_source: Option<(f64, f64)> = None;
         let mut model_lines = Vec::new();
         let mut temperature = None;
@@ -128,8 +129,28 @@ impl<'a> NetlistParser<'a> {
                 continue;
             }
 
-            if let Some(directive @ (".STEP" | ".MEAS" | ".MEASURE" | ".FOUR" | ".PZ" | ".SENS")) =
-                keyword
+            if keyword == Some(".PRINT") && !in_control {
+                let parts = Self::split_line_before_comment(trimmed);
+                if parts
+                    .get(1)
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("DISTO"))
+                {
+                    let probe = parts[2..].join(" ");
+                    let Some((node, None | Some("0"), "")) = Self::voltage_probe(&probe) else {
+                        return Err(SpicError::Parse(".PRINT DISTO requires V(node)".into()));
+                    };
+                    if in_subckt || disto_output.is_some() {
+                        return Err(SpicError::Parse(
+                            "only one top-level .PRINT DISTO is supported".into(),
+                        ));
+                    }
+                    disto_output = Some(node.to_owned());
+                    continue;
+                }
+            }
+            if let Some(
+                directive @ (".STEP" | ".MEAS" | ".MEASURE" | ".FOUR" | ".PZ" | ".SENS" | ".DISTO"),
+            ) = keyword
             {
                 if in_control {
                     control_lines.push(trimmed.to_string());
@@ -236,6 +257,18 @@ impl<'a> NetlistParser<'a> {
         // Model values can reference globals declared later in the deck.
         // Resolve once for both the typed and source assembly paths.
         let models = Self::parse_models(&model_lines, &params)?;
+        if let Some(node) = disto_output {
+            let mut sweeps = analyses.iter_mut().filter_map(|analysis| match analysis {
+                AnalysisDirective::DistoSweep(sweep) => Some(sweep),
+                _ => None,
+            });
+            let (Some(sweep), None) = (sweeps.next(), sweeps.next()) else {
+                return Err(SpicError::Parse(
+                    ".PRINT DISTO requires exactly one .DISTO sweep".into(),
+                ));
+            };
+            sweep.reference_signal = Some(node);
+        }
         let temperature_c = temperature
             .map(|operand| {
                 let temperature = Self::scalar_value(operand, &params)

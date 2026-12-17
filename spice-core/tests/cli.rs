@@ -215,3 +215,35 @@ fn differential_tf_quotes_the_voltage_probe_in_csv() {
     assert!((values[0] + 1. / 3.).abs() < 1e-8);
     assert!((values[2] - 2000. / 3.).abs() < 1e-5);
 }
+
+#[test]
+fn distortion_reports_peak_harmonics_and_rejects_missing_or_two_tone_drives() {
+    let deck = include_str!("../examples/diode_distortion.cir");
+    let text = csv(pipe(deck));
+    let mut rows = text.lines();
+    assert!(rows
+        .next()
+        .unwrap()
+        .starts_with("Reference node,Frequency (Hz),H2 peak (V)"));
+    let data: Vec<_> = rows
+        .map(|row| numbers(row.strip_prefix("junction,").unwrap()))
+        .collect();
+    assert_eq!(data.len(), 7);
+    assert_eq!(data[0][0], 100.);
+    assert_eq!(data[6][0], 1e5);
+    for row in data {
+        assert!(row[1] > row[3] && row[3] > 0.);
+        assert!(row[2] < 0. && row[4] < row[2]);
+        let ratio = 10f64.powf(row[2] / 20.).hypot(10f64.powf(row[4] / 20.));
+        assert!((100. * ratio - row[5]).abs() < 1e-12);
+    }
+    for invalid in [
+        deck.replace("DISTOF1", "AC"),
+        deck.replace("100k", "100k 0.9"),
+    ] {
+        let output = pipe(&invalid);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(".DISTO"));
+        assert!(output.stdout.is_empty());
+    }
+}

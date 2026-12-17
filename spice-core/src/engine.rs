@@ -429,6 +429,36 @@ impl SimulationSession {
                     result,
                 })
             }
+            AnalysisRequest::DistortionLine(line) => {
+                let directive = crate::parser::NetlistParser::parse_analysis_directive(
+                    &line,
+                    &Default::default(),
+                )?;
+                let Some(crate::parser::AnalysisDirective::DistoSweep(sweep)) = directive else {
+                    return Err(SpicError::Parse("expected a .DISTO directive".into()));
+                };
+                self.run(AnalysisRequest::DistortionSweep(sweep))
+            }
+            AnalysisRequest::DistortionSweep(sweep) => {
+                if sweep.sweep == crate::parser::AcSweep::Logarithmic {
+                    return Err(SpicError::Analysis(
+                        ".DISTO requires LIN, DEC or OCT".into(),
+                    ));
+                }
+                let reference_signal = sweep
+                    .reference_signal
+                    .unwrap_or_else(|| default_output_node(&self.circuit));
+                let results = DistortionAnalysis::new(sweep.start, sweep.stop, sweep.points)
+                    .reference_signal(&reference_signal)
+                    .run_sweep(&self.circuit, ac_sweep_mode(sweep.sweep))?;
+                Ok(RunOutput::Distortion {
+                    start: sweep.start,
+                    stop: sweep.stop,
+                    points: results.len(),
+                    reference_signal,
+                    results,
+                })
+            }
             AnalysisRequest::Distortion {
                 start,
                 stop,

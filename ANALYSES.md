@@ -284,6 +284,25 @@ bins. Sampling density still limits accuracy.
 divided by the fundamental amplitude. The [tests](spice-core/tests/integration_fourier.rs)
 include a pure sine and a three-tone signal with 50% THD.
 
+## Single-tone distortion
+
+The [diode example](spice-core/examples/diode_distortion.cir) runs a sweep with
+`.DISTO DEC 2 100 100k` and selects the output with `.PRINT DISTO V(junction)`.
+Omitting the probe selects `out`, then `output`, then the first non-ground node.
+The CSV identifies the selected node. One voltage probe can be paired with one
+sweep. The fundamental amplitude at the probe must be nonzero.
+
+- Specify `DISTOF1 magnitude [phase]` on independent voltage or current sources.
+  Magnitudes are peak values, phases are degrees and default to zero. At least
+  one nonzero drive is required. Current flows from the first terminal to the
+  second, as in AC. For the ngspice sign convention see [reference tests](NGSPICE.md).
+- Use `.DISTO LIN n start stop` for **n interior points plus both endpoints**.
+  `DEC` and `OCT` use steps per decade and octave. Frequencies must be positive.
+  Two-tone excitation and a second frequency ratio are unsupported.
+- `DistortionAnalysis::run_sweep` uses the same grids and `DISTOF1` drives.
+  The existing `run` method and `AnalysisRequest::Distortion` use the AC
+  source phasors and a fixed total sample count.
+
 `DistortionAnalysis` computes the leading second and third harmonics of a weak
 single-tone AC input about the DC operating point. It uses peak phasors and solves
 the circuit again at twice and three times the drive frequency. The third harmonic
@@ -292,9 +311,11 @@ to the reference node's fundamental. Zero distortion gives −∞ dB. The combin
 percentage includes only these two harmonics.
 
 The [distortion tests](spice-core/tests/integration_distortion.rs) cover diodes with
-series resistance, BJTs and basic MOSFETs. Use a drive small enough to stay within
+series resistance, BJTs and basic MOSFETs. [JFET tests](spice-core/tests/integration_jfet_distortion.rs)
+cover channel and gate nonlinearities, reversed leads and harmonic cancellation
+in complementary pairs. Use a drive small enough to stay within
 the local device region. For clipping, use transient and Fourier analysis. Switches,
-nonlinear magnetic cores, JFETs, BSIM3, VDMOS, varying MOS body effect and MOS
+nonlinear magnetic cores, BSIM3, VDMOS, varying MOS body effect and FET
 region boundaries are unsupported. The legacy analysis `temperature` field must
 remain at its default. Set operating temperatures on the devices for consistent bias
 and derivatives.
@@ -366,6 +387,11 @@ before opening the destination. A successful export replaces its contents.
   constraints with named branch currents. Conflicting constraints are errors.
   F and H now take positive current into the controlling source's positive
   terminal. This reverses the previous output sign for both devices.
+- `VoltageSource`, `CurrentSource` and `SourceSignal` literals include
+  `disto_f1: Option<(f64, f64)>`. Use `None` when no distortion drive is needed.
+  New .DISTO decks produce `AnalysisDirective::DistoSweep` and
+  `AnalysisSpec::DistortionSweep`. The session accepts `AnalysisRequest::DistortionSweep`
+  and raw `AnalysisRequest::DistortionLine`.
 - `ComponentPayload::ScaledJfet` stores non-unit area and multiplicity.
   `JFETModel` includes temperature coefficients and `polarity` with NChannel
   as the default. Use `..JFETModel::default()` to retain nominal values. For a P-channel

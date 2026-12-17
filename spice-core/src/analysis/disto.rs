@@ -1,6 +1,7 @@
-use super::ac::{ac_bias, ACAnalysis};
+use super::ac::{ac_bias, ACAnalysis, ACSweepMode};
 use crate::circuit::elements::{
-    Diode, ElementType, Mosfet, MosfetState, NonlinearMagneticCore, BJT, JFET,
+    CurrentSource, Diode, ElementType, Mosfet, MosfetState, NonlinearMagneticCore, VoltageSource,
+    BJT, JFET,
 };
 use crate::circuit::{Circuit, ElementState};
 use crate::solver::MNAMatrixComplex;
@@ -49,6 +50,42 @@ impl DistortionAnalysis {
     /// H2 and H3 include only their leading orders in drive amplitude. The
     /// stimulus must be small enough to stay within the local device region.
     pub fn run(&self, circuit: &Circuit) -> Result<Vec<DistoResult>> {
+        let frequencies =
+            ACAnalysis::new(self.start_freq, self.end_freq, self.num_points).frequencies()?;
+        self.solve(circuit, frequencies, None)
+    }
+
+    /// Single-tone .DISTO with dedicated DISTOF1 drives. LIN counts interior
+    /// frequencies, DEC and OCT count steps in one decade or octave.
+    pub fn run_sweep(&self, circuit: &Circuit, mode: ACSweepMode) -> Result<Vec<DistoResult>> {
+        if self.start_freq <= 0.0 || self.num_points == 0 {
+            return Err(SpicError::Analysis(
+                ".DISTO requires positive frequencies and point count".into(),
+            ));
+        }
+        let mut grid =
+            ACAnalysis::new(self.start_freq, self.end_freq, self.num_points).with_sweep_mode(mode);
+        let frequencies = match mode {
+            ACSweepMode::Linear => {
+                // ngspice includes both endpoints in addition to LIN's interior samples.
+                grid.num_points = self
+                    .num_points
+                    .checked_add(2)
+                    .ok_or_else(|| SpicError::Analysis(".DISTO point count overflow".into()))?;
+                grid.frequencies()?
+            }
+            ACSweepMode::Decade | ACSweepMode::Octave => grid.interval_frequencies()?,
+        };
+        let drives = disto_drives(circuit)?;
+        self.solve(circuit, frequencies, Some(&drives))
+    }
+
+    fn solve(
+        &self,
+        circuit: &Circuit,
+        frequencies: Vec<f64>,
+        drives: Option<&[Drive<'_>]>,
+    ) -> Result<Vec<DistoResult>> {
         let node = circuit
             .get_node_index(&self.reference_signal)
             .ok_or_else(|| SpicError::NodeNotFound(self.reference_signal.clone()))?;
@@ -61,8 +98,6 @@ impl DistortionAnalysis {
                     .into(),
             ));
         }
-        let frequencies =
-            ACAnalysis::new(self.start_freq, self.end_freq, self.num_points).frequencies()?;
         for element in circuit.elements() {
             if matches!(
                 element.element_type(),
@@ -86,7 +121,7 @@ impl DistortionAnalysis {
         frequencies
             .into_iter()
             .map(|frequency| {
-                self.solve_frequency(circuit, frequency, column, bias.as_ref(), &currents)
+                self.solve_frequency(circuit, frequency, column, bias.as_ref(), &currents, drives)
             })
             .collect()
     }
@@ -98,13 +133,31 @@ impl DistortionAnalysis {
         column: usize,
         bias: Option<&ElementState>,
         currents: &[Current],
+        drives: Option<&[Drive<'_>]>,
     ) -> Result<DistoResult> {
         let omega = TAU * frequency;
         let stamp = |w| match bias {
             Some(state) => MNAMatrixComplex::stamp_ac_operating_point(circuit, w, state),
             None => MNAMatrixComplex::stamp_ac(circuit, w),
         };
-        let first = stamp(omega).solve_ac().map_err(|error| match error {
+        let mut system = stamp(omega);
+        if let Some(drives) = drives {
+            system.eq.rhs.fill(Complex64::ZERO);
+            for drive in drives {
+                match *drive {
+                    Drive::Voltage(name, value) => {
+                        let row = system.eq.branch_current_index(name).ok_or_else(|| {
+                            SpicError::Analysis(format!(
+                                "missing DISTOF1 voltage source branch '{name}'"
+                            ))
+                        })?;
+                        system.eq.add_rhs(row, value);
+                    }
+                    Drive::Current(port, value) => port.inject(&mut system.eq, value),
+                }
+            }
+        }
+        let first = system.solve_ac().map_err(|error| match error {
             SpicError::Analysis(reason) => SpicError::Analysis(format!(
                 "distortion fundamental at {frequency} Hz: {reason}"
             )),
@@ -168,10 +221,56 @@ impl DistortionAnalysis {
     }
 }
 
+enum Drive<'a> {
+    Voltage(&'a str, Complex64),
+    Current(Port, Complex64),
+}
+
+fn disto_drives(circuit: &Circuit) -> Result<Vec<Drive<'_>>> {
+    let mut drives = Vec::new();
+    let mut active = false;
+    for element in circuit.elements() {
+        let mut phasor = |magnitude: f64, phase: f64| {
+            if !magnitude.is_finite() || !phase.is_finite() {
+                return Err(SpicError::Analysis(format!(
+                    "non-finite DISTOF1 excitation on '{}'",
+                    element.get_name()
+                )));
+            }
+            active |= magnitude != 0.0;
+            Ok(Complex64::from_polar(magnitude, phase.to_radians()))
+        };
+        if let Some(v) = element.as_any().downcast_ref::<VoltageSource>() {
+            if let Some((m, p)) = v.disto_f1 {
+                drives.push(Drive::Voltage(&v.name, phasor(m, p)?));
+            }
+        } else if let Some(i) = element.as_any().downcast_ref::<CurrentSource>() {
+            if let Some((m, p)) = i.disto_f1 {
+                drives.push(Drive::Current(Port(i.node_p, i.node_n), phasor(m, p)?));
+            }
+        }
+    }
+    if !active {
+        return Err(SpicError::Analysis(
+            ".DISTO requires a nonzero DISTOF1 excitation".into(),
+        ));
+    }
+    Ok(drives)
+}
+
 #[derive(Clone, Copy)]
 struct Port(usize, usize);
 
 impl Port {
+    fn inject(self, eq: &mut ComplexEquationSystem, current: Complex64) {
+        if self.0 > 0 {
+            eq.add_rhs(self.0 - 1, -current);
+        }
+        if self.1 > 0 {
+            eq.add_rhs(self.1 - 1, current);
+        }
+    }
+
     fn voltage(self, v: &DVector<Complex64>) -> Complex64 {
         let node = |i: usize| if i == 0 { Complex64::ZERO } else { v[i - 1] };
         node(self.0) - node(self.1)
@@ -212,14 +311,7 @@ impl Current {
                 x.voltage(first) * y.voltage(first) * z.voltage(first) / 4.0
             }
         };
-        let current = self.coefficient * voltage_product;
-        let Port(p, n) = self.output;
-        if p > 0 {
-            eq.add_rhs(p - 1, -current);
-        }
-        if n > 0 {
-            eq.add_rhs(n - 1, current);
-        }
+        self.output.inject(eq, self.coefficient * voltage_product);
     }
 }
 

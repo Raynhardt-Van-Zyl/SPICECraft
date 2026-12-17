@@ -28,7 +28,7 @@ nonzero exit status. Run `cargo build --locked --release --bin spicecraft` to bu
 `target/release/spicecraft` for repeated use.
 
 The command runs the first analysis inferred by the engine. It supports `.OP`
-(the default), `.DC`, `.AC`, `.TRAN`, `.TF`, `.NOISE`, `.PZ`, `.SENS` and DC sweeps with `.STEP PARAM`
+(the default), `.DC`, `.AC`, `.TRAN`, `.TF`, `.NOISE`, `.PZ`, `.SENS`, `.DISTO` and DC sweeps with `.STEP PARAM`
 or `.STEP TEMP`.
 Use one analysis per input file. The command does not execute `.CONTROL` blocks.
 Add `.TEMP 85` to select an operating temperature of 85 °C for bias and thermal noise.
@@ -38,6 +38,17 @@ see the junction voltage fall from 0.692888 V at 27 °C to 0.596611 V at 85 °C.
 
 ```sh
 cargo run --locked --quiet --bin spicecraft -- spice-core/examples/diode_temperature.cir
+```
+
+## Measure weak-signal distortion
+
+Run the [biased diode](spice-core/examples/diode_distortion.cir) with a 1 mV
+peak sinusoidal drive. At 100 Hz the junction develops about 64.1 nV of second
+harmonic and 61.3 pV of third harmonic. The CSV reports each peak voltage and
+its level in dB relative to the fundamental at the same node.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/diode_distortion.cir
 ```
 
 ## Find poles and sensitivities

@@ -349,8 +349,18 @@ pub enum SubcircuitPassiveKind {
     Inductor,
 }
 
-/// A .NOISE voltage measurement between two nodes. The independent input
-/// source is checked but no input-referred noise or gain is calculated.
+/// Single-tone .DISTO frequency grid with an optional .PRINT DISTO voltage.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DistortionSweep {
+    pub sweep: AcSweep,
+    /// Interior samples for LIN, steps per decade or octave for DEC and OCT.
+    pub points: usize,
+    pub start: f64,
+    pub stop: f64,
+    pub reference_signal: Option<String>,
+}
+
+/// A .NOISE voltage measurement between two nodes and its input source.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VoltageNoiseSweep {
     pub output_node: String,
@@ -405,7 +415,9 @@ pub enum AnalysisSpec {
     Noise(String),
     NoiseSweep(VoltageNoiseSweep),
     Fourier(String),
+    /// Legacy raw .DISTO line. New netlists use DistortionSweep.
     Distortion(String),
+    DistortionSweep(DistortionSweep),
     Sensitivity(String),
     PoleZero(String),
 }
@@ -470,6 +482,7 @@ impl From<AnalysisDirective> for AnalysisSpec {
             AnalysisDirective::NoiseSweep(sweep) => Self::NoiseSweep(sweep),
             AnalysisDirective::Fourier(line) => Self::Fourier(line),
             AnalysisDirective::Disto(line) => Self::Distortion(line),
+            AnalysisDirective::DistoSweep(sweep) => Self::DistortionSweep(sweep),
             AnalysisDirective::Sens(line) => Self::Sensitivity(line),
             AnalysisDirective::Pz(line) => Self::PoleZero(line),
         }
@@ -536,6 +549,7 @@ impl From<AnalysisSpec> for AnalysisDirective {
             AnalysisSpec::NoiseSweep(sweep) => Self::NoiseSweep(sweep),
             AnalysisSpec::Fourier(line) => Self::Fourier(line),
             AnalysisSpec::Distortion(line) => Self::Disto(line),
+            AnalysisSpec::DistortionSweep(sweep) => Self::DistoSweep(sweep),
             AnalysisSpec::Sensitivity(line) => Self::Sens(line),
             AnalysisSpec::PoleZero(line) => Self::Pz(line),
         }
