@@ -520,6 +520,12 @@ impl SimulationSession {
             (ExportFormat::Raw, RunOutput::OperatingPoint { nodes, voltages }) => {
                 RawFileWriter::new(&output_path).write_dc_results(&nodes, &voltages)
             }
+            (ExportFormat::Raw, RunOutput::DcSweep { nodes, result }) => {
+                RawFileWriter::new(&output_path).write_dc_sweep_results(&nodes, &result)
+            }
+            (ExportFormat::Raw, RunOutput::ParameterSweep { nodes, result, .. }) => {
+                RawFileWriter::new(&output_path).write_parameter_sweep_results(&nodes, &result)
+            }
             (ExportFormat::Raw, RunOutput::Ac { nodes, results, .. }) => {
                 // Move the vectors into the writer's layout without duplicating
                 // every complex solution from the sweep.
