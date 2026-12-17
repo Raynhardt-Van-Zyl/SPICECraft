@@ -3303,6 +3303,56 @@ fn check_mos1(model: &str, sign: f64) {
     }
 }
 
+#[test]
+#[ignore = "requires ngspice"]
+fn mos1_lateral_diffusion_and_instance_multiplier() {
+    for (kind, sign) in [("NMOS", 1.0), ("PMOS", -1.0)] {
+        // Leff = 2 µm and |Vgs| − |Vto| = 1 V. The first two devices
+        // have β = 2 mA/V² and the third uses the same model with M = 1.
+        let deck = format!(
+            "* MOS1 channel scaling\nVg g 0 DC {} AC 1\nVlo lo 0 {}\nVhi hi 0 {}\n\
+             R1 lo linear 1k\nR2 hi sat 1k\nR3 hi single 1k\n\
+             M1 linear g 0 0 MOD W=16u L=2.5u M=2.5\n\
+             M2 sat g 0 0 MOD W=16u L=2.5u M=2.5\n\
+             M3 single g 0 0 MOD W=16u L=2.5u\n\
+             .MODEL MOD {kind}(LEVEL=1 VTO={sign} KP=100u LD=.25u)\n",
+            2.0 * sign,
+            1.25 * sign,
+            2.5 * sign
+        );
+        let session = SimulationSession::from_netlist(&deck).unwrap();
+        let circuit = session.circuit();
+        let dc = DCAnalysis::new().run(circuit).unwrap();
+        let ac = ACAnalysis::new(1e3, 1e3, 1).run(circuit).unwrap();
+        let reference = ngspice(
+            &deck,
+            "op\nac lin 1 1k 1k",
+            [
+                "op1.linear",
+                "real(v(linear))",
+                "op1.sat",
+                "real(v(sat))",
+                "op1.single",
+                "real(v(single))",
+            ],
+        );
+        let expected = [
+            ("linear", 0.5, -0.5),
+            ("sat", 1.5, -2.0),
+            ("single", 2.1, -0.8),
+        ];
+        for ((node, bias, gain), &[v, g]) in expected.into_iter().zip(reference.as_chunks::<2>().0)
+        {
+            let out = circuit.get_node_index(node).unwrap() - 1;
+            let actual_gain = ac[0].voltages[out].re;
+            compare(&format!("{kind} {node} DC V"), dc[out], v, 1e-8, 0.0);
+            compare(&format!("{kind} {node} gain"), actual_gain, g, 0.0, 1e-8);
+            assert!((dc[out] - sign * bias).abs() < 1e-8);
+            assert!((actual_gain - gain).abs() < gain.abs() * 1e-8);
+        }
+    }
+}
+
 const MOS_OVERLAP: &str = "LEVEL=1 KP=100u CGSO=1u CGDO=0.5u CGBO=3u";
 
 #[test]
@@ -3312,14 +3362,22 @@ fn mos_overlap_terminal_currents() {
     // Clamp each terminal independently. Reversing the DC drain and source
     // biases must leave overlap attached to the same physical terminals.
     for (kind, sign) in [("NMOS", 1.0), ("PMOS", -1.0)] {
-        for (geometry, vs, vd, pf) in [
-            ("W=20u L=2u", 0.0, 0.1, [20.0, 10.0, 6.0, -36.0]),
-            ("W=8u L=4u", 0.1, 0.0, [8.0, 4.0, 12.0, -24.0]),
+        for (geometry, ld, vs, vd, pf) in [
+            ("W=20u L=2u", "", 0.0, 0.1, [20.0, 10.0, 6.0, -36.0]),
+            ("W=8u L=4u", "", 0.1, 0.0, [8.0, 4.0, 12.0, -24.0]),
+            // Cgb = M × CGBO × (L − 2 LD) = 15 pF.
+            (
+                "W=16u L=2.5u M=2.5",
+                "LD=.25u",
+                0.0,
+                0.1,
+                [40.0, 20.0, 15.0, -75.0],
+            ),
         ] {
             let deck = format!(
                 "* MOS1 overlap in cutoff\nVg g 0 DC 0 AC 1\nVs s 0 DC {}\nVd d 0 DC {}\n\
                  Vb b 0 DC {}\nM1 d g s b MOD {geometry}\n\
-                 .MODEL MOD {kind}(VTO={sign} {MOS_OVERLAP})\n.AC DEC 1 1k 1meg\n",
+                 .MODEL MOD {kind}(VTO={sign} {MOS_OVERLAP} {ld})\n.AC DEC 1 1k 1meg\n",
                 sign * vs,
                 sign * vd,
                 -sign * 0.1
@@ -3349,12 +3407,19 @@ fn mos_overlap_terminal_currents() {
 #[test]
 #[ignore = "requires ngspice"]
 fn mos_overlap_gate_response_to_drain_ramp() {
+    // Cgd dVd/dt drives the gate for 100 ns. Each time constant is
+    // 10 kΩ times the sum of all three overlap capacitances.
+    check_mos_overlap_ramp("W=20u L=2u", "", 20e-6, 360.0);
+    check_mos_overlap_ramp("W=16u L=2.5u M=2.5", "LD=.25u", 40e-6, 750.0);
+}
+
+fn check_mos_overlap_ramp(geometry: &str, ld: &str, drive: f64, tau_ns: f64) {
     for (kind, sign) in [("NMOS", 1.0), ("PMOS", -1.0)] {
         let drain = sign * 0.2;
         let deck = format!(
             "* MOS1 overlap charge transfer\nVd d 0 PWL(0 0 100n {drain} 1u {drain})\n\
-             Rg out 0 10k\nM1 d out 0 0 MOD W=20u L=2u\n\
-             .MODEL MOD {kind}(VTO={sign} {MOS_OVERLAP})\n.TRAN 1n 1u 0 100p\n"
+             Rg out 0 10k\nM1 d out 0 0 MOD {geometry}\n\
+             .MODEL MOD {kind}(VTO={sign} {MOS_OVERLAP} {ld})\n.TRAN 1n 1u 0 100p\n"
         );
         let mut session = SimulationSession::from_netlist(&deck).unwrap();
         let RunOutput::Transient { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
@@ -3370,13 +3435,11 @@ fn mos_overlap_gate_response_to_drain_ramp() {
             ticks.map(|i| format!("v(out)[{i}]")),
         );
         for (tick, sample) in ticks.into_iter().zip(reference) {
-            // Cgd dVd/dt = ±20 µA for 100 ns. All three overlaps load
-            // the gate, so the rise and decay have τ = 10 kΩ × 36 pF.
             let ns = f64::from(tick);
-            let ramp = -sign * 0.2 * (-ns.min(100.0) / 360.0).exp_m1();
-            let exact = ramp * (-(ns - 100.0).max(0.0) / 360.0).exp();
+            let ramp = -sign * drive * 1e4 * (-ns.min(100.0) / tau_ns).exp_m1();
+            let exact = ramp * (-(ns - 100.0).max(0.0) / tau_ns).exp();
             let actual = transient_voltage(&result, out, ns / 1e9);
-            let label = format!("{kind} gate voltage at {tick} ns");
+            let label = format!("{kind} {geometry} gate voltage at {tick} ns");
             compare_startup(&label, actual, sample, exact, 1e-7);
         }
     }

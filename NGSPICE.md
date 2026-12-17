@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 93 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,832 scalar
+The 94 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,892 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -55,8 +55,9 @@ control commands or output conventions.
 | MOS1 output voltage at −20, 20, 60 and 100 °C | 1 µV absolute through 60 °C and 5 µV at 100 °C |
 | MOS1 output voltage at 0, 0.5 and 1 V reverse body bias | 1 µV absolute |
 | MOS1 gate and body gains at 1 Hz and 27 °C | 1 ppm relative on signed real gain |
+| MOS1 with lateral diffusion and an instance multiplier, linear region and saturation | 10 nV absolute on DC bias and 1e−8 relative on real gain at 1 kHz |
 | MOS1 overlap capacitances, imaginary currents at all four terminals from 1 kHz to 1 MHz | 1e−8 relative |
-| MOS1 gate voltage during and after a drain ramp, eight samples per polarity | 100 nV absolute |
+| MOS1 gate voltage during and after a drain ramp, eight samples per geometry and polarity | 100 nV absolute |
 | RC output voltage at 10, 100 and 1000 Hz | 1e−8 relative on each real and imaginary component |
 | RC output noise inferred from `.NOISE V(out) V1 DEC 1 10 1k` at 300 K | 20 ppm relative in V/√Hz |
 | 1 kΩ resistor output noise at 1 kHz with `.TEMP` at −40, 27 and 85 °C | 1 ppm relative in V/√Hz |
@@ -477,19 +478,28 @@ restoring the 0.5 V bias they apply a 1 V AC drive to the gate and then to
 the body. Each run holds the other terminal at AC ground. The signed real gain at
 1 Hz checks the two transconductances without relying on a capacitance model.
 
-The overlap tests keep the channel in cutoff and omit `TOX` and `LD`. A
-1 V AC gate drive with the other terminals held at AC ground isolates
-`CGSO × W`, `CGDO × W` and `CGBO × L` in the source, drain and body
-currents. The gate supply carries their negative sum. The tests check two
-geometries for both polarities and reverse the DC drain and source biases
-on the second geometry.
+The lateral diffusion test uses three devices sharing a model with
+`LD=.25u`. Each has a drawn length of 2.5 µm, an effective length
+`Leff = L − 2 × LD` of 2 µm and a width of 16 µm. With `M=2.5`,
+`β = M × KP × W / Leff` is 2 mA/V². The 1 kΩ loads give drain voltage
+magnitudes of 0.5 V in the linear region and 1.5 V in saturation. A third
+device with the default multiplier of one gives 2.1 V in saturation.
+The corresponding gains are −0.5, −2 and −0.8 V/V for both polarities.
+
+The overlap tests keep the channel in cutoff and omit `TOX`. A 1 V AC gate
+drive with the other terminals held at AC ground isolates `M × CGSO × W`,
+`M × CGDO × W` and `M × CGBO × Leff` in the source, drain and body currents.
+The gate supply carries their negative sum. The tests check three geometries
+for both polarities and reverse the DC drain and source biases on the second
+geometry. The 16 µm wide device with `M=2.5` gives 40, 20 and 15 pF.
 
 For the 20 µm wide, 2 µm long devices, ramping the drain by ±0.2 V in
 100 ns gives an equivalent gate drive of `Cgd × dVd/dt = ±20 µA` for a
 10 pF gate-drain overlap. The 10 kΩ gate resistor and 36 pF total gate
-capacitance give a 360 ns time constant.
-Both simulators must reproduce the exponential rise to ±48.507 mV and the
-subsequent decay toward zero.
+capacitance give a 360 ns time constant. Both simulators must reproduce
+the exponential rise to ±48.507 mV and the subsequent decay toward zero.
+Repeating the ramp on the 16 µm wide device with `M=2.5` gives a 750 ns
+time constant and a peak of ±49.931 mV.
 
 ## Poles, zeros and harmonic distortion
 

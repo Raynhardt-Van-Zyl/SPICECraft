@@ -162,17 +162,38 @@ tests](spice-core/tests/fet_parameter_sweep.rs) cover shared models and per-inst
 geometry. An assignment shadowed by a later declaration or overridden on every
 instance does not by itself make a sweep target eligible.
 
+## MOSFET geometry
+
+The Level 1 channel uses a drawn length `L` and width `W` in metres. Each
+instance can override the dimensions in its model. The model's lateral
+diffusion `LD` defaults to zero. Diffusion at both ends shortens the channel
+to `Leff = L − 2 × LD`. The engine checks that `LD` is nonnegative and
+`Leff` is positive after applying the instance dimensions.
+
+The instance multiplier `M` defaults to one and accepts positive fractional
+values. At the operating temperature the channel factor is
+`β = M × KP(T) × W / Leff`. A multiplier of two represents two identical
+transistors in parallel. The [scaling tests](spice-core/tests/integration_mosfet_scaling.rs)
+check both channel orientations in the linear and saturation regions.
+The [noise and distortion tests](spice-core/tests/integration_mosfet_parallel.rs)
+compare three devices with one instance using `M=3`. Independent channel noise
+adds in power while harmonic currents add coherently.
+
+In the [parallel MOSFET sweep](spice-core/examples/mosfet_parallel.cir),
+`L=2.5u` and `LD=0.25u` give an effective length of 2 µm. At 1 V of
+overdrive each channel draws 400 µA. With a 500 Ω load tied to 5 V, the
+output falls from 4.8 V at `M=1` to 4.2 V at `M=4`.
+
 ## MOSFET gate overlap
 
 The Level 1 model accepts three fixed gate overlap coefficients in F/m. All
-default to zero. The instance dimensions `W` and `L` take precedence over model
-defaults. Capacitance stays attached to the physical pins if the channel reverses.
+default to zero. Capacitance stays attached to the physical pins if the channel reverses.
 
 | Model field | Physical terminals | Capacitance |
 | --- | --- | --- |
-| `CGSO` | Gate and source | `CGSO × W` |
-| `CGDO` | Gate and drain | `CGDO × W` |
-| `CGBO` | Gate and bulk | `CGBO × L` |
+| `CGSO` | Gate and source | `M × CGSO × W` |
+| `CGDO` | Gate and drain | `M × CGDO × W` |
+| `CGBO` | Gate and bulk | `M × CGBO × Leff` |
 
 The [AC and pole-zero tests](spice-core/tests/integration_mosfet_overlap_ac.rs)
 compare terminal currents and amplifier poles with equivalent discrete capacitors.

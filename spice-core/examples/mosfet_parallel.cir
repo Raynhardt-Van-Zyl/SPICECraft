@@ -1,0 +1,9 @@
+.TITLE Parallel common-source transistors
+.PARAM copies=1
+Vdd rail 0 5
+Vin gate 0 2
+Rload rail out 500
+M1 out gate 0 0 NM W=16u L=2.5u M={copies}
+.MODEL NM NMOS(LEVEL=1 VTO=1 KP=100u LD=.25u)
+.STEP PARAM copies LIST 1 2 2.5 4
+.END
