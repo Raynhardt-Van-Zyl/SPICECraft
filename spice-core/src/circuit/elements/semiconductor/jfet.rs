@@ -340,7 +340,7 @@ impl JFET {
             .filter(JunctionBranch::active)
         {
             let voltage = state.map_or(0.0, |bias| branch.voltage(bias));
-            let (_, c) = branch.model.charge_and_slope(voltage);
+            let (_, c) = branch.charge_and_slope(voltage);
             eq.stamp_capacitor(branch.p, branch.n, omega * c);
         }
     }

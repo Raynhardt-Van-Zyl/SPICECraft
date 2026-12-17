@@ -164,7 +164,7 @@ impl<'a> ModelRegistry<'a> {
                 )));
             }
         }
-        let capacitance = |name: &str| {
+        let nonnegative = |name: &str| {
             let value = model_parameter(model, &[name]).unwrap_or(0.0);
             if value.is_finite() && value >= 0.0 {
                 Ok(value)
@@ -174,14 +174,10 @@ impl<'a> ModelRegistry<'a> {
                 )))
             }
         };
-        bjt_model.cje = capacitance("CJE")?;
-        bjt_model.cjc = capacitance("CJC")?;
-        if let Some(value) = model_parameter(model, &["TF"]) {
-            bjt_model.tf = value.abs();
-        }
-        if let Some(value) = model_parameter(model, &["TR"]) {
-            bjt_model.tr = value.abs();
-        }
+        bjt_model.cje = nonnegative("CJE")?;
+        bjt_model.cjc = nonnegative("CJC")?;
+        bjt_model.tf = nonnegative("TF")?;
+        bjt_model.tr = nonnegative("TR")?;
         if let Some(value) = model_parameter(model, &["VAF", "VA"]) {
             bjt_model.vaf = value;
         }

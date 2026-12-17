@@ -29,7 +29,9 @@ pub struct BJTModel {
     pub cje: f64,
     /// Zero-bias base-collector depletion capacitance in farads.
     pub cjc: f64,
+    /// Forward transit time in seconds, applied to the BE transport current.
     pub tf: f64,
+    /// Reverse transit time in seconds, applied to the BC transport current.
     pub tr: f64,
     pub vaf: f64,
     pub var: f64,
@@ -65,8 +67,8 @@ impl Default for BJTModel {
             fc: 0.5,
             cje: 0.0,
             cjc: 0.0,
-            tf: 0.1e-9,
-            tr: 5.0e-9,
+            tf: 0.0,
+            tr: 0.0,
             vaf: 100.0,
             var: 10.0,
             tnom: 27.0,
@@ -83,6 +85,28 @@ struct JunctionParameters {
     is: f64,
     bf: f64,
     br: f64,
+}
+
+/// Transport charge in one physical junction of the Ebers–Moll model.
+/// The transit time multiplies the transport current, not the base current.
+#[derive(Clone, Copy)]
+pub(super) struct DiffusionCharge {
+    time: f64,
+    is: f64,
+    vt: f64,
+}
+
+impl DiffusionCharge {
+    pub(super) fn charge_and_slope(self, voltage: f64, polarity: f64) -> (f64, f64) {
+        let (current, g) = BJT::junction_terms(polarity * voltage, self.is, self.vt);
+        (polarity * self.time * current, self.time * g)
+    }
+
+    pub(super) fn derivatives(self, voltage: f64, polarity: f64) -> (f64, f64) {
+        let (_, c) = self.charge_and_slope(voltage, polarity);
+        let second = c / self.vt;
+        (polarity * second, second / self.vt)
+    }
 }
 
 impl BJTModel {
@@ -137,6 +161,9 @@ impl BJTModel {
             && self.eg >= 0.0
             && self.xti.is_finite()
             && self.xtb.is_finite()
+            && [self.tf, self.tr]
+                .into_iter()
+                .all(|time| time.is_finite() && time >= 0.0)
             && [self.vje, self.vjc]
                 .into_iter()
                 .all(|v| v.is_finite() && v > 0.0)
@@ -151,14 +178,10 @@ impl BJTModel {
 }
 
 impl BJT {
-    pub(crate) fn depletion_capacitances(&self) -> [JunctionCapacitance; 2] {
-        self.model.depletion_capacitances(self.polarity_factor())
-    }
-
     /// Signed terminal voltages Vb - Ve and Vb - Vc apply to both polarities.
-    pub(super) fn junction_capacitors(&self, id: usize) -> [JunctionBranch; 2] {
-        let [be, bc] = self.depletion_capacitances();
-        [
+    pub(crate) fn junction_capacitors(&self, id: usize) -> [JunctionBranch; 2] {
+        let [be, bc] = self.model.depletion_capacitances(self.polarity_factor());
+        let mut branches = [
             JunctionBranch::new(CapacitorKey::BaseEmitter(id), self.node_b, self.node_e, be),
             JunctionBranch::new(
                 CapacitorKey::BaseCollector(id),
@@ -166,7 +189,16 @@ impl BJT {
                 self.node_c,
                 bc,
             ),
-        ]
+        ];
+        if self.model.tf != 0.0 || self.model.tr != 0.0 {
+            let JunctionParameters { is, vt, .. } = self.model.junction_parameters();
+            for (branch, time) in branches.iter_mut().zip([self.model.tf, self.model.tr]) {
+                if time != 0.0 {
+                    branch.diffusion = Some(DiffusionCharge { time, is, vt });
+                }
+            }
+        }
+        branches
     }
 
     pub fn new(
@@ -215,7 +247,7 @@ impl BJT {
     fn junction_terms(voltage: f64, scale: f64, vt: f64) -> (f64, f64) {
         let exponent = (voltage.clamp(-5.0, 1.0) / vt).clamp(-80.0, 80.0);
         let exp_v = exponent.exp();
-        let current = scale * (exp_v - 1.0);
+        let current = scale * exponent.exp_m1();
         let conductance = scale * exp_v / vt;
         (current, conductance)
     }
@@ -323,7 +355,7 @@ impl BJT {
             .small_signal_jacobian(vbe, vbc)
             .map(|row| row.map(|value| Complex64::new(value, 0.0)));
 
-        let [be, bc] = self.depletion_capacitances();
+        let [be, bc] = self.junction_capacitors(0);
         let ybe = Complex64::new(0.0, omega * be.charge_and_slope(vbe).1);
         let ybc = Complex64::new(0.0, omega * bc.charge_and_slope(vbc).1);
         jacobian[1][1] += ybe + ybc;

@@ -1,7 +1,7 @@
-//! Depletion charge of a graded p-n junction. Work in forward-positive
+//! Stored charge of a graded p-n junction. Work in forward-positive
 //! junction coordinates and return signed terminal charge for either polarity.
 
-use super::{CapacitorKey, ElementState};
+use super::{bjt::DiffusionCharge, CapacitorKey, ElementState};
 use crate::stamping::EquationSystem;
 
 /// Physical junction terminals and their storage history. Orientation stays
@@ -10,16 +10,44 @@ pub(crate) struct JunctionBranch {
     pub key: CapacitorKey,
     pub p: usize,
     pub n: usize,
-    pub model: JunctionCapacitance,
+    model: JunctionCapacitance,
+    pub(super) diffusion: Option<DiffusionCharge>,
 }
 
 impl JunctionBranch {
     pub fn new(key: CapacitorKey, p: usize, n: usize, model: JunctionCapacitance) -> Self {
-        Self { key, p, n, model }
+        Self {
+            key,
+            p,
+            n,
+            model,
+            diffusion: None,
+        }
     }
 
     pub fn active(&self) -> bool {
-        self.p != self.n && self.model.zero_bias != 0.0
+        self.p != self.n && (self.model.zero_bias != 0.0 || self.diffusion.is_some())
+    }
+
+    /// Both terms share the same physical terminals and integration history.
+    pub fn charge_and_slope(&self, voltage: f64) -> (f64, f64) {
+        let (q, c) = self.model.charge_and_slope(voltage);
+        if let Some(diffusion) = self.diffusion {
+            let (qd, cd) = diffusion.charge_and_slope(voltage, self.model.polarity);
+            (q + qd, c + cd)
+        } else {
+            (q, c)
+        }
+    }
+
+    pub fn derivatives(&self, voltage: f64) -> Option<(f64, f64)> {
+        let (second, third) = self.model.derivatives(voltage)?;
+        if let Some(diffusion) = self.diffusion {
+            let (d2, d3) = diffusion.derivatives(voltage, self.model.polarity);
+            Some((second + d2, third + d3))
+        } else {
+            Some((second, third))
+        }
     }
 
     pub fn voltage(&self, state: &ElementState) -> f64 {
@@ -32,7 +60,7 @@ impl JunctionBranch {
             self.key,
             dt,
             voltage,
-            self.model.charge_and_slope(voltage),
+            self.charge_and_slope(voltage),
         );
         eq.stamp_capacitor(self.p, self.n, g, history);
     }
@@ -40,12 +68,12 @@ impl JunctionBranch {
     // The legacy unindexed element API has only previous terminal voltages.
     pub fn stamp_euler(&self, eq: &mut EquationSystem, dt: f64, state: &ElementState) {
         let voltage = self.voltage(state);
-        let g = self.model.charge_and_slope(voltage).1 / dt;
+        let g = self.charge_and_slope(voltage).1 / dt;
         eq.stamp_capacitor(self.p, self.n, g, g * voltage);
     }
 
     pub fn accept(&self, state: &mut ElementState, dt: f64) {
-        let (charge, _) = self.model.charge_and_slope(self.voltage(state));
+        let (charge, _) = self.charge_and_slope(self.voltage(state));
         state.integration.accept_charge(self.key, dt, charge);
     }
 }

@@ -409,7 +409,7 @@ fn nonlinear_currents(
             let bc = Port(q.node_b, q.node_c);
             let [forward, reverse, base_emitter, base_collector] =
                 q.current_derivatives(state.vbe, state.vbc);
-            let [cbe, cbc] = q.depletion_capacitances();
+            let [cbe, cbc] = q.junction_capacitors(id);
             let boundary = |junction: &str| {
                 SpicError::Analysis(format!(
                     "distortion bias for '{}' is on the {junction} depletion boundary (FC × VJ)",
@@ -438,7 +438,7 @@ fn nonlinear_currents(
                 let port = Port(branch.p, branch.n);
                 let v = vg - voltage(branch.n)?;
                 let derivatives = j.gate_derivatives(v).ok_or_else(invalid)?;
-                let charge = branch.model.derivatives(v).ok_or_else(|| {
+                let charge = branch.derivatives(v).ok_or_else(|| {
                     SpicError::Analysis(format!(
                         "distortion bias for '{}' is on the gate depletion boundary (FC × PB)",
                         j.name
