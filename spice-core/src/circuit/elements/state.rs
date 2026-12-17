@@ -1,5 +1,22 @@
 use std::collections::HashMap;
 
+/// Separate histories for branches of a single device, even when their
+/// terminals coincide or their capacitances happen to be identical.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum CapacitorKey {
+    Discrete(usize),
+    Diode(usize),
+    BaseEmitter(usize),
+    BaseCollector(usize),
+    GateSource(usize),
+    GateDrain(usize),
+    GateBulk(usize),
+    JfetGateSource(usize),
+    JfetGateDrain(usize),
+    BulkSource(usize),
+    BulkDrain(usize),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ElementStateKey {
     pub element_id: usize,
@@ -22,8 +39,10 @@ pub enum ElementStateSlot {
     Custom(&'static str),
 }
 
+#[derive(Clone)]
 pub struct ElementState {
     pub time: f64,
+    pub(crate) integration: crate::solver::integration::IntegrationHistory,
     pub node_voltages: HashMap<usize, f64>,
     pub branch_currents: HashMap<String, f64>,
     pub scalar_slots: HashMap<ElementStateKey, f64>,
@@ -31,6 +50,9 @@ pub struct ElementState {
     inductor_currents: HashMap<usize, f64>,
     diode_states: HashMap<usize, DiodeState>,
     mosfet_states: HashMap<usize, MosfetState>,
+    // Newton tangents in source, drain order. The common terminal
+    // is the MOSFET bulk or the JFET gate.
+    pub(crate) fet_junction_biases: HashMap<usize, [f64; 2]>,
     bjt_states: HashMap<usize, BJTState>,
 }
 
@@ -89,6 +111,7 @@ impl ElementState {
     pub fn new() -> Self {
         Self {
             time: 0.0,
+            integration: Default::default(),
             node_voltages: HashMap::new(),
             branch_currents: HashMap::new(),
             scalar_slots: HashMap::new(),
@@ -96,6 +119,7 @@ impl ElementState {
             inductor_currents: HashMap::new(),
             diode_states: HashMap::new(),
             mosfet_states: HashMap::new(),
+            fet_junction_biases: HashMap::new(),
             bjt_states: HashMap::new(),
         }
     }
@@ -109,10 +133,17 @@ impl ElementState {
     }
 
     pub fn clear_dynamic_device_state(&mut self) {
+        self.integration = Default::default();
+        self.clear_reactive_sample();
+        self.clear_semiconductor_states();
+    }
+
+    // Clear the old reactive samples without discarding the nonlinear bias
+    // or the integration method's multi-step history.
+    pub(crate) fn clear_reactive_sample(&mut self) {
         self.scalar_slots.clear();
         self.capacitor_voltages.clear();
         self.inductor_currents.clear();
-        self.clear_semiconductor_states();
     }
 
     pub fn capacitor_voltage_by_node(&self, node_index: usize) -> Option<f64> {
@@ -126,6 +157,7 @@ impl ElementState {
     pub fn clear_semiconductor_states(&mut self) {
         self.diode_states.clear();
         self.mosfet_states.clear();
+        self.fet_junction_biases.clear();
         self.bjt_states.clear();
     }
 
@@ -137,6 +169,13 @@ impl ElementState {
         self.mosfet_states.get(&element_id)
     }
 
+    pub(crate) fn mosfet_body_bias(&self, id: usize, channel: &MosfetState) -> [f64; 2] {
+        self.fet_junction_biases
+            .get(&id)
+            .copied()
+            .unwrap_or([channel.vbs, channel.vbs - channel.vds])
+    }
+
     pub fn bjt_state(&self, element_id: usize) -> Option<&BJTState> {
         self.bjt_states.get(&element_id)
     }
@@ -146,6 +185,7 @@ impl ElementState {
     }
 
     pub fn set_mosfet_state(&mut self, element_id: usize, state: MosfetState) {
+        self.fet_junction_biases.remove(&element_id);
         self.mosfet_states.insert(element_id, state);
     }
 

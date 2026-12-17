@@ -10,12 +10,13 @@ pub(super) fn add_voltage_controlled_switch(
     circuit: &mut Circuit,
     node_map: &mut HashMap<String, usize>,
     model_registry: &ModelRegistry<'_>,
-    name: &str,
-    pins: &[String],
+    component: &crate::netlist::ComponentSpec,
     control_positive: &str,
     control_negative: &str,
     model_name: &str,
 ) -> Result<()> {
+    let name = component.name.as_str();
+    let pins = &component.pins;
     let model = model_registry.switch_model(model_name)?;
     let (node_p, node_n) = two_terminal_nodes(circuit, node_map, pins)?;
     let control_p = get_or_create_node(circuit, node_map, control_positive);

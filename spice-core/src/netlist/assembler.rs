@@ -3,12 +3,19 @@ mod direct;
 mod executable;
 mod models;
 mod nodes;
+mod sources;
 mod subcircuits;
 pub(crate) mod transmission;
 
-use super::{parameter_sweep::TrialValues, AnalysisSpec, NetlistDocument};
+use super::{
+    parameter_sweep::TrialValues, AnalysisSpec, ComponentKind, ComponentPayload, NetlistDocument,
+    SubcircuitPassiveKind,
+};
 use crate::{
-    circuit::Circuit,
+    circuit::{
+        elements::{Capacitor, Inductor, Resistor},
+        Circuit,
+    },
     parser::{AnalysisDirective, ControlBlock, NetlistParser},
     Result, SpicError,
 };
@@ -19,6 +26,68 @@ pub struct AssemblyResult {
     pub control_block: Option<ControlBlock>,
 }
 
+impl SubcircuitPassiveKind {
+    /// Hierarchical and legacy executable cards retain their raw operands.
+    /// Resolve models and instance coefficients just as for typed cards.
+    fn add_card(
+        self,
+        circuit: &mut Circuit,
+        name: &str,
+        nodes: (usize, usize),
+        fields: &[&str],
+        params: &std::collections::HashMap<String, f64>,
+        models: &models::ModelRegistry<'_>,
+    ) -> Result<()> {
+        let invalid = |err| SpicError::Circuit(format!("component '{name}': {err}"));
+        let values = if self == Self::Resistor {
+            let spec =
+                NetlistParser::parse_resistor(fields, params, |key| models.contains_model(key))
+                    .map_err(invalid)?;
+            if spec.model.is_some() || spec.tc1.is_some() || spec.tc2.is_some() {
+                circuit.add_element(Box::new(models.resistor(name, nodes, &spec)?));
+                return Ok(());
+            }
+            (spec.value, None)
+        } else {
+            NetlistParser::parse_passive(fields, params).map_err(invalid)?
+        };
+        self.add_to_circuit(circuit, name, nodes, values)
+    }
+
+    // Use the same construction and validation for typed, hierarchical, and
+    // source fallback paths. Device magnitudes and signed ICs are independent.
+    fn add_to_circuit(
+        self,
+        circuit: &mut Circuit,
+        name: &str,
+        (p, n): (usize, usize),
+        (value, initial): (f64, Option<f64>),
+    ) -> Result<()> {
+        if !value.is_finite() || initial.is_some_and(|ic| !ic.is_finite()) {
+            return Err(SpicError::Circuit(format!(
+                "component '{name}' requires a finite value and finite IC"
+            )));
+        }
+        match self {
+            Self::Resistor if initial.is_some() => {
+                return Err(SpicError::Circuit(format!(
+                    "resistor '{name}' does not support IC"
+                )));
+            }
+            Self::Resistor => circuit.add_element(Box::new(Resistor::new(name, p, n, value))),
+            Self::Capacitor => circuit.add_element(Box::new(Capacitor {
+                initial_voltage: initial,
+                ..Capacitor::new(name, p, n, value)
+            })),
+            Self::Inductor => circuit.add_element(Box::new(Inductor {
+                initial_current: initial,
+                ..Inductor::new(name, p, n, value)
+            })),
+        };
+        Ok(())
+    }
+}
+
 pub fn assemble_document(document: &NetlistDocument) -> Result<AssemblyResult> {
     assemble_with_trial(document, None)
 }
@@ -27,52 +96,101 @@ pub(super) fn assemble_with_trial(
     document: &NetlistDocument,
     trial: Option<&TrialValues>,
 ) -> Result<AssemblyResult> {
-    if let Some(assembly_result) = direct::assemble_typed_document(document, trial) {
-        return assembly_result;
-    }
+    direct::assemble_typed_document(document, trial)
+        .unwrap_or_else(|| Err(unsupported_document(document)))
+}
 
-    Err(SpicError::Circuit(
-        "typed document contains component kinds that are not directly assembled yet".to_string(),
+fn unsupported_document(document: &NetlistDocument) -> SpicError {
+    let Some(component) = document
+        .components
+        .iter()
+        .find(|component| !direct::supports_direct_assembly(&component.kind, &component.payload))
+    else {
+        return SpicError::Circuit("netlist contains no components".into());
+    };
+    SpicError::Circuit(format!(
+        "typed document contains component kinds or incomplete cards that cannot be assembled, starting with '{}'",
+        component.name
     ))
 }
 
+/// Try the original source only if the typed assembler declines the document.
+/// Once typed assembly starts, its validation errors are authoritative.
 pub fn assemble_document_with_source_fallback(
     document: &NetlistDocument,
 ) -> Result<AssemblyResult> {
-    match assemble_document(document) {
-        Ok(assembly_result) => Ok(assembly_result),
-        Err(typed_error) if !document.source_text.trim().is_empty() => {
-            assemble_source_text(document).map_err(|source_error| {
-                SpicError::Circuit(format!(
-                    "typed assembly failed ({typed_error}); source-text fallback failed ({source_error})"
-                ))
-            })
-        }
-        Err(error) => Err(error),
+    if let Some(result) = direct::assemble_typed_document(document, None) {
+        return result;
     }
+
+    let typed_error = unsupported_document(document);
+    if document.source_text.trim().is_empty() {
+        return Err(typed_error);
+    }
+    assemble_source_text(document).map_err(|source_error| {
+        SpicError::Circuit(format!(
+            "typed assembly failed ({typed_error}); source-text fallback failed ({source_error})"
+        ))
+    })
 }
 
 fn assemble_source_text(document: &NetlistDocument) -> Result<AssemblyResult> {
     let mut parser = NetlistParser::new(&document.source_text);
-    let parsed_netlist = parser.parse_executable()?;
-    let analyses = if document.analyses.is_empty() {
-        parsed_netlist
-            .analyses
-            .into_iter()
-            .map(AnalysisSpec::from)
-            .collect()
+    // A source-only caller may have supplied no typed components at all.
+    // Prefer native assembly so nested definitions and scoping are checked.
+    let mut source = parser.parse_document()?;
+    // Apply a caller's override before validating temperature-dependent
+    // devices, including in a source-only fallback document.
+    source.temperature_c = document.temperature_c.or(source.temperature_c);
+    // Source-only documents inherit the parsed .IC cards. For a typed
+    // document, even an explicitly cleared list replaces the source values.
+    if !document.components.is_empty() || !document.initial_voltages.is_empty() {
+        source
+            .initial_voltages
+            .clone_from(&document.initial_voltages);
+    }
+    if !source.subcircuits.is_empty() {
+        // Keep hierarchical expansion native even alongside a legacy model-less diode.
+        for component in &mut source.components {
+            if component.kind == ComponentKind::Diode && component.raw_fields.len() == 3 {
+                component.payload = ComponentPayload::Diode { model: None };
+            }
+        }
+    }
+    let mut result = if let Some(assembly) = direct::assemble_typed_document(&source, None) {
+        assembly?
     } else {
-        document.analyses.clone()
+        let parsed = parser.parse_executable(&source.initial_voltages, source.temperature_c)?;
+        // Legacy-only flat cards (e.g. a model-less diode) are valid, but the
+        // legacy parser can also silently omit a malformed or unknown card.
+        if !parsed
+            .circuit
+            .elements()
+            .iter()
+            .map(|e| e.get_name())
+            .eq(source.components.iter().map(|c| c.name.as_str()))
+        {
+            return Err(SpicError::Circuit(
+                "source fallback cannot assemble all components".into(),
+            ));
+        }
+        AssemblyResult {
+            circuit: parsed.circuit,
+            analyses: parsed
+                .analyses
+                .into_iter()
+                .map(AnalysisSpec::from)
+                .collect(),
+            control_block: parsed.control_block,
+        }
     };
-
-    Ok(AssemblyResult {
-        circuit: parsed_netlist.circuit,
-        analyses,
-        control_block: document
-            .control_block
-            .clone()
-            .or(parsed_netlist.control_block),
-    })
+    if !document.analyses.is_empty() {
+        result.analyses.clone_from(&document.analyses);
+    }
+    if document.control_block.is_some() {
+        result.control_block.clone_from(&document.control_block);
+    }
+    Ok(result)
 }
 
 pub(crate) fn analysis_specs_to_directives(

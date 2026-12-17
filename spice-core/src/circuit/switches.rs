@@ -38,6 +38,10 @@ pub struct CurrentControlledSwitch {
 }
 
 impl VoltageControlledSwitch {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the public switch terminal and model arguments."
+    )]
     pub fn new(
         name: impl Into<String>,
         node_p: usize,
@@ -76,7 +80,7 @@ impl VoltageControlledSwitch {
         }
     }
 
-    fn resistance_for_control(&self, control_voltage: f64) -> f64 {
+    pub(crate) fn resistance_for_control(&self, control_voltage: f64) -> f64 {
         if control_voltage > self.threshold {
             self.on_resistance
         } else {
@@ -85,7 +89,7 @@ impl VoltageControlledSwitch {
         .max(1e-12)
     }
 
-    fn control_voltage(&self, state: &ElementState) -> f64 {
+    pub(crate) fn control_voltage(&self, state: &ElementState) -> f64 {
         let control_p = state
             .node_voltages
             .get(&self.control_p)
@@ -220,6 +224,30 @@ impl Element for VoltageControlledSwitch {
         Self::stamp_complex_conductance(eq, self.node_p, self.node_n, self.off_resistance);
     }
 
+    fn stamp_operating_point(&self, eq: &mut EquationSystem, state: &ElementState, _: usize) {
+        Self::stamp_real_conductance(
+            eq,
+            self.node_p,
+            self.node_n,
+            self.resistance_for_control(self.control_voltage(state)),
+        );
+    }
+
+    fn stamp_ac_operating_point(
+        &self,
+        eq: &mut ComplexEquationSystem,
+        _: f64,
+        state: &ElementState,
+        _: usize,
+    ) {
+        Self::stamp_complex_conductance(
+            eq,
+            self.node_p,
+            self.node_n,
+            self.resistance_for_control(self.control_voltage(state)),
+        );
+    }
+
     fn stamp_transient(&self, eq: &mut EquationSystem, _dt: f64, state: &ElementState) {
         let control_voltage = self.control_voltage(state);
         let resistance = self.resistance_for_control(control_voltage);
@@ -326,7 +354,7 @@ impl CurrentControlledSwitch {
         (source_voltage - terminal_voltage) / self.sense_resistance
     }
 
-    fn resistance_for_state(&self, state: Option<&ElementState>) -> f64 {
+    pub(crate) fn resistance_for_state(&self, state: Option<&ElementState>) -> f64 {
         if self.sense_current(state) > self.threshold {
             self.on_resistance
         } else {
@@ -391,6 +419,30 @@ impl Element for CurrentControlledSwitch {
         );
     }
 
+    fn stamp_operating_point(&self, eq: &mut EquationSystem, state: &ElementState, _: usize) {
+        VoltageControlledSwitch::stamp_real_conductance(
+            eq,
+            self.node_p,
+            self.node_n,
+            self.resistance_for_state(Some(state)),
+        );
+    }
+
+    fn stamp_ac_operating_point(
+        &self,
+        eq: &mut ComplexEquationSystem,
+        _: f64,
+        state: &ElementState,
+        _: usize,
+    ) {
+        VoltageControlledSwitch::stamp_complex_conductance(
+            eq,
+            self.node_p,
+            self.node_n,
+            self.resistance_for_state(Some(state)),
+        );
+    }
+
     fn stamp_transient(&self, eq: &mut EquationSystem, _dt: f64, state: &ElementState) {
         VoltageControlledSwitch::stamp_real_conductance(
             eq,
@@ -414,66 +466,62 @@ pub fn parse_switch(line: &str) -> Option<SwitchParseResult> {
 
     let name = parts[0];
 
-    if name.starts_with('S') && !name.starts_with("SUBCKT") {
-        if parts.len() >= 6 {
-            let node_p = parts[1];
-            let node_n = parts[2];
-            let control_p = parts[3];
-            let control_n = parts[4];
-            let on_res = parts.get(5).and_then(|s| s.parse().ok()).unwrap_or(1e3);
-            let off_res = parts.get(6).and_then(|s| s.parse().ok()).unwrap_or(1e9);
-            let threshold = parts.get(7).and_then(|s| s.parse().ok()).unwrap_or(0.5);
+    if name.starts_with('S') && !name.starts_with("SUBCKT") && parts.len() >= 6 {
+        let node_p = parts[1];
+        let node_n = parts[2];
+        let control_p = parts[3];
+        let control_n = parts[4];
+        let on_res = parts.get(5).and_then(|s| s.parse().ok()).unwrap_or(1e3);
+        let off_res = parts.get(6).and_then(|s| s.parse().ok()).unwrap_or(1e9);
+        let threshold = parts.get(7).and_then(|s| s.parse().ok()).unwrap_or(0.5);
 
-            return Some(SwitchParseResult::VoltageControlled(
-                VoltageControlledSwitch {
-                    name: name.to_string(),
-                    node_p: 0,
-                    node_n: 0,
-                    control_p: 0,
-                    control_n: 0,
-                    on_resistance: on_res,
-                    off_resistance: off_res,
-                    threshold,
-                    state: SwitchState::Open,
-                },
-                (
-                    node_p.to_string(),
-                    node_n.to_string(),
-                    control_p.to_string(),
-                    control_n.to_string(),
-                ),
-            ));
-        }
+        return Some(SwitchParseResult::VoltageControlled(
+            VoltageControlledSwitch {
+                name: name.to_string(),
+                node_p: 0,
+                node_n: 0,
+                control_p: 0,
+                control_n: 0,
+                on_resistance: on_res,
+                off_resistance: off_res,
+                threshold,
+                state: SwitchState::Open,
+            },
+            (
+                node_p.to_string(),
+                node_n.to_string(),
+                control_p.to_string(),
+                control_n.to_string(),
+            ),
+        ));
     }
 
-    if name.starts_with('W') {
-        if parts.len() >= 5 {
-            let node_p = parts[1];
-            let node_n = parts[2];
-            let vs_name = parts[3];
-            let on_res = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(1e3);
-            let off_res = parts.get(5).and_then(|s| s.parse().ok()).unwrap_or(1e9);
-            let threshold = parts.get(6).and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    if name.starts_with('W') && parts.len() >= 5 {
+        let node_p = parts[1];
+        let node_n = parts[2];
+        let vs_name = parts[3];
+        let on_res = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(1e3);
+        let off_res = parts.get(5).and_then(|s| s.parse().ok()).unwrap_or(1e9);
+        let threshold = parts.get(6).and_then(|s| s.parse().ok()).unwrap_or(0.0);
 
-            return Some(SwitchParseResult::CurrentControlled(
-                CurrentControlledSwitch {
-                    name: name.to_string(),
-                    node_p: 0,
-                    node_n: 0,
-                    voltage_source_name: vs_name.to_string(),
-                    sense_node_p: 0,
-                    sense_node_n: 0,
-                    sense_voltage: 0.0,
-                    sense_waveform: None,
-                    sense_resistance: 1e-6,
-                    on_resistance: on_res,
-                    off_resistance: off_res,
-                    threshold,
-                    state: SwitchState::Open,
-                },
-                (node_p.to_string(), node_n.to_string()),
-            ));
-        }
+        return Some(SwitchParseResult::CurrentControlled(
+            CurrentControlledSwitch {
+                name: name.to_string(),
+                node_p: 0,
+                node_n: 0,
+                voltage_source_name: vs_name.to_string(),
+                sense_node_p: 0,
+                sense_node_n: 0,
+                sense_voltage: 0.0,
+                sense_waveform: None,
+                sense_resistance: 1e-6,
+                on_resistance: on_res,
+                off_resistance: off_res,
+                threshold,
+                state: SwitchState::Open,
+            },
+            (node_p.to_string(), node_n.to_string()),
+        ));
     }
 
     None

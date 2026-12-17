@@ -13,7 +13,10 @@ pub mod transient;
 
 pub use ac::{ACAnalysis, ACSweepMode};
 pub use control::{parse_control_block, ControlBlock, ControlCommand, NutmegParser};
-pub use dc::{DCAnalysis, DCSweepAnalysis, DCSweepResult, TFResult, TransferFunctionAnalysis};
+pub use dc::{
+    DCAnalysis, DCSweepAnalysis, DCSweepResult, NestedDCSweepResult, TFResult,
+    TransferFunctionAnalysis,
+};
 pub use disto::{
     compute_intermodulation_distortion, parse_disto_directive, DistoResult, DistortionAnalysis,
     IMDResult,
@@ -27,11 +30,15 @@ pub use monte_carlo::{
     parse_monte_carlo_directive, parse_wcase_directive, MonteCarloAnalysis, MonteCarloResult,
     WorstCaseAnalysis, WorstCaseResult,
 };
-pub use noise::{NoiseAnalysis, NoiseContribution, NoiseResult, NoiseType};
+pub use noise::{
+    InputNoiseResult, NoiseAnalysis, NoiseContribution, NoiseInputKind, NoiseResult, NoiseType,
+};
 pub use param_sweep::{ParamSweepAnalysis, StepConfig, StepResult, StepType};
-pub use pz::{PZResult, PoleZeroAnalysis};
-pub use sens::{parse_sens_directive, SensResult, SensValue, SensitivityAnalysis};
-pub use transient::TransientAnalysis;
+pub use pz::{PZResult, PoleZeroAnalysis, PoleZeroInput, PoleZeroRoots, PoleZeroSweep};
+pub use sens::{
+    parse_sens_directive, CurrentSensResult, SensResult, SensValue, SensitivityAnalysis,
+};
+pub use transient::{TransientAnalysis, TransientStartup};
 
 use crate::circuit::Circuit;
 use crate::Result;

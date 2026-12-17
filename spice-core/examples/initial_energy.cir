@@ -1,0 +1,12 @@
+.TITLE Discharge of a capacitor and an inductor with equal time constants
+R1 cap 0 1k
+C1 cap 0 1u IC=3
+R2 coil 0 10
+L1 coil 0 10m IC=200m
+.TRAN 1u 2m 0 1u UIC
+.MEAS TRAN cap_start FIND V(cap) AT=0
+.MEAS TRAN coil_start FIND V(coil) AT=0
+.MEAS TRAN cap_at_tau FIND V(cap) AT=1m
+.MEAS TRAN coil_at_tau FIND V(coil) AT=1m
+.MEAS TRAN half_time WHEN V(cap)=1.5 FALL=1
+.END

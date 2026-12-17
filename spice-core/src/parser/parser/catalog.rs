@@ -1,12 +1,14 @@
 use super::types::*;
 use super::{ControlBlock, NetlistParser};
-use crate::expression::{parse_behavioral_expr, EvalContext};
 use crate::netlist::{ModelSpec, SubcircuitSpec};
 use crate::{Result, SpicError};
 use std::collections::HashMap;
 
 pub(crate) struct NetlistCatalog {
     pub(crate) params: HashMap<String, f64>,
+    pub(crate) temperature_c: Option<f64>,
+    pub(super) temperature_operand: Option<String>,
+    pub(crate) initial_voltages: Vec<(String, f64)>,
     pub(crate) subcircuit_defs: Vec<SubcircuitSpec>,
     pub(crate) control_block: Option<ControlBlock>,
     pub(crate) analyses: Vec<AnalysisDirective>,
@@ -15,10 +17,23 @@ pub(crate) struct NetlistCatalog {
     pub(crate) parameter_declarations: std::result::Result<Vec<Vec<String>>, String>,
     pub(crate) step_directives: Vec<Vec<String>>,
     pub(crate) incompatible_step_analysis: Option<String>,
+    pub(super) malformed_analysis: Option<String>,
 }
 
 impl<'a> NetlistParser<'a> {
     pub(crate) fn collect_catalog(&self) -> Result<NetlistCatalog> {
+        let catalog = self.collect_catalog_impl(false)?;
+        if let Some(message) = catalog.malformed_analysis {
+            return Err(SpicError::Parse(message));
+        }
+        Ok(catalog)
+    }
+
+    pub(super) fn collect_prepared_catalog(&self) -> Result<NetlistCatalog> {
+        self.collect_catalog_impl(true)
+    }
+
+    fn collect_catalog_impl(&self, prepared: bool) -> Result<NetlistCatalog> {
         let mut params: HashMap<String, f64> = HashMap::new();
         let mut subcircuit_defs = Vec::new();
         let mut subcircuit_lines: Vec<String> = Vec::new();
@@ -29,13 +44,17 @@ impl<'a> NetlistParser<'a> {
         let mut in_control = false;
         let mut control_lines: Vec<String> = Vec::new();
         let mut analyses: Vec<AnalysisDirective> = Vec::new();
+        let mut disto_output = None;
         let mut default_ac_source: Option<(f64, f64)> = None;
-        let mut models: Vec<ModelSpec> = Vec::new();
+        let mut model_lines = Vec::new();
+        let mut temperature = None;
+        let mut initial_conditions = Vec::new();
         let mut parameter_declarations = Ok(Vec::new());
         let mut step_directives = Vec::new();
         let mut incompatible_step_analysis = None;
+        let mut malformed_analysis = None;
 
-        for line in self.lines.iter() {
+        for line in self.logical_lines()? {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('*') {
                 continue;
@@ -43,26 +62,45 @@ impl<'a> NetlistParser<'a> {
 
             let upper = trimmed.to_uppercase();
             let keyword = upper.split_whitespace().next();
-            let sweep_keyword = upper
+            let directive = upper
                 .split(';')
                 .next()
-                .and_then(|line| line.split_whitespace().next())
-                .filter(|_| !in_control && !in_subckt);
+                .and_then(|line| line.split_whitespace().next());
+            let sweep_keyword = directive.filter(|_| !in_control && !in_subckt);
+            if !in_control && directive == Some(".IC") {
+                if in_subckt {
+                    return Err(SpicError::Parse(".IC must be a top-level directive".into()));
+                }
+                initial_conditions.push(trimmed);
+                continue;
+            }
+            if !in_control && (keyword == Some(".TEMP") || sweep_keyword == Some(".TEMP")) {
+                if in_subckt || temperature.is_some() {
+                    return Err(SpicError::Parse(
+                        "only one top-level .TEMP directive is supported".into(),
+                    ));
+                }
+                let statement = trimmed.split(';').next().unwrap_or_default();
+                let operands = super::lines::split_operands(&statement[5..], false)
+                    .map_err(|message| SpicError::Parse(format!("invalid .TEMP: {message}")))?;
+                let [operand] = operands.as_slice() else {
+                    return Err(SpicError::Parse(
+                        ".TEMP requires one temperature in °C".into(),
+                    ));
+                };
+                temperature = Some(*operand);
+                continue;
+            }
             let non_dc_analysis = sweep_keyword.filter(|keyword| {
                 !matches!(keyword.trim_start_matches('.'), "OP" | "STEP")
                     && Self::is_analysis_directive(keyword)
             });
             if let Some(keyword) = sweep_keyword {
                 if parameter_declarations.is_ok() {
-                    if matches!(keyword, ".MODEL" | ".SUBCKT") {
+                    if keyword == ".SUBCKT" {
                         parameter_declarations = Err(format!(
-                            "parameter sweep does not support models or subcircuits (found '{keyword}')"
+                            "parameter sweep does not support subcircuits (found '{keyword}')"
                         ));
-                    } else if keyword == ".AC" && !valid_parameter_ac(trimmed, &params) {
-                        parameter_declarations = Err(
-                            "parameter sweep does not support malformed analysis directive '.AC'"
-                                .into(),
-                        );
                     } else if keyword.starts_with('.')
                         && !supports_parameter_sweep_directive(keyword)
                     {
@@ -83,24 +121,61 @@ impl<'a> NetlistParser<'a> {
                          Only global parameters are supported."
                     )));
                 }
+                let operands = Self::parse_param_line(trimmed, &mut params)?;
                 if let Ok(declarations) = &mut parameter_declarations {
                     if in_control {
                         parameter_declarations =
                             Err("parameter sweeps do not support .PARAM inside .CONTROL".into());
                     } else {
-                        declarations.push(directive_operands(trimmed));
+                        declarations.push(operands);
                     }
                 }
-                Self::parse_param_line(trimmed, &mut params);
                 continue;
             }
 
-            if keyword == Some(".STEP") && !in_control && !in_subckt {
-                step_directives.push(directive_operands(trimmed));
+            if keyword == Some(".PRINT") && !in_control {
+                let parts = Self::split_line_before_comment(trimmed);
+                if parts
+                    .get(1)
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("DISTO"))
+                {
+                    let probe = parts[2..].join(" ");
+                    let Some((node, None | Some("0"), "")) = Self::voltage_probe(&probe) else {
+                        return Err(SpicError::Parse(".PRINT DISTO requires V(node)".into()));
+                    };
+                    if in_subckt || disto_output.is_some() {
+                        return Err(SpicError::Parse(
+                            "only one top-level .PRINT DISTO is supported".into(),
+                        ));
+                    }
+                    disto_output = Some(node.to_owned());
+                    continue;
+                }
+            }
+            if let Some(
+                directive @ (".STEP" | ".MEAS" | ".MEASURE" | ".FOUR" | ".PZ" | ".SENS" | ".DISTO"),
+            ) = keyword
+            {
+                if in_control {
+                    control_lines.push(trimmed.to_string());
+                    continue;
+                }
+                if in_subckt {
+                    return Err(SpicError::Parse(format!(
+                        "{directive} must be a top-level directive"
+                    )));
+                }
+                if directive == ".STEP" {
+                    step_directives.push(directive_operands(trimmed));
+                }
             }
 
-            if let Some(model) = super::parse_model_spec(trimmed, &params) {
-                models.push(model);
+            if in_control && directive == Some(".MODEL") && parameter_declarations.is_ok() {
+                parameter_declarations =
+                    Err("parameter sweeps do not support .MODEL inside .CONTROL".into());
+            }
+            if keyword == Some(".MODEL") || sweep_keyword == Some(".MODEL") {
+                model_lines.push(trimmed);
                 continue;
             }
 
@@ -109,9 +184,18 @@ impl<'a> NetlistParser<'a> {
                 continue;
             }
 
-            if let Some(directive) = Self::parse_analysis_directive(trimmed, &params) {
-                analyses.push(directive);
-                continue;
+            match Self::parse_analysis_directive(trimmed, &params) {
+                Ok(Some(directive)) => {
+                    analyses.push(directive);
+                    continue;
+                }
+                Err(SpicError::Parse(message))
+                    if matches!(sweep_keyword, Some(".AC" | ".TRAN" | ".TRANS")) =>
+                {
+                    malformed_analysis.get_or_insert(message);
+                }
+                Err(error) => return Err(error),
+                Ok(None) => {}
             }
             if let Some(keyword) = non_dc_analysis.filter(|_| parameter_declarations.is_ok()) {
                 parameter_declarations = Err(format!(
@@ -172,8 +256,55 @@ impl<'a> NetlistParser<'a> {
             }
         }
 
+        // A bare .MODEL in a prepared parameter deck has no model to
+        // assemble. Record a sweep rejection while allowing the
+        // nominal operating point. Never discard a named or malformed model.
+        if prepared && (!params.is_empty() || !step_directives.is_empty()) {
+            model_lines.retain(|line| {
+                let named = !directive_operands(line).is_empty();
+                if !named && parameter_declarations.is_ok() {
+                    parameter_declarations =
+                        Err("parameter sweep requires a name and device type in .MODEL".into());
+                }
+                named
+            });
+        }
+        // Model values can reference globals declared later in the deck.
+        // Resolve once for both the typed and source assembly paths.
+        let models = Self::parse_models(&model_lines, &params)?;
+        if let Some(node) = disto_output {
+            let mut sweeps = analyses.iter_mut().filter_map(|analysis| match analysis {
+                AnalysisDirective::DistoSweep(sweep) => Some(sweep),
+                _ => None,
+            });
+            let (Some(sweep), None) = (sweeps.next(), sweeps.next()) else {
+                return Err(SpicError::Parse(
+                    ".PRINT DISTO requires exactly one .DISTO sweep".into(),
+                ));
+            };
+            sweep.reference_signal = Some(node);
+        }
+        let temperature_c = temperature
+            .map(|operand| {
+                let temperature = Self::scalar_value(operand, &params)
+                    .map_err(|message| SpicError::Parse(format!("invalid .TEMP: {message}")))?;
+                if !temperature.is_finite() || temperature <= -273.15 {
+                    return Err(SpicError::Parse(
+                        ".TEMP must be finite and above absolute zero".into(),
+                    ));
+                }
+                Ok(temperature)
+            })
+            .transpose()?;
+        let mut initial_voltages = Vec::new();
+        for card in initial_conditions {
+            Self::parse_initial_voltages(card, &params, &mut initial_voltages)?;
+        }
         Ok(NetlistCatalog {
             params,
+            temperature_c,
+            temperature_operand: temperature.map(str::to_owned),
+            initial_voltages,
             subcircuit_defs,
             control_block,
             analyses,
@@ -182,6 +313,7 @@ impl<'a> NetlistParser<'a> {
             parameter_declarations,
             step_directives,
             incompatible_step_analysis,
+            malformed_analysis,
         })
     }
 }
@@ -194,36 +326,9 @@ fn directive_operands(line: &str) -> Vec<String> {
         .collect()
 }
 
-fn valid_parameter_ac(line: &str, params: &HashMap<String, f64>) -> bool {
-    let parts = NetlistParser::split_line_before_comment(line);
-    let is_mode = |value: &str| {
-        ["LIN", "DEC", "OCT"]
-            .iter()
-            .any(|mode| mode.eq_ignore_ascii_case(value))
-    };
-    let (start, stop, points) = match parts.as_slice() {
-        [_, mode, points, start, stop] if is_mode(mode) => (start, stop, points),
-        [_, start, stop, points] if !is_mode(start) => (start, stop, points),
-        _ => return false,
-    };
-    let context = EvalContext {
-        params: params.clone(),
-        ..EvalContext::default()
-    };
-    let finite_operand = |text| {
-        parse_behavioral_expr(text)
-            .and_then(|operand| operand.evaluate(&context))
-            .filter(|value| value.is_finite())
-    };
-    finite_operand(start).is_some()
-        && finite_operand(stop).is_some()
-        && finite_operand(points)
-            .is_some_and(|value| value > 0.0 && value.fract() == 0.0 && value < usize::MAX as f64)
-}
-
 fn supports_parameter_sweep_directive(keyword: &str) -> bool {
     matches!(
         keyword,
-        ".PARAM" | ".TITLE" | ".ENDS" | ".ENDE" | ".CONTROL" | ".ENDC" | ".END"
+        ".PARAM" | ".MODEL" | ".TITLE" | ".ENDS" | ".ENDE" | ".CONTROL" | ".ENDC" | ".END"
     ) || NetlistParser::is_analysis_directive(keyword)
 }

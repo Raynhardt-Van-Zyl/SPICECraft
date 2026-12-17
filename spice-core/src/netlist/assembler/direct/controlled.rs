@@ -16,13 +16,14 @@ pub(super) enum VoltageControlledKind {
 pub(super) fn add_voltage_controlled_source(
     circuit: &mut Circuit,
     node_map: &mut HashMap<String, usize>,
-    name: &str,
-    pins: &[String],
+    component: &crate::netlist::ComponentSpec,
     control_positive: &str,
     control_negative: &str,
     gain: f64,
     kind: VoltageControlledKind,
 ) -> Result<()> {
+    let name = component.name.as_str();
+    let pins = &component.pins;
     let (node_p, node_n) = two_terminal_nodes(circuit, node_map, pins)?;
     let control_p = get_or_create_node(circuit, node_map, control_positive);
     let control_n = get_or_create_node(circuit, node_map, control_negative);
@@ -54,13 +55,14 @@ pub(super) struct CurrentSenseSource {
 pub(super) fn add_current_controlled_source(
     circuit: &mut Circuit,
     node_map: &mut HashMap<String, usize>,
-    name: &str,
-    pins: &[String],
+    component: &crate::netlist::ComponentSpec,
     source_name: &str,
     gain: f64,
     sense_source: Option<CurrentSenseSource>,
     kind: CurrentControlledKind,
 ) -> Result<()> {
+    let name = component.name.as_str();
+    let pins = &component.pins;
     let (node_p, node_n) = two_terminal_nodes(circuit, node_map, pins)?;
     let sense_key = source_name.to_uppercase();
     match kind {

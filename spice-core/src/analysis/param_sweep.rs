@@ -1,6 +1,6 @@
-use super::dc::solve_dc_node_voltages;
+use super::dc::{solve_dc_node_voltages, DCAnalysis};
 use crate::{
-    circuit::Circuit,
+    circuit::{elements::uses_nonlinear_bias, validate_temperature, Circuit},
     netlist::{ParameterStep, PreparedNetlist},
     solver::{mna::require_no_live_references, MNAMatrix},
     Result, SpicError,
@@ -90,7 +90,7 @@ impl Default for ParamSweepAnalysis {
 impl ParamSweepAnalysis {
     pub fn new() -> Self {
         Self {
-            inner: crate::solver::NewtonRaphson::default(),
+            inner: DCAnalysis::new().newton,
         }
     }
 
@@ -102,33 +102,22 @@ impl ParamSweepAnalysis {
         end: f64,
         points: usize,
     ) -> Result<StepResult> {
-        MNAMatrix::validate_dc_references(circuit)?;
-        let source_idx = circuit
-            .elements()
-            .iter()
-            .position(|e| e.get_name() == source_name)
-            .ok_or_else(|| {
-                crate::SpicError::Analysis(format!("Source '{}' not found", source_name))
-            })?;
-
-        let original_value = circuit.elements()[source_idx].get_value();
-        let step_values = StepConfig::new_source(source_name, start, end, points).step_values();
-
-        let node_voltages = step_values
-            .iter()
-            .map(|&value| {
-                circuit.elements_mut()[source_idx].set_value(value);
-                MNAMatrix::stamp_dc(circuit).solve_dc()
-            })
-            .collect::<Result<Vec<_>>>();
-        circuit.elements_mut()[source_idx].set_value(original_value);
-
+        // A StepType::Source always denotes an independent drive, even
+        // though a general .DC sweep also accepts resistors and TEMP.
+        super::dc::DCSweepAnalysis::find_source_index(circuit, source_name)?;
+        let result = super::dc::DCSweepAnalysis { newton: self.inner }.sweep_1d(
+            circuit,
+            source_name,
+            start,
+            end,
+            points,
+        )?;
         Ok(StepResult {
-            step_values,
+            step_values: result.source_values,
             step_type: StepType::Source {
-                name: source_name.to_string(),
+                name: result.source_name,
             },
-            node_voltages: node_voltages?,
+            node_voltages: result.node_voltages,
             measurements: HashMap::new(),
         })
     }
@@ -160,38 +149,19 @@ impl ParamSweepAnalysis {
         points: usize,
     ) -> Result<StepResult> {
         prepared.validate_target(param_name)?;
-        if !start.is_finite() || !end.is_finite() {
-            return Err(SpicError::Analysis(
-                "parameter sweep bounds must be finite".into(),
-            ));
-        }
-        let count = points.max(1);
-        let mut values = sweep_buffer(count)?;
-        values.push(start);
-        if count > 1 {
-            let span = end - start;
-            for index in 1..count - 1 {
-                let fraction = index as f64 / (count - 1) as f64;
-                let value = if span.is_finite() {
-                    span.mul_add(fraction, start)
-                } else {
-                    start * (1.0 - fraction) + end * fraction
-                };
-                push_grid_value(&mut values, value, start, end)?;
-            }
-            push_grid_value(&mut values, end, start, end)?;
-        }
+        let values = fixed_sweep_grid(start, end, points)?;
         self.solve_parameter_trials(prepared, param_name, values)
     }
 
-    /// Runs the DC trials on the specified signed increment grid.
+    /// Runs DC trials over a signed increment range or an explicit LIST,
+    /// preserving the order and repetitions of list entries.
     pub fn sweep_step(
         &self,
         prepared: &PreparedNetlist,
         step: &ParameterStep,
     ) -> Result<StepResult> {
         prepared.validate_target(&step.name)?;
-        self.solve_parameter_trials(prepared, &step.name, step.increment_grid()?)
+        self.solve_parameter_trials(prepared, &step.name, step.sample_values()?)
     }
 
     fn solve_parameter_trials(
@@ -203,7 +173,7 @@ impl ParamSweepAnalysis {
         let mut node_voltages = sweep_buffer(step_values.len())?;
         for &value in &step_values {
             let trial = prepared.assemble_trial(param_name, value)?;
-            node_voltages.push(solve_dc_node_voltages(&trial.circuit)?);
+            node_voltages.push(self.solve_trial(&trial.circuit)?);
         }
         Ok(StepResult {
             step_values,
@@ -215,6 +185,23 @@ impl ParamSweepAnalysis {
         })
     }
 
+    fn solve_trial(&self, circuit: &Circuit) -> Result<DVector<f64>> {
+        if circuit
+            .elements()
+            .iter()
+            .any(|element| uses_nonlinear_bias(element.as_ref()))
+        {
+            // Each trial needs its own bias, independent of sweep order.
+            DCAnalysis { newton: self.inner }.run(circuit)
+        } else {
+            // One DC stamp suffices for linear circuits and custom probes.
+            solve_dc_node_voltages(circuit)
+        }
+    }
+
+    /// DC operating points over a temperature grid in degrees Celsius.
+    /// Diodes and BJTs use temperature-scaled junctions. Basic MOSFETs
+    /// scale the channel mobility, surface potential and threshold.
     pub fn sweep_temp(
         &self,
         circuit: &mut Circuit,
@@ -222,36 +209,85 @@ impl ParamSweepAnalysis {
         end: f64,
         points: usize,
     ) -> Result<StepResult> {
-        MNAMatrix::validate_dc_references(circuit)?;
-        let step_values = StepConfig::new_temp(start, end, points).step_values();
-        let original_temperatures = circuit
-            .elements()
-            .iter()
-            .map(|element| element.get_temperature())
-            .collect::<Vec<_>>();
+        validate_temperature_sweep(circuit, points)?;
+        validate_temperature(start)?;
+        validate_temperature(end)?;
+        let step_values = fixed_sweep_grid(start, end, points)?;
+        self.solve_temperature_trials(circuit, step_values)
+    }
 
-        let node_voltages = step_values
-            .iter()
-            .map(|&temperature| {
-                for element in circuit.elements_mut() {
-                    element.set_temperature(temperature);
-                }
-                MNAMatrix::stamp_dc(circuit).solve_dc()
-            })
-            .collect::<Result<Vec<_>>>();
-        for (element, original_temperature) in
-            circuit.elements_mut().iter_mut().zip(original_temperatures)
-        {
-            element.set_temperature(original_temperature);
+    /// Solve DC operating points at the given temperatures in degrees Celsius.
+    /// The list must contain 1 to 1,000,000 finite values above absolute zero.
+    /// Each entry produces a sample in input order, including repetitions.
+    /// Ambient and individual device temperatures are restored on return.
+    pub fn sweep_temperatures(
+        &self,
+        circuit: &mut Circuit,
+        temperatures_c: &[f64],
+    ) -> Result<StepResult> {
+        validate_temperature_sweep(circuit, temperatures_c.len())?;
+        for &temperature in temperatures_c {
+            validate_temperature(temperature)?;
+        }
+        let mut step_values = sweep_buffer(temperatures_c.len())?;
+        step_values.extend_from_slice(temperatures_c);
+        self.solve_temperature_trials(circuit, step_values)
+    }
+
+    pub(super) fn solve_temperature_trials(
+        &self,
+        circuit: &mut Circuit,
+        step_values: Vec<f64>,
+    ) -> Result<StepResult> {
+        let mut node_voltages = sweep_buffer(step_values.len())?;
+        let mut trial = circuit.temperature_change()?;
+        for &temperature in &step_values {
+            let circuit = trial.apply(temperature)?;
+            node_voltages.push(self.solve_trial(circuit)?);
         }
 
         Ok(StepResult {
             step_values,
             step_type: StepType::Temp,
-            node_voltages: node_voltages?,
+            node_voltages,
             measurements: HashMap::new(),
         })
     }
+}
+
+fn validate_temperature_sweep(circuit: &Circuit, points: usize) -> Result<()> {
+    MNAMatrix::validate_dc_references(circuit)?;
+    if !(1..=1_000_000).contains(&points) {
+        return Err(SpicError::Analysis(
+            "temperature sweep requires 1 to 1000000 samples".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn fixed_sweep_grid(start: f64, end: f64, points: usize) -> Result<Vec<f64>> {
+    if !start.is_finite() || !end.is_finite() {
+        return Err(SpicError::Analysis(
+            "parameter sweep bounds must be finite".into(),
+        ));
+    }
+    let count = points.max(1);
+    let mut values = sweep_buffer(count)?;
+    values.push(start);
+    if count > 1 {
+        let span = end - start;
+        for index in 1..count - 1 {
+            let fraction = index as f64 / (count - 1) as f64;
+            let value = if span.is_finite() {
+                span.mul_add(fraction, start)
+            } else {
+                start * (1.0 - fraction) + end * fraction
+            };
+            push_grid_value(&mut values, value, start, end)?;
+        }
+        push_grid_value(&mut values, end, start, end)?;
+    }
+    Ok(values)
 }
 
 const MAX_EXACT_GRID_INDEX: u64 = 1 << f64::MANTISSA_DIGITS;
@@ -260,7 +296,7 @@ fn grid_size_error() -> SpicError {
     SpicError::Analysis("parameter sweep grid has too many representable points".into())
 }
 
-fn sweep_buffer<T>(count: usize) -> Result<Vec<T>> {
+pub(super) fn sweep_buffer<T>(count: usize) -> Result<Vec<T>> {
     if count.saturating_sub(1) as u128 > u128::from(MAX_EXACT_GRID_INDEX) {
         return Err(grid_size_error());
     }
@@ -302,6 +338,25 @@ impl StepResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newton_limits_apply_only_to_nonlinear_trials() {
+        let linear = crate::parser::parse_netlist("V1 x 0 1\nR1 x 0 1k\n").unwrap();
+        let diode =
+            crate::parser::parse_netlist("I1 0 x 1m\nD1 x 0 DM\n.MODEL DM D(IS=1e-14 N=1)\n")
+                .unwrap();
+        let mut sweep = ParamSweepAnalysis::new();
+        let bias = sweep.solve_trial(&diode).unwrap();
+        let expected = crate::circuit::elements::VT * (1e-3_f64 / 1e-14).ln_1p();
+        assert!((bias[0] - expected).abs() < 2e-6);
+
+        sweep.inner.max_iterations = 1;
+        assert!(matches!(
+            sweep.solve_trial(&diode),
+            Err(SpicError::ConvergenceFailed { iterations: 1 })
+        ));
+        assert_eq!(sweep.solve_trial(&linear).unwrap().as_slice(), &[1.0]);
+    }
 
     #[test]
     fn test_step_config_source() {

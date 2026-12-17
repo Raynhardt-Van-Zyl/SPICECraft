@@ -15,8 +15,8 @@ pub enum Token {
     RightParen,
     LeftBracket,
     RightBracket,
-    EOL,
-    EOF,
+    Eol,
+    Eof,
 }
 
 pub struct Tokenizer<'a> {
@@ -63,14 +63,14 @@ impl<'a> Tokenizer<'a> {
         self.skip_whitespace();
 
         match self.next_char() {
-            None => Token::EOF,
+            None => Token::Eof,
             Some(c) => {
                 if c == '*' {
                     self.skip_comment();
-                    return Token::EOL;
+                    return Token::Eol;
                 }
                 if c == '\n' {
-                    return Token::EOL;
+                    return Token::Eol;
                 }
                 if c.is_alphabetic() {
                     Token::Letter(c)
@@ -115,7 +115,7 @@ impl<'a> Tokenizer<'a> {
         loop {
             let token = self.next_token();
             tokens.push(token.clone());
-            if token == Token::EOF {
+            if token == Token::Eof {
                 break;
             }
         }

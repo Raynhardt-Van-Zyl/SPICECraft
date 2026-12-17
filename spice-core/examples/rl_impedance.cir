@@ -1,0 +1,12 @@
+.TITLE Series RL current and impedance at 1 kHz
+Vin in 0 AC 1
+R1 in out 100
+L1 out 0 10m
+.AC LIN 11 500 1500
+.MEAS AC drive_v FIND VM(in) AT=1k
+.MEAS AC coil_a FIND IM(L1) AT=1k
+.MEAS AC real_a FIND IR(L1) AT=1k
+.MEAS AC imag_a FIND II(L1) AT=1k
+.MEAS AC phase_rad FIND IP(L1) AT=1k
+.MEAS AC impedance_ohm PARAM='drive_v / coil_a'
+.END

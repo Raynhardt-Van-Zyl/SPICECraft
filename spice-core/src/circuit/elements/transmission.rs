@@ -2,6 +2,13 @@ use super::*;
 use num_complex::Complex64;
 use std::any::Any;
 
+fn find_delayed_index(time_buffer: &[f64], target_time: f64) -> Option<usize> {
+    if target_time < 0.0 {
+        return None;
+    }
+    time_buffer.iter().position(|&time| time >= target_time)
+}
+
 pub struct LosslessTransmissionLine {
     pub name: String,
     pub node_p1: usize,
@@ -44,20 +51,6 @@ impl LosslessTransmissionLine {
             i2_history: vec![0.0; delay_buffer_size],
             time_buffer: vec![0.0; delay_buffer_size],
         }
-    }
-
-    fn find_delayed_index(&self, current_time: f64, buffer_len: usize) -> Option<usize> {
-        let target_time = current_time - self.td;
-        if target_time < 0.0 {
-            return None;
-        }
-
-        for i in 0..buffer_len {
-            if self.time_buffer[i] >= target_time {
-                return Some(i);
-            }
-        }
-        None
     }
 
     #[allow(dead_code)]
@@ -151,7 +144,7 @@ impl Element for LosslessTransmissionLine {
         let v1 = state.capacitor_voltage_by_node(self.node_p1).unwrap_or(0.0);
         let v2 = state.capacitor_voltage_by_node(self.node_p2).unwrap_or(0.0);
 
-        let delayed = self.find_delayed_index(time, self.time_buffer.len());
+        let delayed = find_delayed_index(&self.time_buffer, time - self.td);
 
         let (v1_delayed, i1_delayed, v2_delayed, i2_delayed) = if let Some(idx) = delayed {
             (
@@ -227,6 +220,10 @@ pub struct LossyTransmissionLine {
 }
 
 impl LossyTransmissionLine {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the public four-terminal RLGC constructor signature."
+    )]
     pub fn new(
         name: impl Into<String>,
         node_p1: usize,
@@ -264,6 +261,10 @@ impl LossyTransmissionLine {
         }
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the public four-terminal RLGC constructor signature."
+    )]
     pub fn with_td(
         name: impl Into<String>,
         node_p1: usize,
@@ -297,20 +298,6 @@ impl LossyTransmissionLine {
             i2_history: vec![0.0; history_size],
             time_buffer: vec![0.0; history_size],
         }
-    }
-
-    fn find_delayed_index(&self, current_time: f64, buffer_len: usize) -> Option<usize> {
-        let target_time = current_time - self.td;
-        if target_time < 0.0 {
-            return None;
-        }
-
-        for i in 0..buffer_len {
-            if self.time_buffer[i] >= target_time {
-                return Some(i);
-            }
-        }
-        None
     }
 
     fn compute_ltra_step(
@@ -424,7 +411,7 @@ impl Element for LossyTransmissionLine {
         let v1 = state.capacitor_voltage_by_node(self.node_p1).unwrap_or(0.0);
         let v2 = state.capacitor_voltage_by_node(self.node_p2).unwrap_or(0.0);
 
-        let delayed = self.find_delayed_index(time, self.time_buffer.len());
+        let delayed = find_delayed_index(&self.time_buffer, time - self.td);
 
         let (v1_prev, i1_prev, v2_prev, i2_prev) = if let Some(idx) = delayed {
             (

@@ -1,18 +1,28 @@
-use crate::{expression::spice_scale, Result, SpicError};
+use crate::{
+    decimal::{literal_value, split_literal, MAX_LITERAL_BYTES},
+    Result, SpicError,
+};
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 
-const MAX_LITERAL_BYTES: usize = 1024;
 const MAX_DECIMAL_EXPONENT: i32 = 2048;
-const MAX_INCREMENT_SAMPLES: usize = 1_000_000;
+const MAX_STEP_SAMPLES: usize = 1_000_000;
 
-/// A linear parameter step whose operands retain their authored decimal values.
+/// A parameter sweep with a decimal increment or an ordered list of values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParameterStep {
     pub name: String,
-    start: Decimal,
-    stop: Decimal,
-    increment: Decimal,
+    grid: Grid,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Grid {
+    Linear {
+        start: Decimal,
+        stop: Decimal,
+        increment: Decimal,
+    },
+    List(Vec<f64>),
 }
 
 impl ParameterStep {
@@ -35,56 +45,123 @@ impl ParameterStep {
         let parse = |role, operand| {
             Decimal::parse(operand).ok_or_else(|| {
                 format!(
-                    ".STEP PARAM {role} must be a finite, representable decimal literal with at most {MAX_LITERAL_BYTES} bytes"
+                    ".STEP {role} must be a finite, representable decimal literal with at most {MAX_LITERAL_BYTES} bytes"
                 )
             })
         };
         Ok(Self {
             name: name.into(),
-            start: parse("start", start)?,
-            stop: parse("stop", stop)?,
-            increment: parse("increment", increment)?,
+            grid: Grid::Linear {
+                start: parse("start", start)?,
+                stop: parse("stop", stop)?,
+                increment: parse("increment", increment)?,
+            },
         })
     }
 
+    /// Use 1 to 1,000,000 finite values in the supplied order, including repeats.
+    pub fn from_list(name: impl Into<String>, values: &[f64]) -> Result<Self> {
+        Self::collect_list(name, values, |&value| Some(value)).map_err(SpicError::Analysis)
+    }
+
+    pub(crate) fn parse_list(
+        name: impl Into<String>,
+        operands: &[String],
+    ) -> std::result::Result<Self, String> {
+        Self::collect_list(name, operands, |text| literal_value(text))
+    }
+
+    fn collect_list<T>(
+        name: impl Into<String>,
+        operands: &[T],
+        parse: impl Fn(&T) -> Option<f64>,
+    ) -> std::result::Result<Self, String> {
+        if !(1..=MAX_STEP_SAMPLES).contains(&operands.len()) {
+            return Err(format!(
+                ".STEP PARAM LIST requires 1 to {MAX_STEP_SAMPLES} values"
+            ));
+        }
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(operands.len())
+            .map_err(|_| "cannot allocate .STEP PARAM LIST samples")?;
+        for (index, operand) in operands.iter().enumerate() {
+            let value = parse(operand).filter(|v| v.is_finite()).ok_or_else(|| {
+                format!(
+                    ".STEP PARAM LIST item {} must be a finite, representable decimal literal",
+                    index + 1
+                )
+            })?;
+            values.push(value);
+        }
+        Ok(Self {
+            name: name.into(),
+            grid: Grid::List(values),
+        })
+    }
+
+    /// Returns the ordered samples of a LIST sweep, or None for a linear sweep.
+    pub fn list_values(&self) -> Option<&[f64]> {
+        match &self.grid {
+            Grid::Linear { .. } => None,
+            Grid::List(values) => Some(values),
+        }
+    }
+
+    /// The requested start of a range or the first LIST value.
     pub fn start(&self) -> f64 {
-        self.start.value
+        match &self.grid {
+            Grid::Linear { start, .. } => start.value,
+            Grid::List(values) => values[0],
+        }
     }
 
+    /// The requested stop of a range or the last LIST value.
     pub fn stop(&self) -> f64 {
-        self.stop.value
+        match &self.grid {
+            Grid::Linear { stop, .. } => stop.value,
+            Grid::List(values) => values[values.len() - 1],
+        }
     }
 
+    /// The signed linear increment, or zero for a LIST sweep.
     pub fn increment(&self) -> f64 {
-        self.increment.value
+        match &self.grid {
+            Grid::Linear { increment, .. } => increment.value,
+            Grid::List(_) => 0.0,
+        }
     }
 
-    pub(crate) fn increment_grid(&self) -> Result<Vec<f64>> {
-        if self.increment.coefficient.is_zero() {
+    pub(crate) fn sample_values(&self) -> Result<Vec<f64>> {
+        let (first, last, step) = match &self.grid {
+            Grid::Linear {
+                start,
+                stop,
+                increment,
+            } => (start, stop, increment),
+            Grid::List(values) => return Ok(values.clone()),
+        };
+        if step.coefficient.is_zero() {
             return Err(SpicError::Analysis(
-                "parameter sweep requires a nonzero increment".into(),
+                ".STEP requires a nonzero increment".into(),
             ));
         }
 
-        let exponent = self
-            .start
-            .exponent
-            .min(self.stop.exponent)
-            .min(self.increment.exponent);
-        let start = self.start.at_exponent(exponent);
-        let stop = self.stop.at_exponent(exponent);
-        let increment = self.increment.at_exponent(exponent);
+        let exponent = first.exponent.min(last.exponent).min(step.exponent);
+        let start = first.at_exponent(exponent);
+        let stop = last.at_exponent(exponent);
+        let increment = step.at_exponent(exponent);
         if start == stop {
-            return Ok(vec![self.start()]);
+            return Ok(vec![first.value]);
         }
 
         let ascending = stop > start;
-        if ascending != (self.increment() > 0.0) {
+        if ascending != (step.value > 0.0) {
             return Err(SpicError::Analysis(
-                "parameter sweep increment must advance toward the stop value".into(),
+                ".STEP increment must advance toward the stop value".into(),
             ));
         }
-        if self.start() == self.stop() {
+        if first.value == last.value {
             return Err(grid_advance_error());
         }
 
@@ -92,32 +169,30 @@ impl ParameterStep {
         let intervals = (&stop - &start) / &increment;
         let count = intervals
             .to_usize()
-            .filter(|&intervals| intervals < MAX_INCREMENT_SAMPLES)
+            .filter(|&intervals| intervals < MAX_STEP_SAMPLES)
             .map(|intervals| intervals + 1)
             .ok_or_else(|| {
-                SpicError::Analysis(format!(
-                    ".STEP PARAM grid exceeds {MAX_INCREMENT_SAMPLES} samples"
-                ))
+                SpicError::Analysis(format!(".STEP grid exceeds {MAX_STEP_SAMPLES} samples"))
             })?;
 
         let mut values = Vec::new();
         values
             .try_reserve_exact(count)
-            .map_err(|_| SpicError::Analysis("cannot allocate parameter sweep samples".into()))?;
-        let mut previous = self.start();
+            .map_err(|_| SpicError::Analysis("cannot allocate .STEP samples".into()))?;
+        let mut previous = first.value;
         let mut current = start;
         values.push(previous);
         for _ in 1..count {
             current += &increment;
             let on_stop = current == stop;
             let value = if on_stop {
-                self.stop()
+                last.value
             } else {
                 decimal_value(&current, exponent).ok_or_else(grid_advance_error)?
             };
             if (ascending && value <= previous)
                 || (!ascending && value >= previous)
-                || (!on_stop && value == self.stop())
+                || (!on_stop && value == last.value)
             {
                 return Err(grid_advance_error());
             }
@@ -129,9 +204,7 @@ impl ParameterStep {
 }
 
 fn grid_advance_error() -> SpicError {
-    SpicError::Analysis(
-        "parameter sweep grid cannot advance within its representable bounds".into(),
-    )
+    SpicError::Analysis(".STEP grid cannot advance within its representable bounds".into())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -143,25 +216,12 @@ struct Decimal {
 
 impl Decimal {
     fn parse(input: &str) -> Option<Self> {
-        if input.len() > MAX_LITERAL_BYTES {
-            return None;
-        }
-        let input = input.trim();
-        let negative = input.starts_with('-');
-        let unsigned = input.strip_prefix(['+', '-']).unwrap_or(input);
-        let mantissa_end = unsigned
-            .bytes()
-            .take_while(|byte| byte.is_ascii_digit() || *byte == b'.')
-            .count();
-        let (mantissa, tail) = unsigned.split_at(mantissa_end);
+        let (mantissa, exponent) = split_literal(input)?;
+        let negative = mantissa.starts_with('-');
+        let mantissa = mantissa.strip_prefix(['+', '-']).unwrap_or(mantissa);
         let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-        let (exponent, suffix) = exponent_and_suffix(tail)?;
-
         let digits = format!("{integer}{fraction}");
-        if digits.is_empty()
-            || !digits.bytes().all(|byte| byte.is_ascii_digit())
-            || !suffix.bytes().all(|byte| byte.is_ascii_alphabetic())
-        {
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
         let significant = digits.trim_matches('0');
@@ -174,9 +234,7 @@ impl Decimal {
         }
 
         let trailing_zeros = digits.len() - digits.trim_end_matches('0').len();
-        let scale = spice_scale(suffix.chars()).1;
-        let exponent =
-            exponent.checked_add(scale + trailing_zeros as i32 - fraction.len() as i32)?;
+        let exponent = exponent.checked_add(trailing_zeros as i32 - fraction.len() as i32)?;
         if !(-MAX_DECIMAL_EXPONENT..=MAX_DECIMAL_EXPONENT).contains(&exponent) {
             return None;
         }
@@ -197,19 +255,6 @@ impl Decimal {
     }
 }
 
-fn exponent_and_suffix(tail: &str) -> Option<(i32, &str)> {
-    let Some(after_marker) = tail.strip_prefix(['e', 'E']) else {
-        return Some((0, tail));
-    };
-    let digits = after_marker
-        .strip_prefix(['+', '-'])
-        .unwrap_or(after_marker);
-    let mantissa_end =
-        after_marker.len() - digits.len() + digits.bytes().take_while(u8::is_ascii_digit).count();
-    let (exponent, suffix) = after_marker.split_at(mantissa_end);
-    Some((exponent.parse().ok()?, suffix))
-}
-
 fn decimal_value(coefficient: &BigInt, exponent: i32) -> Option<f64> {
     // Convert the exact scientific notation once to avoid rounding the multiplier separately.
     let value = format!("{coefficient}e{exponent}").parse::<f64>().ok()?;
@@ -221,13 +266,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn list_literals_scale_before_rounding_and_keep_signed_zero() {
+        let operands = ["-0m", "1e-330T", "1.7976931348623157e308", "1e-330T"].map(String::from);
+        let step = ParameterStep::parse_list("bias", &operands).unwrap();
+        let expected = [-0., 1e-318, f64::MAX, 1e-318];
+        assert!(step.start().is_sign_negative());
+        assert_eq!(step.stop(), 1e-318);
+        assert_eq!(step.list_values(), Some(expected.as_slice()));
+        assert_eq!(step.sample_values().unwrap(), expected);
+        for bad in ["1e-330k".to_owned(), "1".repeat(MAX_LITERAL_BYTES + 1)] {
+            let error = ParameterStep::parse_list("bias", &["0".into(), bad]).unwrap_err();
+            assert!(error.contains("item 2"), "{error}");
+        }
+    }
+
+    #[test]
+    fn list_limit_counts_repeats_and_allows_the_last_sample() {
+        let values = vec![0.; MAX_STEP_SAMPLES + 1];
+        let step = ParameterStep::from_list("bias", &values[..MAX_STEP_SAMPLES]).unwrap();
+        assert_eq!(step.list_values().unwrap().len(), MAX_STEP_SAMPLES);
+        assert!(ParameterStep::from_list("bias", &values).is_err());
+    }
+
+    #[test]
     fn exact_grid_handles_opposite_finite_extremes_and_scaled_subnormals() {
         let max = "1.7976931348623157e308";
         let step = ParameterStep::from_literals("G", &format!("-{max}"), max, max).unwrap();
-        assert_eq!(step.increment_grid().unwrap(), [-f64::MAX, 0.0, f64::MAX]);
+        assert_eq!(step.sample_values().unwrap(), [-f64::MAX, 0.0, f64::MAX]);
 
         let step = ParameterStep::from_literals("G", "1e-330T", "3e-318", "1e-318").unwrap();
-        assert_eq!(step.increment_grid().unwrap(), [1e-318, 2e-318, 3e-318]);
+        assert_eq!(step.sample_values().unwrap(), [1e-318, 2e-318, 3e-318]);
     }
 
     #[test]
@@ -239,7 +307,7 @@ mod tests {
             "1.000000000000000000000000000000001e-300",
         )
         .unwrap();
-        let error = step.increment_grid().unwrap_err();
+        let error = step.sample_values().unwrap_err();
         assert!(error.to_string().contains("cannot advance"));
     }
 }

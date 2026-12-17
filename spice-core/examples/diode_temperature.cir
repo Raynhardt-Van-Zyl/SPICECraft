@@ -1,0 +1,8 @@
+.TITLE Temperature dependence of a silicon junction
+V1 in 0 5
+R1 in out 1k
+D1 out 0 DM
+.MODEL DM D(IS=1e-14 N=1 TNOM=27)
+.STEP TEMP LIST 27 56 85
+.OP
+.END

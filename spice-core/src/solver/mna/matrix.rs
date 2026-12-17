@@ -1,16 +1,79 @@
 use super::{
-    behavioral::{first_live_source_name, prepare_dc_stamps, unsupported_live_references},
+    behavioral::{first_live_source_name, prepare_ac_stamps, prepare_real_stamps},
     real_equilibration::{equilibrate, validate_system},
     real_residual, SolverConfig,
 };
-use crate::circuit::elements::{Inductor, VoltageSource};
+use crate::circuit::elements::{
+    uses_nonlinear_bias, Inductor, Resistor, VoltageSource, CCCS, CCVS, VCVS,
+};
 use crate::circuit::{Circuit, ElementState};
 use crate::solver::SparseSolver;
 use crate::stamping::{ComplexEquationSystem, EquationSystem};
-use crate::Result;
+use crate::{Result, SpicError};
 use nalgebra::DVector;
 use num_complex::Complex64;
 use std::collections::HashMap;
+
+// Allocate every named branch before resolving controls, independent of the
+// netlist order. Unnamed CCVS sensing uses the resistive companion instead.
+fn prepare_devices(circuit: &Circuit, mut register: impl FnMut(&str) -> usize) -> Option<String> {
+    let mut next = circuit.node_count().saturating_sub(1);
+    for element in circuit.elements() {
+        let device = element.as_any();
+        // Nominal values and temperatures can both vary in a nested sweep.
+        // Check the combination before a negative or infinite resistance
+        // can produce a plausible finite stamp, even on grounded devices.
+        if let Some(resistor) = device.downcast_ref::<Resistor>() {
+            if let Some(message) = resistor.validate_resistance() {
+                return Some(message);
+            }
+            continue;
+        }
+        if device.is::<VoltageSource>()
+            || device.is::<Inductor>()
+            || device.is::<VCVS>()
+            || device
+                .downcast_ref::<CCVS>()
+                .is_some_and(|h| h.sense_source_name.is_some())
+        {
+            let name = element.get_name();
+            // A new branch extends the voltage block by one unknown. The
+            // registry returns an earlier index for a case-insensitive alias.
+            if register(name) != next {
+                return Some(format!(
+                    "ambiguous branch current for duplicate device '{name}'"
+                ));
+            }
+            next += 1;
+        }
+    }
+    None
+}
+
+// Behavioral voltage branches are registered after ordinary branches.
+// Check the complete table so a missing named control never falls back to
+// the unrelated programmatic resistance model.
+fn missing_control(circuit: &Circuit, branch: impl Fn(&str) -> Option<usize>) -> Option<String> {
+    for element in circuit.elements() {
+        let device = element.as_any();
+        let control = if let Some(f) = device.downcast_ref::<CCCS>() {
+            f.sense_source_name.as_deref()
+        } else if let Some(h) = device.downcast_ref::<CCVS>() {
+            h.sense_source_name.as_deref()
+        } else {
+            None
+        };
+        if let Some(name) = control {
+            if branch(name).is_none() {
+                return Some(format!(
+                    "controlled source '{}' references unknown branch '{name}'",
+                    element.get_name()
+                ));
+            }
+        }
+    }
+    None
+}
 
 #[derive(Clone)]
 pub struct MNAMatrix {
@@ -50,18 +113,9 @@ impl MNAMatrix {
         let num_nodes = circuit.node_count();
         let matrix_size = num_nodes.saturating_sub(1);
         let mut matrix = Self::new(matrix_size);
-        matrix.register_branch_devices(circuit);
+        matrix.stamp_error =
+            prepare_devices(circuit, |name| matrix.eq.register_branch_current(name));
         matrix
-    }
-
-    fn register_branch_devices(&mut self, circuit: &Circuit) {
-        for elem in circuit.elements() {
-            if let Some(source) = elem.as_any().downcast_ref::<VoltageSource>() {
-                self.eq.register_branch_current(&source.name);
-            } else if let Some(inductor) = elem.as_any().downcast_ref::<Inductor>() {
-                self.eq.register_branch_current(&inductor.name);
-            }
-        }
     }
 
     pub fn node_solution(&self, solution: &DVector<f64>) -> DVector<f64> {
@@ -73,16 +127,51 @@ impl MNAMatrix {
     }
 
     pub fn stamp_dc(circuit: &Circuit) -> Self {
-        Self::stamp_real(circuit, None)
+        Self::stamp_real(circuit, None, |_, element, eq| element.stamp_dc(eq))
     }
 
     pub fn stamp_operating_point(circuit: &Circuit, state: &ElementState) -> Self {
-        Self::stamp_real(circuit, Some(state))
+        Self::stamp_real(circuit, None, |id, element, eq| {
+            element.stamp_operating_point(eq, state, id);
+        })
     }
 
-    fn stamp_real(circuit: &Circuit, state: Option<&ElementState>) -> Self {
+    /// Solve behavioral references in the same system as the other devices.
+    /// Only TIME and device history are known before solving the current step.
+    pub(crate) fn stamp_transient(
+        circuit: &Circuit,
+        dt: f64,
+        state: &ElementState,
+        bias: &ElementState,
+    ) -> Result<Self> {
+        let mut trial = Ok(());
+        let mut matrix = Self::stamp_real(circuit, Some(state.time), |id, elem, eq| {
+            if trial.is_err() {
+                return;
+            }
+            if uses_nonlinear_bias(elem) {
+                trial = elem.stamp_transient_operating_point(eq, dt, state, bias, id);
+            } else {
+                elem.stamp_transient_for_element(eq, dt, state, id);
+            }
+        });
+        trial?;
+        if let Some(message) = matrix.stamp_error.take() {
+            return Err(SpicError::Analysis(format!(
+                "transient at t={:e} s: {message}",
+                state.time
+            )));
+        }
+        Ok(matrix)
+    }
+
+    pub(crate) fn stamp_real(
+        circuit: &Circuit,
+        transient_time: Option<f64>,
+        mut stamp_device: impl FnMut(usize, &dyn crate::circuit::Element, &mut EquationSystem),
+    ) -> Self {
         let mut matrix = Self::new_for_circuit(circuit);
-        let behavioral = match prepare_dc_stamps(circuit, &mut matrix.eq) {
+        let behavioral = match prepare_real_stamps(circuit, &mut matrix.eq, transient_time) {
             Ok(stamps) => stamps,
             Err(message) => {
                 matrix.stamp_error = Some(message);
@@ -90,13 +179,20 @@ impl MNAMatrix {
             }
         };
 
+        if matrix.stamp_error.is_some() {
+            return matrix;
+        }
+        if let Some(message) = missing_control(circuit, |name| matrix.eq.branch_current_index(name))
+        {
+            matrix.stamp_error = Some(message);
+            return matrix;
+        }
+
         for (element_id, elem) in circuit.elements().iter().enumerate() {
             if let Some(stamp) = behavioral.get(&element_id) {
                 stamp.stamp(&mut matrix.eq);
-            } else if let Some(state) = state {
-                elem.stamp_operating_point(&mut matrix.eq, state, element_id);
             } else {
-                elem.stamp_dc(&mut matrix.eq);
+                stamp_device(element_id, elem.as_ref(), &mut matrix.eq);
             }
         }
         matrix.eq.add_gmin_shunts();
@@ -108,7 +204,14 @@ impl MNAMatrix {
                     .values()
                     .all(|value| value.is_finite()))
         {
-            matrix.stamp_error = Some("behavioral DC matrix contains non-finite values".into());
+            let analysis = if transient_time.is_some() {
+                "transient"
+            } else {
+                "DC"
+            };
+            matrix.stamp_error = Some(format!(
+                "behavioral {analysis} matrix contains non-finite values"
+            ));
         }
 
         matrix
@@ -117,7 +220,8 @@ impl MNAMatrix {
     pub(crate) fn validate_dc_references(circuit: &Circuit) -> Result<()> {
         if first_live_source_name(circuit).is_some() {
             let mut matrix = Self::new_for_circuit(circuit);
-            prepare_dc_stamps(circuit, &mut matrix.eq).map_err(crate::SpicError::Analysis)?;
+            prepare_real_stamps(circuit, &mut matrix.eq, None)
+                .map_err(crate::SpicError::Analysis)?;
         }
         Ok(())
     }
@@ -147,41 +251,29 @@ impl MNAMatrix {
             return Ok(DVector::zeros(0));
         }
 
-        let sparse_solver = &mut self.sparse_solver;
-        let mut factor_and_solve = |input: &EquationSystem| {
-            if sparse {
-                let solver = sparse_solver.get_or_insert_with(|| SparseSolver::new(size));
-                // The public equation system can be replaced between solves.
-                if solver.n() != size {
-                    solver.invalidate();
-                }
-                solver.solve_real_entries(size, input.sparse_entries(), &input.rhs)
-            } else {
-                input
-                    .dense_matrix()
-                    .lu()
-                    .solve(&input.rhs)
-                    .ok_or(crate::SpicError::SingularMatrix)
+        if sparse {
+            let solver = self
+                .sparse_solver
+                .get_or_insert_with(|| SparseSolver::new(size));
+            // The public equation system can be replaced between solves.
+            if solver.n() != size {
+                solver.invalidate();
             }
-        };
-
-        let solution = factor_and_solve(original)?;
-        let Err(error) = real_residual::verify(original, &solution) else {
-            return Ok(solution);
-        };
-        // Keep factorization and non-finite-solution refusals. Pivoting again
-        // after either can hide an exact row dependency behind rounding.
-        if solution.len() != size || solution.iter().any(|value| !value.is_finite()) {
-            return Err(error);
+            let solve = solver.factor_real_entries(size, original.sparse_entries())?;
+            solve_real_verified(
+                original,
+                move |rhs| Ok(solve(rhs)),
+                |scaled| solver.solve_real_entries(size, scaled.sparse_entries(), &scaled.rhs),
+            )
+        } else {
+            let factor = |input: &EquationSystem| {
+                let lu = input.dense_matrix().lu();
+                move |rhs: &DVector<f64>| lu.solve(rhs).ok_or(SpicError::SingularMatrix)
+            };
+            solve_real_verified(original, factor(original), |scaled| {
+                factor(scaled)(&scaled.rhs)
+            })
         }
-        if let Some(scaled) = equilibrate(original) {
-            if let Ok(candidate) = factor_and_solve(&scaled) {
-                if real_residual::verify(original, &candidate).is_ok() {
-                    return Ok(candidate);
-                }
-            }
-        }
-        Err(error)
     }
 
     pub fn invalidate_sparse(&mut self) {
@@ -193,6 +285,82 @@ impl MNAMatrix {
     pub fn save_state(&mut self) {
         self.rhs_history.push(self.eq.rhs.clone());
     }
+}
+
+fn solve_real_verified(
+    original: &EquationSystem,
+    solve: impl Fn(&DVector<f64>) -> Result<DVector<f64>>,
+    solve_scaled: impl FnOnce(&EquationSystem) -> Result<DVector<f64>>,
+) -> Result<DVector<f64>> {
+    solve_verified(
+        &original.rhs,
+        solve,
+        |x| real_residual::verify_candidate(original, x),
+        |x| real_residual::correction_rhs(original, x),
+        || solve_scaled(&equilibrate(original)?).ok(),
+    )
+}
+
+fn solve_ac_verified(
+    original: &ComplexEquationSystem,
+    solve: impl Fn(&DVector<Complex64>) -> Result<DVector<Complex64>>,
+) -> Result<DVector<Complex64>> {
+    solve_verified(
+        &original.rhs,
+        solve,
+        |x| real_residual::verify_ac_candidate(original, x),
+        |x| real_residual::ac_correction_rhs(original, x),
+        || None,
+    )
+}
+
+fn solve_verified<T: nalgebra::ComplexField>(
+    rhs: &DVector<T>,
+    solve: impl Fn(&DVector<T>) -> Result<DVector<T>>,
+    verify: impl Fn(&mut DVector<T>) -> Result<()>,
+    correction_rhs: impl Fn(&DVector<T>) -> Option<DVector<T>>,
+    fallback: impl FnOnce() -> Option<DVector<T>>,
+) -> Result<DVector<T>> {
+    let mut solution = solve(rhs)?;
+    let Err(error) = verify(&mut solution) else {
+        return Ok(solution);
+    };
+    // Keep factorization and non-finite-solution refusals. Pivoting again
+    // after either can hide an exact row dependency behind rounding.
+    if solution.len() != rhs.len() || solution.iter().any(|value| !value.is_finite()) {
+        return Err(error);
+    }
+
+    // Floating sources can leave a reference only picovolts from ground.
+    // Reuse the factorization for A dx = b - Ax to recover digits lost
+    // during elimination. Bound retries and check all original rows.
+    for _ in 0..2 {
+        let Some(residual) = correction_rhs(&solution) else {
+            break;
+        };
+        let Ok(delta) = solve(&residual) else {
+            break;
+        };
+        if delta.len() != rhs.len() || delta.iter().any(|value| !value.is_finite()) {
+            break;
+        }
+        let candidate = &solution + delta;
+        if candidate == solution {
+            break;
+        }
+        solution = candidate;
+        if verify(&mut solution).is_ok() {
+            return Ok(solution);
+        }
+    }
+    // Release the original LU before building another factorization.
+    drop(solve);
+    if let Some(mut candidate) = fallback() {
+        if verify(&mut candidate).is_ok() {
+            return Ok(candidate);
+        }
+    }
+    Err(error)
 }
 
 pub struct MNAMatrixComplex {
@@ -240,16 +408,6 @@ impl MNAMatrixComplex {
         Self::stamp_complex(circuit, omega, None)
     }
 
-    fn register_branch_devices(&mut self, circuit: &Circuit) {
-        for elem in circuit.elements() {
-            if let Some(source) = elem.as_any().downcast_ref::<VoltageSource>() {
-                self.eq.register_branch_current(&source.name);
-            } else if let Some(inductor) = elem.as_any().downcast_ref::<Inductor>() {
-                self.eq.register_branch_current(&inductor.name);
-            }
-        }
-    }
-
     pub fn stamp_ac_operating_point(circuit: &Circuit, omega: f64, state: &ElementState) -> Self {
         Self::stamp_complex(circuit, omega, Some(state))
     }
@@ -258,14 +416,58 @@ impl MNAMatrixComplex {
         let num_nodes = circuit.node_count();
         let matrix_size = num_nodes.saturating_sub(1);
         let mut matrix = Self::new(matrix_size);
-        if let Some(message) = unsupported_live_references(circuit, "AC") {
+        matrix.stamp_error =
+            prepare_devices(circuit, |name| matrix.eq.register_branch_current(name));
+        let behavioral = match prepare_ac_stamps(circuit, &mut matrix.eq) {
+            Ok(stamps) => stamps,
+            Err(message) => {
+                matrix.stamp_error = Some(message);
+                return matrix;
+            }
+        };
+
+        if matrix.stamp_error.is_some() {
+            return matrix;
+        }
+        if let Some(message) = missing_control(circuit, |name| matrix.eq.branch_current_index(name))
+        {
             matrix.stamp_error = Some(message);
             return matrix;
         }
-        matrix.register_branch_devices(circuit);
 
+        // An explicit anode keeps A(ω) = G + jωE for pole-zero analysis
+        // and gives noise and distortion access to the actual junction.
+        // Allocate even at ω = 0 so every frequency has the same layout.
+        use crate::circuit::elements::Diode;
+        matrix
+            .eq
+            .register_diode_anodes(circuit.elements().iter().enumerate().filter_map(
+                |(id, elem)| {
+                    let diode = elem.as_any().downcast_ref::<Diode>()?;
+                    (diode.rs > 0.0 && diode.has_storage()).then_some(id)
+                },
+            ));
         for (element_id, elem) in circuit.elements().iter().enumerate() {
-            if let Some(state) = state {
+            if let Some(stamp) = behavioral.get(&element_id) {
+                stamp.stamp_ac(&mut matrix.eq);
+            } else if let Some((anode, diode)) = matrix
+                .eq
+                .diode_anode(element_id)
+                .zip(elem.as_any().downcast_ref::<Diode>())
+            {
+                let vd = state
+                    .and_then(|s| s.diode_state(element_id))
+                    .map_or(0.7, |s| s.voltage);
+                let (gj, cj) = diode.small_signal_junction(vd);
+                matrix.eq.stamp_admittance(
+                    diode.node_p,
+                    anode,
+                    Complex64::new(diode.rs.recip(), 0.0),
+                );
+                matrix
+                    .eq
+                    .stamp_admittance(anode, diode.node_n, Complex64::new(gj, omega * cj));
+            } else if let Some(state) = state {
                 elem.stamp_ac_operating_point(&mut matrix.eq, omega, state, element_id);
             } else {
                 elem.stamp_ac(&mut matrix.eq, omega);
@@ -277,47 +479,69 @@ impl MNAMatrixComplex {
     }
 
     pub fn solve_ac(&mut self) -> Result<DVector<Complex64>> {
-        if let Some(message) = &self.stamp_error {
-            return Err(crate::SpicError::Analysis(message.clone()));
-        }
-        let n = self.eq.num_nodes;
-
-        if n == 0 {
-            return Ok(DVector::zeros(0));
-        }
-
-        if self.config.should_use_sparse(n) {
-            return self.solve_ac_sparse();
-        }
-
-        let solution = self
-            .eq
-            .dense_matrix()
-            .lu()
-            .solve(&self.eq.rhs)
-            .ok_or(crate::SpicError::SingularMatrix)?;
-
-        Ok(solution)
+        self.solve_complex(self.config.should_use_sparse(self.eq.num_nodes))
     }
 
     pub fn solve_ac_sparse(&mut self) -> Result<DVector<Complex64>> {
+        self.solve_complex(true)
+    }
+
+    /// Analyses that inspect the matrix directly must also surface any
+    /// behavioral lowering error, before using a partially stamped system.
+    pub(crate) fn into_checked_equations(self) -> Result<ComplexEquationSystem> {
+        self.validate_complex()?;
+        Ok(self.eq)
+    }
+
+    fn validate_complex(&self) -> Result<()> {
         if let Some(message) = &self.stamp_error {
-            return Err(crate::SpicError::Analysis(message.clone()));
+            return Err(SpicError::Analysis(message.clone()));
         }
         let n = self.eq.num_nodes;
+        if self.eq.rhs.len() != n || self.eq.node_unknowns > n {
+            return Err(SpicError::Solver(
+                "inconsistent AC system dimensions".into(),
+            ));
+        }
+        if self.eq.rhs.iter().any(|value| !value.is_finite()) {
+            return Err(SpicError::Solver("non-finite AC right-hand side".into()));
+        }
+        for (row, column, value) in self.eq.sparse_entries() {
+            if row >= n || column >= n {
+                return Err(SpicError::Solver(format!(
+                    "AC matrix entry ({row}, {column}) is outside its {n} by {n} dimensions"
+                )));
+            }
+            if !value.is_finite() {
+                return Err(SpicError::Solver(format!(
+                    "non-finite AC matrix entry ({row}, {column})"
+                )));
+            }
+        }
+        Ok(())
+    }
 
+    fn solve_complex(&mut self, sparse: bool) -> Result<DVector<Complex64>> {
+        self.validate_complex()?;
+        let n = self.eq.num_nodes;
         if n == 0 {
             return Ok(DVector::zeros(0));
         }
 
-        if self.sparse_solver.is_none() {
-            self.sparse_solver = Some(SparseSolver::new(n));
-        }
-
-        if let Some(solver) = &mut self.sparse_solver {
-            solver.solve_complex_entries(n, self.eq.sparse_entries(), &self.eq.rhs)
+        if sparse {
+            let solver = self
+                .sparse_solver
+                .get_or_insert_with(|| SparseSolver::new(n));
+            if solver.n() != n {
+                solver.invalidate();
+            }
+            let solve = solver.factor_complex_entries(n, self.eq.sparse_entries())?;
+            solve_ac_verified(&self.eq, move |rhs| Ok(solve(rhs)))
         } else {
-            Err(crate::SpicError::SingularMatrix)
+            let lu = self.eq.dense_matrix().lu();
+            solve_ac_verified(&self.eq, move |rhs| {
+                lu.solve(rhs).ok_or(SpicError::SingularMatrix)
+            })
         }
     }
 

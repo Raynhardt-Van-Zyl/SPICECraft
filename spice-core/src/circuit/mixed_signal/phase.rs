@@ -27,16 +27,14 @@ impl PHSDetector {
         let rising_a = self.last_a != LogicLevel::High && a == LogicLevel::High;
         let _rising_b = self.last_b != LogicLevel::High && b == LogicLevel::High;
 
-        if rising_a {
-            if b == LogicLevel::High {
-                self.count = self.count.wrapping_add(1);
-            }
+        if rising_a && b == LogicLevel::High {
+            self.count = self.count.wrapping_add(1);
         }
 
         self.last_a = a;
         self.last_b = b;
 
-        if self.count % 2 == 0 {
+        if self.count.is_multiple_of(2) {
             LogicLevel::High
         } else {
             LogicLevel::Low

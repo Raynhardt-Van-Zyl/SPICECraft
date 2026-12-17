@@ -1,25 +1,92 @@
 use crate::{
-    circuit::elements::{BJTModel, BJTPolarity, JFETModel, MosfetModel, MosfetPolarity, IS, N, VT},
-    netlist::{ModelSpec, NetlistDocument},
+    circuit::elements::{
+        BJTModel, BJTPolarity, Diode, Element, JFETModel, JFETPolarity, MosfetModel,
+        MosfetPolarity, Resistor, JFET, VT,
+    },
+    netlist::{ComponentPayload, ModelSpec, ResistorSpec},
     Result, SpicError,
 };
 use std::collections::HashMap;
 
 pub(super) struct ModelRegistry<'a> {
     models: HashMap<String, &'a ModelSpec>,
+    // Validate each device at the requested ambient. A model can be valid
+    // there even if its temperature law cannot extrapolate to 27 °C.
+    temperature_c: Option<f64>,
 }
 
 impl<'a> ModelRegistry<'a> {
-    pub(super) fn from_document(document: &'a NetlistDocument) -> Self {
-        Self::from_specs(&document.models)
-    }
-
-    pub(super) fn from_specs(models: &'a [ModelSpec]) -> Self {
+    pub(super) fn from_specs(models: &'a [ModelSpec], temperature_c: Option<f64>) -> Self {
         let models = models
             .iter()
             .map(|model| (model.name.to_uppercase(), model))
             .collect();
-        Self { models }
+        Self {
+            models,
+            temperature_c,
+        }
+    }
+
+    pub(super) fn contains_model(&self, name: &str) -> bool {
+        self.models.contains_key(&name.to_uppercase())
+    }
+
+    pub(super) fn resistor(
+        &self,
+        name: &str,
+        (p, n): (usize, usize),
+        spec: &ResistorSpec,
+    ) -> Result<Resistor> {
+        // Resistor::new preserves the legacy magnitude convention for plain
+        // cards. A temperature model requires a positive nominal resistance.
+        if !spec.value.is_finite() || spec.value <= 0.0 {
+            return Err(SpicError::Circuit(format!(
+                "resistor '{name}' requires a finite positive nominal resistance"
+            )));
+        }
+        let mut resistor = Resistor::new(name, p, n, spec.value);
+        let (mut tc1, mut tc2, mut tnom) = (None, None, None);
+        if let Some(model_name) = &spec.model {
+            let model = self.models.get(&model_name.to_uppercase()).ok_or_else(|| {
+                SpicError::Circuit(format!(
+                    "resistor model '{model_name}' for '{name}' is not defined"
+                ))
+            })?;
+            if !matches!(normalized_model_kind(model).as_str(), "R" | "RES") {
+                return Err(SpicError::Circuit(format!(
+                    "resistor model '{}' for '{name}' has unsupported kind '{}'",
+                    model.name, model.kind
+                )));
+            }
+            for (key, &value) in &model.parameters {
+                let slot = match key.to_ascii_uppercase().as_str() {
+                    "TC" | "TC1" => &mut tc1,
+                    "TC2" => &mut tc2,
+                    "TNOM" if value > -273.15 => &mut tnom,
+                    _ => return Err(SpicError::Circuit(format!(
+                        "invalid or unsupported resistor parameter {key}={value} in model '{}' for '{name}'",
+                        model.name
+                    ))),
+                };
+                if !value.is_finite() || slot.replace(value).is_some() {
+                    return Err(SpicError::Circuit(format!(
+                        "invalid or repeated resistor parameter {key} in model '{}' for '{name}'",
+                        model.name
+                    )));
+                }
+            }
+        }
+        // A zero override is distinct from an absent coefficient. Validate
+        // the combined law only at the selected temperature, never at an
+        // intermediate model default that may be outside its valid range.
+        resistor.tc1 = spec.tc1.or(tc1).unwrap_or(resistor.tc1);
+        resistor.tc2 = spec.tc2.or(tc2).unwrap_or(resistor.tc2);
+        resistor.tnom = tnom.unwrap_or(resistor.tnom);
+        resistor.temperature_c = self.temperature_c.unwrap_or(resistor.temperature_c);
+        if let Some(message) = resistor.validate_resistance() {
+            return Err(SpicError::Circuit(message));
+        }
+        Ok(resistor)
     }
 
     pub(super) fn switch_model(&self, model_name: &str) -> Result<SwitchModel> {
@@ -32,118 +99,355 @@ impl<'a> ModelRegistry<'a> {
         })
     }
 
-    pub(super) fn diode_model(&self, model_name: &str) -> Result<DiodeModel> {
-        let model = self.model(model_name)?;
+    pub(super) fn diode(
+        &self,
+        name: &str,
+        node_p: usize,
+        node_n: usize,
+        model_name: Option<&str>,
+    ) -> Result<Diode> {
+        let mut diode = Diode::new(name, node_p, node_n);
+        if let Some(celsius) = self.temperature_c {
+            diode.set_temperature(celsius);
+        }
+        let Some(&model) = model_name.and_then(|name| self.models.get(&name.to_uppercase())) else {
+            // A card without a model declaration uses the generic diode.
+            return Ok(diode);
+        };
         require_model_kind(model, &["D", "DIODE"])?;
-        Ok(DiodeModel {
-            saturation_current: model_parameter(model, &["IS", "JS"]).unwrap_or(IS).abs(),
-            thermal_voltage: model_parameter(model, &["VT", "VJ"])
-                .unwrap_or(VT)
-                .abs()
-                .max(1e-12),
-            emission_coefficient: model_parameter(model, &["N"]).unwrap_or(N).abs().max(1e-12),
-            series_resistance: model_parameter(model, &["RS"]).unwrap_or(0.0).max(0.0),
-        })
+        diode.is = model_parameter(model, &["IS", "JS"]).unwrap_or(diode.is);
+        diode.n = model_parameter(model, &["N"]).unwrap_or(diode.n);
+        diode.rs = model_parameter(model, &["RS"]).unwrap_or(0.0);
+        diode.cjo = model_parameter(model, &["CJO", "CJ0", "CJ"]).unwrap_or(diode.cjo);
+        diode.vj = model_parameter(model, &["VJ", "PB"]).unwrap_or(diode.vj);
+        diode.m = model_parameter(model, &["M", "MJ"]).unwrap_or(diode.m);
+        diode.fc = model_parameter(model, &["FC"]).unwrap_or(diode.fc);
+        diode.tt = model_parameter(model, &["TT"]).unwrap_or(diode.tt);
+        diode.tnom = model_parameter(model, &["TNOM"]).unwrap_or(diode.tnom);
+        diode.eg = model_parameter(model, &["EG"]).unwrap_or(diode.eg);
+        diode.xti = model_parameter(model, &["XTI"]).unwrap_or(diode.xti);
+        // Scale the default thermal voltage from 27 °C to TNOM. The junction
+        // potential VJ belongs to the capacitance model and cannot stand in for VT.
+        diode.vt = model_parameter(model, &["VT"]).unwrap_or(VT * ((diode.tnom + 273.15) / 300.15));
+        if !diode.valid_temperature_model()
+            || diode.is <= 0.0
+            || diode.n <= 0.0
+            || diode.vt <= 0.0
+            || !diode.rs.is_finite()
+            || diode.rs < 0.0
+        {
+            return Err(SpicError::Circuit(format!(
+                "invalid diode parameters in model '{}' for '{name}'",
+                model.name
+            )));
+        }
+        Ok(diode)
     }
 
-    pub(super) fn mosfet_model(&self, model_name: &str) -> Result<MosfetModel> {
-        let model = self.model(model_name)?;
-        require_model_kind(model, &["NMOS", "PMOS"])?;
-        let polarity = match normalized_model_kind(model).as_str() {
-            "PMOS" => MosfetPolarity::Pmos,
-            _ => MosfetPolarity::Nmos,
+    pub(super) fn mosfet_model(
+        &self,
+        name: &str,
+        model_name: &str,
+        instance: &HashMap<String, f64>,
+    ) -> Result<MosfetModel> {
+        // Keep the generic NMOS for legacy decks with no declaration.
+        // Never replace a declared but invalid model with that default.
+        let mut mos = MosfetModel::default();
+        let declaration = self.models.get(&model_name.to_uppercase()).copied();
+        if let Some(model) = declaration {
+            require_model_kind(model, &["NMOS", "PMOS"])?;
+            if model_parameter(model, &["LEVEL"]).is_some_and(|level| level != 1.0) {
+                return Err(SpicError::Circuit(format!(
+                    "unsupported MOSFET model '{model_name}' for '{name}': only LEVEL=1 is available"
+                )));
+            }
+            if normalized_model_kind(model) == "PMOS" {
+                mos.polarity = MosfetPolarity::Pmos;
+                mos.vt0 = -mos.vt0;
+            }
+            mos.vt0 = model_parameter(model, &["VTO", "VT0"]).unwrap_or(mos.vt0);
+            mos.kp = model_parameter(model, &["KP"]).unwrap_or(mos.kp);
+            mos.lambda = model_parameter(model, &["LAMBDA"]).unwrap_or(mos.lambda);
+            mos.gamma = model_parameter(model, &["GAMMA"]).unwrap_or(mos.gamma);
+            mos.phi = model_parameter(model, &["PHI"]).unwrap_or(mos.phi);
+            mos.tnom = model_parameter(model, &["TNOM"]).unwrap_or(mos.tnom);
+            mos.ld = model_parameter(model, &["LD"]).unwrap_or(mos.ld);
+            mos.cgso = model_parameter(model, &["CGSO"]).unwrap_or(mos.cgso);
+            mos.cgdo = model_parameter(model, &["CGDO"]).unwrap_or(mos.cgdo);
+            mos.cgbo = model_parameter(model, &["CGBO"]).unwrap_or(mos.cgbo);
+            mos.pb = model_parameter(model, &["PB"]).unwrap_or(mos.pb);
+            mos.mj = model_parameter(model, &["MJ"]).unwrap_or(mos.mj);
+            mos.mjsw = model_parameter(model, &["MJSW"]).unwrap_or(mos.mjsw);
+            mos.fc = model_parameter(model, &["FC"]).unwrap_or(mos.fc);
+            mos.width = model_parameter(model, &["W"]).unwrap_or(mos.width);
+            mos.length = model_parameter(model, &["L"]).unwrap_or(mos.length);
+        }
+        let geometry = |key: &str| {
+            instance
+                .get(key)
+                .or_else(|| instance.get(&key.to_ascii_lowercase()))
+                .copied()
         };
-        let mut mosfet_model = MosfetModel {
-            polarity,
-            vt0: if polarity == MosfetPolarity::Pmos {
-                -0.7
+        mos.width = geometry("W").unwrap_or(mos.width);
+        mos.length = geometry("L").unwrap_or(mos.length);
+        mos.multiplier = geometry("M").unwrap_or(mos.multiplier);
+        mos.temperature_c = self.temperature_c.unwrap_or(mos.temperature_c);
+
+        let parameter = |key: &str| declaration.and_then(|model| model_parameter(model, &[key]));
+        let nonnegative = |key: &str, value: Option<f64>| {
+            let value = value.unwrap_or_default();
+            if value.is_finite() && value >= 0.0 {
+                Ok(value)
             } else {
-                0.7
-            },
-            ..MosfetModel::default()
+                Err(SpicError::Circuit(format!(
+                    "MOSFET {key} must be finite and nonnegative in model '{model_name}' for '{name}'"
+                )))
+            }
         };
+        mos.is = nonnegative("IS", parameter("IS"))?;
+        mos.js = nonnegative("JS", parameter("JS"))?;
+        mos.drain_area = nonnegative("AD", geometry("AD"))?;
+        mos.source_area = nonnegative("AS", geometry("AS"))?;
+        let cj = nonnegative("CJ", parameter("CJ"))?;
+        let cjsw = nonnegative("CJSW", parameter("CJSW"))?;
+        let capacitance = |key: &str, density: f64, extent: f64, absolute: Option<f64>| {
+            // An explicit bottom capacitance (including zero) takes precedence
+            // over area density on this pin only. Sidewalls always add.
+            if let Some(capacitance) = absolute {
+                return Ok(capacitance);
+            }
+            let value = density * extent;
+            if !value.is_finite() || (value == 0.0 && density > 0.0 && extent > 0.0) {
+                return Err(SpicError::Circuit(format!(
+                    "unrepresentable MOSFET capacitance from {key} in model '{model_name}' for '{name}'"
+                )));
+            }
+            Ok(value)
+        };
+        mos.cbd = capacitance("AD", cj, mos.drain_area, parameter("CBD"))?;
+        mos.cbs = capacitance("AS", cj, mos.source_area, parameter("CBS"))?;
+        mos.cbd_sidewall = capacitance("PD", cjsw, nonnegative("PD", geometry("PD"))?, None)?;
+        mos.cbs_sidewall = capacitance("PS", cjsw, nonnegative("PS", geometry("PS"))?, None)?;
 
-        if let Some(value) = model_parameter(model, &["VTO", "VT0"]) {
-            mosfet_model.vt0 = value;
+        if !mos.ld.is_finite() || mos.ld < 0.0 || mos.effective_length() <= 0.0 {
+            return Err(SpicError::Circuit(format!(
+                "invalid MOSFET geometry in model '{model_name}' for '{name}': LD must be nonnegative and L - 2*LD must be positive"
+            )));
         }
-        if let Some(value) = model_parameter(model, &["KP"]) {
-            mosfet_model.kp = value;
+        if !mos.valid_temperature_model() {
+            return Err(SpicError::Circuit(format!(
+                "invalid MOSFET channel, geometry, capacitance or temperature in model '{model_name}' for '{name}'"
+            )));
         }
-        if let Some(value) = model_parameter(model, &["LAMBDA"]) {
-            mosfet_model.lambda = value;
-        }
-        if let Some(value) = model_parameter(model, &["GAMMA"]) {
-            mosfet_model.gamma = value;
-        }
-        if let Some(value) = model_parameter(model, &["PHI"]) {
-            mosfet_model.phi = value;
-        }
-        if let Some(value) = model_parameter(model, &["W"]) {
-            mosfet_model.width = value;
-        }
-        if let Some(value) = model_parameter(model, &["L"]) {
-            mosfet_model.length = value;
-        }
-
-        Ok(mosfet_model)
+        Ok(mos)
     }
 
     pub(super) fn bjt_model(&self, model_name: &str) -> Result<BJTModel> {
-        let model = self.model(model_name)?;
+        // Legacy decks can name a model without defining it. Use the generic
+        // NPN only in that case. A declared but invalid model must fail.
+        let mut bjt_model = BJTModel::default();
+        bjt_model.temperature_c = self.temperature_c.unwrap_or(bjt_model.temperature_c);
+        let Some(&model) = self.models.get(&model_name.to_uppercase()) else {
+            return Ok(bjt_model);
+        };
         require_model_kind(model, &["NPN", "PNP"])?;
-        let polarity = match normalized_model_kind(model).as_str() {
+        bjt_model.polarity = match normalized_model_kind(model).as_str() {
             "PNP" => BJTPolarity::Pnp,
             _ => BJTPolarity::Npn,
         };
-        let mut bjt_model = BJTModel {
-            polarity,
-            ..BJTModel::default()
-        };
 
         if let Some(value) = model_parameter(model, &["IS", "JS"]) {
-            bjt_model.is = value.abs();
+            bjt_model.is = value;
         }
         if let Some(value) = model_parameter(model, &["BF", "BETA"]) {
-            bjt_model.bf = value.abs().max(1e-12);
+            bjt_model.bf = value;
         }
         if let Some(value) = model_parameter(model, &["BR"]) {
-            bjt_model.br = value.abs().max(1e-12);
+            bjt_model.br = value;
         }
         if let Some(value) = model_parameter(model, &["VJE", "PE"]) {
-            bjt_model.vje = value.abs().max(1e-12);
+            bjt_model.vje = value;
         }
         if let Some(value) = model_parameter(model, &["VJC", "PC"]) {
-            bjt_model.vjc = value.abs().max(1e-12);
+            bjt_model.vjc = value;
         }
-        if let Some(value) = model_parameter(model, &["CJE", "C2"]) {
-            bjt_model.cje = value.abs();
+        bjt_model.mje = model_parameter(model, &["MJE", "ME"]).unwrap_or(bjt_model.mje);
+        bjt_model.mjc = model_parameter(model, &["MJC", "MC"]).unwrap_or(bjt_model.mjc);
+        bjt_model.fc = model_parameter(model, &["FC"]).unwrap_or(bjt_model.fc);
+        // C2 and C4 are legacy leakage factors, not capacitances in farads.
+        for name in ["C2", "C4"] {
+            if model_parameter(model, &[name]).is_some_and(|v| v != 0.0) {
+                return Err(SpicError::Circuit(format!(
+                    "unsupported BJT leakage parameter {name} in model '{model_name}'"
+                )));
+            }
         }
-        if let Some(value) = model_parameter(model, &["CJC", "C4"]) {
-            bjt_model.cjc = value.abs();
-        }
-        if let Some(value) = model_parameter(model, &["TF"]) {
-            bjt_model.tf = value.abs();
-        }
-        if let Some(value) = model_parameter(model, &["TR"]) {
-            bjt_model.tr = value.abs();
-        }
-        if let Some(value) = model_parameter(model, &["VAF", "VA"]) {
-            bjt_model.vaf = value;
-        }
-        if let Some(value) = model_parameter(model, &["VAR", "VB"]) {
-            bjt_model.var = value;
-        }
-        if let Some(value) = model_parameter(model, &["TNOM"]) {
-            bjt_model.tnom = value;
+        let nonnegative = |name: &str| {
+            let value = model_parameter(model, &[name]).unwrap_or(0.0);
+            if value.is_finite() && value >= 0.0 {
+                Ok(value)
+            } else {
+                Err(SpicError::Circuit(format!(
+                    "BJT {name} must be finite and nonnegative in model '{model_name}'"
+                )))
+            }
+        };
+        bjt_model.cje = nonnegative("CJE")?;
+        bjt_model.cjc = nonnegative("CJC")?;
+        bjt_model.tf = nonnegative("TF")?;
+        bjt_model.tr = nonnegative("TR")?;
+        // Zero disables each Early effect. Otherwise the signed reciprocal
+        // enters the transport equations and must be representable.
+        let early_voltage = |name: &str, alias: &str| {
+            let value = model_parameter(model, &[name, alias]).unwrap_or(0.0);
+            if !value.is_finite() || (value != 0.0 && !value.recip().is_finite()) {
+                return Err(SpicError::Circuit(format!(
+                    "BJT {name}/{alias} in model '{model_name}' must be zero or a finite voltage with a finite reciprocal"
+                )));
+            }
+            Ok(value)
+        };
+        bjt_model.vaf = early_voltage("VAF", "VA")?;
+        bjt_model.var = early_voltage("VAR", "VB")?;
+        bjt_model.tnom = model_parameter(model, &["TNOM"]).unwrap_or(bjt_model.tnom);
+        bjt_model.eg = model_parameter(model, &["EG"]).unwrap_or(bjt_model.eg);
+        bjt_model.xti = model_parameter(model, &["XTI"]).unwrap_or(bjt_model.xti);
+        bjt_model.xtb = model_parameter(model, &["XTB"]).unwrap_or(bjt_model.xtb);
+        if !bjt_model.valid_temperature_model() {
+            return Err(SpicError::Circuit(format!(
+                "invalid BJT junction or temperature parameters in model '{model_name}'"
+            )));
         }
 
         Ok(bjt_model)
     }
 
-    pub(super) fn jfet_model(&self, model_name: &str) -> Result<JFETModel> {
-        let model = self.model(model_name)?;
-        require_model_kind(model, &["NJF", "PJF", "JFET"])?;
-        Ok(JFETModel::default())
+    pub(super) fn jfet(
+        &self,
+        name: &str,
+        [d, g, s]: [usize; 3],
+        payload: &ComponentPayload,
+    ) -> Result<JFET> {
+        let (model_name, area, multiplier) = match payload {
+            ComponentPayload::Jfet { model } => (model.as_deref(), 1.0, 1.0),
+            ComponentPayload::ScaledJfet {
+                model,
+                area,
+                multiplier,
+            } => (Some(model.as_str()), *area, *multiplier),
+            _ => {
+                return Err(SpicError::Circuit(format!(
+                    "invalid JFET payload for '{name}'"
+                )))
+            }
+        };
+        let mut model = self.jfet_model(name, model_name)?;
+        // Each instance owns its model. Scale its channel and both junctions
+        // here so all analysis methods use the same effective parameters.
+        let scale = area * multiplier;
+        let beta = model.beta * scale;
+        let is = model.is * scale;
+        let cgs = model.cgs * scale;
+        let cgd = model.cgd * scale;
+        if area <= 0.0
+            || multiplier <= 0.0
+            || !beta.is_finite()
+            || beta <= 0.0
+            || !is.is_finite()
+            || (model.is > 0.0 && is == 0.0)
+            || !cgs.is_finite()
+            || (model.cgs > 0.0 && cgs == 0.0)
+            || !cgd.is_finite()
+            || (model.cgd > 0.0 && cgd == 0.0)
+        {
+            return Err(SpicError::Circuit(format!(
+                "invalid JFET scaling AREA={area} M={multiplier} for '{name}'"
+            )));
+        }
+        model.beta = beta;
+        model.is = is;
+        model.cgs = cgs;
+        model.cgd = cgd;
+        model.temperature_c = self.temperature_c.unwrap_or(model.temperature_c);
+        if !model.valid_temperature_model() {
+            return Err(SpicError::Circuit(format!(
+                "invalid JFET temperature parameters in model '{}' for '{name}'",
+                model_name.unwrap_or("NJF")
+            )));
+        }
+        let mut jfet = JFET::new(name, d, g, s);
+        jfet.model = model;
+        Ok(jfet)
+    }
+
+    fn jfet_model(&self, name: &str, model_name: Option<&str>) -> Result<JFETModel> {
+        let Some(model_name) = model_name else {
+            return Ok(JFETModel::default());
+        };
+        let key = model_name.to_uppercase();
+        let Some(&spec) = self.models.get(&key) else {
+            // Only generic names may be used without a declaration. An
+            // actual .MODEL must take precedence even when named NJF or PJF.
+            let polarity = jfet_polarity(&key).ok_or_else(|| {
+                SpicError::Circuit(format!(
+                    "JFET model '{model_name}' for '{name}' is not defined"
+                ))
+            })?;
+            return Ok(JFETModel {
+                polarity,
+                ..JFETModel::default()
+            });
+        };
+        let polarity = jfet_polarity(&normalized_model_kind(spec)).ok_or_else(|| {
+            SpicError::Circuit(format!(
+                "JFET model '{}' for '{name}' has unsupported kind '{}'",
+                spec.name, spec.kind
+            ))
+        })?;
+        let mut model = JFETModel {
+            polarity,
+            ..JFETModel::default()
+        };
+        let mut parameters = spec.parameters.iter().collect::<Vec<_>>();
+        parameters.sort_unstable_by_key(|(key, _)| *key);
+        for (key, &value) in parameters {
+            let invalid = || {
+                SpicError::Circuit(format!(
+                    "invalid JFET parameter {key}={value} in model '{}' for '{name}'",
+                    spec.name
+                ))
+            };
+            if !value.is_finite() {
+                return Err(invalid());
+            }
+            match key.to_ascii_uppercase().as_str() {
+                // Both NJF and PJF use the normalized pinch-off voltage.
+                "VTO" | "VT0" => model.vto = value,
+                "IS" if value >= 0.0 => model.is = value,
+                "BETA" if value > 0.0 => model.beta = value,
+                "LAMBDA" if value >= 0.0 => model.lambda = value,
+                "PB" if value > 0.0 => model.pb = value,
+                "CGS" if value >= 0.0 => model.cgs = value,
+                "CGD" if value >= 0.0 => model.cgd = value,
+                "FC" if (0.0..1.0).contains(&value) => model.fc = value,
+                "TNOM" if value > -273.15 => model.tnom = value,
+                "N" if value > 0.0 => model.n = value,
+                "EG" if value >= 0.0 => model.eg = value,
+                "XTI" => model.xti = value,
+                "TCV" => model.tcv = value,
+                "BEX" => model.bex = value,
+                // An explicitly zero alternative coefficient still takes
+                // precedence over the corresponding TCV or BEX value.
+                "VTOTC" => model.vtotc = Some(value),
+                "BETATCE" => model.betatce = Some(value),
+                // Level-1 SPICE defaults are harmless when explicitly listed.
+                "LEVEL" | "B" | "AF" | "GDSNOI" if value == 1.0 => {}
+                "RD" | "RS" | "KF" if value == 0.0 => {}
+                "NLEV" if value == 2.0 => {}
+                _ => return Err(invalid()),
+            }
+        }
+        Ok(model)
     }
 
     pub(super) fn contains_model_kind(&self, model_name: &str, kinds: &[&str]) -> bool {
@@ -195,12 +499,12 @@ pub(super) struct SwitchModel {
     pub(super) threshold: f64,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct DiodeModel {
-    pub(super) saturation_current: f64,
-    pub(super) thermal_voltage: f64,
-    pub(super) emission_coefficient: f64,
-    pub(super) series_resistance: f64,
+fn jfet_polarity(kind: &str) -> Option<JFETPolarity> {
+    match kind {
+        "NJF" | "NJFET" | "JFET" => Some(JFETPolarity::NChannel),
+        "PJF" | "PJFET" => Some(JFETPolarity::PChannel),
+        _ => None,
+    }
 }
 
 fn model_parameter(model: &ModelSpec, names: &[&str]) -> Option<f64> {

@@ -67,8 +67,8 @@ impl StateMachine {
         match condition {
             StateCondition::AllHigh => inputs.iter().all(|v| *v == LogicLevel::High),
             StateCondition::AllLow => inputs.iter().all(|v| *v == LogicLevel::Low),
-            StateCondition::AnyHigh => inputs.iter().any(|v| *v == LogicLevel::High),
-            StateCondition::AnyLow => inputs.iter().any(|v| *v == LogicLevel::Low),
+            StateCondition::AnyHigh => inputs.contains(&LogicLevel::High),
+            StateCondition::AnyLow => inputs.contains(&LogicLevel::Low),
             StateCondition::Pattern(pattern) => {
                 inputs.len() == pattern.len()
                     && inputs.iter().zip(pattern.iter()).all(|(a, b)| a == b)

@@ -1,0 +1,14 @@
+.TITLE Diode reverse recovery with and without diffusion charge
+.TEMP 27
+V1 in 0 PWL(0 0 200n 1.5 600n 1.5 700n -1 1.2u -1)
+R1 in stored 100
+R2 in reference 100
+D1 stored 0 slow
+D2 reference 0 fast
+.MODEL slow D(IS=1e-14 TNOM=50 RS=22 CJO=500p VJ=.76 M=.38 FC=.4 TT=100n)
+.MODEL fast D(IS=1e-14 TNOM=50 RS=22 CJO=500p VJ=.76 M=.38 FC=.4 TT=0)
+.TRAN 1n 1.2u 0 1n
+.MEAS TRAN stored_v FIND V(stored) AT=700n
+.MEAS TRAN reference_v FIND V(reference) AT=700n
+.MEAS TRAN added_delay TRIG V(reference) VAL=0 FALL=1 TARG V(stored) VAL=0 FALL=1
+.END

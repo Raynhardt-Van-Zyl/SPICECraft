@@ -110,8 +110,8 @@ impl URCLine {
         let i1 = (v1 - v_new_1) / r_total.max(1e-12);
         let i2 = (v2 - v_new_n) / r_total.max(1e-12);
 
-        for i in 0..n {
-            self.i_history[i] = i1 + (i2 - i1) * i as f64 / (n - 1) as f64;
+        for (i, current) in self.i_history[..n].iter_mut().enumerate() {
+            *current = i1 + (i2 - i1) * i as f64 / (n - 1) as f64;
         }
 
         (i1, i2)

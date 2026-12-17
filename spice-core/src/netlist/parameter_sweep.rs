@@ -1,13 +1,20 @@
+mod fet;
+mod globals;
 mod grid;
+mod models;
 
 pub use grid::ParameterStep;
 
+use fet::FetBinding;
+use globals::GlobalBindings;
+use models::ModelBindings;
+
 use super::{
     assembler::{assemble_with_trial, behavioral::BehavioralSignal},
-    AssemblyResult, ComponentKind, ComponentPayload, NetlistDocument,
+    AssemblyResult, ComponentKind, ComponentPayload, ControlSpec, NetlistDocument, ResistorSpec,
 };
 use crate::{
-    expression::{affine::uses_circuit_references, parse_behavioral_expr, EvalContext, Expr},
+    expression::{affine::uses_circuit_references, EvalContext, Expr},
     parser::NetlistParser,
     Result, SpicError,
 };
@@ -21,6 +28,7 @@ pub struct PreparedNetlist {
     document: NetlistDocument,
     step: std::result::Result<Option<ParameterStep>, String>,
     bindings: std::result::Result<Bindings, String>,
+    malformed_analysis: Option<String>,
 }
 
 impl PreparedNetlist {
@@ -28,14 +36,25 @@ impl PreparedNetlist {
         document: NetlistDocument,
         declarations: std::result::Result<Vec<Vec<String>>, String>,
         step: std::result::Result<Option<ParameterStep>, String>,
+        malformed_analysis: Option<String>,
+        temperature_operand: Option<String>,
     ) -> Self {
-        let bindings =
-            declarations.and_then(|declarations| Bindings::compile(&document, declarations));
+        let bindings = declarations.and_then(|declarations| {
+            Bindings::compile(&document, declarations, temperature_operand.as_deref())
+        });
         Self {
             document,
             step,
             bindings,
+            malformed_analysis,
         }
+    }
+
+    pub(crate) fn validate_inferred_analysis(&self) -> Result<()> {
+        if let Some(message) = &self.malformed_analysis {
+            return Err(SpicError::Analysis(message.clone()));
+        }
+        Ok(())
     }
 
     /// Returns the nominal typed document.
@@ -69,14 +88,25 @@ impl PreparedNetlist {
             )));
         }
 
-        let mut context = EvalContext {
-            params: self.document.parameters.scalars.clone(),
-            ..EvalContext::default()
-        };
-        context.params.insert(name.to_uppercase(), value);
+        let context = bindings
+            .globals
+            .trial_context(&self.document, name, value)?;
+        let temperature_c = bindings
+            .temperature
+            .as_ref()
+            .map(|expr| {
+                finite_value(expr, &context)
+                    .filter(|&c| c > -273.15)
+                    .ok_or_else(|| {
+                        SpicError::Analysis(
+                            "parameter sweep .TEMP must be finite and above absolute zero".into(),
+                        )
+                    })
+            })
+            .transpose()?;
 
-        let mut passives = HashMap::new();
-        for (index, expression) in &bindings.passives {
+        let mut overrides = HashMap::new();
+        for (index, expression, initial) in &bindings.passives {
             let component = &self.document.components[*index];
             let value = finite_value(expression, &context).ok_or_else(|| {
                 trial_error(&component.name, "passive value has no finite result")
@@ -90,7 +120,60 @@ impl PreparedNetlist {
                     "capacitance or inductance must be nonnegative",
                 ));
             }
-            passives.insert(*index, value);
+            let initial = initial
+                .as_ref()
+                .map(|ic| {
+                    finite_value(ic, &context)
+                        .ok_or_else(|| trial_error(&component.name, "IC has no finite result"))
+                })
+                .transpose()?;
+            let payload = match initial {
+                Some(initial_condition) => ComponentPayload::InitializedPassive {
+                    value,
+                    initial_condition,
+                },
+                None => ComponentPayload::Passive { value },
+            };
+            overrides.insert(*index, payload);
+        }
+
+        for binding in &bindings.resistors {
+            let name = &self.document.components[binding.index].name;
+            let evaluate = |expr: &Expr| {
+                finite_value(expr, &context)
+                    .ok_or_else(|| trial_error(name, "resistor expression has no finite result"))
+            };
+            let value = evaluate(&binding.value)?;
+            if value <= 0.0 {
+                return Err(trial_error(name, "resistance must be positive"));
+            }
+            overrides.insert(
+                binding.index,
+                ComponentPayload::TemperatureResistor(ResistorSpec {
+                    value,
+                    model: binding.model.clone(),
+                    tc1: binding.tc1.as_ref().map(evaluate).transpose()?,
+                    tc2: binding.tc2.as_ref().map(evaluate).transpose()?,
+                }),
+            );
+        }
+
+        for (index, expression) in &bindings.drives {
+            let component = &self.document.components[*index];
+            let value = finite_value(expression, &context).ok_or_else(|| {
+                trial_error(&component.name, "source value or gain has no finite result")
+            })?;
+            let mut payload = component.payload.clone();
+            match &mut payload {
+                ComponentPayload::IndependentSource { signal } => signal.dc_value = value,
+                ComponentPayload::ControlledSource { gain, .. } => *gain = value,
+                _ => return Err(trial_error(&component.name, "invalid source binding")),
+            }
+            overrides.insert(*index, payload);
+        }
+
+        for binding in &bindings.fets {
+            binding.evaluate(&context, &mut overrides)?;
         }
 
         let mut behavioral = HashMap::new();
@@ -111,8 +194,10 @@ impl PreparedNetlist {
         }
 
         let values = TrialValues {
+            models: bindings.models.evaluate(&self.document.models, &context)?,
             params: context.params,
-            passives,
+            temperature_c,
+            overrides,
             behavioral,
         };
         assemble_with_trial(&self.document, Some(&values))
@@ -139,14 +224,31 @@ impl PreparedNetlist {
 }
 
 pub(super) struct TrialValues {
+    pub(super) models: Option<Vec<super::ModelSpec>>,
     pub(super) params: HashMap<String, f64>,
-    pub(super) passives: HashMap<usize, f64>,
+    pub(super) temperature_c: Option<f64>,
+    pub(super) overrides: HashMap<usize, ComponentPayload>,
     pub(super) behavioral: HashMap<usize, BehavioralSignal>,
+}
+
+#[derive(Clone, Debug)]
+struct ResistorBinding {
+    model: Option<String>,
+    index: usize,
+    value: Expr,
+    tc1: Option<Expr>,
+    tc2: Option<Expr>,
 }
 
 #[derive(Clone, Debug, Default)]
 struct Bindings {
-    passives: Vec<(usize, Expr)>,
+    globals: GlobalBindings,
+    models: ModelBindings,
+    fets: Vec<FetBinding>,
+    temperature: Option<Expr>,
+    drives: Vec<(usize, Expr)>,
+    resistors: Vec<ResistorBinding>,
+    passives: Vec<(usize, Expr, Option<Expr>)>,
     behavioral: Vec<(usize, BehavioralSignal)>,
     targets: HashSet<String>,
 }
@@ -155,17 +257,29 @@ impl Bindings {
     fn compile(
         document: &NetlistDocument,
         declarations: Vec<Vec<String>>,
+        temperature_operand: Option<&str>,
     ) -> std::result::Result<Self, String> {
-        check_declarations(document, declarations)?;
-        if !document.models.is_empty() || !document.subcircuits.is_empty() {
-            return Err("parameter sweep does not support models or subcircuits".into());
+        if !document.subcircuits.is_empty() {
+            return Err("parameter sweep does not support subcircuits".into());
         }
 
-        let mut bindings = Self::default();
+        let mut bindings = Self {
+            globals: GlobalBindings::compile(document, declarations)?,
+            ..Self::default()
+        };
         let context = EvalContext {
             params: document.parameters.scalars.clone(),
             ..EvalContext::default()
         };
+        if let Some(operand) = temperature_operand {
+            let expression = NetlistParser::constant_expression(operand)
+                .map_err(|error| format!("parameter sweep .TEMP: {error}"))?;
+            if expression.evaluate_constant(&context).ok() != document.temperature_c {
+                return Err("parameter sweep cannot reproduce the nominal .TEMP".into());
+            }
+            parameter_names(&expression, &mut bindings.targets);
+            bindings.temperature = Some(expression);
+        }
         for (index, component) in document.components.iter().enumerate() {
             let fields = fields_before_comment(&component.raw_fields);
             let unsupported = || {
@@ -174,61 +288,105 @@ impl Bindings {
                     component.name
                 )
             };
+            let mut compile = |operand: &str, expected: f64| {
+                let expression = NetlistParser::constant_expression(operand)
+                    .map_err(|error| format!("{}: {error}", unsupported()))?;
+                if expression.evaluate_constant(&context).ok() != Some(expected) {
+                    return Err(unsupported());
+                }
+                parameter_names(&expression, &mut bindings.targets);
+                Ok(expression)
+            };
             match (&component.kind, &component.payload) {
+                (ComponentKind::Resistor, ComponentPayload::TemperatureResistor(spec)) => {
+                    let fields = NetlistParser::resistor_operands(&fields, spec.model.as_deref())
+                        .map_err(|error| error.to_string())?;
+                    let value = compile(&fields.value, spec.value)?;
+                    let mut coefficient =
+                        |raw: Option<&str>, expected: Option<f64>| match (raw, expected) {
+                            (None, None) => Ok(None),
+                            (Some(raw), Some(value)) => compile(raw, value).map(Some),
+                            _ => Err(unsupported()),
+                        };
+                    bindings.resistors.push(ResistorBinding {
+                        model: spec.model.clone(),
+                        index,
+                        value,
+                        tc1: coefficient(fields.tc1.as_deref(), spec.tc1)?,
+                        tc2: coefficient(fields.tc2.as_deref(), spec.tc2)?,
+                    });
+                }
                 (
                     ComponentKind::Resistor | ComponentKind::Capacitor | ComponentKind::Inductor,
-                    ComponentPayload::Passive { value },
+                    ComponentPayload::Passive { value }
+                    | ComponentPayload::InitializedPassive { value, .. },
                 ) => {
-                    let operand = match fields.as_slice() {
-                        [_, _, _, value] => *value,
-                        [_, _, _, zero, value]
-                            if NetlistParser::finite_literal(zero) == Some(0.0) =>
-                        {
-                            *value
-                        }
+                    let (operand, initial) = NetlistParser::passive_operands(&fields)
+                        .map_err(|error| error.to_string())?;
+                    let expression = compile(&operand, *value)?;
+                    let initial = match (&component.payload, initial) {
+                        (ComponentPayload::Passive { .. }, None) => None,
+                        (
+                            ComponentPayload::InitializedPassive {
+                                initial_condition, ..
+                            },
+                            Some(ic),
+                        ) => Some(compile(&ic, *initial_condition)?),
                         _ => return Err(unsupported()),
                     };
-                    let raw_fields = component
-                        .raw_fields
-                        .iter()
-                        .map(String::as_str)
-                        .collect::<Vec<_>>();
-                    if NetlistParser::passive_value_token(&raw_fields, &context.params) != operand {
-                        return Err(unsupported());
-                    }
-                    let expression = parse_behavioral_expr(operand).ok_or_else(unsupported)?;
-                    let mut names = HashSet::new();
-                    parameter_names(&expression, &mut names);
-                    if names.contains("TIME")
-                        || uses_circuit_references(&expression)
-                        || finite_value(&expression, &context) != Some(*value)
-                    {
-                        return Err(unsupported());
-                    }
-                    bindings.targets.extend(names);
-                    bindings.passives.push((index, expression));
+                    bindings.passives.push((index, expression, initial));
                 }
                 (
                     ComponentKind::VoltageSource | ComponentKind::CurrentSource,
                     ComponentPayload::IndependentSource { signal },
                 ) => {
-                    let value = match fields.as_slice() {
-                        [_, _, _, value] => NetlistParser::finite_literal(value),
-                        [_, _, _, dc, value] if dc.eq_ignore_ascii_case("DC") => {
-                            NetlistParser::finite_literal(value)
-                        }
-                        _ => None,
-                    };
-                    if value != Some(signal.dc_value)
-                        || signal.waveform.is_some()
-                        || signal.ac_magnitude != 0.0
-                        || signal.ac_phase != 0.0
-                    {
+                    let Some(operand) = fields
+                        .get(3..)
+                        .and_then(NetlistParser::dc_source_operand)
+                        .filter(|_| {
+                            signal.waveform.is_none()
+                                && signal.ac_magnitude == 0.0
+                                && signal.ac_phase == 0.0
+                                && signal.disto_f1.is_none()
+                        })
+                    else {
                         return Err(format!(
-                            "parameter sweep requires a literal DC value for source '{}'",
+                            "parameter sweep requires a DC-only value for source '{}'",
                             component.name
                         ));
-                    }
+                    };
+                    let expression = compile(&operand, signal.dc_value)?;
+                    bindings.drives.push((index, expression));
+                }
+                (
+                    ComponentKind::VoltageControlledVoltageSource
+                    | ComponentKind::VoltageControlledCurrentSource
+                    | ComponentKind::CurrentControlledVoltageSource
+                    | ComponentKind::CurrentControlledCurrentSource,
+                    ComponentPayload::ControlledSource { control, gain },
+                ) => {
+                    let start = match control {
+                        ControlSpec::Voltage { .. } => 5,
+                        ControlSpec::Current { .. } => 4,
+                    };
+                    let operand = fields.get(start..).ok_or_else(unsupported)?.join(" ");
+                    let expression = compile(&operand, *gain)?;
+                    bindings.drives.push((index, expression));
+                }
+                // Unparsed trailing instance options could contain hidden
+                // dependencies. Only accept cards with fully bound operands.
+                (ComponentKind::Diode, ComponentPayload::Diode { model: Some(_) })
+                    if fields.len() == 4 => {}
+                (ComponentKind::Bjt, ComponentPayload::Bjt { model: Some(_), .. })
+                    if matches!(fields.len(), 5 | 6) => {}
+                (ComponentKind::Jfet | ComponentKind::Mosfet, _) => {
+                    bindings.fets.push(FetBinding::compile(
+                        index,
+                        component,
+                        &fields,
+                        &context,
+                        &mut bindings.targets,
+                    )?);
                 }
                 (ComponentKind::BehavioralSource, ComponentPayload::Raw) => {
                     let [_, _, _, specification @ ..] = fields.as_slice() else {
@@ -244,59 +402,10 @@ impl Bindings {
                 _ => return Err(unsupported()),
             }
         }
+        bindings.models = ModelBindings::compile(document, &context, &mut bindings.targets)?;
+        bindings.globals.include_dependencies(&mut bindings.targets);
         Ok(bindings)
     }
-}
-
-fn check_declarations(
-    document: &NetlistDocument,
-    declarations: Vec<Vec<String>>,
-) -> std::result::Result<(), String> {
-    let mut seen = HashSet::new();
-    let context = EvalContext::default();
-    for line in declarations {
-        if line.is_empty() {
-            return Err("parameter sweep requires a value in each .PARAM declaration".into());
-        }
-        for assignment in line {
-            let (name, operand) = assignment.split_once('=').ok_or_else(|| {
-                format!("parameter sweep does not support .PARAM operand '{assignment}'")
-            })?;
-            let name = name.to_uppercase();
-            if name == "TIME"
-                || !matches!(parse_behavioral_expr(&name), Some(Expr::Parameter(id)) if id == name)
-            {
-                return Err(format!(
-                    "parameter sweep does not support .PARAM name '{name}'"
-                ));
-            }
-            if !seen.insert(name.clone()) {
-                return Err(format!(
-                    "parameter sweep does not support repeated .PARAM '{name}'"
-                ));
-            }
-            let expression = parse_behavioral_expr(operand).ok_or_else(|| {
-                format!("parameter sweep does not support the .PARAM expression for '{name}'")
-            })?;
-            let mut dependencies = HashSet::new();
-            parameter_names(&expression, &mut dependencies);
-            if !dependencies.is_empty() || uses_circuit_references(&expression) {
-                return Err(format!(
-                    "parameter sweep does not support derived global parameter '{name}'"
-                ));
-            }
-            let nominal = document.parameters.scalars.get(&name).copied();
-            if nominal.is_none() || finite_value(&expression, &context) != nominal {
-                return Err(format!(
-                    "parameter sweep cannot reproduce the nominal value of .PARAM '{name}'"
-                ));
-            }
-        }
-    }
-    if seen.len() != document.parameters.scalars.len() {
-        return Err("parameter sweep requires declarations for all global parameters".into());
-    }
-    Ok(())
 }
 
 fn fields_before_comment(fields: &[String]) -> Vec<&str> {

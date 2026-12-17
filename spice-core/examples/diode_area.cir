@@ -1,0 +1,10 @@
+.TITLE Forward voltage versus diode area at fixed current
+* Parallel unit cells increase IS and reduce series resistance.
+.PARAM cells=1 saturation={cells * 10f}
+.MODEL DM D(IS={saturation} N=1
++ RS={20 / cells})
+.TEMP 27
+Ibias 0 out 1m
+D1 out 0 DM
+.STEP PARAM cells LIST 1 2 4 8 1
+.END

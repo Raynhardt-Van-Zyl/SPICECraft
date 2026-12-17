@@ -4,7 +4,7 @@ use crate::{
         elements::{BehavioralCurrentSource, BehavioralVoltageSource, VoltageSource},
         Circuit,
     },
-    expression::{parse_behavioral_expr, EvalContext, Expr},
+    expression::{parse_behavioral_checked, EvalContext, Expr},
     Result, SpicError,
 };
 use std::collections::HashMap;
@@ -56,7 +56,8 @@ impl BehavioralSignal {
                 params: params.clone(),
                 ..EvalContext::default()
             };
-            return parse_behavioral_expr(value)
+            return parse_behavioral_checked(value)
+                .map_err(|error| SpicError::Parse(error.to_string()))?
                 .and_then(|expression| expression.evaluate(&context))
                 .filter(|value| value.is_finite())
                 .map(Self::Dc)
@@ -70,12 +71,14 @@ impl BehavioralSignal {
             Some((kind, value)) if kind.trim().eq_ignore_ascii_case("V") => (false, value),
             _ => (false, spec),
         };
-        let expression = parse_behavioral_expr(expr_text.trim()).ok_or_else(|| {
-            SpicError::Parse(format!(
-                "invalid behavioral source expression '{}'",
-                expr_text.trim()
-            ))
-        })?;
+        let expression = parse_behavioral_checked(expr_text.trim())
+            .map_err(|error| SpicError::Parse(error.to_string()))?
+            .ok_or_else(|| {
+                SpicError::Parse(format!(
+                    "invalid behavioral source expression '{}'",
+                    expr_text.trim()
+                ))
+            })?;
         expression.validate_behavioral(params).map_err(|reason| {
             SpicError::Parse(format!(
                 "invalid behavioral source expression '{}': {reason}",

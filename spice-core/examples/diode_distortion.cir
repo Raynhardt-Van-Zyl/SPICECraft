@@ -1,0 +1,9 @@
+.TITLE Harmonics of a small signal across a biased diode
+V1 in 0 DC 0.9 DISTOF1 1m
+R1 in junction 1k
+D1 junction 0 DM
+.MODEL DM D(IS=1e-14)
+CL junction 0 100n
+.DISTO DEC 2 100 100k
+.PRINT DISTO V(junction)
+.END

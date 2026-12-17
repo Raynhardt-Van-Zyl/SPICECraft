@@ -255,7 +255,7 @@ V1 input 0 DC 5
     let result = trans.run(&circuit).unwrap();
 
     println!("Transient: {} time points", result.time_points.len());
-    assert!(result.time_points.len() > 0);
+    assert!(!result.time_points.is_empty());
 }
 
 #[test]

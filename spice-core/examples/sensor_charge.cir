@@ -1,0 +1,10 @@
+.TITLE Measure load current and delivered charge during a 1 ms ramp
+Vin in 0 PWL(0 0 1m 2)
+Rload in sense 1k
+Vsense sense 0 0
+.TRAN 10u 1m
+.MEAS TRAN peak_a MAX I(Vsense)
+.MEAS TRAN half_s WHEN I(Vsense)=1m RISE=1
+.MEAS TRAN half_v FIND V(in) WHEN I(Vsense)=1m RISE=1
+.MEAS TRAN charge_c INTEG I(Vsense)
+.END

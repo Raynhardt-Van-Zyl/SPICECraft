@@ -29,6 +29,25 @@ impl VCVS {
             gain,
         }
     }
+
+    fn stamp_branch(&self, branch: usize, nodes: usize, mut add: impl FnMut(usize, usize, f64)) {
+        // The positive branch current flows from p to n. Its equation
+        // constrains V(p,n) = gain * V(cp,cn), with zero series impedance.
+        for (node, sign) in [(self.node_p, 1.0), (self.node_n, -1.0)] {
+            if node != 0 && node <= nodes {
+                add(node - 1, branch, sign);
+                add(branch, node - 1, sign);
+            }
+        }
+        for (node, coefficient) in [
+            (self.node_ctrl_p, -self.gain),
+            (self.node_ctrl_n, self.gain),
+        ] {
+            if node != 0 && node <= nodes {
+                add(branch, node - 1, coefficient);
+            }
+        }
+    }
 }
 
 impl Element for VCVS {
@@ -45,89 +64,26 @@ impl Element for VCVS {
     }
 
     fn stamp_dc(&self, eq: &mut crate::stamping::EquationSystem) {
-        let n = eq.num_nodes;
-        let r_s = 1e-6;
-        let g_s = 1.0 / r_s;
-
-        let idx_p = self.node_p.saturating_sub(1);
-        let idx_n = self.node_n.saturating_sub(1);
-        let idx_cp = self.node_ctrl_p.saturating_sub(1);
-        let idx_cn = self.node_ctrl_n.saturating_sub(1);
-
-        if self.node_p > 0 && self.node_p <= n {
-            eq.add_matrix(idx_p, idx_p, g_s);
-        }
-        if self.node_n > 0 && self.node_n <= n {
-            eq.add_matrix(idx_n, idx_n, g_s);
-        }
-        if self.node_p > 0 && self.node_n > 0 && self.node_p <= n && self.node_n <= n {
-            eq.add_matrix(idx_p, idx_n, -(g_s));
-            eq.add_matrix(idx_n, idx_p, -(g_s));
-        }
-
-        if self.node_p > 0 && self.node_p <= n && self.node_ctrl_p > 0 && self.node_ctrl_p <= n {
-            eq.add_matrix(idx_p, idx_cp, -(self.gain * g_s));
-        }
-        if self.node_p > 0 && self.node_p <= n && self.node_ctrl_n > 0 && self.node_ctrl_n <= n {
-            eq.add_matrix(idx_p, idx_cn, self.gain * g_s);
-        }
-        if self.node_n > 0 && self.node_n <= n && self.node_ctrl_p > 0 && self.node_ctrl_p <= n {
-            eq.add_matrix(idx_n, idx_cp, self.gain * g_s);
-        }
-        if self.node_n > 0 && self.node_n <= n && self.node_ctrl_n > 0 && self.node_ctrl_n <= n {
-            eq.add_matrix(idx_n, idx_cn, -(self.gain * g_s));
-        }
-
-        if self.node_p > 0 && self.node_p <= n {
-            eq.add_rhs(idx_p, 0.0);
-        }
+        let branch = eq.register_branch_current(&self.name);
+        self.stamp_branch(branch, eq.node_unknowns, |row, col, value| {
+            eq.add_matrix(row, col, value);
+        });
     }
 
     fn stamp_ac(&self, eq: &mut crate::stamping::ComplexEquationSystem, _omega: f64) {
-        let n = eq.num_nodes;
-        let r_s = 1e-6;
-        let g_s = Complex64::new(1.0 / r_s, 0.0);
-
-        let idx_p = self.node_p.saturating_sub(1);
-        let idx_n = self.node_n.saturating_sub(1);
-        let idx_cp = self.node_ctrl_p.saturating_sub(1);
-        let idx_cn = self.node_ctrl_n.saturating_sub(1);
-
-        if self.node_p > 0 && self.node_p <= n {
-            eq.add_matrix(idx_p, idx_p, g_s);
-        }
-        if self.node_n > 0 && self.node_n <= n {
-            eq.add_matrix(idx_n, idx_n, g_s);
-        }
-        if self.node_p > 0 && self.node_n > 0 && self.node_p <= n && self.node_n <= n {
-            eq.add_matrix(idx_p, idx_n, -(g_s));
-            eq.add_matrix(idx_n, idx_p, -(g_s));
-        }
-
-        let controlled_gain = Complex64::new(self.gain * g_s.re, 0.0);
-        if self.node_p > 0 && self.node_p <= n && self.node_ctrl_p > 0 && self.node_ctrl_p <= n {
-            eq.add_matrix(idx_p, idx_cp, -controlled_gain);
-        }
-        if self.node_p > 0 && self.node_p <= n && self.node_ctrl_n > 0 && self.node_ctrl_n <= n {
-            eq.add_matrix(idx_p, idx_cn, controlled_gain);
-        }
-        if self.node_n > 0 && self.node_n <= n && self.node_ctrl_p > 0 && self.node_ctrl_p <= n {
-            eq.add_matrix(idx_n, idx_cp, controlled_gain);
-        }
-        if self.node_n > 0 && self.node_n <= n && self.node_ctrl_n > 0 && self.node_ctrl_n <= n {
-            eq.add_matrix(idx_n, idx_cn, -controlled_gain);
-        }
-        // let _ = omega;
+        let branch = eq.register_branch_current(&self.name);
+        self.stamp_branch(branch, eq.node_unknowns, |row, col, value| {
+            eq.add_matrix(row, col, value.into());
+        });
     }
 
     fn stamp_transient(
         &self,
         eq: &mut crate::stamping::EquationSystem,
-        dt: f64,
-        state: &ElementState,
+        _dt: f64,
+        _state: &ElementState,
     ) {
         self.stamp_dc(eq);
-        let _ = (state, dt);
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -208,21 +164,8 @@ impl Element for VCCS {
         let gm = Complex64::new(self.transconductance, 0.0);
         let n = eq.num_nodes;
 
-        if self.node_p > 0 && self.node_p <= n {
-            let idx_p = self.node_p - 1;
-            eq.add_matrix(idx_p, idx_p, gm);
-        }
-        if self.node_n > 0 && self.node_n <= n {
-            let idx_n = self.node_n - 1;
-            eq.add_matrix(idx_n, idx_n, gm);
-        }
-        if self.node_p > 0 && self.node_n > 0 && self.node_p <= n && self.node_n <= n {
-            let idx_p = self.node_p - 1;
-            let idx_n = self.node_n - 1;
-            eq.add_matrix(idx_p, idx_n, -(gm));
-            eq.add_matrix(idx_n, idx_p, -(gm));
-        }
-
+        // An ideal VCCS has zero output admittance. Only its control
+        // voltage contributes to the two output KCL equations.
         if self.node_p > 0 && self.node_ctrl_p > 0 && self.node_p <= n && self.node_ctrl_p <= n {
             let idx_p = self.node_p - 1;
             let idx_cp = self.node_ctrl_p - 1;
@@ -243,7 +186,6 @@ impl Element for VCCS {
             let idx_cn = self.node_ctrl_n - 1;
             eq.add_matrix(idx_n, idx_cn, gm);
         }
-        // let _ = omega;
     }
 
     fn stamp_transient(

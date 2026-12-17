@@ -85,7 +85,9 @@ impl CCVS {
                 eq.add_matrix(idx_n, output_idx, -1.0);
                 eq.add_matrix(output_idx, idx_n, -1.0);
             }
-            eq.add_matrix(output_idx, control_idx, self.transresistance);
+            // Icontrol is positive into the controlling source's positive pin.
+            // V(p) - V(n) - Rm * Icontrol = 0.
+            eq.add_matrix(output_idx, control_idx, -self.transresistance);
             return;
         }
 
@@ -107,7 +109,9 @@ impl CCVS {
             eq.add_matrix(idx_n, idx_p, -g_s);
         }
 
-        let k = g_s * self.transresistance / self.sense_resistance;
+        // With no named branch, Icontrol = (V(sense+,sense-) - Vs) / Rs.
+        // The output equation subtracts Rm * Icontrol.
+        let k = -g_s * self.transresistance / self.sense_resistance;
         let source_term = k * self.sense_voltage_at(time);
 
         if self.node_p > 0 && self.node_p <= n {
@@ -177,7 +181,7 @@ impl Element for CCVS {
             eq.add_matrix(
                 output_idx,
                 control_idx,
-                Complex64::new(self.transresistance, 0.0),
+                Complex64::new(-self.transresistance, 0.0),
             );
             return;
         }
@@ -201,11 +205,10 @@ impl Element for CCVS {
             eq.add_matrix(idx_n, idx_p, -(g_s));
         }
 
-        let k = g_s * rm / Complex64::new(self.sense_resistance, 0.0);
-        let source_term = k * Complex64::new(self.sense_voltage, 0.0);
+        // The sense source's DC setpoint has no small-signal excitation.
+        let k = -g_s * rm / self.sense_resistance;
         if self.node_p > 0 && self.node_p <= n {
             let idx_p = self.node_p - 1;
-            eq.add_rhs(idx_p, source_term);
             if self.sense_node_p > 0 && self.sense_node_p <= n {
                 eq.add_matrix(idx_p, self.sense_node_p - 1, k);
             }
@@ -215,7 +218,6 @@ impl Element for CCVS {
         }
         if self.node_n > 0 && self.node_n <= n {
             let idx_n = self.node_n - 1;
-            eq.add_rhs(idx_n, -source_term);
             if self.sense_node_p > 0 && self.sense_node_p <= n {
                 eq.add_matrix(idx_n, self.sense_node_p - 1, -k);
             }
@@ -223,7 +225,6 @@ impl Element for CCVS {
                 eq.add_matrix(idx_n, self.sense_node_n - 1, k);
             }
         }
-        // let _ = omega;
     }
 
     fn stamp_transient(
@@ -313,35 +314,37 @@ impl CCCS {
             .and_then(|name| eq.branch_current_index(name))
         {
             if self.node_p > 0 && self.node_p <= n {
-                eq.add_matrix(self.node_p - 1, branch_idx, -self.current_gain);
+                // A positive control current drives gain * Icontrol from p to n.
+                eq.add_matrix(self.node_p - 1, branch_idx, self.current_gain);
             }
             if self.node_n > 0 && self.node_n <= n {
-                eq.add_matrix(self.node_n - 1, branch_idx, self.current_gain);
+                eq.add_matrix(self.node_n - 1, branch_idx, -self.current_gain);
             }
             return;
         }
 
+        // With no named branch, Icontrol = (V(sense+,sense-) - Vs) / Rs.
         let k = self.current_gain / self.sense_resistance;
         let source_term = k * self.sense_voltage_at(time);
 
         if self.node_p > 0 && self.node_p <= n {
             let idx_p = self.node_p - 1;
-            eq.add_rhs(idx_p, -source_term);
+            eq.add_rhs(idx_p, source_term);
             if self.sense_node_p > 0 && self.sense_node_p <= n {
-                eq.add_matrix(idx_p, self.sense_node_p - 1, -k);
+                eq.add_matrix(idx_p, self.sense_node_p - 1, k);
             }
             if self.sense_node_n > 0 && self.sense_node_n <= n {
-                eq.add_matrix(idx_p, self.sense_node_n - 1, k);
+                eq.add_matrix(idx_p, self.sense_node_n - 1, -k);
             }
         }
         if self.node_n > 0 && self.node_n <= n {
             let idx_n = self.node_n - 1;
-            eq.add_rhs(idx_n, source_term);
+            eq.add_rhs(idx_n, -source_term);
             if self.sense_node_p > 0 && self.sense_node_p <= n {
-                eq.add_matrix(idx_n, self.sense_node_p - 1, k);
+                eq.add_matrix(idx_n, self.sense_node_p - 1, -k);
             }
             if self.sense_node_n > 0 && self.sense_node_n <= n {
-                eq.add_matrix(idx_n, self.sense_node_n - 1, -k);
+                eq.add_matrix(idx_n, self.sense_node_n - 1, k);
             }
         }
     }
@@ -369,7 +372,7 @@ impl Element for CCCS {
         self.stamp_real(eq, None);
     }
 
-    fn stamp_ac(&self, eq: &mut crate::stamping::ComplexEquationSystem, omega: f64) {
+    fn stamp_ac(&self, eq: &mut crate::stamping::ComplexEquationSystem, _omega: f64) {
         let n = eq.num_nodes;
         let beta = Complex64::new(self.current_gain, 0.0);
 
@@ -379,39 +382,35 @@ impl Element for CCCS {
             .and_then(|name| eq.branch_current_index(name))
         {
             if self.node_p > 0 && self.node_p <= n {
-                eq.add_matrix(self.node_p - 1, branch_idx, -beta);
+                eq.add_matrix(self.node_p - 1, branch_idx, beta);
             }
             if self.node_n > 0 && self.node_n <= n {
-                eq.add_matrix(self.node_n - 1, branch_idx, beta);
+                eq.add_matrix(self.node_n - 1, branch_idx, -beta);
             }
-            let _ = omega;
             return;
         }
 
-        let k = beta / Complex64::new(self.sense_resistance, 0.0);
-        let source_term = k * Complex64::new(self.sense_voltage, 0.0);
+        // The sense source's DC setpoint has no small-signal excitation.
+        let k = beta / self.sense_resistance;
 
         if self.node_p > 0 && self.node_p <= n {
             let idx_p = self.node_p - 1;
-            eq.add_rhs(idx_p, -source_term);
             if self.sense_node_p > 0 && self.sense_node_p <= n {
-                eq.add_matrix(idx_p, self.sense_node_p - 1, -k);
+                eq.add_matrix(idx_p, self.sense_node_p - 1, k);
             }
             if self.sense_node_n > 0 && self.sense_node_n <= n {
-                eq.add_matrix(idx_p, self.sense_node_n - 1, k);
+                eq.add_matrix(idx_p, self.sense_node_n - 1, -k);
             }
         }
         if self.node_n > 0 && self.node_n <= n {
             let idx_n = self.node_n - 1;
-            eq.add_rhs(idx_n, source_term);
             if self.sense_node_p > 0 && self.sense_node_p <= n {
-                eq.add_matrix(idx_n, self.sense_node_p - 1, k);
+                eq.add_matrix(idx_n, self.sense_node_p - 1, -k);
             }
             if self.sense_node_n > 0 && self.sense_node_n <= n {
-                eq.add_matrix(idx_n, self.sense_node_n - 1, -k);
+                eq.add_matrix(idx_n, self.sense_node_n - 1, k);
             }
         }
-        let _ = omega;
     }
 
     fn stamp_transient(

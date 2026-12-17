@@ -1,9 +1,9 @@
 use super::{behavioral, models::ModelRegistry, nodes, subcircuits, transmission};
 use crate::circuit::elements::{
-    Capacitor, CurrentSource, Diode, Inductor, LosslessTransmissionLine, Mosfet, MutualInductor,
-    Resistor, VoltageSource, BJT, CCCS, CCVS, JFET, VCCS, VCVS,
+    LosslessTransmissionLine, Mosfet, MutualInductor, Resistor, BJT, CCCS, CCVS, VCCS, VCVS,
 };
 use crate::circuit::{Circuit, CurrentControlledSwitch, VoltageControlledSwitch};
+use crate::netlist::SubcircuitPassiveKind as PassiveKind;
 use crate::parser::parser::catalog::NetlistCatalog;
 use crate::parser::parser::types::*;
 use crate::parser::{NetlistParser, ParsedNetlist};
@@ -11,7 +11,11 @@ use crate::Result;
 use std::collections::HashMap;
 
 impl<'a> NetlistParser<'a> {
-    pub(crate) fn parse_executable(&mut self) -> Result<ParsedNetlist> {
+    pub(crate) fn parse_executable(
+        &mut self,
+        initial_voltages: &[(String, f64)],
+        temperature_c: Option<f64>,
+    ) -> Result<ParsedNetlist> {
         let NetlistCatalog {
             params,
             subcircuit_defs,
@@ -21,7 +25,7 @@ impl<'a> NetlistParser<'a> {
             models,
             ..
         } = self.collect_catalog()?;
-        let model_registry = ModelRegistry::from_specs(&models);
+        let model_registry = ModelRegistry::from_specs(&models, temperature_c);
         let subcircuit_defs = subcircuit_defs
             .into_iter()
             .map(|definition| (definition.name.clone(), definition))
@@ -33,10 +37,11 @@ impl<'a> NetlistParser<'a> {
         flattened.get_or_create_node("0");
         let mut default_ac_applied = false;
         let mut voltage_sources: HashMap<String, SenseSourceSpec> = HashMap::new();
-        let voltage_source_defs = self.collect_voltage_source_defs(&params)?;
-        let inductor_values = self.collect_inductor_values(&params);
+        let (_, body) = self.title_and_body(&params)?;
+        let voltage_source_defs = Self::collect_voltage_source_defs(body, &params)?;
+        let inductor_values = Self::collect_inductor_values(body, &params)?;
 
-        for line in self.lines() {
+        for line in body {
             let trimmed = line.trim();
             if Self::should_skip_assembly_line(trimmed, &params) {
                 continue;
@@ -47,12 +52,13 @@ impl<'a> NetlistParser<'a> {
                     trimmed,
                     &subcircuit_defs,
                     &params,
+                    &model_registry,
                     &mut flattened,
-                );
+                )?;
                 continue;
             }
 
-            let parts: Vec<&str> = Self::split_line(trimmed);
+            let parts: Vec<&str> = Self::split_line_before_comment(trimmed);
             if parts.is_empty() {
                 continue;
             }
@@ -61,114 +67,51 @@ impl<'a> NetlistParser<'a> {
             let first_char = element_id.chars().next().unwrap_or(' ');
 
             match first_char {
-                'R' => {
-                    if parts.len() >= 4 {
-                        let name = parts[0];
-                        let node_p_name = parts[1];
-                        let node_n_name = parts[2];
-                        let value = Self::parse_passive_value(&parts, &params);
-
-                        let node_p =
-                            nodes::get_or_create_node(node_p_name, &mut node_map, &mut flattened);
-                        let node_n =
-                            nodes::get_or_create_node(node_n_name, &mut node_map, &mut flattened);
-
-                        let resistor = Resistor::new(name, node_p, node_n, value);
-                        flattened.add_element(Box::new(resistor));
-                    }
+                'R' | 'C' | 'L' if parts.len() >= 4 => {
+                    let kind = match first_char {
+                        'R' => PassiveKind::Resistor,
+                        'C' => PassiveKind::Capacitor,
+                        _ => PassiveKind::Inductor,
+                    };
+                    let p = nodes::get_or_create_node(parts[1], &mut node_map, &mut flattened);
+                    let n = nodes::get_or_create_node(parts[2], &mut node_map, &mut flattened);
+                    kind.add_card(
+                        &mut flattened,
+                        parts[0],
+                        (p, n),
+                        &parts,
+                        &params,
+                        &model_registry,
+                    )?;
                 }
-                'C' => {
-                    if parts.len() >= 4 {
-                        let name = parts[0];
-                        let node_p_name = parts[1];
-                        let node_n_name = parts[2];
-                        let value = Self::parse_passive_value(&parts, &params);
-
-                        let node_p =
-                            nodes::get_or_create_node(node_p_name, &mut node_map, &mut flattened);
-                        let node_n =
-                            nodes::get_or_create_node(node_n_name, &mut node_map, &mut flattened);
-
-                        let capacitor = Capacitor::new(name, node_p, node_n, value);
-                        flattened.add_element(Box::new(capacitor));
+                'V' | 'I' if parts.len() >= 4 => {
+                    let name = parts[0];
+                    let mut signal = Self::parse_independent_source(&parts[3..], &params)?;
+                    let node_p = nodes::get_or_create_node(parts[1], &mut node_map, &mut flattened);
+                    let node_n = nodes::get_or_create_node(parts[2], &mut node_map, &mut flattened);
+                    if signal.ac_magnitude == 0.0 && !default_ac_applied {
+                        if let Some((magnitude, phase)) = default_ac_source {
+                            signal.ac_magnitude = magnitude;
+                            signal.ac_phase = phase;
+                            default_ac_applied = true;
+                        }
                     }
-                }
-                'L' => {
-                    if parts.len() >= 4 {
-                        let name = parts[0];
-                        let node_p_name = parts[1];
-                        let node_n_name = parts[2];
-                        let value = Self::parse_passive_value(&parts, &params);
-
-                        let node_p =
-                            nodes::get_or_create_node(node_p_name, &mut node_map, &mut flattened);
-                        let node_n =
-                            nodes::get_or_create_node(node_n_name, &mut node_map, &mut flattened);
-
-                        let inductor = Inductor::new(name, node_p, node_n, value);
-                        flattened.add_element(Box::new(inductor));
-                    }
-                }
-                'V' => {
-                    if parts.len() >= 4 {
-                        let name = parts[0];
-                        let node_p_name = parts[1];
-                        let node_n_name = parts[2];
-                        let source = Self::parse_independent_source(&parts[3..], &params)?;
-
-                        let node_p =
-                            nodes::get_or_create_node(node_p_name, &mut node_map, &mut flattened);
-                        let node_n =
-                            nodes::get_or_create_node(node_n_name, &mut node_map, &mut flattened);
-
-                        let (ac_magnitude, ac_phase) =
-                            if source.ac_magnitude == 0.0 && !default_ac_applied {
-                                default_ac_applied = default_ac_source.is_some();
-                                default_ac_source.unwrap_or((source.ac_magnitude, source.ac_phase))
-                            } else {
-                                (source.ac_magnitude, source.ac_phase)
-                            };
-                        let mut vs = VoltageSource::dc(name, node_p, node_n, source.dc_value);
-                        vs.ac_magnitude = ac_magnitude;
-                        vs.ac_phase = ac_phase;
-                        vs.waveform = source.waveform;
+                    if first_char == 'V' {
+                        let source = signal.into_voltage_source(name, node_p, node_n)?;
                         voltage_sources.insert(
                             name.to_uppercase(),
                             SenseSourceSpec {
                                 node_p,
                                 node_n,
-                                dc_value: source.dc_value,
-                                waveform: vs.waveform.clone(),
+                                dc_value: source.value,
+                                waveform: source.waveform.clone(),
                                 resistance: 1e-6,
                             },
                         );
-                        flattened.add_element(Box::new(vs));
-                    }
-                }
-                'I' => {
-                    if parts.len() >= 4 {
-                        let name = parts[0];
-                        let node_p_name = parts[1];
-                        let node_n_name = parts[2];
-                        let source = Self::parse_independent_source(&parts[3..], &params)?;
-
-                        let node_p =
-                            nodes::get_or_create_node(node_p_name, &mut node_map, &mut flattened);
-                        let node_n =
-                            nodes::get_or_create_node(node_n_name, &mut node_map, &mut flattened);
-
-                        let (ac_magnitude, ac_phase) =
-                            if source.ac_magnitude == 0.0 && !default_ac_applied {
-                                default_ac_applied = default_ac_source.is_some();
-                                default_ac_source.unwrap_or((source.ac_magnitude, source.ac_phase))
-                            } else {
-                                (source.ac_magnitude, source.ac_phase)
-                            };
-                        let mut is = CurrentSource::new(name, node_p, node_n, source.dc_value);
-                        is.ac_magnitude = ac_magnitude;
-                        is.ac_phase = ac_phase;
-                        is.waveform = source.waveform;
-                        flattened.add_element(Box::new(is));
+                        flattened.add_element(Box::new(source));
+                    } else {
+                        let source = signal.into_current_source(name, node_p, node_n)?;
+                        flattened.add_element(Box::new(source));
                     }
                 }
                 'D' => {
@@ -183,22 +126,8 @@ impl<'a> NetlistParser<'a> {
                         let node_n =
                             nodes::get_or_create_node(node_n_name, &mut node_map, &mut flattened);
 
-                        let diode = if let Some(model) = model_name
-                            .as_ref()
-                            .and_then(|model_name| model_registry.diode_model(model_name).ok())
-                        {
-                            Diode::with_params(
-                                name,
-                                node_p,
-                                node_n,
-                                model.saturation_current,
-                                model.thermal_voltage,
-                                model.emission_coefficient,
-                                model.series_resistance,
-                            )
-                        } else {
-                            Diode::new(name, node_p, node_n)
-                        };
+                        let diode =
+                            model_registry.diode(name, node_p, node_n, model_name.as_deref())?;
                         flattened.add_element(Box::new(diode));
                     }
                 }
@@ -213,7 +142,7 @@ impl<'a> NetlistParser<'a> {
                             nodes::get_or_create_node(parts[3], &mut node_map, &mut flattened);
                         let ctrl_n =
                             nodes::get_or_create_node(parts[4], &mut node_map, &mut flattened);
-                        let gain = Self::eval_param_value(parts[5], &params);
+                        let gain = Self::parse_controlled_gain(&parts, 5, &params)?;
                         flattened.add_element(Box::new(VCVS::new(
                             name, node_p, node_n, ctrl_p, ctrl_n, gain,
                         )));
@@ -230,7 +159,7 @@ impl<'a> NetlistParser<'a> {
                             nodes::get_or_create_node(parts[3], &mut node_map, &mut flattened);
                         let ctrl_n =
                             nodes::get_or_create_node(parts[4], &mut node_map, &mut flattened);
-                        let transconductance = Self::eval_param_value(parts[5], &params);
+                        let transconductance = Self::parse_controlled_gain(&parts, 5, &params)?;
                         flattened.add_element(Box::new(VCCS::new(
                             name,
                             node_p,
@@ -248,7 +177,7 @@ impl<'a> NetlistParser<'a> {
                             nodes::get_or_create_node(parts[1], &mut node_map, &mut flattened);
                         let node_n =
                             nodes::get_or_create_node(parts[2], &mut node_map, &mut flattened);
-                        let current_gain = Self::eval_param_value(parts[4], &params);
+                        let current_gain = Self::parse_controlled_gain(&parts, 4, &params)?;
                         let mut source = CCCS::new(name, node_p, node_n, 0, current_gain);
                         let sense_key = parts[3].to_uppercase();
                         if let Some(sense_source) = voltage_sources.get(&sense_key) {
@@ -292,7 +221,7 @@ impl<'a> NetlistParser<'a> {
                             nodes::get_or_create_node(parts[1], &mut node_map, &mut flattened);
                         let node_n =
                             nodes::get_or_create_node(parts[2], &mut node_map, &mut flattened);
-                        let transresistance = Self::eval_param_value(parts[4], &params);
+                        let transresistance = Self::parse_controlled_gain(&parts, 4, &params)?;
                         let mut source = CCVS::new(name, node_p, node_n, 0, transresistance);
                         let sense_key = parts[3].to_uppercase();
                         if let Some(sense_source) = voltage_sources.get(&sense_key) {
@@ -358,16 +287,9 @@ impl<'a> NetlistParser<'a> {
                             nodes::get_or_create_node(node_b_name, &mut node_map, &mut flattened);
 
                         let mut mosfet = Mosfet::new(name, node_d, node_g, node_s, node_b);
-                        if let Ok(model) = model_registry.mosfet_model(&model_name) {
-                            mosfet.model = model;
-                        }
-                        for (key, value) in Self::parse_assignments(&parts[6..], &params) {
-                            match key.as_str() {
-                                "W" => mosfet.model.width = value,
-                                "L" => mosfet.model.length = value,
-                                _ => {}
-                            }
-                        }
+                        let parameters = Self::mosfet_instance(name, &parts[6..], &params)?;
+                        mosfet.model =
+                            model_registry.mosfet_model(name, &model_name, &parameters)?;
                         flattened.add_element(Box::new(mosfet));
                     }
                 }
@@ -390,10 +312,8 @@ impl<'a> NetlistParser<'a> {
                             nodes::get_or_create_node(node_s_name, &mut node_map, &mut flattened);
 
                         let mut bjt = BJT::new(name, node_c, node_b, node_e, node_s);
-                        if let Some(model) =
-                            model_name.and_then(|name| model_registry.bjt_model(&name).ok())
-                        {
-                            bjt.model = model;
+                        if let Some(model_name) = model_name {
+                            bjt.model = model_registry.bjt_model(&model_name)?;
                         }
                         flattened.add_element(Box::new(bjt));
                     }
@@ -412,7 +332,8 @@ impl<'a> NetlistParser<'a> {
                         let node_s =
                             nodes::get_or_create_node(node_s_name, &mut node_map, &mut flattened);
 
-                        let jfet = JFET::new(name, node_d, node_g, node_s);
+                        let payload = Self::jfet_instance(name, &parts[4..], &params)?;
+                        let jfet = model_registry.jfet(name, [node_d, node_g, node_s], &payload)?;
                         flattened.add_element(Box::new(jfet));
                     }
                 }
@@ -572,24 +493,26 @@ impl<'a> NetlistParser<'a> {
                         flattened.add_element(Box::new(ltra));
                     }
                 }
-                'K' => {
-                    if parts.len() >= 4 {
-                        let coupling_factor = Self::eval_param_value(parts[3], &params);
-                        let mut mutual =
-                            MutualInductor::new(parts[0], parts[1], parts[2], coupling_factor);
-                        let l1 = inductor_values.get(&parts[1].to_uppercase()).copied();
-                        let l2 = inductor_values.get(&parts[2].to_uppercase()).copied();
-                        if let (Some(l1), Some(l2)) = (l1, l2) {
-                            mutual =
-                                mutual.with_mutual_inductance(coupling_factor * (l1 * l2).sqrt());
-                        }
-                        flattened.add_element(Box::new(mutual));
+                'K' if parts.len() >= 4 => {
+                    let coupling_factor = Self::eval_param_value(parts[3], &params);
+                    let mut mutual =
+                        MutualInductor::new(parts[0], parts[1], parts[2], coupling_factor);
+                    let l1 = inductor_values.get(&parts[1].to_uppercase()).copied();
+                    let l2 = inductor_values.get(&parts[2].to_uppercase()).copied();
+                    if let (Some(l1), Some(l2)) = (l1, l2) {
+                        mutual = mutual.with_mutual_inductance(coupling_factor * (l1 * l2).sqrt());
                     }
+                    flattened.add_element(Box::new(mutual));
                 }
                 _ => {}
             }
         }
 
+        if let Some(celsius) = temperature_c {
+            flattened.set_temperature(celsius)?;
+        }
+        flattened.set_initial_voltages(initial_voltages)?;
+        flattened.set_parameters(params);
         Ok(ParsedNetlist {
             circuit: flattened,
             analyses,

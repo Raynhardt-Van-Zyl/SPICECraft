@@ -1,0 +1,10 @@
+.TITLE Collector current versus collector voltage at three base currents
+Vce c 0 2
+Ib 0 b 10u
+Q1 c b 0 QN
+.MODEL QN NPN(IS=1f BF=100 BR=1 VAF=50)
+* The sense voltage is 1 V per mA delivered by Vce.
+Hreadout ic_ma 0 Vce -1k
+.DC Vce 0 5 0.1
++   Ib 10u 30u 10u
+.END

@@ -13,7 +13,7 @@ Run the kernel checks with a stable Rust toolchain:
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets
+cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --all-targets
 cargo test --locked --workspace --doc
 ```

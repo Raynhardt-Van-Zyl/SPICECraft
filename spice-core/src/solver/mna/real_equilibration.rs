@@ -107,7 +107,7 @@ fn significand(mantissa: f64) -> u64 {
     (mantissa.to_bits() & FRACTION_MASK) | (1_u64 << FRACTION_BITS)
 }
 
-fn shift_exactly(value: f64, shift: i32) -> Option<f64> {
+pub(super) fn shift_exactly(value: f64, shift: i32) -> Option<f64> {
     if value == 0.0 || shift == 0 {
         return Some(value);
     }

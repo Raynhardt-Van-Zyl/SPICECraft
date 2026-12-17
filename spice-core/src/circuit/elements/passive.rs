@@ -6,7 +6,14 @@ pub struct Resistor {
     pub name: String,
     pub node_p: usize,
     pub node_n: usize,
+    /// Nominal resistance in ohms at `tnom`. Sweeps vary this value.
     pub value: f64,
+    /// First- and second-order temperature coefficients, in 1/°C and 1/°C².
+    pub tc1: f64,
+    pub tc2: f64,
+    /// Model reference and device operating temperature in degrees Celsius.
+    pub tnom: f64,
+    pub temperature_c: f64,
 }
 
 impl Resistor {
@@ -16,7 +23,39 @@ impl Resistor {
             node_p,
             node_n,
             value: value.abs(),
+            tc1: 0.0,
+            tc2: 0.0,
+            tnom: 27.0,
+            temperature_c: 27.0,
         }
+    }
+
+    /// Evaluate the model from its nominal value on every trial, so
+    /// changing temperature and resistance in either order gives the same R.
+    pub fn effective_resistance(&self) -> f64 {
+        let delta = self.temperature_c - self.tnom;
+        self.value * (1.0 + delta * (self.tc1 + delta * self.tc2))
+    }
+
+    pub(crate) fn valid_temperature_model(&self) -> bool {
+        let resistance = self.effective_resistance();
+        self.tnom.is_finite()
+            && self.tnom > -273.15
+            && self.temperature_c.is_finite()
+            && self.temperature_c > -273.15
+            && self.value > 0.0
+            && resistance.is_finite()
+            && resistance > 0.0
+            && resistance.recip().is_finite()
+    }
+
+    pub(crate) fn validate_resistance(&self) -> Option<String> {
+        (!self.valid_temperature_model()).then(|| {
+            format!(
+                "resistor '{}' requires finite positive resistance and conductance at {} °C",
+                self.name, self.temperature_c
+            )
+        })
     }
 }
 
@@ -34,7 +73,7 @@ impl Element for Resistor {
     }
 
     fn stamp_dc(&self, eq: &mut crate::stamping::EquationSystem) {
-        let g = 1.0 / self.value;
+        let g = 1.0 / self.effective_resistance();
         let n = eq.num_nodes;
 
         if self.node_p > 0 && self.node_p <= n {
@@ -54,7 +93,7 @@ impl Element for Resistor {
     }
 
     fn stamp_ac(&self, eq: &mut crate::stamping::ComplexEquationSystem, omega: f64) {
-        let g = Complex64::new(1.0 / self.value, 0.0);
+        let g = Complex64::new(1.0 / self.effective_resistance(), 0.0);
         let n = eq.num_nodes;
 
         if self.node_p > 0 && self.node_p <= n {
@@ -88,6 +127,14 @@ impl Element for Resistor {
         self
     }
 
+    fn get_temperature(&self) -> f64 {
+        self.temperature_c
+    }
+
+    fn set_temperature(&mut self, celsius: f64) {
+        self.temperature_c = celsius;
+    }
+
     fn get_value(&self) -> f64 {
         self.value
     }
@@ -103,6 +150,8 @@ pub struct Capacitor {
     pub node_p: usize,
     pub node_n: usize,
     pub value: f64,
+    /// Instance IC in volts, measured from node_p to node_n.
+    pub initial_voltage: Option<f64>,
 }
 
 impl Capacitor {
@@ -112,6 +161,7 @@ impl Capacitor {
             node_p,
             node_n,
             value: value.abs(),
+            initial_voltage: None,
         }
     }
 }
@@ -132,23 +182,7 @@ impl Element for Capacitor {
     fn stamp_dc(&self, _eq: &mut crate::stamping::EquationSystem) {}
 
     fn stamp_ac(&self, eq: &mut crate::stamping::ComplexEquationSystem, omega: f64) {
-        let c = Complex64::new(0.0, omega * self.value);
-        let n = eq.num_nodes;
-
-        if self.node_p > 0 && self.node_p <= n {
-            let idx_p = self.node_p - 1;
-            eq.add_matrix(idx_p, idx_p, c);
-        }
-        if self.node_n > 0 && self.node_n <= n {
-            let idx_n = self.node_n - 1;
-            eq.add_matrix(idx_n, idx_n, c);
-        }
-        if self.node_p > 0 && self.node_n > 0 && self.node_p <= n && self.node_n <= n {
-            let idx_p = self.node_p - 1;
-            let idx_n = self.node_n - 1;
-            eq.add_matrix(idx_p, idx_n, -(c));
-            eq.add_matrix(idx_n, idx_p, -(c));
-        }
+        eq.stamp_capacitor(self.node_p, self.node_n, omega * self.value);
     }
 
     fn stamp_transient(
@@ -157,36 +191,9 @@ impl Element for Capacitor {
         dt: f64,
         state: &ElementState,
     ) {
-        let n = eq.num_nodes;
-        let g_eq = self.value / dt;
-
+        let g = self.value / dt;
         if let Some(v_old) = state.capacitor_voltage_by_node(self.node_p) {
-            let v_cap = v_old;
-            let i_eq = g_eq * v_cap;
-
-            if self.node_p > 0 && self.node_p <= n {
-                let idx_p = self.node_p - 1;
-                eq.add_matrix(idx_p, idx_p, g_eq);
-            }
-            if self.node_n > 0 && self.node_n <= n {
-                let idx_n = self.node_n - 1;
-                eq.add_matrix(idx_n, idx_n, g_eq);
-            }
-            if self.node_p > 0 && self.node_n > 0 && self.node_p <= n && self.node_n <= n {
-                let idx_p = self.node_p - 1;
-                let idx_n = self.node_n - 1;
-                eq.add_matrix(idx_p, idx_n, -(g_eq));
-                eq.add_matrix(idx_n, idx_p, -(g_eq));
-            }
-
-            if self.node_p > 0 && self.node_p <= n {
-                let idx_p = self.node_p - 1;
-                eq.add_rhs(idx_p, i_eq);
-            }
-            if self.node_n > 0 && self.node_n <= n {
-                let idx_n = self.node_n - 1;
-                eq.add_rhs(idx_n, -(i_eq));
-            }
+            eq.stamp_capacitor(self.node_p, self.node_n, g, g * v_old);
         }
     }
 
@@ -197,32 +204,17 @@ impl Element for Capacitor {
         state: &ElementState,
         element_id: usize,
     ) {
-        let n = eq.num_nodes;
-        let g_eq = self.value / dt;
         let Some(v_cap) = state.scalar_slot(ElementStateKey::new(
             element_id,
             ElementStateSlot::CapacitorVoltage,
         )) else {
             return;
         };
-        let i_eq = g_eq * v_cap;
-
-        if self.node_p > 0 && self.node_p <= n {
-            let idx_p = self.node_p - 1;
-            eq.add_matrix(idx_p, idx_p, g_eq);
-            eq.add_rhs(idx_p, i_eq);
-        }
-        if self.node_n > 0 && self.node_n <= n {
-            let idx_n = self.node_n - 1;
-            eq.add_matrix(idx_n, idx_n, g_eq);
-            eq.add_rhs(idx_n, -i_eq);
-        }
-        if self.node_p > 0 && self.node_n > 0 && self.node_p <= n && self.node_n <= n {
-            let idx_p = self.node_p - 1;
-            let idx_n = self.node_n - 1;
-            eq.add_matrix(idx_p, idx_n, -g_eq);
-            eq.add_matrix(idx_n, idx_p, -g_eq);
-        }
+        let model =
+            state
+                .integration
+                .capacitor(CapacitorKey::Discrete(element_id), self.value, dt, v_cap);
+        eq.stamp_capacitor(self.node_p, self.node_n, model.slope, model.history());
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -244,6 +236,8 @@ pub struct Inductor {
     pub node_p: usize,
     pub node_n: usize,
     pub value: f64,
+    /// Instance IC in amperes, flowing from node_p to node_n.
+    pub initial_current: Option<f64>,
 }
 
 impl Inductor {
@@ -253,6 +247,7 @@ impl Inductor {
             node_p,
             node_n,
             value: value.abs(),
+            initial_current: None,
         }
     }
 }
@@ -334,7 +329,6 @@ impl Element for Inductor {
         element_id: usize,
     ) {
         let branch_idx = eq.register_branch_current(&self.name);
-        let l_over_dt = self.value.max(1e-30) / dt.max(1e-30);
         let i_old = state
             .scalar_slot(ElementStateKey::new(
                 element_id,
@@ -352,8 +346,11 @@ impl Element for Inductor {
             eq.add_matrix(idx_n, branch_idx, -1.0);
             eq.add_matrix(branch_idx, idx_n, -1.0);
         }
-        eq.add_matrix(branch_idx, branch_idx, -l_over_dt);
-        eq.add_rhs(branch_idx, -l_over_dt * i_old);
+        let model = state
+            .integration
+            .inductor(&self.name, self.value, dt, i_old, false);
+        eq.add_matrix(branch_idx, branch_idx, -model.slope);
+        eq.add_rhs(branch_idx, -model.history());
     }
 
     fn as_any(&self) -> &dyn Any {

@@ -2,7 +2,8 @@ use std::any::Any;
 
 use super::state::ElementState;
 
-pub const VT: f64 = 0.02585;
+/// Thermal voltage in volts at the default model temperature of 27 °C.
+pub const VT: f64 = crate::constants::KB * 300.15 / crate::constants::Q;
 pub const IS: f64 = 1e-14;
 pub const N: f64 = 1.0;
 
@@ -46,6 +47,7 @@ impl ElementCapabilities {
         match element_type {
             ElementType::Inductor
             | ElementType::VoltageSource
+            | ElementType::VCVS
             | ElementType::CCVS
             | ElementType::LosslessTransmissionLine
             | ElementType::LossyTransmissionLine
@@ -79,12 +81,7 @@ impl ElementCapabilities {
                 ),
                 supports_temperature: matches!(
                     element_type,
-                    ElementType::Diode
-                        | ElementType::Mosfet
-                        | ElementType::VDMOS
-                        | ElementType::BJT
-                        | ElementType::JFET
-                        | ElementType::BSIM3
+                    ElementType::Diode | ElementType::BJT | ElementType::Mosfet | ElementType::JFET
                 ),
                 ..Self::default()
             },
@@ -95,12 +92,11 @@ impl ElementCapabilities {
                 supports_scalar_value_mutation: matches!(element_type, ElementType::CurrentSource),
                 ..Self::default()
             },
-            ElementType::Resistor | ElementType::VCVS | ElementType::VCCS | ElementType::CCCS => {
-                Self {
-                    supports_scalar_value_mutation: true,
-                    ..Self::default()
-                }
-            }
+            ElementType::Resistor | ElementType::VCCS | ElementType::CCCS => Self {
+                supports_scalar_value_mutation: true,
+                supports_temperature: matches!(element_type, ElementType::Resistor),
+                ..Self::default()
+            },
         }
     }
 }
@@ -146,6 +142,20 @@ pub trait Element: Any {
         state: &ElementState,
     );
 
+    /// Linearize a nonlinear device at the current Newton iterate. Device
+    /// storage must use the last accepted state throughout the trial step.
+    fn stamp_transient_operating_point(
+        &self,
+        eq: &mut crate::stamping::EquationSystem,
+        _dt: f64,
+        _accepted: &ElementState,
+        bias: &ElementState,
+        element_id: usize,
+    ) -> crate::Result<()> {
+        self.stamp_operating_point(eq, bias, element_id);
+        Ok(())
+    }
+
     fn stamp_transient_for_element(
         &self,
         eq: &mut crate::stamping::EquationSystem,
@@ -165,6 +175,7 @@ pub trait Element: Any {
 
     fn set_value(&mut self, _value: f64) {}
 
+    /// Operating temperature in degrees Celsius.
     fn get_temperature(&self) -> f64 {
         27.0
     }

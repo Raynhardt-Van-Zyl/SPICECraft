@@ -19,6 +19,10 @@ pub struct NetlistDocument {
     pub analyses: Vec<AnalysisSpec>,
     pub control_block: Option<ControlBlock>,
     pub parameters: ParameterSet,
+    /// Operating temperature in °C, applied after hierarchical expansion.
+    pub temperature_c: Option<f64>,
+    /// Ordered .IC node voltages, with the original spelling of each node.
+    pub initial_voltages: Vec<(String, f64)>,
     pub source_text: String,
 }
 
@@ -32,6 +36,8 @@ impl NetlistDocument {
             analyses: Vec::new(),
             control_block: None,
             parameters: ParameterSet::default(),
+            temperature_c: None,
+            initial_voltages: Vec::new(),
             source_text: source_text.into(),
         }
     }
@@ -126,10 +132,26 @@ impl ComponentKind {
     }
 }
 
+/// Nominal resistance in ohms with an optional model and instance overrides.
+/// An explicit zero coefficient overrides the corresponding model value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResistorSpec {
+    pub value: f64,
+    pub model: Option<String>,
+    pub tc1: Option<f64>,
+    pub tc2: Option<f64>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ComponentPayload {
     Passive {
         value: f64,
+    },
+    TemperatureResistor(ResistorSpec),
+    /// Capacitor voltage or inductor current, signed from the first pin to the second.
+    InitializedPassive {
+        value: f64,
+        initial_condition: f64,
     },
     IndependentSource {
         signal: SourceSignal,
@@ -147,6 +169,13 @@ pub enum ComponentPayload {
     },
     Jfet {
         model: Option<String>,
+    },
+    /// Instance area and parallel device count, both positive. These scale
+    /// the local channel and gate currents without changing the shared model.
+    ScaledJfet {
+        model: String,
+        area: f64,
+        multiplier: f64,
     },
     ControlledSource {
         control: ControlSpec,
@@ -203,6 +232,8 @@ pub struct SourceSignal {
     pub dc_value: f64,
     pub ac_magnitude: f64,
     pub ac_phase: f64,
+    /// Independent DISTOF1 excitation as (peak amplitude, phase in degrees).
+    pub disto_f1: Option<(f64, f64)>,
     pub waveform: Option<SourceWaveform>,
 }
 
@@ -269,9 +300,15 @@ impl SubcircuitBodySpec {
             'L' => SubcircuitBodyKind::Passive(SubcircuitPassiveKind::Inductor),
             'V' => SubcircuitBodyKind::VoltageSource,
             'I' => SubcircuitBodyKind::CurrentSource,
+            'E' => SubcircuitBodyKind::VoltageControlledVoltageSource,
+            'G' => SubcircuitBodyKind::VoltageControlledCurrentSource,
+            'F' => SubcircuitBodyKind::CurrentControlledCurrentSource,
+            'H' => SubcircuitBodyKind::CurrentControlledVoltageSource,
             'B' => SubcircuitBodyKind::BehavioralSource,
+            'D' => SubcircuitBodyKind::Diode,
             'Q' => SubcircuitBodyKind::Bjt,
             'M' => SubcircuitBodyKind::Mosfet,
+            'J' => SubcircuitBodyKind::Jfet,
             'X' => SubcircuitBodyKind::SubcircuitInstance,
             _ => SubcircuitBodyKind::Unsupported { designator },
         };
@@ -290,9 +327,15 @@ pub enum SubcircuitBodyKind {
     Passive(SubcircuitPassiveKind),
     VoltageSource,
     CurrentSource,
+    VoltageControlledVoltageSource,
+    VoltageControlledCurrentSource,
+    CurrentControlledCurrentSource,
+    CurrentControlledVoltageSource,
     BehavioralSource,
+    Diode,
     Bjt,
     Mosfet,
+    Jfet,
     SubcircuitInstance,
     Unsupported { designator: char },
 }
@@ -303,9 +346,15 @@ impl SubcircuitBodyKind {
             Self::Passive(_)
             | Self::VoltageSource
             | Self::CurrentSource
-            | Self::BehavioralSource => 4,
-            Self::Bjt => 5,
-            Self::Mosfet => 6,
+            | Self::BehavioralSource
+            | Self::Jfet => 4,
+            Self::Diode => 3,
+            Self::Bjt
+            | Self::CurrentControlledCurrentSource
+            | Self::CurrentControlledVoltageSource => 5,
+            Self::Mosfet
+            | Self::VoltageControlledVoltageSource
+            | Self::VoltageControlledCurrentSource => 6,
             Self::SubcircuitInstance => 2,
             Self::Unsupported { .. } => 1,
         }
@@ -319,6 +368,40 @@ pub enum SubcircuitPassiveKind {
     Inductor,
 }
 
+/// Single-tone .DISTO frequency grid with an optional .PRINT DISTO voltage.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DistortionSweep {
+    pub sweep: AcSweep,
+    /// Interior samples for LIN, steps per decade or octave for DEC and OCT.
+    pub points: usize,
+    pub start: f64,
+    pub stop: f64,
+    pub reference_signal: Option<String>,
+}
+
+/// A .NOISE voltage measurement between two nodes and its input source.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VoltageNoiseSweep {
+    pub output_node: String,
+    pub ref_node: String,
+    pub input_source: String,
+    /// .NOISE accepts LIN, DEC and OCT.
+    pub sweep: AcSweep,
+    /// Total samples for LIN, samples per decade for DEC or per octave for OCT.
+    pub points: usize,
+    pub start: f64,
+    pub stop: f64,
+}
+
+/// One .DC target and its signed sweep increment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DcSweepRange {
+    pub target: String,
+    pub start: f64,
+    pub stop: f64,
+    pub step: f64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum AnalysisSpec {
     OperatingPoint,
@@ -327,6 +410,11 @@ pub enum AnalysisSpec {
         start: f64,
         stop: f64,
         step: f64,
+    },
+    /// The first target sweeps through its range at every value of the second.
+    NestedDcSweep {
+        inner: DcSweepRange,
+        outer: DcSweepRange,
     },
     AcSweep {
         sweep: AcSweep,
@@ -338,11 +426,43 @@ pub enum AnalysisSpec {
         step: f64,
         stop: f64,
     },
+    /// Simulate from zero and retain samples from start through stop.
+    TransientWindow {
+        step: f64,
+        stop: f64,
+        start: f64,
+        max_step: Option<f64>,
+    },
+    /// A .TRAN card with UIC skips the initial DC operating point.
+    TransientUic {
+        step: f64,
+        stop: f64,
+        start: f64,
+        max_step: Option<f64>,
+    },
+    DifferentialTransfer {
+        output_positive: String,
+        output_negative: String,
+        input_source: String,
+    },
+    /// Small-signal current into the positive terminal of a voltage source.
+    CurrentTransfer {
+        output_source: String,
+        input_source: String,
+    },
+    TransferFunction {
+        output_node: String,
+        input_source: String,
+    },
     Measure(String),
     Step(String),
+    /// Legacy raw .NOISE line. New netlists use NoiseSweep.
     Noise(String),
+    NoiseSweep(VoltageNoiseSweep),
     Fourier(String),
+    /// Legacy raw .DISTO line. New netlists use DistortionSweep.
     Distortion(String),
+    DistortionSweep(DistortionSweep),
     Sensitivity(String),
     PoleZero(String),
 }
@@ -362,6 +482,9 @@ impl From<AnalysisDirective> for AnalysisSpec {
                 stop,
                 step,
             },
+            AnalysisDirective::NestedDcSweep { inner, outer } => {
+                Self::NestedDcSweep { inner, outer }
+            }
             AnalysisDirective::Ac {
                 sweep,
                 points,
@@ -374,11 +497,58 @@ impl From<AnalysisDirective> for AnalysisSpec {
                 stop,
             },
             AnalysisDirective::Tran { step, stop } => Self::Transient { step, stop },
+            AnalysisDirective::TranWindow {
+                step,
+                stop,
+                start,
+                max_step,
+            } => Self::TransientWindow {
+                step,
+                stop,
+                start,
+                max_step,
+            },
+            AnalysisDirective::TranUic {
+                step,
+                stop,
+                start,
+                max_step,
+            } => Self::TransientUic {
+                step,
+                stop,
+                start,
+                max_step,
+            },
+            AnalysisDirective::DifferentialTransfer {
+                output_positive,
+                output_negative,
+                input_source,
+            } => Self::DifferentialTransfer {
+                output_positive,
+                output_negative,
+                input_source,
+            },
+            AnalysisDirective::CurrentTransfer {
+                output_source,
+                input_source,
+            } => Self::CurrentTransfer {
+                output_source,
+                input_source,
+            },
+            AnalysisDirective::TransferFunction {
+                output_node,
+                input_source,
+            } => Self::TransferFunction {
+                output_node,
+                input_source,
+            },
             AnalysisDirective::Measure(line) => Self::Measure(line),
             AnalysisDirective::Step(line) => Self::Step(line),
             AnalysisDirective::Noise(line) => Self::Noise(line),
+            AnalysisDirective::NoiseSweep(sweep) => Self::NoiseSweep(sweep),
             AnalysisDirective::Fourier(line) => Self::Fourier(line),
             AnalysisDirective::Disto(line) => Self::Distortion(line),
+            AnalysisDirective::DistoSweep(sweep) => Self::DistortionSweep(sweep),
             AnalysisDirective::Sens(line) => Self::Sensitivity(line),
             AnalysisDirective::Pz(line) => Self::PoleZero(line),
         }
@@ -400,6 +570,7 @@ impl From<AnalysisSpec> for AnalysisDirective {
                 stop,
                 step,
             },
+            AnalysisSpec::NestedDcSweep { inner, outer } => Self::NestedDcSweep { inner, outer },
             AnalysisSpec::AcSweep {
                 sweep,
                 points,
@@ -412,11 +583,58 @@ impl From<AnalysisSpec> for AnalysisDirective {
                 stop,
             },
             AnalysisSpec::Transient { step, stop } => Self::Tran { step, stop },
+            AnalysisSpec::TransientWindow {
+                step,
+                stop,
+                start,
+                max_step,
+            } => Self::TranWindow {
+                step,
+                stop,
+                start,
+                max_step,
+            },
+            AnalysisSpec::TransientUic {
+                step,
+                stop,
+                start,
+                max_step,
+            } => Self::TranUic {
+                step,
+                stop,
+                start,
+                max_step,
+            },
+            AnalysisSpec::DifferentialTransfer {
+                output_positive,
+                output_negative,
+                input_source,
+            } => Self::DifferentialTransfer {
+                output_positive,
+                output_negative,
+                input_source,
+            },
+            AnalysisSpec::CurrentTransfer {
+                output_source,
+                input_source,
+            } => Self::CurrentTransfer {
+                output_source,
+                input_source,
+            },
+            AnalysisSpec::TransferFunction {
+                output_node,
+                input_source,
+            } => Self::TransferFunction {
+                output_node,
+                input_source,
+            },
             AnalysisSpec::Measure(line) => Self::Measure(line),
             AnalysisSpec::Step(line) => Self::Step(line),
             AnalysisSpec::Noise(line) => Self::Noise(line),
+            AnalysisSpec::NoiseSweep(sweep) => Self::NoiseSweep(sweep),
             AnalysisSpec::Fourier(line) => Self::Fourier(line),
             AnalysisSpec::Distortion(line) => Self::Disto(line),
+            AnalysisSpec::DistortionSweep(sweep) => Self::DistoSweep(sweep),
             AnalysisSpec::Sensitivity(line) => Self::Sens(line),
             AnalysisSpec::PoleZero(line) => Self::Pz(line),
         }

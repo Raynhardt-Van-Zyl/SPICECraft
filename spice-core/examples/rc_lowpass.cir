@@ -1,0 +1,6 @@
+.TITLE RC low-pass filter
+V1 in 0 DC 1 AC 1
+R1 in out 1k
+C1 out 0 1u
+.AC DEC 10 10 1k
+.END

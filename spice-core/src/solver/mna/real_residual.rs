@@ -1,5 +1,9 @@
-use crate::{stamping::EquationSystem, Result, SpicError};
+use crate::{
+    stamping::{ComplexEquationSystem, EquationSystem},
+    Result, SpicError,
+};
 use nalgebra::DVector;
+use num_complex::Complex64;
 
 const RELATIVE_TOLERANCE: f64 = 1e-8;
 
@@ -75,9 +79,125 @@ impl RowResidual {
     fn is_small(&self) -> bool {
         (self.sum + self.correction).abs() <= RELATIVE_TOLERANCE * self.magnitude
     }
+
+    fn unscaled(&self) -> Option<f64> {
+        super::real_equilibration::shift_exactly(self.sum + self.correction, self.exponent)
+    }
 }
 
-pub(super) fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Result<()> {
+/// Check a candidate from a validated real system. Pivoting can introduce
+/// roundoff in variables fixed by an equation with a single nonzero term,
+/// e.g. a grounded source near a zero crossing. Recover that value and apply
+/// the same residual test to every row of the original system.
+pub(super) fn verify_candidate(
+    equations: &EquationSystem,
+    solution: &mut DVector<f64>,
+) -> Result<()> {
+    let Err(error) = verify(equations, solution) else {
+        return Ok(());
+    };
+    if solution.len() != equations.num_nodes || solution.iter().any(|value| !value.is_finite()) {
+        return Err(error);
+    }
+
+    if recover_constraints(
+        equations.rhs.as_slice(),
+        equations.sparse_entries(),
+        solution.as_mut_slice(),
+        0.0,
+        |rhs, coefficient| {
+            let value = rhs / coefficient;
+            value.is_finite().then_some(value)
+        },
+    ) {
+        verify(equations, solution)
+    } else {
+        Err(error)
+    }
+}
+
+pub(super) fn verify_ac_candidate(
+    equations: &ComplexEquationSystem,
+    solution: &mut DVector<Complex64>,
+) -> Result<()> {
+    let Err(error) = verify_ac(equations, solution) else {
+        return Ok(());
+    };
+    if solution.len() != equations.num_nodes || solution.iter().any(|value| !value.is_finite()) {
+        return Err(error);
+    }
+    if recover_constraints(
+        equations.rhs.as_slice(),
+        equations.sparse_entries(),
+        solution.as_mut_slice(),
+        Complex64::ZERO,
+        |rhs, coefficient| {
+            // Normalize before complex division so the squared norm of a
+            // tiny or large coefficient does not underflow or overflow.
+            let scale = coefficient.re.abs().max(coefficient.im.abs());
+            let value = (rhs / scale) / (coefficient / scale);
+            value.is_finite().then_some(value)
+        },
+    ) {
+        verify_ac(equations, solution)
+    } else {
+        Err(error)
+    }
+}
+
+// Run only after factorization on a validated system. A repaired candidate
+// still has to pass the same full residual check as the original solution.
+fn recover_constraints<T: Copy + PartialEq>(
+    rhs: &[T],
+    entries: impl Iterator<Item = (usize, usize, T)>,
+    solution: &mut [T],
+    zero: T,
+    divide: impl Fn(T, T) -> Option<T>,
+) -> bool {
+    // Propagate only exact zeros. A nonzero constraint can be recovered
+    // directly, but subtracting it from other rows could cause cancellation.
+    // Each row enters the queue at most once.
+    let mut columns = vec![Vec::new(); rhs.len()];
+    let mut rows = vec![Vec::new(); rhs.len()];
+    for (row, col, value) in entries {
+        if value != zero {
+            columns[row].push((col, value));
+            rows[col].push(row);
+        }
+    }
+    let mut remaining: Vec<_> = columns.iter().map(Vec::len).collect();
+    let mut pending: Vec<_> = (0..rhs.len()).filter(|&i| remaining[i] == 1).collect();
+    let mut forced_zero = vec![false; rhs.len()];
+    let mut changed = false;
+    while let Some(row) = pending.pop() {
+        let Some(&(col, coefficient)) = columns[row].iter().find(|&&(col, _)| !forced_zero[col])
+        else {
+            continue;
+        };
+        let rhs = rhs[row];
+        let Some(value) = divide(rhs, coefficient) else {
+            return false;
+        };
+        if value == zero && rhs != zero {
+            return false;
+        }
+        changed |= solution[col] != value;
+        solution[col] = value;
+        if rhs != zero {
+            continue;
+        }
+        forced_zero[col] = true;
+        for &other_row in &rows[col] {
+            remaining[other_row] -= 1;
+            if remaining[other_row] == 1 {
+                pending.push(other_row);
+            }
+        }
+    }
+    changed
+}
+
+fn residual_rows(equations: &EquationSystem, solution: &DVector<f64>) -> Result<Vec<RowResidual>> {
     let n = equations.num_nodes;
     if equations.rhs.len() != n || solution.len() != n {
         return Err(SpicError::Solver(format!(
@@ -137,6 +257,26 @@ pub(super) fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Res
         }
     }
 
+    Ok(rows)
+}
+
+/// Construct b - Ax for iterative refinement. A correction solve uses the
+/// original matrix, so undo each row's power-of-two normalization exactly.
+/// If a residual cannot be represented, retain the original solve failure.
+pub(super) fn correction_rhs(
+    equations: &EquationSystem,
+    solution: &DVector<f64>,
+) -> Option<DVector<f64>> {
+    let rows = residual_rows(equations, solution).ok()?;
+    let mut rhs = DVector::zeros(rows.len());
+    for (value, row) in rhs.iter_mut().zip(rows) {
+        *value = row.unscaled()?;
+    }
+    Some(rhs)
+}
+
+fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Result<()> {
+    let rows = residual_rows(equations, solution)?;
     // Both sides of |b - Ax| <= tolerance * (|b| + sum |A_ij x_j|) have
     // been divided by the same power of two in each row.
     if let Some(row) = rows.iter().position(|row| !row.is_small()) {
@@ -148,9 +288,144 @@ pub(super) fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Res
     Ok(())
 }
 
+/// Accumulate both components of each AC equation at a shared row scale. The
+/// solver has already validated the matrix entries, dimensions and RHS.
+fn ac_residual_rows(
+    equations: &ComplexEquationSystem,
+    solution: &DVector<Complex64>,
+) -> Result<Vec<[RowResidual; 2]>> {
+    if solution.len() != equations.num_nodes || solution.iter().any(|value| !value.is_finite()) {
+        return Err(SpicError::Solver(
+            "AC solve produced an incomplete or non-finite solution".into(),
+        ));
+    }
+    // Expand b - Ax into real products so even overflowing intermediate
+    // complex products can cancel before comparison. Component 0 is real.
+    let terms = || {
+        let rhs = equations
+            .rhs
+            .iter()
+            .enumerate()
+            .flat_map(|(row, b)| [(row, 0, b.re, 1.0), (row, 1, b.im, 1.0)]);
+        let products = equations.sparse_entries().flat_map(|(row, column, a)| {
+            let x = solution[column];
+            [
+                (row, 0, -a.re, x.re),
+                (row, 0, a.im, x.im),
+                (row, 1, -a.re, x.im),
+                (row, 1, -a.im, x.re),
+            ]
+        });
+        rhs.chain(products).filter_map(|(row, component, a, x)| {
+            if a == 0.0 || x == 0.0 {
+                return None;
+            }
+            let (ma, ea) = binary_parts(a);
+            let (mx, ex) = binary_parts(x);
+            Some((row, component, ma * mx, ea + ex))
+        })
+    };
+
+    let mut rows = vec![[RowResidual::default(); 2]; equations.num_nodes];
+    for (row, _, _, exponent) in terms() {
+        for component in &mut rows[row] {
+            component.exponent = component.exponent.max(exponent);
+        }
+    }
+    for (row, component, mantissa, exponent) in terms() {
+        rows[row][component].add(mantissa, exponent);
+    }
+    Ok(rows)
+}
+
+pub(super) fn ac_correction_rhs(
+    equations: &ComplexEquationSystem,
+    solution: &DVector<Complex64>,
+) -> Option<DVector<Complex64>> {
+    let rows = ac_residual_rows(equations, solution).ok()?;
+    let mut rhs = DVector::zeros(rows.len());
+    for (value, [real, imag]) in rhs.iter_mut().zip(rows) {
+        *value = Complex64::new(real.unscaled()?, imag.unscaled()?);
+    }
+    Some(rhs)
+}
+
+fn verify_ac(equations: &ComplexEquationSystem, solution: &DVector<Complex64>) -> Result<()> {
+    let rows = ac_residual_rows(equations, solution)?;
+    for (row, [real, imag]) in rows.iter().enumerate() {
+        let residual = (real.sum + real.correction).abs() + (imag.sum + imag.correction).abs();
+        if residual > RELATIVE_TOLERANCE * (real.magnitude + imag.magnitude) {
+            return Err(SpicError::Solver(format!(
+                "AC solution residual is too large in equation {}",
+                row + 1
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tiny_imposed_voltage_can_be_recovered_without_relaxing_other_rows() {
+        let mut equations = EquationSystem::new(2);
+        equations.add_matrix(0, 0, 1e3);
+        equations.add_matrix(0, 1, 1.0);
+        equations.add_rhs(0, 1.0);
+        equations.add_matrix(1, 0, -1.0);
+        equations.add_rhs(1, -2e-16);
+        let mut candidate = DVector::from_vec(vec![2.001e-16, 1.0 - 2e-13]);
+        assert!(verify(&equations, &candidate).is_err());
+        verify_candidate(&equations, &mut candidate).unwrap();
+        assert_eq!(candidate[0], 2e-16);
+        candidate[0] = 0.0;
+        candidate[1] = 1.001;
+        assert!(verify_candidate(&equations, &mut candidate).is_err());
+    }
+
+    #[test]
+    fn zero_constraints_propagate_and_stop_at_a_nonzero_rhs() {
+        let mut equations = EquationSystem::new(5);
+        equations.add_matrix(0, 0, 1e-300);
+        equations.add_matrix(1, 0, 1e-12);
+        equations.add_matrix(1, 1, 1.0);
+        equations.add_matrix(2, 0, 1.0);
+        equations.add_matrix(2, 1, -1.0);
+        equations.add_matrix(2, 2, 1.0);
+        equations.add_matrix(3, 2, -1.0);
+        equations.add_matrix(3, 3, 1.0);
+        equations.add_rhs(3, 1e-310);
+        equations.add_matrix(4, 3, -1.0);
+        equations.add_matrix(4, 4, 1.0);
+
+        let mut x = DVector::from_vec(vec![0.0, -1e-29, 1e-29, 1e-310, 1e-310]);
+        verify_candidate(&equations, &mut x).unwrap();
+        assert_eq!(x.as_slice(), &[0.0, 0.0, 0.0, 1e-310, 1e-310]);
+
+        // A correction cannot excuse a residual in another row, even when
+        // both the expected value and the discrepancy are subnormal.
+        x[1] = 1e-29;
+        x[4] = 0.0;
+        assert!(verify_candidate(&equations, &mut x).is_err());
+        x[1] = f64::NAN;
+        x[4] = 1e-310;
+        assert!(verify_candidate(&equations, &mut x).is_err());
+    }
+
+    #[test]
+    fn complex_residual_checks_both_components_even_when_products_overflow() {
+        let mut equations = ComplexEquationSystem::new(2);
+        let a = Complex64::new(1e308, 1e308);
+        equations.add_matrix(0, 0, a);
+        equations.add_matrix(0, 1, -a);
+        equations.add_rhs(0, a);
+        let mut x = DVector::from_vec(vec![Complex64::new(3.0, 4.0), Complex64::new(2.0, 4.0)]);
+        verify_ac(&equations, &x).unwrap();
+        x[1].im = 3.0;
+        assert!(verify_ac(&equations, &x).is_err());
+    }
 
     #[test]
     fn binary_parts_preserve_normal_and_subnormal_significands() {

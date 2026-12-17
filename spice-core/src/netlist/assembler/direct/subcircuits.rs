@@ -1,15 +1,14 @@
 use super::super::{behavioral::BehavioralSignal, models::ModelRegistry};
-use super::source_signal_from_fields;
 use crate::{
     circuit::{
-        elements::{Capacitor, CurrentSource, Inductor, Mosfet, Resistor, VoltageSource, BJT},
+        elements::{Mosfet, BJT, CCCS, CCVS, VCCS, VCVS},
         Circuit,
     },
     netlist::{
         subcircuit::{InstanceScope, ScopeNames, SubcircuitLibrary},
-        ComponentSpec, SubcircuitBodyKind, SubcircuitBodySpec, SubcircuitPassiveKind,
+        ComponentSpec, SubcircuitBodyKind, SubcircuitBodySpec,
     },
-    parser::NetlistParser,
+    parser::{parser::types::SourceSpec, NetlistParser},
     Result, SpicError,
 };
 use std::collections::HashMap;
@@ -54,36 +53,80 @@ impl SubcircuitAssembler<'_, '_> {
         match element.kind {
             SubcircuitBodyKind::Passive(kind) => {
                 let [node_p, node_n] = self.bind_nodes(scope, [fields[1], fields[2]]);
-                let value = NetlistParser::parse_passive_value(&fields, self.params);
-                let passive: Box<dyn crate::circuit::Element> = match kind {
-                    SubcircuitPassiveKind::Resistor => {
-                        Box::new(Resistor::new(&name, node_p, node_n, value))
-                    }
-                    SubcircuitPassiveKind::Capacitor => {
-                        Box::new(Capacitor::new(&name, node_p, node_n, value))
-                    }
-                    SubcircuitPassiveKind::Inductor => {
-                        Box::new(Inductor::new(&name, node_p, node_n, value))
-                    }
-                };
-                self.circuit.add_element(passive);
+                kind.add_card(
+                    self.circuit,
+                    &name,
+                    (node_p, node_n),
+                    &fields,
+                    self.params,
+                    self.model_registry,
+                )?;
             }
             SubcircuitBodyKind::VoltageSource => {
-                let [node_p, node_n] = self.bind_nodes(scope, [fields[1], fields[2]]);
-                let source = source_signal_from_fields(&fields[3..], self.params);
-                let mut voltage_source = VoltageSource::dc(&name, node_p, node_n, source.dc_value);
-                voltage_source.ac_magnitude = source.ac_magnitude;
-                voltage_source.ac_phase = source.ac_phase;
-                voltage_source.waveform = source.waveform;
-                self.circuit.add_element(Box::new(voltage_source));
+                let [p, n] = self.bind_nodes(scope, [fields[1], fields[2]]);
+                let signal = self.independent_signal(&name, &fields[3..])?;
+                let source = signal.into_voltage_source(&name, p, n)?;
+                self.circuit.add_element(Box::new(source));
+            }
+            SubcircuitBodyKind::VoltageControlledVoltageSource
+            | SubcircuitBodyKind::VoltageControlledCurrentSource => {
+                let gain = NetlistParser::parse_controlled_gain(&fields, 5, self.params).map_err(
+                    |err| SpicError::Circuit(format!("subcircuit element '{name}': {err}")),
+                )?;
+                let [p, n, cp, cn] =
+                    self.bind_nodes(scope, [fields[1], fields[2], fields[3], fields[4]]);
+                if element.kind == SubcircuitBodyKind::VoltageControlledVoltageSource {
+                    self.circuit
+                        .add_element(Box::new(VCVS::new(name, p, n, cp, cn, gain)));
+                } else {
+                    self.circuit
+                        .add_element(Box::new(VCCS::new(name, p, n, cp, cn, gain)));
+                }
+            }
+            SubcircuitBodyKind::CurrentControlledCurrentSource
+            | SubcircuitBodyKind::CurrentControlledVoltageSource => {
+                let gain = NetlistParser::parse_controlled_gain(&fields, 4, self.params).map_err(
+                    |err| SpicError::Circuit(format!("subcircuit element '{name}': {err}")),
+                )?;
+                let [p, n] = self.bind_nodes(scope, [fields[1], fields[2]]);
+                let sense = scope.control_branch(fields[3], &name)?;
+                let branch = scope.element_name(&sense.name);
+                let [cp, cn] = self.bind_nodes(scope, [&sense.fields[1], &sense.fields[2]]);
+                // MNA resolves named E/H branches simultaneously, so do not
+                // follow an H chain here. Only a V card has an independent signal.
+                let signal = if sense.kind == SubcircuitBodyKind::VoltageSource {
+                    let operands = sense.fields[3..]
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>();
+                    Some(self.independent_signal(&branch, &operands)?)
+                } else {
+                    None
+                };
+                if element.kind == SubcircuitBodyKind::CurrentControlledCurrentSource {
+                    let mut controlled =
+                        CCCS::new(name, p, n, cp, gain).with_sense_source_name(branch);
+                    controlled.sense_node_n = cn;
+                    if let Some(signal) = signal {
+                        controlled.sense_voltage = signal.dc_value;
+                        controlled.sense_waveform = signal.waveform;
+                    }
+                    self.circuit.add_element(Box::new(controlled));
+                } else {
+                    let mut controlled =
+                        CCVS::new(name, p, n, cp, gain).with_sense_source_name(branch);
+                    controlled.sense_node_n = cn;
+                    if let Some(signal) = signal {
+                        controlled.sense_voltage = signal.dc_value;
+                        controlled.sense_waveform = signal.waveform;
+                    }
+                    self.circuit.add_element(Box::new(controlled));
+                }
             }
             SubcircuitBodyKind::CurrentSource => {
                 let [node_p, node_n] = self.bind_nodes(scope, [fields[1], fields[2]]);
-                let source = source_signal_from_fields(&fields[3..], self.params);
-                let mut current_source = CurrentSource::new(&name, node_p, node_n, source.dc_value);
-                current_source.ac_magnitude = source.ac_magnitude;
-                current_source.ac_phase = source.ac_phase;
-                current_source.waveform = source.waveform;
+                let source = self.independent_signal(&name, &fields[3..])?;
+                let current_source = source.into_current_source(&name, node_p, node_n)?;
                 self.circuit.add_element(Box::new(current_source));
             }
             SubcircuitBodyKind::BehavioralSource => {
@@ -99,8 +142,21 @@ impl SubcircuitAssembler<'_, '_> {
                 );
                 signal.add_to_circuit(&name, nodes, self.params, self.circuit);
             }
-            SubcircuitBodyKind::Bjt => self.add_bjt(scope, &name, &fields),
-            SubcircuitBodyKind::Mosfet => self.add_mosfet(scope, &name, &fields),
+            SubcircuitBodyKind::Diode => {
+                let [p, n] = self.bind_nodes(scope, [fields[1], fields[2]]);
+                let model = self.model_registry.diode_instance_model_name(&fields[3..]);
+                let diode = self.model_registry.diode(&name, p, n, model.as_deref())?;
+                self.circuit.add_element(Box::new(diode));
+            }
+            SubcircuitBodyKind::Jfet => {
+                let payload = NetlistParser::jfet_instance(&name, &fields[4..], self.params)
+                    .map_err(|err| SpicError::Circuit(err.to_string()))?;
+                let nodes = self.bind_nodes(scope, [fields[1], fields[2], fields[3]]);
+                let jfet = self.model_registry.jfet(&name, nodes, &payload)?;
+                self.circuit.add_element(Box::new(jfet));
+            }
+            SubcircuitBodyKind::Bjt => self.add_bjt(scope, &name, &fields)?,
+            SubcircuitBodyKind::Mosfet => self.add_mosfet(scope, &name, &fields)?,
             SubcircuitBodyKind::SubcircuitInstance => {
                 unreachable!("the library expands subcircuit calls before emitting elements");
             }
@@ -111,6 +167,11 @@ impl SubcircuitAssembler<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    fn independent_signal(&self, name: &str, operands: &[&str]) -> Result<SourceSpec> {
+        NetlistParser::parse_independent_source(operands, self.params)
+            .map_err(|err| SpicError::Circuit(format!("subcircuit element '{name}': {err}")))
     }
 
     fn bind_nodes<const N: usize>(
@@ -124,7 +185,7 @@ impl SubcircuitAssembler<'_, '_> {
         })
     }
 
-    fn add_bjt(&mut self, scope: &mut InstanceScope, name: &str, fields: &[&str]) {
+    fn add_bjt(&mut self, scope: &mut InstanceScope, name: &str, fields: &[&str]) -> Result<()> {
         let (substrate, model_name) = if fields.len() >= 6 {
             (fields[4], fields[5])
         } else {
@@ -133,26 +194,21 @@ impl SubcircuitAssembler<'_, '_> {
         let [collector, base, emitter, substrate] =
             self.bind_nodes(scope, [fields[1], fields[2], fields[3], substrate]);
         let mut bjt = BJT::new(name, collector, base, emitter, substrate);
-        if let Ok(model) = self.model_registry.bjt_model(model_name) {
-            bjt.model = model;
-        }
+        bjt.model = self.model_registry.bjt_model(model_name)?;
         self.circuit.add_element(Box::new(bjt));
+        Ok(())
     }
 
-    fn add_mosfet(&mut self, scope: &mut InstanceScope, name: &str, fields: &[&str]) {
+    fn add_mosfet(&mut self, scope: &mut InstanceScope, name: &str, fields: &[&str]) -> Result<()> {
         let [drain, gate, source, body] =
             self.bind_nodes(scope, [fields[1], fields[2], fields[3], fields[4]]);
         let mut mosfet = Mosfet::new(name, drain, gate, source, body);
-        if let Ok(model) = self.model_registry.mosfet_model(fields[5]) {
-            mosfet.model = model;
-        }
-        for (parameter, value) in NetlistParser::parse_assignments(&fields[6..], self.params) {
-            match parameter.as_str() {
-                "W" => mosfet.model.width = value,
-                "L" => mosfet.model.length = value,
-                _ => {}
-            }
-        }
+        let parameters = NetlistParser::mosfet_instance(name, &fields[6..], self.params)
+            .map_err(|err| SpicError::Circuit(err.to_string()))?;
+        mosfet.model = self
+            .model_registry
+            .mosfet_model(name, fields[5], &parameters)?;
         self.circuit.add_element(Box::new(mosfet));
+        Ok(())
     }
 }

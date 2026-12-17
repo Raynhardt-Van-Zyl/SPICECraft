@@ -1,0 +1,9 @@
+.TITLE Differential RC network
+R1 inp op 1k
+R2 op 0 1k
+C1 op 0 1u
+R3 inn on 2k
+R4 on 0 1k
+C2 on 0 2u
+.PZ inp inn op on VOL PZ
+.END

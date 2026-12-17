@@ -1,0 +1,8 @@
+.TITLE Amplifier with a temperature-dependent sense resistor
+.PARAM trim=1 drive={trim * 1m} ambient={27 + (trim - 1) * 10}
+.TEMP {ambient}
+I1 0 sense DC {drive}
+R1 sense 0 1k TC=2m
+E1 out 0 sense 0 {1 + trim}
+.STEP PARAM trim 1 3 1
+.END

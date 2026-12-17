@@ -67,17 +67,29 @@ impl<'a> AffineExpression<'a> {
         self.check_finite()
     }
 
+    fn map_terms(mut self, apply: impl Fn(f64) -> Result<f64, String>) -> Result<Self, String> {
+        self.constant = apply(self.constant)?;
+        for coefficient in self.coefficients.values_mut() {
+            *coefficient = apply(*coefficient)?;
+        }
+        self.check_finite()
+    }
+
     fn scale(mut self, factor: f64) -> Result<Self, String> {
         if factor == 0.0 {
             self.constant = 0.0;
             self.coefficients.clear();
             return Ok(self);
         }
-        self.constant = scale_coefficient(self.constant, factor)?;
-        for coefficient in self.coefficients.values_mut() {
-            *coefficient = scale_coefficient(*coefficient, factor)?;
-        }
-        self.check_finite()
+        self.map_terms(|value| {
+            let product = value * factor;
+            // A sign change or a unit reference times a subnormal literal is exact.
+            if factor.abs() == 1.0 || value.abs() == 1.0 {
+                Ok(product)
+            } else {
+                check_underflow(value, product)
+            }
+        })
     }
 
     fn multiply(mut self, mut other: Self) -> Result<Self, String> {
@@ -93,11 +105,12 @@ impl<'a> AffineExpression<'a> {
 
     fn divide(mut self, divisor: Self) -> Result<Self, String> {
         let constant = divisor.require_constant("division by a circuit-dependent term")?;
-        if constant.abs() < 1e-30 {
+        if constant == 0.0 {
             return Err("division by zero in behavioral expression".into());
         }
         self.references.extend(divisor.references);
-        self.scale(1.0 / constant)
+        // The reciprocal of a subnormal can overflow even when every quotient is finite.
+        self.map_terms(|value| check_underflow(value, value / constant))
     }
 
     fn power(mut self, exponent: Self) -> Result<Self, String> {
@@ -117,8 +130,7 @@ impl<'a> AffineExpression<'a> {
     }
 }
 
-fn scale_coefficient(value: f64, factor: f64) -> Result<f64, String> {
-    let scaled = value * factor;
+fn check_underflow(value: f64, scaled: f64) -> Result<f64, String> {
     if value != 0.0 && scaled.abs() < f64::MIN_POSITIVE {
         return Err("floating-point underflow in a behavioral expression coefficient".into());
     }
@@ -128,32 +140,31 @@ fn scale_coefficient(value: f64, factor: f64) -> Result<f64, String> {
 pub(crate) fn uses_circuit_references(expression: &Expr) -> bool {
     match expression {
         Expr::VoltageAt(_) | Expr::CurrentAt(_) => true,
-        Expr::Func(name, operand) => {
-            is_reference_function(name) || uses_circuit_references(operand)
-        }
-        Expr::Neg(operand) => uses_circuit_references(operand),
-        Expr::Add(left, right)
-        | Expr::Sub(left, right)
-        | Expr::Mul(left, right)
-        | Expr::Div(left, right)
-        | Expr::Pow(left, right)
-        | Expr::Func2(_, left, right) => {
-            uses_circuit_references(left) || uses_circuit_references(right)
-        }
-        Expr::Func3(_, first, second, third) => {
-            uses_circuit_references(first)
-                || uses_circuit_references(second)
-                || uses_circuit_references(third)
-        }
-        Expr::Number(_) | Expr::Parameter(_) | Expr::Var(_) => false,
+        Expr::Func(name, _) if is_reference_function(name) => true,
+        _ => expression.children().any(uses_circuit_references),
+    }
+}
+
+pub(crate) fn uses_time(expression: &Expr) -> bool {
+    match expression {
+        Expr::Parameter(name) | Expr::Var(name) => name.eq_ignore_ascii_case("TIME"),
+        Expr::Func(name, _) if name.eq_ignore_ascii_case("TIME") => true,
+        // Legacy V(TIME) and I(TIME) denote named nodes and branches.
+        Expr::Func(name, _) if is_reference_function(name) => false,
+        _ => expression.children().any(uses_time),
     }
 }
 
 pub(crate) fn lower<'a>(
     expression: &'a Expr,
     params: &HashMap<String, f64>,
+    time: f64,
 ) -> Result<AffineExpression<'a>, String> {
+    expression
+        .check_limits()
+        .map_err(|error| error.to_string())?;
     let context = EvalContext {
+        time,
         params: params
             .iter()
             .map(|(name, &value)| (name.to_uppercase(), value))
@@ -251,7 +262,7 @@ mod tests {
         let expression =
             parse_behavioral_expr("2*V(in,return) - I(Xload.Vsense)/4 + BIAS + MAX(1, 3) + TIME")
                 .unwrap();
-        let lowered = lower(&expression, &HashMap::from([("bias".into(), 2.0)])).unwrap();
+        let lowered = lower(&expression, &HashMap::from([("bias".into(), 2.0)]), 0.0).unwrap();
         assert_eq!(lowered.constant, 5.0);
         assert_eq!(
             lowered.coefficients,
@@ -267,7 +278,7 @@ mod tests {
     fn cancels_coefficients_and_keeps_reference_names_for_validation() {
         let expression =
             parse_behavioral_expr("(V(n)-V(n))*I(V1) + V(keep)^1 + V(0) + V(check)^0").unwrap();
-        let lowered = lower(&expression, &HashMap::new()).unwrap();
+        let lowered = lower(&expression, &HashMap::new(), 0.0).unwrap();
         assert_eq!(lowered.constant, 1.0);
         assert_eq!(
             lowered.coefficients,
@@ -290,7 +301,7 @@ mod tests {
     fn lowers_constant_functions_after_ground_and_cancellation() {
         let expression =
             parse_behavioral_expr("SIN(V(0)) + IF(1, 3, 4) + ABS(V(in)-V(in))").unwrap();
-        let lowered = lower(&expression, &HashMap::new()).unwrap();
+        let lowered = lower(&expression, &HashMap::new(), 0.0).unwrap();
         assert_eq!(lowered.constant, 3.0);
         assert!(lowered.coefficients.is_empty());
         assert_eq!(
@@ -304,12 +315,12 @@ mod tests {
         for (function, reference) in [("v", Voltage("sense")), ("I", Current("sense"))] {
             let expression = Expr::Func(function.into(), Box::new(Expr::Parameter("sense".into())));
             assert!(uses_circuit_references(&expression));
-            let lowered = lower(&expression, &HashMap::new()).unwrap();
+            let lowered = lower(&expression, &HashMap::new(), 0.0).unwrap();
             assert_eq!(lowered.coefficients, BTreeMap::from([(reference, 1.0)]));
         }
         let expression = Expr::Func("V".into(), Box::new(Expr::Number(1.0)));
         assert!(uses_circuit_references(&expression));
-        assert!(lower(&expression, &HashMap::new())
+        assert!(lower(&expression, &HashMap::new(), 0.0)
             .unwrap_err()
             .contains("requires a circuit name"));
 
@@ -331,7 +342,7 @@ mod tests {
             ("V(in)+SQRT(-1)", "non-finite"),
         ] {
             let expression = parse_behavioral_expr(source).unwrap();
-            let error = lower(&expression, &HashMap::new()).unwrap_err();
+            let error = lower(&expression, &HashMap::new(), 0.0).unwrap_err();
             assert!(error.contains(message), "{source}: {error}");
         }
     }

@@ -7,12 +7,193 @@ analyses including DC operating point, AC frequency response, and transient simu
 clients can use `spice_core::engine::SimulationSession` to load a netlist, run an analysis, and
 read named circuit values. The API is pre-alpha and may change.
 
-## Run the examples
+## Run a netlist
 
-From the repository root with a stable Rust toolchain:
+With stable Rust, run the [RC filter](spice-core/examples/rc_lowpass.cir) from
+the repository root and save its response in CSV format.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/rc_lowpass.cir > response.csv
+```
+
+To read from standard input, use `-` as the filename.
+
+```sh
+printf 'V1 in 0 9\nR1 in out 1k\nR2 out 0 2k\n.OP\n' | cargo run --locked --quiet --bin spicecraft -- -
+```
+
+The divider gives approximately 9 V at `in` and 6 V at `out`. The command writes a
+header and numeric rows to standard output. Errors go to standard error with a
+nonzero exit status. Run `cargo build --locked --release --bin spicecraft` to build
+`target/release/spicecraft` for repeated use.
+
+The command runs the first analysis inferred by the engine. It supports `.OP`
+(the default), `.DC`, `.AC`, `.TRAN`, `.TF`, `.NOISE`, `.PZ`, `.SENS`, `.DISTO` and DC sweeps with `.STEP PARAM`
+or `.STEP TEMP`.
+Use one analysis per input file. The command does not execute `.CONTROL` blocks.
+Add `.TEMP 85` to select an operating temperature of 85 °C for bias and thermal noise.
+
+Run the [diode temperature sweep](spice-core/examples/diode_temperature.cir) to
+see the junction voltage fall from 0.692888 V at 27 °C to 0.596611 V at 85 °C.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/diode_temperature.cir
+```
+
+The [Pt100 example](spice-core/examples/pt100.cir) drives a platinum resistance
+thermometer with 1 mA. Its voltage rises from 100 mV at 0 °C to 138.5055 mV
+at 100 °C. The resistor model specifies the reference temperature and both
+temperature coefficients.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/pt100.cir
+```
+
+## Compare diode recovery times
+
+The [reverse recovery example](spice-core/examples/diode_recovery.cir) drives
+two diodes from 1.5 V to −1 V. At the end of the ramp the diode with a 100 ns
+transit time still measures +280 mV. The other measures −60 mV. The report
+uses `TRIG` and `TARG` to measure the extra 22 ns before the stored-charge
+diode crosses zero.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/diode_recovery.cir
+```
+
+## Measure capacitive coupling
+
+In the [bipolar transistor example](spice-core/examples/bjt_capacitive_coupling.cir),
+a 100 mV ramp at the collector couples through 4 pF to the base. The base
+voltage peaks at 38.1 mV and falls to 14.0 mV one time constant later.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/bjt_capacitive_coupling.cir
+```
+
+The [BJT turn-off example](spice-core/examples/bjt_turnoff.cir) removes a
+1 µA base current over 10 ns. A gain of 100 and a forward transit time of
+10 ns give a 1 µs time constant for the stored charge. The collector starts
+at 1.9 V and crosses 1.95 V at about 798 ns, well after the drive reaches
+zero at 110 ns.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/bjt_turnoff.cir
+```
+
+The [Early-effect example](spice-core/examples/bjt_early.cir) sweeps the
+supply from 1 V to 5 V with a fixed base voltage. At 5 V the collector
+reads 4.530 V with `VAF=10 VAR=20` and 4.662 V with both parameters omitted.
+Their difference shows the change in collector current through the 10 kΩ loads.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/bjt_early.cir
+```
+
+## Measure weak-signal distortion
+
+Run the [biased diode](spice-core/examples/diode_distortion.cir) with a 1 mV
+peak sinusoidal drive. At 100 Hz the junction develops about 64.1 nV of second
+harmonic and 61.3 pV of third harmonic. The CSV reports each peak voltage and
+its level in dB relative to the fundamental at the same node.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/diode_distortion.cir
+```
+
+## Find poles and sensitivities
+
+Run the [differential RC example](spice-core/examples/rc_ports.cir) to see the
+two poles and one zero of a voltage transfer, in radians per second.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/rc_ports.cir
+```
+
+For a DC sensitivity report, add `.SENS V(out)` to the divider in place of
+`.OP`. The output includes the derivative of the voltage at `out` with respect
+to each resistance and the input voltage.
+
+For differential voltage, the [bridge example](spice-core/examples/bridge_sensitivity.cir)
+uses `.SENS V(a,b)`. For load current, the [current sensitivity example](spice-core/examples/current_sensitivity.cir)
+uses `.SENS I(Vsense)`. Its normalized results show that increasing the load
+resistance by 1% lowers the current by about 0.818%.
+
+## Simulate a JFET amplifier
+
+This [common-source stage](spice-core/examples/jfet_amplifier.cir) uses a
+10 V supply, a gate bias of −0.5 V and a 100 nF load capacitor. With a 1 V
+AC drive the output magnitude falls as frequency rises. The DC output is
+about 9.465 V.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/jfet_amplifier.cir
+```
+
+## Find threshold crossings
+
+In the [RC threshold example](spice-core/examples/rc_crossings.cir), a 100 µs
+input ramp drives a filter with a 100 µs time constant. The output first reaches
+0.5 V at about 123.45 µs. The input reaches that threshold at 50 µs, when
+the output reads about 107 mV. The measured propagation delay is 73.45 µs.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/rc_crossings.cir
+```
+
+## Measure a waveform
+
+The [ramp example](spice-core/examples/ramp_measurements.cir) keeps the last
+0.8 ms of a 1 ms transient. It reports the average and RMS voltage between
+two nodes, a signed sample at 375 µs and a voltage integral.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/ramp_measurements.cir
+```
+
+The full average is 1.2 V. Adding `FROM=375u TO=750u` to the average
+measurement gives 1.125 V. Reversing the terminals for the sample gives −0.75 V.
+Use `.MEAS TRAN mean AVG V(a,b)` for a time-weighted average or
+`.MEAS AC peak MAX V(out)` for the largest recorded AC magnitude. For a
+harmonic report, pair a transient analysis with `.FOUR 1k V(out)`.
+The [current sensor example](spice-core/examples/sensor_charge.cir) uses
+`.MEAS TRAN charge_c INTEG I(Vsense)` to measure 1 µC delivered to a load.
+See the [report syntax and limits](ANALYSES.md#netlist-reports).
+
+## Measure a sweep
+
+The [RC cutoff example](spice-core/examples/rc_cutoff.cir) finds the frequency
+where a 1 V AC input produces half the low-frequency output power. The
+[DC threshold example](spice-core/examples/dc_threshold.cir) finds the base
+voltage where a transistor pulls its collector down to half the supply.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/rc_cutoff.cir
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/dc_threshold.cir
+```
+
+The cutoff is about 1,591.55 Hz and the phase there is −0.7854 radians.
+The transistor reaches 2.5 V at its collector with 0.71954 V at its base.
+Each report interpolates between the recorded samples.
+
+The [RL impedance example](spice-core/examples/rl_impedance.cir) divides the
+input magnitude by `IM(L1)`. With 1 V across 100 Ω and 10 mH in series at
+1 kHz, the current is 8.467 mA and the impedance magnitude is 118.101 Ω.
+
+Use [`.MEAS PARAM`](ANALYSES.md#calculations-from-measurements) to calculate
+new values from earlier results. The [RLC example](spice-core/examples/rlc_bandwidth.cir)
+finds half-power frequencies of 4,299.67 and 5,891.22 Hz. It subtracts them
+for the bandwidth and calculates a quality factor of 3.16228.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/rlc_bandwidth.cir
+```
+
+## Run the Rust examples
 
 ```sh
 cargo run --locked -p spice-core --example dc_operating_point
+cargo run --locked -p spice-core --example diode_temperature
 cargo run --locked -p spice-core --example ac_response
 cargo run --locked -p spice-core --example transient_step
 cargo test --locked --workspace
@@ -20,6 +201,63 @@ cargo test --locked --workspace
 
 The DC example simulates a resistive divider and reports `v(out): 5.000000 V`. The examples are
 under [spice-core/examples](spice-core/examples).
+
+The diode example drives a silicon diode through 1 kΩ from 5 V. It prints 0.692888 V at
+27 °C, 0.645052 V at 56 °C and 0.596611 V at 85 °C. A final nominal solve gives 0.692888 V
+again. See [analysis behavior and limits](ANALYSES.md) for the model assumptions, numerical
+checks and API changes. The [ngspice reference checks](NGSPICE.md) compare selected
+circuits against an independent simulator.
+
+## Running DC analyses from a netlist
+
+Pass a deck to `SimulationSession::from_netlist` and run `AnalysisRequest::Infer`. This example
+requests the small-signal gain and resistances at the DC operating point.
+
+```spice
+.TITLE Resistive divider
+V1 in 0 9
+R1 in out 1k
+R2 out 0 2k
+.TF V(out) V1
+.END
+```
+
+The gain is 2/3, the input resistance is 3 kΩ and the output resistance is about 667 Ω.
+
+For current gain, place a zero-volt source in series with the load and use
+`.TF I(Vsense) Vin`. The [feedback example](spice-core/examples/current_transfer.cir)
+gives 0.8 mA/V into the load and 2.5 kΩ at the sense port.
+
+Replace the `.TF` line with `.DC V1 0 1 0.3` to sample 0, 0.3, 0.6 and 0.9 V. Use a negative
+increment for a descending sweep. To vary the top resistor, use `.DC R1 1k 3k 1k`.
+The output falls from 6 V to 4.5 V to 3.6 V. On the
+[diode deck](spice-core/examples/diode_temperature.cir), replace the temperature
+step with `.DC TEMP -40 85 25` to sweep the operating temperature in degrees Celsius.
+Each sweep restores the original circuit.
+
+Add a second range to repeat a sweep under several operating conditions. The
+[BJT output curves](spice-core/examples/bjt_curves.cir) example uses
+`.DC Vce 0 5 0.1 Ib 10u 30u 10u` to generate 51 collector voltages at each of
+three base currents. At 5 V the `ic_ma` column reads 1.086, 2.171 and 3.255.
+A current-controlled voltage source converts each milliampere to one volt.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/bjt_curves.cir > curves.csv
+```
+
+Use `.TITLE` when a title could also be a valid component, such as `Fgain out ref Vsense 2`.
+The parser accepts titleless decks and uses the first line's syntax to recognize a component.
+A numbered identifier or a braced value can help disambiguate an all-word first line.
+
+Start a continuation line with `+` to split a long model, source or directive.
+For example, the [turn-off deck](spice-core/examples/bjt_turnoff.cir) uses
+a parameter to set the end of the falling edge.
+
+```spice
+.PARAM drive=1u fall=10n
+Ib 0 base PWL(0 {drive} 100n {drive}
++             {100n + fall} 0 4u 0)
+```
 
 Real DC matrix solves check the residual of each stamped equation. If factorization produces
 a finite solution that fails this check, the kernel can retry with exact power-of-two row
@@ -35,17 +273,62 @@ shared across instances. The legacy top-level definition-first form creates scop
 its formal pins.
 
 Behavioral sources can use constants, global `.PARAM` values, and affine voltage and current
-references in DC operating points and source sweeps. For example, `BGAIN out 0 V={2*V(in)}`
+references in DC operating points, source sweeps and transient analysis. For example, `BGAIN out 0 V={2*V(in)}`
 drives `out` to twice the voltage at `in`. `V(a,b)` is the voltage at `a` minus the voltage
 at `b`. `I(source)` uses the signed branch current of an independent voltage source,
 inductor, or behavioral voltage source with live references. Subcircuits bind these references
 to their instance-local nodes and branches. Expressions with products of two circuit-dependent
-terms, such as `V(in)*V(in)`, report an error. AC and transient analyses report an error
-when a circuit uses live references.
+terms, such as `V(in)*V(in)`, report an error. In a transient analysis `TIME` is the
+trial time in seconds. A gain like `B1 out 0 V={(1+TIME)*V(in)}` uses the current
+sample of `V(in)`. In AC analysis, a time-independent affine expression contributes its gains to
+the complex equations. The DC offset affects bias only. A gain that changes with
+`TIME` has no stationary AC response and raises an error.
+
+## Frequency and time grids
+
+For a low-pass filter, `.AC DEC 10 10 1k` gives 21 frequencies, including 10 Hz
+and 1 kHz. `.AC OCT` uses the same convention per octave. `.AC LIN` takes a total count.
+
+```spice
+.TITLE RC low-pass filter
+V1 in 0 DC 1 AC 1
+R1 in out 1k
+C1 out 0 1u
+.AC DEC 10 10 1k
+.END
+```
+
+Replace the AC directive with `.TRAN 1u 5m` to start at the initial operating
+point. The capacitor stays at 1 V. Use `.TRAN 1u 5m UIC` to charge it from
+zero, reaching about 0.6321 V after 1 ms. For a precharged capacitor, add
+`IC=3` after `1u` on the C1 line and keep `UIC`. The voltage now falls from
+3 V toward 1 V.
+
+To initialize a node while the rest of the circuit settles, keep the original
+C1 line and use `.IC V(out)=3` with `.TRAN 1u 5m`. The solver holds `out` at
+3 V for the initial bias and releases it on the first step. The same deck's
+`.OP` result remains 1 V. See [initial conditions](ANALYSES.md#initial-conditions)
+for floating capacitors, device overrides and junction storage.
+
+The [stored energy example](spice-core/examples/initial_energy.cir) uses
+`IC=` to set a capacitor voltage and an inductor current. Both circuits have
+a 1 ms time constant. After 1 ms their voltages have decayed from +3 V and
+−2 V to about +1.104 V and −0.736 V.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/initial_energy.cir
+```
+
+Transient analysis adapts the initial 1 µs step and returns the actual sample
+times. Use `.TRAN 1u 5m 2m 10u UIC` to retain only 2–5 ms of the charging
+curve and cap steps at 10 µs throughout the simulation. The default
+trapezoidal method starts with one backward Euler step. To use Gear
+from Rust, call `TransientAnalysis::new(5e-3, 1e-6).with_method(IntegrationMethod::Gear)`
+with `spice_core::analysis::TransientAnalysis` and `spice_core::solver::IntegrationMethod`.
 
 ## DC parameter sweeps
 
-Use a global `.PARAM` and a `.STEP PARAM` directive with a start, stop, and increment.
+Use a global `.PARAM` and a `.STEP PARAM` directive with a range or a list.
 `SimulationSession::from_netlist` retains the operands, and `AnalysisRequest::Infer` runs the
 parameter sweep when the deck specifies DC operating-point analysis. Each sample assembles a
 scratch circuit. The session keeps its original circuit and nominal parameters.
@@ -60,13 +343,44 @@ RDOWN out 0 1k
 
 The example samples 1, 2, and 3 kΩ. An increment sweep includes the stop only when it lies
 on the authored decimal grid. The kernel rejects grids above 1,000,000 samples and grids
-whose samples cannot advance at floating-point precision. Rust callers can also use
+whose samples cannot advance at floating-point precision.
+
+For an ordered sweep, replace the last line with `.STEP PARAM RVAL LIST 2k 470 1k 2k`.
+The solver visits every listed value in order, including the second 2 kΩ trial.
+A list accepts 1 to 1,000,000 finite decimal literals with optional SPICE suffixes.
+
+Rust callers can use
 `parser::parse_prepared_netlist` with `ParamSweepAnalysis::sweep_prepared` for a fixed count
 or `ParamSweepAnalysis::sweep_step` with `ParameterStep::from_literals` for an explicit
-increment. The supported devices are
-top-level R/C/L elements, literal DC voltage and current supplies, and behavioral `V=` and
-`I=` expressions. Derived globals, models, subcircuits, and unsupported directives or
-dependencies produce a sweep error before the first sample.
+increment. Use `ParameterStep::from_list("RVAL", &[2000., 470., 1000., 2000.])`
+with `sweep_step` to specify an ordered list. For a list, `start()` and `stop()` give
+the first and last entries, `increment()` returns zero and `list_values()` returns the samples.
+
+A step can drive several values through a chain of global parameters. Declare each
+parameter once, after its dependencies. Stepping a derived parameter overrides its
+formula for that trial and recomputes the parameters that depend on it. In the
+[gain example](spice-core/examples/parameter_gain.cir), changing `trim` from 1 to 3
+raises the current from 1 to 3 mA and the temperature from 27 to 47 °C. The
+temperature-dependent load and amplifier produce 2, 6.12 and 12.48 V.
+
+Supported operands include R/C/L values, inline resistor temperature coefficients,
+DC voltage and current supplies, E/G/F/H gains, behavioral `V=` and `I=` expressions
+and the ambient `.TEMP`. A sweep can also change values inside a named resistor,
+diode, BJT, JFET or Level 1 MOSFET model. A MOSFET instance can vary `W`, `L`, `M`,
+`AD`, `AS`, `PD` and `PS`. A JFET instance can vary `AREA` and `M`. See the
+[parallel MOSFET sweep](spice-core/examples/mosfet_parallel.cir). Each nonlinear
+trial solves a fresh DC operating point. Changes that affect only
+[junction capacitance](ANALYSES.md#mosfet-body-junctions) leave that point unchanged.
+
+In the [diode area sweep](spice-core/examples/diode_area.cir), increasing the number
+of parallel cells from 1 to 8 increases saturation current and reduces series
+resistance. At 1 mA the forward voltage falls from 675.118 to 603.834 mV. Repeating
+the first trial gives the original voltage.
+
+Prepared parameter sweeps require flat circuits with declared device models.
+Subcircuits, mixed source waveforms, unsupported instance options and unused sweep
+targets produce an error. A trial with invalid geometry, temperature or model
+values aborts the sweep and leaves the nominal circuit intact.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the issue and verification workflow, and
 [ATTRIBUTION.md](ATTRIBUTION.md) for the kernel's source and licence.

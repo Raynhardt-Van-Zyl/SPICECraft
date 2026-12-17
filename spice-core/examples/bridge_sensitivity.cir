@@ -1,0 +1,9 @@
+.TITLE Differential output of a resistive bridge
+Vexcite in 0 5
+R1 in a 1k
+R2 a 0 3k
+R3 in b 3k
+R4 b 0 1k
+Rmeter a b 1.5k
+.SENS V(a,b)
+.END

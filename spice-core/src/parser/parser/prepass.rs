@@ -1,21 +1,22 @@
 use super::types::VoltageSourceDefinition;
 use super::NetlistParser;
 use crate::Result;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 impl<'a> NetlistParser<'a> {
     pub(crate) fn collect_voltage_source_defs(
-        &self,
+        lines: &[Cow<'_, str>],
         params: &HashMap<String, f64>,
     ) -> Result<HashMap<String, VoltageSourceDefinition>> {
         let mut voltage_source_defs: HashMap<String, VoltageSourceDefinition> = HashMap::new();
 
-        for line in self.lines() {
+        for line in lines {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('*') || trimmed.starts_with('.') {
                 continue;
             }
-            let parts: Vec<&str> = Self::split_line(trimmed);
+            let parts: Vec<&str> = Self::split_line_before_comment(trimmed);
             if parts.len() < 4 {
                 continue;
             }
@@ -38,26 +39,27 @@ impl<'a> NetlistParser<'a> {
     }
 
     pub(crate) fn collect_inductor_values(
-        &self,
+        lines: &[Cow<'_, str>],
         params: &HashMap<String, f64>,
-    ) -> HashMap<String, f64> {
+    ) -> Result<HashMap<String, f64>> {
         let mut inductor_values: HashMap<String, f64> = HashMap::new();
 
-        for line in self.lines() {
+        for line in lines {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('*') || trimmed.starts_with('.') {
                 continue;
             }
-            let parts: Vec<&str> = Self::split_line(trimmed);
+            let parts: Vec<&str> = Self::split_line_before_comment(trimmed);
             if parts.len() < 4 {
                 continue;
             }
             let element_id = parts[0].to_uppercase();
             if element_id.starts_with('L') {
-                inductor_values.insert(element_id, Self::parse_passive_value(&parts, params));
+                let (inductance, _) = Self::parse_passive(&parts, params)?;
+                inductor_values.insert(element_id, inductance);
             }
         }
 
-        inductor_values
+        Ok(inductor_values)
     }
 }

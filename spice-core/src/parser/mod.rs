@@ -1,4 +1,8 @@
 mod jit;
+#[allow(
+    clippy::module_inception,
+    reason = "keep the netlist parser implementation separate from the public parser facade"
+)]
 pub(crate) mod parser;
 mod tokenizer;
 

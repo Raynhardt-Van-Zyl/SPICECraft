@@ -104,13 +104,7 @@ pub fn transient_node_trace(
     voltage_points: &[DVector<f64>],
     node: &str,
 ) -> crate::Result<Vec<f64>> {
-    let node_index = circuit
-        .get_node_index(node)
-        .ok_or_else(|| SpicError::NodeNotFound(node.to_string()))?;
-    Ok(voltage_points
-        .iter()
-        .map(|values| node_solution_value(values, node_index))
-        .collect())
+    crate::analysis::measure::node_trace(circuit, voltage_points, node)
 }
 
 fn node_solution_value(values: &DVector<f64>, node_index: usize) -> f64 {
@@ -150,7 +144,7 @@ pub struct NamedComplexValue {
 pub fn ac_sweep_mode(sweep: AcSweep) -> ACSweepMode {
     match sweep {
         AcSweep::Linear => ACSweepMode::Linear,
-        AcSweep::Decade => ACSweepMode::Decade,
+        AcSweep::Decade | AcSweep::Logarithmic => ACSweepMode::Decade,
         AcSweep::Octave => ACSweepMode::Octave,
     }
 }
@@ -165,7 +159,7 @@ pub fn sweep_mode_name(sweep_mode: ACSweepMode) -> &'static str {
 
 pub fn points_from_step(start: f64, stop: f64, step: f64) -> usize {
     if step.abs() > f64::EPSILON {
-        ((stop - start).abs() / step.abs()).floor() as usize + 1
+        (((stop - start).abs() / step.abs()).floor() as usize).saturating_add(1)
     } else {
         1
     }

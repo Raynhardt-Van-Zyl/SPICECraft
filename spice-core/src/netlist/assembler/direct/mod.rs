@@ -11,7 +11,7 @@ use self::{
         add_current_controlled_source, add_voltage_controlled_source, CurrentControlledKind,
         CurrentSenseSource, VoltageControlledKind,
     },
-    linear::{add_current_source, add_two_terminal_passive, add_voltage_source, PassiveKind},
+    linear::{add_current_source, add_voltage_source},
     semiconductors::{add_bjt, add_diode, add_jfet, add_mosfet},
     switches::{add_current_controlled_switch, add_voltage_controlled_switch},
     transmission::{
@@ -24,8 +24,8 @@ use crate::{
     netlist::{
         parameter_sweep::TrialValues,
         subcircuit::{ComponentOrigin, ScopeNames, SubcircuitLibrary},
-        ComponentKind, ComponentPayload, ControlSpec, LossyLineParams, NetlistDocument,
-        SourceSignal, SwitchControlSpec,
+        ComponentKind, ComponentPayload, ComponentSpec, ControlSpec, LossyLineParams,
+        NetlistDocument, SubcircuitPassiveKind as PassiveKind, SwitchControlSpec,
     },
     Result, SpicError,
 };
@@ -38,14 +38,6 @@ pub(super) fn assemble_typed_document(
     if document.components.is_empty() {
         return None;
     }
-    if !document
-        .components
-        .iter()
-        .all(|component| supports_direct_assembly(&component.kind, &component.payload))
-    {
-        return None;
-    }
-
     let mut circuit = Circuit::new(if document.title.is_empty() {
         "flattened"
     } else {
@@ -54,22 +46,40 @@ pub(super) fn assemble_typed_document(
     let mut node_map = HashMap::new();
     node_map.insert("0".to_string(), 0);
     circuit.get_or_create_node("0");
-    let model_registry = ModelRegistry::from_document(document);
+    let temperature_c = trial.map_or(document.temperature_c, |values| values.temperature_c);
+    let models = trial
+        .and_then(|values| values.models.as_deref())
+        .unwrap_or(&document.models);
+    let model_registry = ModelRegistry::from_specs(models, temperature_c);
     let subcircuit_library = match SubcircuitLibrary::from_specs(&document.subcircuits) {
         Ok(library) => library,
         Err(error) => return Some(Err(error)),
     };
-    let inductor_values = document
-        .components
-        .iter()
-        .filter_map(|component| match (&component.kind, &component.payload) {
-            (ComponentKind::Inductor, ComponentPayload::Passive { value }) => {
-                Some((component.name.to_uppercase(), *value))
-            }
+    // Forward references and device construction must see the same trial
+    // values. Keep document indices stable for prepared behavioral sources.
+    let components = || {
+        document
+            .components
+            .iter()
+            .enumerate()
+            .map(|(index, component)| {
+                let payload = trial
+                    .and_then(|values| values.overrides.get(&index))
+                    .unwrap_or(&component.payload);
+                (index, component, payload)
+            })
+    };
+    let inductor_values = components()
+        .filter_map(|(_, component, payload)| match (&component.kind, payload) {
+            (
+                ComponentKind::Inductor,
+                ComponentPayload::Passive { value }
+                | ComponentPayload::InitializedPassive { value, .. },
+            ) => Some((component.name.to_uppercase(), *value)),
             _ => None,
         })
         .collect::<HashMap<_, _>>();
-    let voltage_sources = collect_voltage_sources(document, &mut circuit, &mut node_map);
+    let voltage_sources = collect_voltage_sources(components(), &mut circuit, &mut node_map);
     let has_instances = document
         .components
         .iter()
@@ -77,40 +87,45 @@ pub(super) fn assemble_typed_document(
     let mut scope_names = ScopeNames::default();
     let params = trial.map_or(&document.parameters.scalars, |values| &values.params);
 
-    for (index, component) in document.components.iter().enumerate() {
+    for (index, component, payload) in components() {
         let first_element = circuit.elements().len();
-        let trial_value = trial
-            .and_then(|values| values.passives.get(&index))
-            .copied();
-        let result = match (&component.kind, &component.payload) {
-            (ComponentKind::Resistor, ComponentPayload::Passive { value }) => {
-                add_two_terminal_passive(
-                    &mut circuit,
-                    &mut node_map,
-                    &component.name,
-                    &component.pins,
-                    trial_value.unwrap_or(*value),
-                    PassiveKind::Resistor,
-                )
+        // Edited typed documents can bypass the netlist scalar parser.
+        if let ComponentPayload::ControlledSource { gain: value, .. } = payload {
+            if !value.is_finite() {
+                return Some(Err(SpicError::Circuit(format!(
+                    "component '{}' requires a finite value",
+                    component.name
+                ))));
             }
-            (ComponentKind::Capacitor, ComponentPayload::Passive { value }) => {
-                add_two_terminal_passive(
-                    &mut circuit,
-                    &mut node_map,
-                    &component.name,
-                    &component.pins,
-                    trial_value.unwrap_or(*value),
-                    PassiveKind::Capacitor,
-                )
+        }
+        let result = match (&component.kind, payload) {
+            (ComponentKind::Resistor, ComponentPayload::TemperatureResistor(spec)) => {
+                nodes::two_terminal_nodes(&mut circuit, &mut node_map, &component.pins)
+                    .and_then(|nodes| model_registry.resistor(&component.name, nodes, spec))
+                    .map(|resistor| {
+                        circuit.add_element(Box::new(resistor));
+                    })
             }
-            (ComponentKind::Inductor, ComponentPayload::Passive { value }) => {
-                add_two_terminal_passive(
-                    &mut circuit,
-                    &mut node_map,
-                    &component.name,
-                    &component.pins,
-                    trial_value.unwrap_or(*value),
-                    PassiveKind::Inductor,
+            (
+                ComponentKind::Resistor | ComponentKind::Capacitor | ComponentKind::Inductor,
+                ComponentPayload::Passive { value }
+                | ComponentPayload::InitializedPassive { value, .. },
+            ) => {
+                let kind = match component.kind {
+                    ComponentKind::Resistor => PassiveKind::Resistor,
+                    ComponentKind::Capacitor => PassiveKind::Capacitor,
+                    _ => PassiveKind::Inductor,
+                };
+                let initial = match payload {
+                    ComponentPayload::InitializedPassive {
+                        initial_condition, ..
+                    } => Some(*initial_condition),
+                    _ => None,
+                };
+                nodes::two_terminal_nodes(&mut circuit, &mut node_map, &component.pins).and_then(
+                    |nodes| {
+                        kind.add_to_circuit(&mut circuit, &component.name, nodes, (*value, initial))
+                    },
                 )
             }
             (ComponentKind::VoltageSource, ComponentPayload::IndependentSource { signal }) => {
@@ -140,8 +155,7 @@ pub(super) fn assemble_typed_document(
             ) => add_voltage_controlled_source(
                 &mut circuit,
                 &mut node_map,
-                &component.name,
-                &component.pins,
+                component,
                 positive,
                 negative,
                 *gain,
@@ -156,8 +170,7 @@ pub(super) fn assemble_typed_document(
             ) => add_voltage_controlled_source(
                 &mut circuit,
                 &mut node_map,
-                &component.name,
-                &component.pins,
+                component,
                 positive,
                 negative,
                 *gain,
@@ -172,8 +185,7 @@ pub(super) fn assemble_typed_document(
             ) => add_current_controlled_source(
                 &mut circuit,
                 &mut node_map,
-                &component.name,
-                &component.pins,
+                component,
                 source,
                 *gain,
                 voltage_sources.get(&source.to_uppercase()).cloned(),
@@ -188,8 +200,7 @@ pub(super) fn assemble_typed_document(
             ) => add_current_controlled_source(
                 &mut circuit,
                 &mut node_map,
-                &component.name,
-                &component.pins,
+                component,
                 source,
                 *gain,
                 voltage_sources.get(&source.to_uppercase()).cloned(),
@@ -205,8 +216,7 @@ pub(super) fn assemble_typed_document(
                 &mut circuit,
                 &mut node_map,
                 &model_registry,
-                &component.name,
-                &component.pins,
+                component,
                 positive,
                 negative,
                 model,
@@ -252,13 +262,16 @@ pub(super) fn assemble_typed_document(
                 substrate,
                 model.as_deref(),
             ),
-            (ComponentKind::Jfet, ComponentPayload::Jfet { model }) => add_jfet(
+            (
+                ComponentKind::Jfet,
+                payload @ (ComponentPayload::Jfet { .. } | ComponentPayload::ScaledJfet { .. }),
+            ) => add_jfet(
                 &mut circuit,
                 &mut node_map,
                 &model_registry,
                 &component.name,
                 &component.pins,
-                model.as_deref(),
+                payload,
             ),
             (
                 ComponentKind::LosslessTransmissionLine,
@@ -345,7 +358,7 @@ pub(super) fn assemble_typed_document(
                     component,
                     &subcircuit_library,
                     &model_registry,
-                    &document.parameters.scalars,
+                    params,
                     &mut circuit,
                     &mut scope_names,
                 )
@@ -353,22 +366,30 @@ pub(super) fn assemble_typed_document(
             (ComponentKind::VoltageControlledSwitch, ComponentPayload::Raw)
                 if component.raw_fields.len() >= 4 =>
             {
-                let model_name = component.raw_fields[3].to_uppercase();
-                if let Ok(model) = model_registry.switch_model(&model_name) {
-                    let node_p =
-                        nodes::get_or_create_node(&mut circuit, &mut node_map, &component.pins[0]);
-                    let node_n =
-                        nodes::get_or_create_node(&mut circuit, &mut node_map, &component.pins[1]);
-                    circuit.add_element(Box::new(Resistor::new(
-                        &component.name,
-                        node_p,
-                        node_n,
-                        model.on_resistance,
-                    )));
-                }
-                Ok(())
+                model_registry
+                    .switch_model(&component.raw_fields[3])
+                    .and_then(|model| {
+                        let (node_p, node_n) = nodes::two_terminal_nodes(
+                            &mut circuit,
+                            &mut node_map,
+                            &component.pins,
+                        )?;
+                        circuit.add_element(Box::new(Resistor::new(
+                            &component.name,
+                            node_p,
+                            node_n,
+                            model.on_resistance,
+                        )));
+                        Ok(())
+                    })
             }
-            (ComponentKind::CurrentControlledSwitch, ComponentPayload::Raw) => Ok(()),
+            (
+                ComponentKind::VoltageControlledSwitch | ComponentKind::CurrentControlledSwitch,
+                ComponentPayload::Raw,
+            ) => Err(SpicError::Circuit(format!(
+                "incomplete switch '{}'",
+                component.name
+            ))),
             _ => Ok(()),
         };
         if let Err(err) = result {
@@ -390,6 +411,23 @@ pub(super) fn assemble_typed_document(
         return Some(Err(err));
     }
 
+    // A legacy-only card must not hide an invalid typed device or hierarchy.
+    if !components()
+        .all(|(_, component, payload)| supports_direct_assembly(&component.kind, payload))
+    {
+        return None;
+    }
+
+    if let Some(celsius) = temperature_c {
+        if let Err(error) = circuit.set_temperature(celsius) {
+            return Some(Err(error));
+        }
+    }
+    if let Err(error) = circuit.set_initial_voltages(&document.initial_voltages) {
+        return Some(Err(error));
+    }
+
+    circuit.set_parameters(params.clone());
     Some(Ok(AssemblyResult {
         circuit,
         analyses: document.analyses.clone(),
@@ -397,15 +435,13 @@ pub(super) fn assemble_typed_document(
     }))
 }
 
-fn collect_voltage_sources(
-    document: &NetlistDocument,
+fn collect_voltage_sources<'a>(
+    components: impl Iterator<Item = (usize, &'a ComponentSpec, &'a ComponentPayload)>,
     circuit: &mut Circuit,
     node_map: &mut HashMap<String, usize>,
 ) -> HashMap<String, CurrentSenseSource> {
-    document
-        .components
-        .iter()
-        .filter_map(|component| match (&component.kind, &component.payload) {
+    components
+        .filter_map(|(_, component, payload)| match (&component.kind, payload) {
             (ComponentKind::VoltageSource, ComponentPayload::IndependentSource { signal })
                 if component.pins.len() >= 2 =>
             {
@@ -427,12 +463,18 @@ fn collect_voltage_sources(
         .collect()
 }
 
-fn supports_direct_assembly(kind: &ComponentKind, payload: &ComponentPayload) -> bool {
+pub(super) fn supports_direct_assembly(kind: &ComponentKind, payload: &ComponentPayload) -> bool {
     matches!(
         (kind, payload),
         (
             ComponentKind::Resistor | ComponentKind::Capacitor | ComponentKind::Inductor,
             ComponentPayload::Passive { .. }
+        ) | (
+            ComponentKind::Resistor,
+            ComponentPayload::TemperatureResistor(_)
+        ) | (
+            ComponentKind::Capacitor | ComponentKind::Inductor,
+            ComponentPayload::InitializedPassive { .. }
         ) | (
             ComponentKind::VoltageSource | ComponentKind::CurrentSource,
             ComponentPayload::IndependentSource { .. }
@@ -465,7 +507,10 @@ fn supports_direct_assembly(kind: &ComponentKind, payload: &ComponentPayload) ->
         ) | (ComponentKind::Diode, ComponentPayload::Diode { .. })
             | (ComponentKind::Mosfet, ComponentPayload::Mosfet { .. })
             | (ComponentKind::Bjt, ComponentPayload::Bjt { .. })
-            | (ComponentKind::Jfet, ComponentPayload::Jfet { .. })
+            | (
+                ComponentKind::Jfet,
+                ComponentPayload::Jfet { .. } | ComponentPayload::ScaledJfet { .. }
+            )
             | (
                 ComponentKind::LosslessTransmissionLine,
                 ComponentPayload::TransmissionLine {
@@ -488,20 +533,4 @@ fn supports_direct_assembly(kind: &ComponentKind, payload: &ComponentPayload) ->
                 ComponentPayload::Raw
             )
     )
-}
-
-fn source_signal_from_fields(fields: &[&str], params: &HashMap<String, f64>) -> SourceSignal {
-    crate::parser::NetlistParser::parse_independent_source(fields, params)
-        .map(|source| SourceSignal {
-            dc_value: source.dc_value,
-            ac_magnitude: source.ac_magnitude,
-            ac_phase: source.ac_phase,
-            waveform: source.waveform,
-        })
-        .unwrap_or(SourceSignal {
-            dc_value: 0.0,
-            ac_magnitude: 0.0,
-            ac_phase: 0.0,
-            waveform: None,
-        })
 }

@@ -1,0 +1,7 @@
+.TITLE Pt100 resistance thermometer at 1 mA
+* Positive-temperature branch of the Callendar-Van Dusen equation.
+Iread 0 sense 1m
+Rprobe sense 0 100 platinum
+.MODEL platinum R(TNOM=0 TC1=3.9083m TC2=-577.5n)
+.DC TEMP 0 100 25
+.END

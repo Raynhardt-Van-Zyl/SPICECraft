@@ -35,10 +35,15 @@ impl EquationSystem {
             return idx;
         }
 
+        let idx = self.add_auxiliary_unknown();
+        self.branch_currents.insert(key, idx);
+        idx
+    }
+
+    pub(crate) fn add_auxiliary_unknown(&mut self) -> usize {
         let idx = self.num_nodes;
         self.num_nodes += 1;
         self.rhs = resize_real_vector(&self.rhs, self.num_nodes);
-        self.branch_currents.insert(key, idx);
         idx
     }
 
@@ -82,6 +87,30 @@ impl EquationSystem {
         }
     }
 
+    /// Stamp a capacitor companion with current G * (Vp - Vn) - history.
+    pub(crate) fn stamp_capacitor(&mut self, p: usize, n: usize, g: f64, history: f64) {
+        self.stamp_norton(p, n, g, history);
+    }
+
+    /// Parallel conductance and a current source flowing from n to p.
+    pub(crate) fn stamp_norton(&mut self, p: usize, n: usize, g: f64, injection: f64) {
+        if p == n {
+            return;
+        }
+        if p > 0 {
+            self.add_matrix(p - 1, p - 1, g);
+            self.add_rhs(p - 1, injection);
+        }
+        if n > 0 {
+            self.add_matrix(n - 1, n - 1, g);
+            self.add_rhs(n - 1, -injection);
+        }
+        if p > 0 && n > 0 {
+            self.add_matrix(p - 1, n - 1, -g);
+            self.add_matrix(n - 1, p - 1, -g);
+        }
+    }
+
     pub fn add_gmin_shunts(&mut self) {
         for idx in 0..self.node_unknowns {
             self.add_matrix(idx, idx, Self::GMIN);
@@ -109,6 +138,7 @@ pub struct ComplexEquationSystem {
     pub matrix_entries: HashMap<(usize, usize), Complex64>,
     pub rhs: DVector<Complex64>,
     branch_currents: HashMap<String, usize>,
+    diode_anodes: HashMap<usize, usize>,
 }
 
 impl ComplexEquationSystem {
@@ -121,6 +151,7 @@ impl ComplexEquationSystem {
             matrix_entries: HashMap::new(),
             rhs: DVector::zeros(num_nodes),
             branch_currents: HashMap::new(),
+            diode_anodes: HashMap::new(),
         }
     }
 
@@ -130,11 +161,34 @@ impl ComplexEquationSystem {
             return idx;
         }
 
+        let idx = self.allocate_branch();
+        self.branch_currents.insert(key, idx);
+        idx
+    }
+
+    /// Add a matrix-only port without reserving a user-visible device name.
+    pub(crate) fn allocate_branch(&mut self) -> usize {
         let idx = self.num_nodes;
         self.num_nodes += 1;
         self.rhs = resize_complex_vector(&self.rhs, self.num_nodes);
-        self.branch_currents.insert(key, idx);
         idx
+    }
+
+    /// Append private diode voltages in element order after named branches.
+    /// They need neither a public vector name nor a ground shunt.
+    pub(crate) fn register_diode_anodes(&mut self, ids: impl Iterator<Item = usize>) {
+        for id in ids {
+            self.num_nodes += 1;
+            self.diode_anodes.insert(id, self.num_nodes);
+        }
+        if self.rhs.len() != self.num_nodes {
+            self.rhs = resize_complex_vector(&self.rhs, self.num_nodes);
+        }
+    }
+
+    /// One-based node number, compatible with circuit terminals and ports.
+    pub(crate) fn diode_anode(&self, id: usize) -> Option<usize> {
+        self.diode_anodes.get(&id).copied()
     }
 
     pub fn branch_current_index(&self, name: &str) -> Option<usize> {
@@ -169,6 +223,26 @@ impl ComplexEquationSystem {
             if *entry == Complex64::new(0.0, 0.0) {
                 self.matrix_entries.remove(&(row, col));
             }
+        }
+    }
+
+    pub(crate) fn stamp_capacitor(&mut self, p: usize, n: usize, susceptance: f64) {
+        self.stamp_admittance(p, n, Complex64::new(0.0, susceptance));
+    }
+
+    pub(crate) fn stamp_admittance(&mut self, p: usize, n: usize, y: Complex64) {
+        if p == n {
+            return;
+        }
+        if p > 0 {
+            self.add_matrix(p - 1, p - 1, y);
+        }
+        if n > 0 {
+            self.add_matrix(n - 1, n - 1, y);
+        }
+        if p > 0 && n > 0 {
+            self.add_matrix(p - 1, n - 1, -y);
+            self.add_matrix(n - 1, p - 1, -y);
         }
     }
 

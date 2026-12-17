@@ -29,7 +29,11 @@ impl JitExpressionCache {
     }
 
     pub fn get_or_compile(&mut self, expr: &Expr) -> &JitCompiledExpr {
-        let key = format!("{:?}", expr);
+        // Debug formatting is itself recursive, so validate before computing a key.
+        let key = match expr.check_limits() {
+            Ok(()) => format!("{expr:?}"),
+            Err(_) => String::new(),
+        };
         if self.cache.contains_key(&key) {
             return self.cache.get(&key).unwrap();
         }
@@ -40,9 +44,9 @@ impl JitExpressionCache {
                 self.cache.remove(&k);
             }
         }
-        let compiled = JitCompiledExpr::compile(expr);
-        self.cache.insert(key, compiled);
-        self.cache.get(&format!("{:?}", expr)).unwrap()
+        self.cache
+            .entry(key)
+            .or_insert_with(|| JitCompiledExpr::compile(expr))
     }
 
     pub fn compile_and_evaluate(&mut self, expr: &Expr, ctx: &EvalContext) -> Option<f64> {
@@ -55,6 +59,10 @@ impl JitExpressionCache {
 
     pub fn clear(&mut self) {
         self.cache.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cache.is_empty()
     }
 
     pub fn len(&self) -> usize {

@@ -72,9 +72,11 @@ RLOAD out 0 1k
     let result = DCAnalysis::new().run(&circuit).unwrap();
     let out_idx = circuit.get_node_index("out").unwrap() - 1;
 
+    // V1 supplies the sense resistor, so I(V1) into its positive terminal
+    // is -1 mA. The F current from out to ground is -2 mA.
     assert!(
-        (result[out_idx] + 2.0).abs() < 1e-3,
-        "2x the sensed 1mA source current should drive out to about -2V, got {}",
+        (result[out_idx] - 2.0).abs() < 1e-3,
+        "the 1k load should develop +2 V, got {}",
         result[out_idx]
     );
 }
@@ -92,9 +94,10 @@ RLOAD out 0 1k
     let result = DCAnalysis::new().run(&circuit).unwrap();
     let out_idx = circuit.get_node_index("out").unwrap() - 1;
 
+    // H directly sets V(out) = 1k * I(V1), with I(V1) = -1 mA.
     assert!(
-        (result[out_idx] - 1.0).abs() < 1e-3,
-        "1k transresistance from the sensed 1mA source current should drive out to about 1V, got {}",
+        (result[out_idx] + 1.0).abs() < 1e-3,
+        "the transresistance should give -1 V, got {}",
         result[out_idx]
     );
 }
@@ -113,7 +116,7 @@ R1 sense 0 1k
     let out_idx = circuit.get_node_index("out").unwrap() - 1;
 
     assert!(
-        (result[out_idx] + 2.0).abs() < 1e-3,
+        (result[out_idx] - 2.0).abs() < 1e-3,
         "forward-referenced V1 should still be used for CCCS sensing, got {}",
         result[out_idx]
     );
