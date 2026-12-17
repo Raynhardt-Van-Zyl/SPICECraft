@@ -107,6 +107,12 @@ impl SubcircuitAssembler<'_, '_> {
                 );
                 signal.add_to_circuit(&name, nodes, self.params, self.circuit);
             }
+            SubcircuitBodyKind::Diode => {
+                let [p, n] = self.bind_nodes(scope, [fields[1], fields[2]]);
+                let model = self.model_registry.diode_instance_model_name(&fields[3..]);
+                let diode = self.model_registry.diode(&name, p, n, model.as_deref())?;
+                self.circuit.add_element(Box::new(diode));
+            }
             SubcircuitBodyKind::Bjt => self.add_bjt(scope, &name, &fields)?,
             SubcircuitBodyKind::Mosfet => self.add_mosfet(scope, &name, &fields)?,
             SubcircuitBodyKind::SubcircuitInstance => {

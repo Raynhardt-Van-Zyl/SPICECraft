@@ -270,6 +270,7 @@ impl SubcircuitBodySpec {
             'V' => SubcircuitBodyKind::VoltageSource,
             'I' => SubcircuitBodyKind::CurrentSource,
             'B' => SubcircuitBodyKind::BehavioralSource,
+            'D' => SubcircuitBodyKind::Diode,
             'Q' => SubcircuitBodyKind::Bjt,
             'M' => SubcircuitBodyKind::Mosfet,
             'X' => SubcircuitBodyKind::SubcircuitInstance,
@@ -291,6 +292,7 @@ pub enum SubcircuitBodyKind {
     VoltageSource,
     CurrentSource,
     BehavioralSource,
+    Diode,
     Bjt,
     Mosfet,
     SubcircuitInstance,
@@ -304,6 +306,7 @@ impl SubcircuitBodyKind {
             | Self::VoltageSource
             | Self::CurrentSource
             | Self::BehavioralSource => 4,
+            Self::Diode => 3,
             Self::Bjt => 5,
             Self::Mosfet => 6,
             Self::SubcircuitInstance => 2,

@@ -40,32 +40,30 @@ impl<'a> ModelRegistry<'a> {
         model_name: Option<&str>,
     ) -> Result<Diode> {
         let mut diode = Diode::new(name, node_p, node_n);
-        let Some(model_name) =
-            model_name.filter(|name| self.contains_model_kind(name, &["D", "DIODE"]))
-        else {
+        let Some(&model) = model_name.and_then(|name| self.models.get(&name.to_uppercase())) else {
+            // A card without a model declaration uses the generic diode.
             return Ok(diode);
         };
-        let model = self.model(model_name)?;
-        diode.is = model_parameter(model, &["IS", "JS"])
-            .unwrap_or(diode.is)
-            .abs();
-        diode.n = model_parameter(model, &["N"])
-            .unwrap_or(diode.n)
-            .abs()
-            .max(1e-12);
-        diode.rs = model_parameter(model, &["RS"]).unwrap_or(0.0).max(0.0);
+        require_model_kind(model, &["D", "DIODE"])?;
+        diode.is = model_parameter(model, &["IS", "JS"]).unwrap_or(diode.is);
+        diode.n = model_parameter(model, &["N"]).unwrap_or(diode.n);
+        diode.rs = model_parameter(model, &["RS"]).unwrap_or(0.0);
         diode.tnom = model_parameter(model, &["TNOM"]).unwrap_or(diode.tnom);
         diode.eg = model_parameter(model, &["EG"]).unwrap_or(diode.eg);
         diode.xti = model_parameter(model, &["XTI"]).unwrap_or(diode.xti);
         // Scale the default thermal voltage from 27 °C to TNOM. The junction
         // potential VJ belongs to the capacitance model and cannot stand in for VT.
-        diode.vt = model_parameter(model, &["VT"])
-            .unwrap_or(VT * ((diode.tnom + 273.15) / 300.15))
-            .abs()
-            .max(1e-12);
-        if !diode.valid_temperature_model() {
+        diode.vt = model_parameter(model, &["VT"]).unwrap_or(VT * ((diode.tnom + 273.15) / 300.15));
+        if !diode.valid_temperature_model()
+            || diode.is <= 0.0
+            || diode.n <= 0.0
+            || diode.vt <= 0.0
+            || !diode.rs.is_finite()
+            || diode.rs < 0.0
+        {
             return Err(SpicError::Circuit(format!(
-                "invalid diode temperature parameters in model '{model_name}' for '{name}'"
+                "invalid diode parameters in model '{}' for '{name}'",
+                model.name
             )));
         }
         Ok(diode)
