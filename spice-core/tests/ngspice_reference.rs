@@ -941,6 +941,129 @@ fn rc_output_noise() {
     }
 }
 
+const RESISTOR_MODEL: &str = ".MODEL hot R(TC1=.002 TC2=5u TNOM=20)";
+
+#[test]
+#[ignore = "requires ngspice"]
+fn resistor_temperature_coefficients_and_instance_overrides() {
+    for (card, nominal, tc1, tc2) in [
+        ("1k TC=.003", 27., 0.003, 0.),
+        ("1k TC1=.003 TC2=-2u", 27., 0.003, -2e-6),
+        ("1k hot", 20., 0.002, 5e-6),
+        ("1k hot TC1=.003", 20., 0.003, 5e-6),
+        ("hot 1k TC2=-2u", 20., 0.002, -2e-6),
+        ("1k hot TC=0", 20., 0., 5e-6),
+        ("1k hot TC1=0 TC2=0", 20., 0., 0.),
+    ] {
+        for celsius in [-40., 20., 85.] {
+            let deck = format!(
+                "* Resistor temperature\nV1 in 0 9\nR1 in out {card}\nR2 out 0 2k\n\
+                 {RESISTOR_MODEL}\n.TEMP {celsius}\n.OP\n"
+            );
+            let mut session = SimulationSession::from_netlist(&deck).unwrap();
+            let RunOutput::OperatingPoint { voltages, .. } =
+                session.run(AnalysisRequest::Infer).unwrap()
+            else {
+                panic!("expected divider bias")
+            };
+            let actual = real_node_value(session.circuit(), &voltages, "out").unwrap();
+            let [sample] = ngspice(&deck, "run", ["v(out)"]);
+            let delta = celsius - nominal;
+            let resistance = 1000. * (1. + tc1 * delta + tc2 * delta * delta);
+            let exact = 9. * 2000. / (2000. + resistance);
+            let label = format!("{card} divider V at {celsius} °C");
+            compare(&label, actual, sample, 0., 1e-8);
+            assert!(
+                (actual - exact).abs() < 1e-8,
+                "{label}: {actual} vs {exact}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn resistor_temperature_and_nominal_resistance_in_either_sweep_order() {
+    for (ranges, scale, inner, outer) in [
+        (
+            "TEMP -10 80 30 R1 2k 1k -500",
+            "temp-sweep",
+            ("TEMP", [-10., 20., 50., 80.]),
+            ("R1", [2000., 1500., 1000.]),
+        ),
+        (
+            "R1 250 1750 500 TEMP -10 50 30",
+            "res-sweep",
+            ("R1", [250., 750., 1250., 1750.]),
+            ("TEMP", [-10., 20., 50.]),
+        ),
+    ] {
+        let deck = format!(
+            "* Swept resistor temperature\nV1 in 0 9\nR1 in out 1k hot\nR2 out 0 2k\n\
+             {RESISTOR_MODEL}\n.TEMP 85\n.DC {ranges}\n"
+        );
+        let rows = nested_dc_trace(&deck, inner, outer, ["out"]);
+        let [count, samples @ ..] = ngspice(
+            &deck,
+            &format!("run\nlet axis = \"{scale}\""),
+            nested_dc_probes::<{ 1 + 12 * 2 }>(&["axis", "v(out)"]),
+        );
+        assert_eq!(count, rows.len() as f64);
+        for ((x, y, [out]), &[axis, voltage]) in rows.into_iter().zip(samples.as_chunks::<2>().0) {
+            compare(scale, x, axis, 0., 0.);
+            let (temp, nominal) = if inner.0 == "TEMP" { (x, y) } else { (y, x) };
+            let delta = temp - 20.;
+            let resistance = nominal * (1. + 0.002 * delta + 5e-6 * delta * delta);
+            let label = format!("divider V at {temp} °C, nominal R1={nominal} Ω");
+            compare(&label, out, voltage, 0., 1e-8);
+            assert!((out - 9. * 2000. / (2000. + resistance)).abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn resistor_temperature_sensitivity_to_nominal_values() {
+    for celsius in [-40, 85] {
+        let deck = format!(
+            "* Nominal resistance sensitivities\nV1 in 0 9\nR1 in out 1k hot\n\
+             R2 out 0 2k TC1=-.001 TC2=2u\n{RESISTOR_MODEL}\n.TEMP {celsius}\n"
+        );
+        let result = inferred_sensitivity(&format!("{deck}.SENS V(out)\n"));
+        // Vary the nominal ohms on each card while holding temperature fixed.
+        let [bias, r1, r2] = ngspice(
+            &deck,
+            "op\ndc R1 999.99 1000.01 .01\ndc R2 1999.99 2000.01 .01",
+            [
+                "op1.out",
+                "(dc1.out[2]-dc1.out[0])/.02",
+                "(dc2.out[2]-dc2.out[0])/.02",
+            ],
+        );
+        compare(
+            &format!("bias V at {celsius} °C"),
+            result.output_voltage,
+            bias,
+            0.,
+            1e-8,
+        );
+        compare_sensitivity(&result, bias, "R1", 1000., r1, 1e-8);
+        compare_sensitivity(&result, bias, "R2", 2000., r2, 1e-8);
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn resistor_temperature_rc_transfer_and_thermal_noise() {
+    for celsius in [-40, 85] {
+        let deck = format!(
+            "* RC transfer and noise\nV1 in 0 DC 0 AC 1\nR1 in out 1k hot\nC1 out 0 1u\n\
+             {RESISTOR_MODEL}\n.TEMP {celsius}\n.NOISE V(out) V1 DEC 1 10 100k\n"
+        );
+        compare_noise_and_transfer(&deck, "V1", NoiseInputKind::Voltage);
+    }
+}
+
 #[test]
 #[ignore = "requires ngspice"]
 fn resistor_noise_with_temp_directive() {
@@ -995,7 +1118,11 @@ fn compare_input_noise(source: &str, drive: &str, kind: NoiseInputKind) {
         "* Two-stage RC ladder\n{drive}\nC1 mid 0 100n\nR2 mid out 2k\n\
          C2 out 0 10n\nR3 out 0 3k\n.TEMP 27\n.NOISE V(out) {source} DEC 1 10 100k\n"
     );
-    let session = SimulationSession::from_netlist(&deck).unwrap();
+    compare_noise_and_transfer(&deck, source, kind);
+}
+
+fn compare_noise_and_transfer(deck: &str, source: &str, kind: NoiseInputKind) {
+    let session = SimulationSession::from_netlist(deck).unwrap();
     let samples = NoiseAnalysis::new(10.0, 100_000.0, 1)
         .run_sweep_with_input(session.circuit(), source, ACSweepMode::Decade)
         .unwrap();
@@ -1011,7 +1138,7 @@ fn compare_input_noise(source: &str, drive: &str, kind: NoiseInputKind) {
             _ => format!("imag(v(out)[{i}])"),
         }
     });
-    let reference = ngspice(&deck, "run\nac dec 1 10 100k", probes);
+    let reference = ngspice(deck, "run\nac dec 1 10 100k", probes);
     let unit = match kind {
         NoiseInputKind::Voltage => "V",
         NoiseInputKind::Current => "A",

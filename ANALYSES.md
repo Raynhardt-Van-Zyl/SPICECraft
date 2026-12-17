@@ -93,6 +93,37 @@ The [example](spice-core/examples/diode_temperature.rs) uses three points.
 Sweeps restore both the ambient setting and each element's previous temperature
 even if a trial fails.
 
+### Resistor temperature coefficients
+
+```spice
+Iread 0 sense 1m
+Rprobe sense 0 100 platinum
+.MODEL platinum R(TNOM=0 TC1=3.9083m TC2=-577.5n)
+.DC TEMP 0 100 25
+```
+
+The [Pt100 example](spice-core/examples/pt100.cir) uses the positive-temperature
+branch of the Callendar–Van Dusen equation. For a temperature difference
+Δ = T − TNOM in °C, the effective resistance is
+`Rnom × (1 + TC1 × Δ + TC2 × Δ²)`. At 100 °C the 100 Ω probe measures
+138.5055 Ω. The model assumes the device is at ambient temperature and
+does not calculate self-heating.
+
+- [Resistor cards](spice-core/tests/parser_resistor_temperature.rs) require
+  an explicit nominal resistance. An optional `R` or `RES` model name can
+  precede or follow the value. Set `TNOM` on the model. Both the operating
+  temperature and TNOM default to 27 °C. Both coefficients default to zero.
+- `R1 a b 1k TC=2m TC2=5u` sets the coefficients directly. `TC` and `TC1`
+  are aliases. The last assignment wins. An [instance override](spice-core/tests/resistor_temperature_assembly.rs)
+  replaces only that coefficient, including when set to zero. Inline values
+  and coefficients may use [parameter expressions](spice-core/tests/resistor_temperature_step.rs).
+- [DC sweeps and sensitivities](spice-core/tests/integration_resistor_temperature.rs)
+  use nominal resistance as the independent parameter. Conductance and thermal
+  noise use the effective resistance. A nonpositive or nonfinite resistance
+  or conductance fails the trial and restores the original settings.
+
+### Semiconductor temperatures
+
 Let r be the ratio of operating temperature to TNOM in kelvin. The default
 thermal voltage is kT/q using the SI defining constants. At 27 °C this gives
 25.864925786 mV. Older builds used 25.85 mV.
@@ -106,8 +137,8 @@ For an NPN or PNP transistor, IS scales by
 `r^XTI × exp(EG × (1/VTnom − 1/VT))`. BF and BR scale by `r^XTB`. XTB defaults
 to zero. The [BJT tests](spice-core/tests/integration_bjt_temperature.rs) check
 both polarities, reverse operation and small-signal gain. Temperature sweeps reject
-built-in transistor models without temperature support. Passive component values
-remain fixed.
+built-in transistor models without temperature support. Ideal capacitor and
+inductor values remain fixed.
 
 The [Level 1 MOSFET model](spice-core/tests/integration_mosfet_temperature.rs)
 scales KP by `r^(-3/2)` and adjusts the surface potential and threshold using
@@ -653,10 +684,14 @@ evaluate to finite constants using the netlist parameters.
   and `initial_current` fields to `None`. Set these fields explicitly in
   struct literals. Typed decks represent `IC=` with `ComponentPayload::InitializedPassive`
   and retain `UIC` in `AnalysisDirective::TranUic` and `AnalysisSpec::TransientUic`.
+- `Resistor::new` initializes `tc1`, `tc2`, `tnom` and `temperature_c`. The
+  `value` field remains nominal. Use `effective_resistance()` for the applied
+  resistance. Match `ComponentPayload::TemperatureResistor(ResistorSpec)`
+  for cards with a model or temperature coefficients.
 - `MeasureType::Window` stores an `analysis::measure::WindowStatistic` and
-  optional `from` and `to` bounds in seconds.
+  optional `from` and `to` bounds in the units of the analysis axis.
 - `MeasureType::When` holds an `analysis::measure::Crossing` and an optional
-  voltage expression. The `Rise` and `Fall` variants return crossing times.
+  voltage expression. The `Rise` and `Fall` variants return crossing coordinates.
   `MeasureType::Delay` accepts two `analysis::measure::TimingEvent` values.
 - Explicit DC and AC drives can coexist with SIN, PULSE or PWL waveforms. An explicit
   DC value takes precedence over the waveform's implicit bias. Malformed independent

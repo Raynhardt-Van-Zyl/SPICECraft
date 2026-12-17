@@ -40,6 +40,15 @@ see the junction voltage fall from 0.692888 V at 27 °C to 0.596611 V at 85 °C.
 cargo run --locked --quiet --bin spicecraft -- spice-core/examples/diode_temperature.cir
 ```
 
+The [Pt100 example](spice-core/examples/pt100.cir) drives a platinum resistance
+thermometer with 1 mA. Its voltage rises from 100 mV at 0 °C to 138.5055 mV
+at 100 °C. The resistor model specifies the reference temperature and both
+temperature coefficients.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/pt100.cir
+```
+
 ## Compare diode recovery times
 
 The [reverse recovery example](spice-core/examples/diode_recovery.cir) drives
@@ -313,7 +322,8 @@ whose samples cannot advance at floating-point precision. Rust callers can also 
 `parser::parse_prepared_netlist` with `ParamSweepAnalysis::sweep_prepared` for a fixed count
 or `ParamSweepAnalysis::sweep_step` with `ParameterStep::from_literals` for an explicit
 increment. The supported devices are
-top-level R/C/L elements, literal DC voltage and current supplies, and behavioral `V=` and
+top-level R/C/L elements (including inline resistor temperature coefficients),
+literal DC voltage and current supplies, and behavioral `V=` and
 `I=` expressions. Derived globals, models, subcircuits, and unsupported directives or
 dependencies produce a sweep error before the first sample.
 

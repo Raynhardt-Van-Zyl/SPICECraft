@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 79 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,547 scalar
+The 83 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,666 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -21,6 +21,9 @@ control commands or output conventions.
 | Loaded diode `.SENS V(out)` against centered ngspice DC sweeps | 2 µV absolute on bias and 5 ppm relative on sensitivities |
 | 0 to 1 V source sweep with 0.3 V steps | Larger of 1 pV and 1e−8 relative |
 | Divider `.DC R1` sweeps in both directions | Exact resistance grid and 1e−8 relative on voltage |
+| Divider with resistor temperature coefficients, 21 operating points and 24 nested sweep points | Exact inner grids and 1e−8 relative on voltage |
+| Divider sensitivities to nominal resistance at −40 and 85 °C | 1e−8 relative on voltage and both absolute and normalized sensitivities |
+| Temperature-dependent RC filter at −40 and 85 °C | 1e−8 relative per complex transfer component and 1 ppm on input and output noise |
 | Diode `.DC TEMP` sweeps in both directions | Exact temperature grid and 2 µV absolute on voltage and changes from the first sample |
 | Nested `.DC` divider sweep, 12 resistance and voltage pairs | Exact grids and 1e−8 relative on output voltage |
 | Nested `.DC` NPN collector curves, 12 voltage and current pairs | Exact collector voltage grid, 1e−18 A on base drive, 2 µV on base voltage, larger of 10 pA and 2 ppm on collector current |
@@ -100,6 +103,26 @@ the last full step before the specified bound.
 The divider uses a 9 V supply and a fixed 2 kΩ lower resistor. The diode
 receives 1 mA and has `TNOM=20`. After each sweep, SPICECraft must reproduce
 the original operating point with `R1=1k` or `.TEMP 37` respectively.
+
+## Resistor temperature coefficients
+
+The tests use `R = Rnom × (1 + TC1 × ΔT + TC2 × ΔT²)`, with
+`ΔT = TEMP − TNOM`. The divider has a 9 V supply and a fixed 2 kΩ lower
+resistor. At −40, 20 and 85 °C the upper 1 kΩ resistor uses either inline
+coefficients or `.MODEL hot R(TC1=.002 TC2=5u TNOM=20)`. The cases check
+the `TC` alias for `TC1`, both orders of the model and resistance fields,
+and individual overrides including explicit zeros. With the unmodified
+model the upper resistance reaches 1151.125 Ω at 85 °C.
+
+Two nested sweeps vary `TEMP` and nominal resistance in both orders. Each
+point must match the divider equation within 10 nV. A separate divider
+gives the lower resistor its own `TC1=-.001 TC2=2u`. To check derivatives
+with respect to the nominal values, the tests compare SPICECraft `.SENS`
+with centered ngspice DC differences using ±0.01 Ω at fixed temperature.
+
+Finally, a 1 µF capacitor replaces the lower resistor. At each decade from
+10 Hz through 100 kHz the tests compare both components of the complex
+gain, the output voltage noise and the equivalent input voltage noise.
 
 ## Nested DC sweeps
 
