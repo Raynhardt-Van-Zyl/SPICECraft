@@ -35,7 +35,9 @@ pub use noise::{
 };
 pub use param_sweep::{ParamSweepAnalysis, StepConfig, StepResult, StepType};
 pub use pz::{PZResult, PoleZeroAnalysis, PoleZeroInput, PoleZeroRoots, PoleZeroSweep};
-pub use sens::{parse_sens_directive, SensResult, SensValue, SensitivityAnalysis};
+pub use sens::{
+    parse_sens_directive, CurrentSensResult, SensResult, SensValue, SensitivityAnalysis,
+};
 pub use transient::{TransientAnalysis, TransientStartup};
 
 use crate::circuit::Circuit;

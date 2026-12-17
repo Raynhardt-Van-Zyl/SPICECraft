@@ -1,4 +1,6 @@
+mod port;
 mod transfer;
+pub(super) use port::Port;
 pub use transfer::{TFResult, TransferFunctionAnalysis};
 
 use crate::circuit::elements::{
@@ -91,16 +93,30 @@ pub(super) fn perturb_dc_voltage(
     nominal_value: f64,
     trial_values: [f64; 2],
 ) -> Result<[f64; 2]> {
+    perturb_dc_output(circuit, element, nominal_value, trial_values, |circuit| {
+        solve_dc_voltage(circuit, node)
+    })
+}
+
+/// Evaluate the same output at two trial values and restore the element
+/// even when a trial bias or output measurement fails.
+pub(super) fn perturb_dc_output(
+    circuit: &mut Circuit,
+    element: usize,
+    nominal_value: f64,
+    trial_values: [f64; 2],
+    measure: impl Fn(&Circuit) -> Result<f64>,
+) -> Result<[f64; 2]> {
     for value in trial_values {
         validate_dc_trial_value(circuit.elements()[element].as_ref(), value)?;
     }
     circuit.elements_mut()[element].set_value(trial_values[0]);
-    let voltages = solve_dc_voltage(circuit, node).and_then(|first| {
+    let samples = measure(circuit).and_then(|first| {
         circuit.elements_mut()[element].set_value(trial_values[1]);
-        solve_dc_voltage(circuit, node).map(|second| [first, second])
+        measure(circuit).map(|second| [first, second])
     });
     circuit.elements_mut()[element].set_value(nominal_value);
-    voltages
+    samples
 }
 
 pub struct DCAnalysis {

@@ -1,4 +1,4 @@
-use super::dc::{perturb_dc_voltage, validate_dc_trial_value, DCAnalysis};
+use super::dc::{perturb_dc_output, validate_dc_trial_value, DCAnalysis, Port};
 use crate::{
     circuit::{
         elements::{
@@ -9,11 +9,21 @@ use crate::{
     solver::{mna::first_live_source_name, MNAMatrix},
     Result, SpicError,
 };
+use nalgebra::DVector;
 
 #[derive(Debug, Clone)]
 pub struct SensResult {
     pub output_node: String,
     pub output_voltage: f64,
+    pub sensitivities: Vec<SensValue>,
+}
+
+/// DC sensitivity of current into the positive pin of a voltage source.
+#[derive(Debug, Clone)]
+pub struct CurrentSensResult {
+    pub output_source: String,
+    /// Signed current in amperes at the nominal bias.
+    pub output_current: f64,
     pub sensitivities: Vec<SensValue>,
 }
 
@@ -50,31 +60,93 @@ impl SensitivityAnalysis {
     /// Normalized sensitivity is (p/Vout) dVout/dp. The reported convention
     /// for a zero output is zero, even when the absolute sensitivity is nonzero.
     pub fn run(&self, circuit: &mut Circuit, output_node: &str) -> Result<SensResult> {
+        self.voltage(circuit, output_node, "0", output_node.to_owned())
+    }
+
+    /// Differentiate V(positive) − V(negative) with one adjoint solve.
+    pub fn run_differential(
+        &self,
+        circuit: &mut Circuit,
+        positive: &str,
+        negative: &str,
+    ) -> Result<SensResult> {
+        self.voltage(
+            circuit,
+            positive,
+            negative,
+            format!("V({positive},{negative})"),
+        )
+    }
+
+    fn voltage(
+        &self,
+        circuit: &mut Circuit,
+        positive: &str,
+        negative: &str,
+        output_node: String,
+    ) -> Result<SensResult> {
         if circuit.node_count() <= 1 {
             return Err(SpicError::Analysis(
-                "Not enough nodes for sensitivity analysis".to_string(),
+                "Not enough nodes for sensitivity analysis".into(),
             ));
         }
-        let output = circuit
-            .get_node_index(output_node)
-            .ok_or_else(|| SpicError::Analysis(format!("Node '{output_node}' not found")))?;
+        let output = Port::voltage(circuit, positive, negative)?;
+        let (output_voltage, sensitivities) = self.evaluate(circuit, output)?;
+        Ok(SensResult {
+            output_node,
+            output_voltage,
+            sensitivities,
+        })
+    }
 
-        // Keep the nominal Jacobian for differential solves. In particular, a
-        // finite current step can drive an unbiased diode well into conduction.
+    /// Differentiate the signed current into the positive terminal of an
+    /// independent voltage source, retaining its nominal voltage in the bias.
+    pub fn run_current(&self, circuit: &mut Circuit, source: &str) -> Result<CurrentSensResult> {
+        let output_source = Port::sensor_name(circuit, source)?.to_owned();
+        let (output_current, sensitivities) =
+            self.evaluate(circuit, Port::Branch(&output_source))?;
+        Ok(CurrentSensResult {
+            output_source,
+            output_current,
+            sensitivities,
+        })
+    }
+
+    fn bias(&self, circuit: &Circuit, output: Port<'_>) -> Result<(DVector<f64>, MNAMatrix, f64)> {
         let nonlinear = circuit
             .elements()
             .iter()
             .any(|e| uses_nonlinear_bias(e.as_ref()));
-        let (bias, mut matrix) = if nonlinear {
+        if nonlinear {
             let dc = DCAnalysis {
                 newton: self.newton,
             };
             let (bias, state) = dc.operating_point_state(circuit)?;
-            (bias, MNAMatrix::stamp_operating_point(circuit, &state))
+            let matrix = MNAMatrix::stamp_operating_point(circuit, &state);
+            // The nonlinear solution separates branch currents from the
+            // node vector. Read both from the same accepted Newton step.
+            let measured = match output {
+                Port::Nodes(..) => output.measure(&matrix, &bias)?,
+                Port::Branch(name) => *state
+                    .branch_currents
+                    .get(&name.to_ascii_lowercase())
+                    .ok_or_else(|| SpicError::Analysis(format!("No bias for source '{name}'")))?,
+            };
+            Ok((bias, matrix, measured))
         } else {
             let mut matrix = MNAMatrix::stamp_dc(circuit);
-            (matrix.solve_dc_trial()?, matrix)
-        };
+            let bias = matrix.solve_dc_trial()?;
+            let measured = output.measure(&matrix, &bias)?;
+            Ok((bias, matrix, measured))
+        }
+    }
+
+    fn evaluate(&self, circuit: &mut Circuit, output: Port<'_>) -> Result<(f64, Vec<SensValue>)> {
+        let (bias, mut matrix, measured) = self.bias(circuit, output)?;
+        if !measured.is_finite() {
+            return Err(SpicError::Analysis("non-finite sensitivity output".into()));
+        }
+        let trial = |circuit: &Circuit| self.bias(circuit, output).map(|(_, _, value)| value);
         let nodes = matrix.eq.node_unknowns;
         let node_value = |vector: &[f64], node: usize| {
             if node == 0 {
@@ -85,7 +157,6 @@ impl SensitivityAnalysis {
                 Err(SpicError::Analysis(format!("invalid node index {node}")))
             }
         };
-        let output_voltage = node_value(bias.as_slice(), output)?;
         // With J dx = b, the output response is λᵀb for Jᵀλ = e_output.
         // One adjoint solve supplies all source and resistor derivatives.
         let adjoint = solve_adjoint(&mut matrix, output)?;
@@ -122,7 +193,7 @@ impl SensitivityAnalysis {
                 // Preserve the checked DC trials for live expressions, which
                 // may overflow when evaluated at a perturbed operating point.
                 if live && value != 0.0 {
-                    perturb_dc_voltage(circuit, output, i, value, trials(value))?;
+                    perturb_dc_output(circuit, i, value, trials(value), trial)?;
                 }
                 let device = circuit.elements()[i].as_any();
                 if let Some(source) = device.downcast_ref::<CurrentSource>() {
@@ -143,19 +214,19 @@ impl SensitivityAnalysis {
             } else {
                 // User-defined scalar elements have no built-in derivative stamp.
                 let parameters = trials(value);
-                let [upper, lower] = perturb_dc_voltage(circuit, output, i, value, parameters)?;
+                let [upper, lower] = perturb_dc_output(circuit, i, value, parameters, trial)?;
                 (upper - lower) / (parameters[0] - parameters[1])
             };
 
-            let normalized_sensitivity = if output_voltage == 0.0 || sensitivity == 0.0 {
+            let normalized_sensitivity = if measured == 0.0 || sensitivity == 0.0 {
                 0.0
             } else {
                 let change = sensitivity * value;
                 if change.is_normal() {
-                    change / output_voltage
+                    change / measured
                 } else {
                     // The product can overflow or underflow before division.
-                    sensitivity * (value / output_voltage)
+                    sensitivity * (value / measured)
                 }
             };
             if !sensitivity.is_finite() || !normalized_sensitivity.is_finite() {
@@ -171,11 +242,7 @@ impl SensitivityAnalysis {
             });
         }
 
-        Ok(SensResult {
-            output_node: output_node.to_string(),
-            output_voltage,
-            sensitivities,
-        })
+        Ok((measured, sensitivities))
     }
 }
 
@@ -188,18 +255,16 @@ fn trials(value: f64) -> [f64; 2] {
     [value + delta, value - delta]
 }
 
-fn solve_adjoint(matrix: &mut MNAMatrix, output: usize) -> Result<nalgebra::DVector<f64>> {
-    matrix.eq.rhs.fill(0.0);
-    if output == 0 {
-        return Ok(matrix.eq.rhs.clone());
+fn solve_adjoint(matrix: &mut MNAMatrix, output: Port<'_>) -> Result<DVector<f64>> {
+    if matches!(output, Port::Nodes(p, n) if p == n) {
+        return Ok(DVector::zeros(matrix.eq.num_nodes));
     }
-    matrix.eq.rhs[output - 1] = 1.0;
     matrix.eq.matrix_entries = std::mem::take(&mut matrix.eq.matrix_entries)
         .into_iter()
         .map(|((row, col), value)| ((col, row), value))
         .collect();
     matrix.invalidate_sparse();
-    matrix.solve_dc()
+    output.drive(matrix)
 }
 
 pub fn parse_sens_directive(line: &str) -> Option<(String, Option<String>)> {
