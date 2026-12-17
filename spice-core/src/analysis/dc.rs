@@ -32,7 +32,21 @@ pub(super) fn solve_dc_node_voltages(circuit: &Circuit) -> Result<DVector<f64>> 
 }
 
 pub(super) fn solve_dc_voltage(circuit: &Circuit, node: usize) -> Result<f64> {
-    let solution = dc_sample_matrix(circuit)?.solve_dc_trial()?;
+    // Perturbations for sensitivity, worst-case and Monte Carlo analyses
+    // need a fresh bias for every trial. Linear custom elements still stamp once.
+    let nonlinear = circuit.elements().iter().any(|e| {
+        let device = e.as_any();
+        device.is::<Diode>()
+            || device.is::<Mosfet>()
+            || device.is::<BJT>()
+            || device.is::<CurrentControlledSwitch>()
+            || device.is::<VoltageControlledSwitch>()
+    });
+    let solution = if nonlinear {
+        DCAnalysis::new().run(circuit)?
+    } else {
+        solve_dc_node_voltages(circuit)?
+    };
     match node.checked_sub(1) {
         Some(column) => solution.get(column).copied().ok_or_else(|| {
             SpicError::Analysis(format!("node index {node} is outside the DC solution"))

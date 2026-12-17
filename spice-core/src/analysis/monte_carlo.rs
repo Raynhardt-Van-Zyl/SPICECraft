@@ -75,7 +75,15 @@ impl MonteCarloAnalysis {
             .get_node_index(output_node)
             .ok_or_else(|| SpicError::NodeNotFound(output_node.into()))?;
         MNAMatrix::validate_dc_references(circuit)?;
-        let mut values = Vec::with_capacity(self.runs);
+        if limit.is_some_and(|v| !v.is_finite()) {
+            return Err(SpicError::Analysis(
+                "Monte Carlo yield limit must be finite".into(),
+            ));
+        }
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(self.runs)
+            .map_err(|_| SpicError::Analysis("cannot allocate Monte Carlo samples".into()))?;
         let mut min = f64::MAX;
         let mut max = f64::MIN;
 

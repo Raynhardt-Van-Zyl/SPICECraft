@@ -219,3 +219,31 @@ fn unsupported_transfer_directives_do_not_fall_back_to_dc() {
             Err(SpicError::Parse(message)) if message.contains(".TF")));
     }
 }
+
+#[test]
+fn statistical_and_sensitivity_trials_recompute_the_diode_operating_point() {
+    use spice_core::analysis::{MonteCarloAnalysis, SensitivityAnalysis, WorstCaseAnalysis};
+    let mut circuit =
+        parse_netlist("* Diode\nI1 0 out 1m\nD1 out 0 DM\n.MODEL DM D IS=1e-14 N=1\n").unwrap();
+    let expected = 0.02585 * (1e-3_f64 / 1e-14).ln_1p();
+    let mc = MonteCarloAnalysis::new().with_runs(2).with_tolerance(0.);
+    let samples = mc.run(&mut circuit, "out", None).unwrap();
+    let corners = WorstCaseAnalysis::new()
+        .with_tolerance(0.)
+        .run(&mut circuit, "out")
+        .unwrap();
+    let sensitivity = SensitivityAnalysis::new().run(&mut circuit, "out").unwrap();
+    for value in [
+        samples.mean,
+        corners.best_value,
+        corners.worst_value,
+        sensitivity.output_voltage,
+    ] {
+        assert!((value - expected).abs() < 2e-6, "{value} vs {expected}");
+    }
+    assert!(mc.run(&mut circuit, "out", Some(f64::NAN)).is_err());
+    assert!(mc
+        .with_runs(usize::MAX)
+        .run(&mut circuit, "out", None)
+        .is_err());
+}
