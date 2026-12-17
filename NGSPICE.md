@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 30 [reference tests](spice-core/tests/ngspice_reference.rs) compare 270 scalar
+The 33 [reference tests](spice-core/tests/ngspice_reference.rs) compare 314 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -23,6 +23,8 @@ control commands or output conventions.
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
 | Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |
 | Diode-connected NPN at 1 mA and 20, 60 and 100 °C | 2 µV absolute and on changes from 20 °C |
+| NJF and PJF amplifier output and signed AC supply current in saturation and the linear region | 1 µV absolute on DC bias and 1 ppm per AC component at 1 kHz |
+| Forward-biased NJF and PJF gate junctions | 2 µV absolute on DC bias and 5 ppm on AC voltage at 1 kHz |
 | MOS1 output voltage at −20, 20, 60 and 100 °C | 1 µV absolute through 60 °C and 5 µV at 100 °C |
 | MOS1 output voltage at 0, 0.5 and 1 V reverse body bias | 1 µV absolute |
 | MOS1 gate and body gains at 1 Hz and 27 °C | 1 ppm relative on signed real gain |
@@ -113,6 +115,23 @@ sink in parallel with 1 kΩ. The two circuits have the same output noise, but th
 sink reverses the transfer polarity. At 10 Hz the gains are about 0.5 V/V
 and −500 V/A. Dividing the output noise by the transfer magnitude gives
 approximately 9.97 nV/√Hz and 9.97 pA/√Hz at the respective inputs.
+
+## Level 1 JFETs
+
+The common-source amplifiers use `BETA=200u`, `VTO=-2`, `LAMBDA=0.02` and
+`IS=1e-14`. Both depletion-mode polarities use a negative pinch-off voltage.
+The P-channel test reverses the DC supply and gate bias. Each test also
+swaps the drain and source leads and repeats both operating points.
+
+With a 1 kΩ load, supply magnitudes of 10 V and 0.5 V give output magnitudes
+near 9.465 V and 0.325 V. An external 100 nF capacitor sets the phase shift.
+The tests compare real and imaginary components of the output voltage and
+`I(Vdd)` for a 1 V AC gate drive. They omit intrinsic capacitances and
+series resistances.
+
+A separate test grounds both ends of the channel and uses `IS=2e-12`.
+The two gate junctions share 200 µA of forward bias. The test checks the
+gate voltage near ±0.459 V and the incremental voltage for a 1 mA AC drive.
 
 ## Level 1 MOSFETs
 

@@ -1083,6 +1083,95 @@ fn biased_diode_pole_and_weak_signal_harmonics() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn njf_common_source_bias_and_gain() {
+    compare_jfet_amplifier("NJF", 1.0);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn pjf_common_source_bias_and_gain() {
+    compare_jfet_amplifier("PJF", -1.0);
+}
+
+fn compare_jfet_amplifier(model: &str, sign: f64) {
+    // ngspice uses VTO=-2 for both depletion-mode polarities. Keep the
+    // positive AC drive while reversing the DC supplies for the P-channel case.
+    for terminals in ["out gate 0", "0 gate out"] {
+        for supply in [10.0, 0.5] {
+            let rail = sign * supply;
+            let deck = format!(
+                "* Common-source JFET\nVdd rail 0 DC {rail}\nVg gate 0 DC {} AC 1\n\
+                 R1 rail out 1k\nC1 out 0 100n\nJ1 {terminals} MOD\n\
+                 .MODEL MOD {model}(LEVEL=1 BETA=200u VTO=-2 LAMBDA=0.02 IS=1e-14)\n",
+                -0.5 * sign
+            );
+            let session = SimulationSession::from_netlist(&deck).unwrap();
+            let circuit = session.circuit();
+            let out = circuit.get_node_index("out").unwrap() - 1;
+            let dc = DCAnalysis::new().run(circuit).unwrap();
+            let ac = ACAnalysis::new(1e3, 1e3, 1).run(circuit).unwrap();
+            let voltage = ac[0].voltages[out];
+            let current = ac[0].branch_currents["vdd"];
+            let [bias, vr, vi, ir, ii] = ngspice(
+                &deck,
+                "op\nac lin 1 1k 1k",
+                [
+                    "op1.out",
+                    "real(v(out))",
+                    "imag(v(out))",
+                    "real(i(Vdd))",
+                    "imag(i(Vdd))",
+                ],
+            );
+            let label = format!("{model} ({terminals}) Vdd={rail} V");
+            compare(&format!("{label} DC V"), dc[out], bias, 1e-6, 0.0);
+            for (quantity, actual, expected) in [
+                ("real V", voltage.re, vr),
+                ("imaginary V", voltage.im, vi),
+                ("real supply A", current.re, ir),
+                ("imaginary supply A", current.im, ii),
+            ] {
+                compare(
+                    &format!("{label} AC {quantity}"),
+                    actual,
+                    expected,
+                    0.0,
+                    1e-6,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn jfet_gate_junction_bias_and_incremental_voltage() {
+    // Ground both ends of the channel. The two gate junctions share the current.
+    for (model, drive) in [("NJF", "200u"), ("PJF", "-200u")] {
+        let deck = format!(
+            "* JFET gate current\nIg 0 gate DC {drive} AC 1m\nJ1 0 gate 0 MOD\n\
+             .MODEL MOD {model}(LEVEL=1 BETA=200u VTO=-2 LAMBDA=0.02 IS=2e-12)\n"
+        );
+        let session = SimulationSession::from_netlist(&deck).unwrap();
+        let circuit = session.circuit();
+        let gate = circuit.get_node_index("gate").unwrap() - 1;
+        let dc = DCAnalysis::new().run(circuit).unwrap();
+        let ac = ACAnalysis::new(1e3, 1e3, 1).run(circuit).unwrap();
+        let [bias, response] = ngspice(&deck, "op\nac lin 1 1k 1k", ["op1.gate", "real(v(gate))"]);
+        compare(&format!("{model} DC gate V"), dc[gate], bias, 2e-6, 0.0);
+        assert!(ac[0].voltages[gate].im.abs() < 1e-12);
+        compare(
+            &format!("{model} AC gate V"),
+            ac[0].voltages[gate].re,
+            response,
+            0.0,
+            5e-6,
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn nmos_level1_bias_and_gain() {
     check_mos1("NMOS", 1.0);
 }
