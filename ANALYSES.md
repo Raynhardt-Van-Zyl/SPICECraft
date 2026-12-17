@@ -755,6 +755,36 @@ SPICECraft converts each phasor to the requested scalar before interpolating
 linearly in hertz, including for logarithmic grids. Increase the sample density
 near sharp transitions or a phase wrap.
 
+### Calculations from measurements
+
+Use `PARAM=` in a DC, AC or transient report to evaluate a scalar expression.
+The [series RLC filter](spice-core/examples/rlc_bandwidth.cir) finds both
+half-power frequencies, subtracts them to obtain bandwidth and takes their
+geometric mean to find the center frequency.
+
+```spice
+.MEAS AC low_hz WHEN VDB(out)=-3.01029995664 RISE=1
+.MEAS AC high_hz WHEN VDB(out)=-3.01029995664 FALL=1
+.MEAS AC bandwidth_hz PARAM='high_hz - low_hz'
+.MEAS AC center_hz PARAM='sqrt(low_hz * high_hz)'
+.MEAS AC quality_factor PARAM='center_hz / bandwidth_hz'
+.MEAS AC ideal_q PARAM='sqrt(inductance / capacitance) / load'
+```
+
+Expressions can use earlier results in the same report and global `.PARAM`
+values. Names are case insensitive. An earlier result takes precedence over
+a global of the same name. Use letters, digits and underscores in names you
+want to reference, with a letter or underscore first. The expression can be
+bare, enclosed in braces or enclosed in single quotes. For a time or circuit
+quantity, measure it first and reference that result. Direct `TIME`, `V(...)`
+and `I(...)` references, undefined names, forward references and nonfinite
+results fail the report. A failed report emits no partial CSV.
+
+Rust callers can construct a `Measurement::new_param(name, expression, analysis_type)`
+request. The [report tests](spice-core/tests/integration_measure_param.rs) cover
+sessions with and without source text. Assembled circuits expose the resolved
+global values through `Circuit::parameters()`.
+
 ### Transient delays and Fourier reports
 
 A [delay measurement](spice-core/tests/integration_measure_delay.rs) reports
@@ -823,6 +853,7 @@ evaluate to finite constants using the netlist parameters.
   `value` field remains nominal. Use `effective_resistance()` for the applied
   resistance. Match `ComponentPayload::TemperatureResistor(ResistorSpec)`
   for cards with a model or temperature coefficients.
+- `MeasureType::Param` evaluates the scalar formula in `Measurement::expr`.
 - `MeasureType::Window` stores an `analysis::measure::WindowStatistic` and
   optional `from` and `to` bounds in the units of the analysis axis.
 - `MeasureType::When` holds an `analysis::measure::Crossing` and an optional

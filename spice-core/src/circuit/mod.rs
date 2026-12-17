@@ -32,6 +32,7 @@ pub struct Circuit {
     ground_node: usize,
     ambient_temperature_c: Option<f64>,
     initial_voltages: BTreeMap<usize, f64>,
+    parameters: HashMap<String, f64>,
 }
 
 impl Circuit {
@@ -43,7 +44,18 @@ impl Circuit {
             ground_node: 0,
             ambient_temperature_c: None,
             initial_voltages: BTreeMap::new(),
+            parameters: HashMap::new(),
         }
+    }
+
+    /// Resolved global `.PARAM` values at assembly, keyed by uppercase name.
+    /// These remain available to reports after the original netlist is dropped.
+    pub fn parameters(&self) -> &HashMap<String, f64> {
+        &self.parameters
+    }
+
+    pub(crate) fn set_parameters(&mut self, parameters: HashMap<String, f64>) {
+        self.parameters = parameters;
     }
 
     /// Replace the node voltages requested by .IC. Repeated assignments use

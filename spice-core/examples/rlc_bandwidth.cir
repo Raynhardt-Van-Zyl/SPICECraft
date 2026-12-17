@@ -1,0 +1,15 @@
+.TITLE Measure the bandwidth and quality factor of a series RLC filter
+.PARAM load=100 inductance=10m capacitance=100n
+Vin in 0 AC 1
+L1 in mid {inductance}
+C1 mid out {capacitance}
+R1 out 0 {load}
+.AC DEC 1000 1k 20k
+.MEAS AC low_hz WHEN VDB(out)=-3.01029995664 RISE=1
+.MEAS AC high_hz WHEN VDB(out)=-3.01029995664 FALL=1
+.MEAS AC bandwidth_hz PARAM='high_hz - low_hz'
+.MEAS AC center_hz PARAM='sqrt(low_hz * high_hz)'
+.MEAS AC quality_factor PARAM='center_hz / bandwidth_hz'
+.MEAS AC ideal_q PARAM='sqrt(inductance / capacitance) / load'
+.MEAS AC error_ppm PARAM='1Meg * (quality_factor / ideal_q - 1)'
+.END

@@ -9,10 +9,11 @@ pub use window::WindowStatistic;
 
 use crate::analysis::{ACResult, DCSweepResult, TransientResult};
 use crate::circuit::Circuit;
+use crate::expression::EvalContext;
 use crate::{Result, SpicError};
 use nalgebra::DVector;
 use samples::{Projection, Samples};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
 pub enum MeasureType {
@@ -28,6 +29,9 @@ pub enum MeasureType {
     Peak,
     Sum,
     Integr,
+    /// Evaluate the scalar expression in [`Measurement::expr`] using global
+    /// parameters and earlier results from this analysis.
+    Param,
     /// A statistic over a nonempty interval of recorded time, frequency or DC sweep values.
     /// Omitted endpoints default to the first or last recorded sample.
     Window {
@@ -94,6 +98,17 @@ pub struct MeasureResult {
 }
 
 impl Measurement {
+    /// Derive a result from global parameters and earlier measurements.
+    /// A prior result takes precedence over a global with the same name.
+    pub fn new_param(name: &str, expr: &str, analysis_type: AnalysisKind) -> Self {
+        Self {
+            name: name.to_owned(),
+            measure_type: MeasureType::Param,
+            expr: expr.to_owned(),
+            analysis_type,
+        }
+    }
+
     pub fn new_rms(name: &str, expr: &str) -> Self {
         Self {
             name: name.to_string(),
@@ -565,6 +580,19 @@ impl MeasureEvaluator {
         self.measurements.push(measurement);
     }
 
+    pub(crate) fn validate_names(&self, analysis: AnalysisKind) -> Result<()> {
+        let mut names = HashSet::new();
+        for request in &self.measurements {
+            if request.analysis_type == analysis && !names.insert(request.name.to_uppercase()) {
+                return Err(SpicError::Analysis(format!(
+                    "duplicate .MEAS name '{}'",
+                    request.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Evaluate an unnamed single-signal trace, skipping unsupported requests.
     /// Use [Self::evaluate_transient_with_circuit] for named or differential signals.
     pub fn evaluate_transient(&mut self, result: &TransientResult) -> Vec<MeasureResult> {
@@ -635,16 +663,44 @@ impl MeasureEvaluator {
         if circuit.is_none() && !single_signal {
             return Ok(Vec::new());
         }
+        // A report has its own scalar namespace. Build it in request order,
+        // never from cached results of an earlier analysis or sweep point.
+        let mut context = EvalContext::default();
+        let derived = self
+            .measurements
+            .iter()
+            .any(|m| m.analysis_type == analysis && matches!(m.measure_type, MeasureType::Param));
+        if derived {
+            self.validate_names(analysis)?;
+            if let Some(circuit) = circuit {
+                context.params.clone_from(circuit.parameters());
+            }
+        }
         let mut measurements = Vec::new();
         for meas in &self.measurements {
             if meas.analysis_type != analysis {
                 continue;
             }
-            let value = match samples.evaluate(circuit, meas) {
+            let result = if matches!(meas.measure_type, MeasureType::Param) {
+                meas.parameter_expression()
+                    .and_then(|expr| expr.evaluate_constant(&context))
+                    .map_err(|reason| {
+                        SpicError::Analysis(format!(
+                            ".MEAS '{}' PARAM requires a finite value from global parameters or earlier measurements: {reason}",
+                            meas.name
+                        ))
+                    })
+            } else {
+                samples.evaluate(circuit, meas)
+            };
+            let value = match result {
                 Ok(value) => value,
                 Err(_) if circuit.is_none() => continue,
                 Err(error) => return Err(error),
             };
+            if derived {
+                context.params.insert(meas.name.to_uppercase(), value);
+            }
             measurements.push(MeasureResult {
                 name: meas.name.clone(),
                 value,

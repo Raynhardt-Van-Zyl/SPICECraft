@@ -512,6 +512,7 @@ impl<'a> NetlistParser<'a> {
             flattened.set_temperature(celsius)?;
         }
         flattened.set_initial_voltages(initial_voltages)?;
+        flattened.set_parameters(params);
         Ok(ParsedNetlist {
             circuit: flattened,
             analyses,

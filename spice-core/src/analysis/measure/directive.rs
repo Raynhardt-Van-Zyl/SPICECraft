@@ -1,8 +1,16 @@
 use super::{AnalysisKind, Crossing, Edge, MeasureType, Measurement, TimingEvent, WindowStatistic};
-use crate::{decimal::literal_value, parser::NetlistParser, Result, SpicError};
+use crate::{
+    decimal::literal_value,
+    expression::{
+        affine::{uses_circuit_references, uses_time},
+        Expr,
+    },
+    parser::NetlistParser,
+    Result, SpicError,
+};
 
 impl Measurement {
-    /// Decode one .MEAS or .MEASURE voltage request. Node lookup happens
+    /// Decode one .MEAS or .MEASURE request. Node and scalar lookup happen
     /// during evaluation, so the names keep their original spelling.
     pub fn from_directive(line: &str) -> Result<Self> {
         let line = line.trim();
@@ -11,9 +19,7 @@ impl Measurement {
         }
         let parts = NetlistParser::split_line_before_comment(line);
         let [keyword, analysis, name, operation, tail @ ..] = parts.as_slice() else {
-            return Err(invalid(
-                "expected analysis, name, operation and voltage probe",
-            ));
+            return Err(invalid("expected analysis, name and measurement operation"));
         };
         if !keyword.eq_ignore_ascii_case(".MEAS") && !keyword.eq_ignore_ascii_case(".MEASURE") {
             return Err(invalid("expected .MEAS or .MEASURE"));
@@ -26,6 +32,21 @@ impl Measurement {
         };
         if !valid_name(name) {
             return Err(invalid("invalid measurement name"));
+        }
+        // PARAM may be followed immediately by '=' or separated by spaces.
+        let op = operation.split_once('=').map_or(*operation, |(key, _)| key);
+        if op.eq_ignore_ascii_case("PARAM") {
+            let assignment = parts[3..].join(" ");
+            let expression = assignment[op.len()..]
+                .trim_start()
+                .strip_prefix('=')
+                .ok_or_else(|| invalid("expected PARAM=<scalar expression>"))?
+                .trim();
+            let measurement = Self::new_param(name, expression, analysis_type);
+            measurement
+                .parameter_expression()
+                .map_err(|reason| invalid(&format!("'{name}' PARAM: {reason}")))?;
+            return Ok(measurement);
         }
         let tail = tail.join(" ");
         if operation.eq_ignore_ascii_case("TRIG") {
@@ -107,6 +128,24 @@ impl Measurement {
             expr,
             analysis_type,
         })
+    }
+
+    // Typed requests also pass through here. Names cannot be resolved until
+    // earlier requests have completed, but live circuit probes are never valid.
+    pub(super) fn parameter_expression(&self) -> std::result::Result<Expr, String> {
+        let operand = self.expr.trim();
+        let inner = operand
+            .strip_prefix('\'')
+            .and_then(|v| v.strip_suffix('\''))
+            .unwrap_or(operand);
+        if inner.contains('\'') {
+            return Err("single quotes must enclose the entire expression".into());
+        }
+        let expr = NetlistParser::constant_expression(inner.trim())?;
+        if uses_time(&expr) || uses_circuit_references(&expr) {
+            return Err("scalar expressions cannot use time or circuit probes".into());
+        }
+        Ok(expr)
     }
 }
 

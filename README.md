@@ -169,6 +169,15 @@ The cutoff is about 1,591.55 Hz and the phase there is −0.7854 radians.
 The transistor reaches 2.5 V at its collector with 0.71954 V at its base.
 Each report interpolates between the recorded samples.
 
+Use [`.MEAS PARAM`](ANALYSES.md#calculations-from-measurements) to calculate
+new values from earlier results. The [RLC example](spice-core/examples/rlc_bandwidth.cir)
+finds half-power frequencies of 4,299.67 and 5,891.22 Hz. It subtracts them
+for the bandwidth and calculates a quality factor of 3.16228.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/rlc_bandwidth.cir
+```
+
 ## Run the Rust examples
 
 ```sh

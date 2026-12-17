@@ -427,6 +427,7 @@ pub(super) fn assemble_typed_document(
         return Some(Err(error));
     }
 
+    circuit.set_parameters(params.clone());
     Some(Ok(AssemblyResult {
         circuit,
         analyses: document.analyses.clone(),
