@@ -196,6 +196,18 @@ impl BJT {
         ]
     }
 
+    /// Second and third derivatives of the four currents used by
+    /// terminal_currents, ordered as forward/reverse transport and BE/BC
+    /// base currents. Polarity reverses the even derivative for a PNP.
+    pub(crate) fn current_derivatives(&self, vbe: f64, vbc: f64) -> [(f64, f64); 4] {
+        let polarity = self.polarity_factor();
+        let JunctionParameters { vt, is, bf, br } = self.model.junction_parameters();
+        [(vbe, is), (vbc, is), (vbe, is / bf), (vbc, is / br)].map(|(v, scale)| {
+            let (_, g) = Self::junction_terms(polarity * v, scale, vt);
+            (polarity * g / vt, g / (vt * vt))
+        })
+    }
+
     pub fn terminal_currents(&self, vbe: f64, vbc: f64) -> (f64, f64, f64) {
         let polarity = self.polarity_factor();
         let vbe = polarity * vbe;

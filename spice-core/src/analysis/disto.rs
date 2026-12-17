@@ -1,7 +1,14 @@
-use crate::analysis::{ACAnalysis, ACResult};
-use crate::circuit::Circuit;
+use super::ac::{ac_bias, ACAnalysis};
+use crate::circuit::elements::{
+    Diode, ElementType, Mosfet, MosfetPolarity, MosfetState, NonlinearMagneticCore, BJT,
+};
+use crate::circuit::{Circuit, ElementState};
+use crate::solver::MNAMatrixComplex;
+use crate::stamping::ComplexEquationSystem;
 use crate::{Result, SpicError};
+use nalgebra::DVector;
 use num_complex::Complex64;
+use std::f64::consts::TAU;
 
 #[derive(Debug, Clone)]
 pub struct DistortionAnalysis {
@@ -9,18 +16,15 @@ pub struct DistortionAnalysis {
     pub end_freq: f64,
     pub num_points: usize,
     pub reference_signal: String,
+    /// The legacy default of 300.0 selects each device's operating
+    /// temperature, as in DC and AC. Other overrides are rejected. Set the
+    /// device temperature directly to change its bias and derivatives together.
     pub temperature: f64,
 }
 
 impl Default for DistortionAnalysis {
     fn default() -> Self {
-        Self {
-            start_freq: 1e3,
-            end_freq: 1e6,
-            num_points: 10,
-            reference_signal: String::from("out"),
-            temperature: 300.0,
-        }
+        Self::new(1e3, 1e6, 10)
     }
 }
 
@@ -40,9 +44,10 @@ impl DistortionAnalysis {
         self
     }
 
-    /// Normalizes the harmonic estimates to the reference node's AC magnitude
-    /// at each frequency. Device harmonic amplitudes are heuristic estimates
-    /// using fixed model parameters and bias assumptions.
+    /// Single-tone weak-signal distortion about the DC operating point.
+    /// AC source phasors and returned voltage magnitudes use peak units.
+    /// H2 and H3 include only their leading orders in drive amplitude. The
+    /// stimulus must be small enough to stay within the local device region.
     pub fn run(&self, circuit: &Circuit) -> Result<Vec<DistoResult>> {
         let node = circuit
             .get_node_index(&self.reference_signal)
@@ -50,59 +55,110 @@ impl DistortionAnalysis {
         let column = node.checked_sub(1).ok_or_else(|| {
             SpicError::Analysis("distortion reference must be a non-ground node".into())
         })?;
-        if !self.temperature.is_finite() || self.temperature <= 0.0 {
+        if self.temperature != 300.0 {
             return Err(SpicError::Analysis(
-                "distortion temperature must be positive and finite in kelvin".into(),
+                "distortion uses device temperatures; analysis-wide overrides are unsupported"
+                    .into(),
             ));
         }
-        ACAnalysis::new(self.start_freq, self.end_freq, self.num_points)
-            .run(circuit)?
+        let frequencies =
+            ACAnalysis::new(self.start_freq, self.end_freq, self.num_points).frequencies()?;
+        for element in circuit.elements() {
+            if matches!(
+                element.element_type(),
+                ElementType::JFET
+                    | ElementType::VDMOS
+                    | ElementType::BSIM3
+                    | ElementType::VoltageControlledSwitch
+                    | ElementType::CurrentControlledSwitch
+            ) || element.as_any().is::<NonlinearMagneticCore>()
+            {
+                return Err(SpicError::Analysis(format!(
+                    "distortion does not support nonlinear element '{}'",
+                    element.get_name()
+                )));
+            }
+        }
+        let bias = ac_bias(circuit)?;
+        let currents = match &bias {
+            Some(state) => nonlinear_currents(circuit, state)?,
+            None => Vec::new(),
+        };
+        frequencies
             .into_iter()
-            .map(|sample| self.compute_distortion_at_frequency(circuit, &sample, column))
+            .map(|frequency| {
+                self.solve_frequency(circuit, frequency, column, bias.as_ref(), &currents)
+            })
             .collect()
     }
 
-    fn compute_distortion_at_frequency(
+    fn solve_frequency(
         &self,
         circuit: &Circuit,
-        sample: &ACResult,
+        frequency: f64,
         column: usize,
+        bias: Option<&ElementState>,
+        currents: &[Current],
     ) -> Result<DistoResult> {
-        let freq = sample.frequency;
-        let fundamental = sample
-            .voltages
-            .get(column)
-            .ok_or_else(|| SpicError::NodeNotFound(self.reference_signal.clone()))?
-            .norm();
+        let omega = TAU * frequency;
+        let stamp = |w| match bias {
+            Some(state) => MNAMatrixComplex::stamp_ac_operating_point(circuit, w, state),
+            None => MNAMatrixComplex::stamp_ac(circuit, w),
+        };
+        let first = stamp(omega).solve_ac().map_err(|error| match error {
+            SpicError::Analysis(reason) => SpicError::Analysis(format!(
+                "distortion fundamental at {frequency} Hz: {reason}"
+            )),
+            other => {
+                SpicError::Solver(format!("distortion fundamental at {frequency} Hz: {other}"))
+            }
+        })?;
+        let fundamental = first[column].norm();
         if !fundamental.is_finite() || fundamental == 0.0 {
             return Err(SpicError::Analysis(format!(
-                "distortion reference '{}' has zero or non-finite AC amplitude at {freq} Hz",
+                "distortion reference '{}' has zero or non-finite AC amplitude at {frequency} Hz",
                 self.reference_signal
             )));
         }
-
-        let mut second_harmonic = Complex64::new(0.0, 0.0);
-        let mut third_harmonic = Complex64::new(0.0, 0.0);
-        for element in circuit.elements() {
-            let (second, third) = self.compute_device_distortion(element.as_ref(), freq);
-            second_harmonic += second;
-            third_harmonic += third;
-        }
-
-        let second = second_harmonic.norm();
-        let third = third_harmonic.norm();
+        let harmonic = |order: f64, second: Option<&DVector<Complex64>>| {
+            let w = order * omega;
+            if !w.is_finite() {
+                return Err(SpicError::Analysis(format!(
+                    "non-finite harmonic frequency at {frequency} Hz"
+                )));
+            }
+            let mut matrix = stamp(w);
+            // Higher harmonics have no independent sources. Their drive
+            // is the negative of the nonlinear terms on the KCL left side.
+            matrix.eq.rhs.fill(Complex64::ZERO);
+            for current in currents {
+                current.inject(&mut matrix.eq, &first, second);
+            }
+            matrix.solve_ac().map_err(|e| {
+                SpicError::Solver(format!(
+                    "distortion harmonic {order} at fundamental {frequency} Hz: {e}"
+                ))
+            })
+        };
+        let (second, third) = if currents.is_empty() {
+            (0.0, 0.0)
+        } else {
+            let v2 = harmonic(2.0, None)?;
+            let v3 = harmonic(3.0, Some(&v2))?;
+            (v2[column].norm(), v3[column].norm())
+        };
         let total = second.hypot(third);
         let total_distortion_percent = total / fundamental * 100.0;
         if !total_distortion_percent.is_finite() {
             return Err(SpicError::Analysis(format!(
-                "non-finite distortion estimate at {freq} Hz"
+                "non-finite distortion estimate at {frequency} Hz"
             )));
         }
         // Zero harmonic content corresponds to -infinity dB.
         let relative_db = |magnitude: f64| 20.0 * (magnitude.log10() - fundamental.log10());
         Ok(DistoResult {
-            frequency: freq,
-            omega: sample.omega,
+            frequency,
+            omega,
             second_harmonic_amplitude: second,
             second_harmonic_dB: relative_db(second),
             third_harmonic_amplitude: third,
@@ -111,64 +167,189 @@ impl DistortionAnalysis {
             total_distortion_dB: relative_db(total),
         })
     }
+}
 
-    fn compute_device_distortion(
+#[derive(Clone, Copy)]
+struct Port(usize, usize);
+
+impl Port {
+    fn voltage(self, v: &DVector<Complex64>) -> Complex64 {
+        let node = |i: usize| if i == 0 { Complex64::ZERO } else { v[i - 1] };
+        node(self.0) - node(self.1)
+    }
+}
+
+// One homogeneous term of a branch current Taylor polynomial. Each factor
+// can be controlled by a different pair of nodes, e.g. Vgs * Vds.
+#[derive(Clone, Copy)]
+enum Product {
+    Quadratic(Port, Port),
+    Cubic(Port, Port, Port),
+}
+
+struct Current {
+    output: Port,
+    coefficient: f64,
+    product: Product,
+}
+
+impl Current {
+    fn inject(
         &self,
-        element: &dyn crate::circuit::elements::Element,
-        freq: f64,
-    ) -> (Complex64, Complex64) {
-        let k = 1.38e-23;
-        let t = self.temperature;
-        let q = 1.6e-19;
-
-        let kt = k * t / q;
-
-        match element.element_type() {
-            crate::circuit::elements::ElementType::Diode => {
-                let is = 1e-14_f64;
-                let id = is * ((0.7 / kt).exp() - 1.0);
-                let gm = id / kt;
-
-                let second_harm = Complex64::new(0.0, gm / (8.0 * freq));
-                let third_harm = Complex64::new(0.0, 0.0);
-                (second_harm, third_harm)
+        eq: &mut ComplexEquationSystem,
+        first: &DVector<Complex64>,
+        second: Option<&DVector<Complex64>>,
+    ) {
+        // Re(V exp(jwt)) has positive-frequency coefficient V/2.
+        // For H2 multiply two fundamental phasors. For H3 mix the solved
+        // H2 with the fundamental in both orders and add the direct cubic.
+        let voltage_product = match (self.product, second) {
+            (Product::Quadratic(x, y), None) => x.voltage(first) * y.voltage(first) / 2.0,
+            (Product::Quadratic(x, y), Some(v2)) => {
+                (x.voltage(first) * y.voltage(v2) + x.voltage(v2) * y.voltage(first)) / 2.0
             }
-            crate::circuit::elements::ElementType::Mosfet => {
-                let vgs = 2.5;
-                let vds: f64 = 5.0;
-                let beta: f64 = 1e-4;
-                let vth: f64 = 0.7;
-
-                let vgs_eff: f64 = (vgs - vth).max(0.0);
-                let _ids = if vds < vgs_eff {
-                    beta * (vgs_eff - vth - vds / 2.0) * vds
-                } else {
-                    beta / 2.0 * vgs_eff.powi(2)
-                };
-
-                let gm = if vds < vgs_eff {
-                    beta * vds
-                } else {
-                    beta * vgs_eff
-                };
-
-                let second_harm = Complex64::new(0.0, gm / (16.0 * freq));
-                let third_harm = Complex64::new(0.0, gm / (64.0 * freq));
-                (second_harm, third_harm)
+            (Product::Cubic(_, _, _), None) => return,
+            (Product::Cubic(x, y, z), Some(_)) => {
+                x.voltage(first) * y.voltage(first) * z.voltage(first) / 4.0
             }
-            crate::circuit::elements::ElementType::BJT => {
-                let is = 1e-15_f64;
-                let vbe = 0.7;
-                let ie = is * ((vbe / kt).exp() - 1.0);
-                let gm = ie / kt;
-
-                let second_harm = Complex64::new(0.0, gm / (8.0 * freq));
-                let third_harm = Complex64::new(0.0, gm / (24.0 * freq));
-                (second_harm, third_harm)
-            }
-            _ => (Complex64::new(0.0, 0.0), Complex64::new(0.0, 0.0)),
+        };
+        let current = self.coefficient * voltage_product;
+        let Port(p, n) = self.output;
+        if p > 0 {
+            eq.add_rhs(p - 1, -current);
+        }
+        if n > 0 {
+            eq.add_rhs(n - 1, current);
         }
     }
+}
+
+fn nonlinear_currents(circuit: &Circuit, bias: &ElementState) -> Result<Vec<Current>> {
+    let mut terms = Vec::new();
+    for (id, element) in circuit.elements().iter().enumerate() {
+        let device = element.as_any();
+        if !matches!(
+            element.element_type(),
+            ElementType::Diode | ElementType::BJT | ElementType::Mosfet
+        ) {
+            continue;
+        }
+        let invalid = || {
+            SpicError::Analysis(format!(
+                "unsupported or invalid distortion model or bias for '{}'",
+                element.get_name()
+            ))
+        };
+        if element
+            .get_nodes()
+            .iter()
+            .any(|&node| node >= circuit.node_count())
+        {
+            return Err(invalid());
+        }
+        let mut add = |output, coefficient, product| {
+            if coefficient != 0.0 {
+                terms.push(Current {
+                    output,
+                    coefficient,
+                    product,
+                });
+            }
+        };
+        let mut junction = |output, input, (d2, d3): (f64, f64)| {
+            add(output, d2 / 2.0, Product::Quadratic(input, input));
+            add(output, d3 / 6.0, Product::Cubic(input, input, input));
+        };
+        if let Some(d) = device.downcast_ref::<Diode>() {
+            if !d.valid_temperature_model() || !d.rs.is_finite() || d.rs < 0.0 {
+                return Err(invalid());
+            }
+            let v = bias.diode_state(id).ok_or_else(invalid)?.voltage;
+            let port = Port(d.node_p, d.node_n);
+            junction(port, port, d.current_derivatives(v));
+        } else if let Some(q) = device.downcast_ref::<BJT>() {
+            if !q.model.valid_temperature_model() {
+                return Err(invalid());
+            }
+            let state = bias.bjt_state(id).ok_or_else(invalid)?;
+            let be = Port(q.node_b, q.node_e);
+            let bc = Port(q.node_b, q.node_c);
+            let [forward, reverse, base_emitter, base_collector] =
+                q.current_derivatives(state.vbe, state.vbc);
+            junction(Port(q.node_c, q.node_e), be, forward);
+            junction(Port(q.node_e, q.node_c), bc, reverse);
+            junction(be, be, base_emitter);
+            junction(bc, bc, base_collector);
+        } else if let Some(m) = device.downcast_ref::<Mosfet>() {
+            let state = bias.mosfet_state(id).ok_or_else(invalid)?;
+            mosfet_currents(m, state, &mut terms)?;
+        } else {
+            return Err(invalid());
+        }
+    }
+    Ok(terms)
+}
+
+// Expand Id = polarity * beta * F(overdrive, Vds) * (1 + lambda Vds)
+// in polarity-adjusted voltages. Even powers retain the current orientation,
+// while the third-order terms pick up one additional polarity factor.
+fn mosfet_currents(m: &Mosfet, state: &MosfetState, terms: &mut Vec<Current>) -> Result<()> {
+    let model = &m.model;
+    if model.gamma != 0.0 && m.node_b != m.node_s {
+        return Err(SpicError::Analysis(format!(
+            "distortion does not support varying body effect for '{}'",
+            m.name
+        )));
+    }
+    let polarity = match model.polarity {
+        MosfetPolarity::Nmos => 1.0,
+        MosfetPolarity::Pmos => -1.0,
+    };
+    let vt = model.vt0.abs() + model.gamma * (state.vbs.abs().sqrt() - model.phi.sqrt());
+    let overdrive = polarity * state.vgs - vt;
+    let drain = polarity * state.vds;
+    // Within the DC voltage tolerance the active piece is ambiguous.
+    if overdrive.abs() <= 1e-6 || (overdrive > 0.0 && (drain - overdrive).abs() <= 1e-6) {
+        return Err(SpicError::Analysis(format!(
+            "distortion bias for '{}' is on a MOSFET region boundary",
+            m.name
+        )));
+    }
+    if overdrive < 0.0 {
+        return Ok(());
+    }
+    let x = Port(m.node_g, m.node_s);
+    let y = Port(m.node_d, m.node_s);
+    let beta = model.kp * model.width / model.length;
+    let scaled = polarity * beta;
+    let lambda = model.lambda;
+    let modulation = 1.0 + lambda * drain;
+    let mut add = |coefficient, product| {
+        if coefficient != 0.0 {
+            terms.push(Current {
+                output: y,
+                coefficient,
+                product,
+            });
+        }
+    };
+    use Product::{Cubic, Quadratic};
+    if drain < overdrive {
+        // F(a,b) = a b - b²/2.
+        add(scaled * (modulation + lambda * drain), Quadratic(x, y));
+        add(
+            scaled * (lambda * (overdrive - drain) - modulation * 0.5),
+            Quadratic(y, y),
+        );
+        add(beta * lambda, Cubic(x, y, y));
+        add(-beta * lambda * 0.5, Cubic(y, y, y));
+    } else {
+        // F(a,b) = a²/2.
+        add(scaled * modulation * 0.5, Quadratic(x, x));
+        add(scaled * lambda * overdrive, Quadratic(x, y));
+        add(beta * lambda * 0.5, Cubic(x, x, y));
+    }
+    Ok(())
 }
 
 #[allow(non_snake_case)]

@@ -78,6 +78,26 @@ impl Diode {
     }
 
     pub fn shockley(&self, vd: f64) -> (f64, f64) {
+        let (id, gj) = self.junction_solution(vd);
+        if self.rs <= 0.0 {
+            (id, gj)
+        } else {
+            (id, gj / (1.0 + self.rs * gj).max(1e-18))
+        }
+    }
+
+    /// Terminal d²I/dV² and d³I/dV³. Differentiate V = Vj + Rs I(Vj)
+    /// implicitly with dVj/dV = a = 1/(1+Rs gj). This also covers Rs=0.
+    pub(crate) fn current_derivatives(&self, vd: f64) -> (f64, f64) {
+        let (_, nvt) = self.junction_parameters();
+        let (_, gj) = self.junction_solution(vd);
+        let a = (1.0 + self.rs * gj).recip();
+        let second = gj * a.powi(3) / nvt;
+        let third = second * a * (3.0 * a - 2.0) / nvt;
+        (second, third)
+    }
+
+    fn junction_solution(&self, vd: f64) -> (f64, f64) {
         let (is, nvt) = self.junction_parameters();
         let junction = |voltage: f64| {
             let exp_vdt = (voltage / nvt).clamp(-MAX_EXPONENT, MAX_EXPONENT).exp();
@@ -106,9 +126,7 @@ impl Diode {
             }
         }
 
-        let (id, gd_junction) = junction(vj);
-        let gd_terminal = gd_junction / (1.0 + self.rs * gd_junction).max(1e-18);
-        (id, gd_terminal)
+        junction(vj)
     }
 
     fn stamp_conductance(&self, eq: &mut crate::stamping::ComplexEquationSystem, vd: f64) {
