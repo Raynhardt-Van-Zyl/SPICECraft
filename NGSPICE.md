@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 35 [reference tests](spice-core/tests/ngspice_reference.rs) compare 410 scalar
+The 36 [reference tests](spice-core/tests/ngspice_reference.rs) compare 500 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -26,6 +26,7 @@ control commands or output conventions.
 | NJF and PJF amplifier output and signed AC supply current in saturation and the linear region | 1 µV absolute on DC bias and 1 ppm per AC component at 1 kHz |
 | NJF and PJF channel, load, output and input noise at 100 Hz, 1 kHz and 10 kHz | 1 ppm relative in V/√Hz |
 | Forward-biased NJF and PJF gate junctions | 2 µV absolute on DC bias and 5 ppm on AC voltage at 1 kHz |
+| NJF and PJF with `.TEMP` at −40, 85 and 125 °C | 1 µV on DC output, 1 ppm per complex gain component at 1 kHz and 10 ppm on signed gate currents |
 | MOS1 output voltage at −20, 20, 60 and 100 °C | 1 µV absolute through 60 °C and 5 µV at 100 °C |
 | MOS1 output voltage at 0, 0.5 and 1 V reverse body bias | 1 µV absolute |
 | MOS1 gate and body gains at 1 Hz and 27 °C | 1 ppm relative on signed real gain |
@@ -141,6 +142,27 @@ at the output with `onoise_j1_id` and `onoise_r1_thermal`, then checks the
 total output and equivalent gate input noise. At 1 kHz the channel alone
 contributes about 2.36 nV/√Hz in saturation and 0.749 nV/√Hz in the ohmic
 region. These fixtures cover white thermal noise and omit flicker noise.
+
+### JFET temperature
+
+Each simulator reads the same `.TEMP` and model cards. A 5 V supply,
+−1 V gate bias and 1 kΩ load set the N-channel operating point. The P-channel
+circuit reverses the DC voltages. A 100 nF load makes both components of the
+AC gain observable. All three models use `LAMBDA=0.02`.
+
+| Model temperature parameters | Channel temperature law |
+|---|---|
+| Defaults | Constant `VTO` and `BETA` |
+| `TNOM=40 N=1.3 EG=1 XTI=3 TCV=1m BEX=-1.5` | Linear threshold shift and power of the absolute temperature ratio |
+| `TNOM=20 N=1.4 EG=1.02 XTI=1.7 VTOTC=-0.7m BETATCE=-0.35` | Linear threshold shift and exponential scaling of `BETA` |
+
+Two more devices have grounded drains and sources. Their gates see 0.5 V of
+forward bias and 0.2 V of reverse bias. For the default model at 85 °C,
+the respective current magnitudes are about 226.55 µA and 20.76 pA.
+In ngspice 44.2, omitting `XTI` gives the same gate-current scaling as
+`XTI=0`, even though `showmod` displays 3. The test sets ngspice's junction
+shunts to `1e-30` S and removes the current through SPICECraft's 1 pS node
+shunts to isolate the much smaller reverse leakage at −40 °C.
 
 ## Level 1 MOSFETs
 

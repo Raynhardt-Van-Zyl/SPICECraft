@@ -1247,6 +1247,77 @@ fn jfet_gate_junction_bias_and_incremental_voltage() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn jfet_temperature_bias_gate_currents_and_gain() {
+    // Omitting XTI and explicitly setting XTI=3 give different gate currents
+    // in ngspice 44.2. Exercise both pairs of channel temperature coefficients.
+    for (case, parameters) in [
+        ("defaults", ""),
+        ("TCV/BEX", "TNOM=40 N=1.3 EG=1 XTI=3 TCV=1m BEX=-1.5"),
+        (
+            "VTOTC/BETATCE",
+            "TNOM=20 N=1.4 EG=1.02 XTI=1.7 VTOTC=-0.7m BETATCE=-0.35",
+        ),
+    ] {
+        for (model, sign) in [("NJF", 1.), ("PJF", -1.)] {
+            for temp in [-40, 85, 125] {
+                let deck = format!(
+                    "* Level 1 JFET temperature\n.TEMP {temp}\n\
+                     Vdd rail 0 DC {}\nVg gate 0 DC {} AC 1\n\
+                     R1 rail out 1k\nC1 out 0 100n\nJ1 out gate 0 JM\n\
+                     Vf f 0 DC {}\nJ2 0 f 0 JM\nVr r 0 DC {}\nJ3 0 r 0 JM\n\
+                     .MODEL JM {model}(LEVEL=1 LAMBDA=0.02 {parameters})\n",
+                    5. * sign,
+                    -sign,
+                    0.5 * sign,
+                    -0.2 * sign,
+                );
+                let session = SimulationSession::from_netlist(&deck).unwrap();
+                let circuit = session.circuit();
+                assert_eq!(circuit.ambient_temperature_c(), Some(f64::from(temp)));
+                let (dc, state) = DCAnalysis::new().operating_point_state(circuit).unwrap();
+                let out = circuit.get_node_index("out").unwrap() - 1;
+                let gain = ACAnalysis::new(1e3, 1e3, 1).run(circuit).unwrap()[0].voltages[out];
+                // The cold reverse leakage is smaller than the numerical
+                // shunts. Suppress ngspice's junction shunts and subtract
+                // SPICECraft's node shunt from each measured supply current.
+                let gate_current = |source: &str, node: &str| {
+                    let voltage = real_node_value(circuit, &dc, node).unwrap();
+                    -state.branch_currents[source] - 1e-12 * voltage
+                };
+                let [bias, forward, reverse, re, im] = ngspice(
+                    &deck,
+                    "option gmin=1e-30\nop\nac lin 1 1k 1k",
+                    [
+                        "op1.out",
+                        "-op1.vf#branch",
+                        "-op1.vr#branch",
+                        "real(v(out))",
+                        "imag(v(out))",
+                    ],
+                );
+                let label = format!("{model} {case} at {temp} °C");
+                compare(&format!("{label} output V"), dc[out], bias, 1e-6, 0.);
+                for (name, value, reference) in [
+                    ("forward", gate_current("vf", "f"), forward),
+                    ("reverse", gate_current("vr", "r"), reverse),
+                ] {
+                    compare(
+                        &format!("{label} {name} gate A"),
+                        value,
+                        reference,
+                        0.,
+                        1e-5,
+                    );
+                }
+                compare(&format!("{label} real gain"), gain.re, re, 0., 1e-6);
+                compare(&format!("{label} imaginary gain"), gain.im, im, 0., 1e-6);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn nmos_level1_bias_and_gain() {
     check_mos1("NMOS", 1.0);
 }
