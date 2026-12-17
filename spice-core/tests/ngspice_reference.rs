@@ -19,20 +19,38 @@ const DIODE: &str = "* Diode\nV1 in 0 DC 5\nR1 in out 1k\nD1 out 0 DM\n\
     .model DM D(IS=1e-14 N=1 TNOM=27 EG=1.11 XTI=3)\n";
 // Thermal voltage at 27 °C from the SI values of k and q.
 const VT_27C: f64 = 1.380649e-23 * 300.15 / 1.602176634e-19;
+const NGSPICE_OPTIONS: &str = ".options reltol=1e-9 abstol=1e-14 vntol=1e-10";
 
 // Run fixed test decks with no personal startup file. Printing named scalars
 // avoids temporary files and dependence on ngspice's tabular output layout.
 fn ngspice<const N: usize>(deck: &str, analysis: &str, probes: [impl AsRef<str>; N]) -> [f64; N] {
-    let mut input = format!(
-        "{deck}.options reltol=1e-9 abstol=1e-14 vntol=1e-10\n\
-         .control\nset numdgt=16\n{analysis}\n"
-    );
+    let mut input = format!("{deck}{NGSPICE_OPTIONS}\n.control\nset numdgt=16\n{analysis}\n");
     for (i, probe) in probes.iter().enumerate() {
         let probe = probe.as_ref();
         input.push_str(&format!("let ref{i} = {probe}\nprint ref{i}\n"));
     }
     input.push_str("quit\n.endc\n.end\n");
+    let output = ngspice_output(&input, analysis);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    std::array::from_fn(|i| {
+        let name = format!("ref{i}");
+        stdout
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .find(|(key, _)| key.trim() == name)
+            .and_then(|(_, value)| value.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing or invalid {} for {analysis}\n{stdout}\n{}",
+                    probes[i].as_ref(),
+                    String::from_utf8_lossy(&output.stderr)
+                )
+            })
+    })
+}
 
+fn ngspice_output(input: &str, analysis: &str) -> std::process::Output {
     let mut child = Command::new(env::var_os("NGSPICE").unwrap_or_else(|| "ngspice".into()))
         .args(["-n", "-b"])
         .env("LC_ALL", "C")
@@ -59,21 +77,7 @@ fn ngspice<const N: usize>(deck: &str, analysis: &str, probes: [impl AsRef<str>;
             && !diagnostics.contains("simulation(s) aborted"),
         "ngspice failed for {analysis}\n{stdout}\n{stderr}"
     );
-    std::array::from_fn(|i| {
-        let name = format!("ref{i}");
-        stdout
-            .lines()
-            .filter_map(|line| line.split_once('='))
-            .find(|(key, _)| key.trim() == name)
-            .and_then(|(_, value)| value.trim().parse::<f64>().ok())
-            .filter(|v| v.is_finite())
-            .unwrap_or_else(|| {
-                panic!(
-                    "missing or invalid {} for {analysis}\n{stdout}\n{stderr}",
-                    probes[i].as_ref()
-                )
-            })
-    })
+    output
 }
 
 fn compare(label: &str, actual: f64, reference: f64, abs: f64, rel: f64) {
@@ -505,6 +509,121 @@ fn compare_measures<const N: usize>(
         compare(query, actual[i], reference[i], 0., 2e-6);
     }
     actual
+}
+
+// ngspice's control-language meas command does not expose PARAM results
+// as vectors. Send both engines the same cards and read the batch report.
+fn compare_param_report<const N: usize>(
+    deck: &str,
+    kind: AnalysisKind,
+    names: [&str; N],
+) -> [f64; N] {
+    let input = format!("{deck}{NGSPICE_OPTIONS}\n.control\nrun\nquit\n.endc\n.end\n");
+    let output = ngspice_output(&input, deck);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut session = SimulationSession::from_netlist(deck).unwrap();
+    let RunOutput::Measurements { analysis, results } =
+        session.run(AnalysisRequest::Infer).unwrap()
+    else {
+        panic!("expected a measurement report for {deck}")
+    };
+    assert_eq!(analysis, kind);
+    assert_eq!(results.len(), N);
+    std::array::from_fn(|i| {
+        let name = names[i];
+        assert_eq!(results[i].name, name);
+        let reference = stdout
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .find(|(key, _)| key.trim() == name)
+            // TRIG/TARG also prints the two endpoint times after the delay.
+            .and_then(|(_, value)| value.split_whitespace().next())
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or_else(|| panic!("missing or invalid {name} for {deck}\n{stdout}"));
+        compare(name, results[i].value, reference, 0., 5e-6);
+        results[i].value
+    })
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn meas_param_dc_gain_and_full_scale_output() {
+    let deck = "* Divider gain and full-scale output\n.PARAM fullscale=5 lower=2k\n\
+        V1 in 0 0\nR1 in out 1k\nR2 out 0 {lower}\n.DC V1 -3 5 .25\n\
+        .MEAS DC leftv FIND V(out) AT=-2\n\
+        .MEAS DC rightv FIND V(out) AT=4\n\
+        .MEAS DC delta PARAM='rightv - leftv'\n\
+        .MEAS DC gain PARAM='delta / 6'\n\
+        .MEAS DC swing PARAM='gain * fullscale'\n";
+    let [_, _, delta, gain, swing] = compare_param_report(
+        deck,
+        AnalysisKind::Dc,
+        ["leftv", "rightv", "delta", "gain", "swing"],
+    );
+    assert!((delta - 4.).abs() < 1e-8);
+    assert!((gain - 2. / 3.).abs() < 1e-8);
+    assert!((swing - 10. / 3.).abs() < 1e-8);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn meas_param_ac_half_power_bandwidth_and_quality_factor() {
+    let deck = "* Series RLC bandwidth\n.PARAM nominal=10k\n\
+        V1 in 0 DC 0 AC 1\nL1 in x 1m\nC1 x out 250n\nR1 out 0 50\n\
+        .AC LIN 3001 1000 31000\n\
+        .MEAS AC lowerhz WHEN VM(out)=0.707106781186548 RISE=1\n\
+        .MEAS AC upperhz WHEN VM(out)=0.707106781186548 FALL=1\n\
+        .MEAS AC bandwidth PARAM='upperhz - lowerhz'\n\
+        .MEAS AC centerhz PARAM='sqrt(lowerhz * upperhz)'\n\
+        .MEAS AC qfactor PARAM='centerhz / bandwidth'\n\
+        .MEAS AC scaled PARAM='centerhz / nominal'\n";
+    let [_, _, width, center, quality, scaled] = compare_param_report(
+        deck,
+        AnalysisKind::Ac,
+        [
+            "lowerhz",
+            "upperhz",
+            "bandwidth",
+            "centerhz",
+            "qfactor",
+            "scaled",
+        ],
+    );
+    // The 10 Hz grid interpolates the two crossings of |H| = 1/√2.
+    let exact_width = 50. / (std::f64::consts::TAU * 1e-3);
+    let exact_center = 1. / (std::f64::consts::TAU * (1e-3_f64 * 250e-9).sqrt());
+    assert!((width - exact_width).abs() < 0.01);
+    assert!((center - exact_center).abs() < 0.01);
+    assert!((quality - exact_center / exact_width).abs() < 2e-6);
+    assert!((scaled - exact_center / 1e4).abs() < 1e-6);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn meas_param_tran_mean_propagation_delay() {
+    let deck = "* RC delay\n.PARAM tau=1u\n\
+        V1 in 0 PULSE(0 1 1u 100n 100n 10u 30u)\nR1 in out 1k\nC1 out 0 1n\n\
+        .TRAN 20n 16u 0 2n\n\
+        .MEAS TRAN tin WHEN V(in)=.5 RISE=1\n\
+        .MEAS TRAN tout WHEN V(out)=.5 RISE=1\n\
+        .MEAS TRAN tdhigh PARAM='tout - tin'\n\
+        .MEAS TRAN tdlow TRIG V(in) VAL=.5 FALL=1 TARG V(out) VAL=.5 FALL=1\n\
+        .MEAS TRAN avgdelay PARAM='(tdhigh + tdlow) / 2'\n\
+        .MEAS TRAN reltime PARAM='avgdelay / tau'\n";
+    let [_, _, high, low, average, normalized] = compare_param_report(
+        deck,
+        AnalysisKind::Tran,
+        ["tin", "tout", "tdhigh", "tdlow", "avgdelay", "reltime"],
+    );
+    // A 100 ns ramp spans 0.1τ. The falling edge follows the rising
+    // edge by 10.1τ, so the output has not quite reached its final value.
+    let rise = (2. * 0.05_f64.sinh() / 0.05).ln();
+    let fall = rise + (-(-10.1_f64).exp()).ln_1p();
+    assert!((high - rise * 1e-6).abs() < 2e-12);
+    assert!((low - fall * 1e-6).abs() < 2e-12);
+    assert!((average - (rise + fall) * 0.5e-6).abs() < 2e-12);
+    assert!((normalized - (rise + fall) * 0.5).abs() < 2e-6);
 }
 
 #[test]

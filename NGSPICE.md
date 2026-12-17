@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 99 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,206 scalar
+The 102 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,223 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -32,6 +32,7 @@ control commands or output conventions.
 | Signed divider sweeps and RC frequency response, 28 DC and 25 AC `.MEAS` results | 2 ppm relative |
 | `MAX_AT` and `MIN_AT`, 12 DC coordinates, 6 AC frequencies and 4 transient times | 2 ppm relative |
 | First AC crossing frequency and phase from raw ngspice samples | 1e−7 relative |
+| DC gain, AC bandwidth and transient delay reports, 7 measurements and 10 derived `.MEAS PARAM` results | 5 ppm relative |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
 | Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |
 | Diode at −150 °C, 1 to 5 mA | 0.2 µV absolute |
@@ -185,7 +186,7 @@ Three model tests use five integer values of `trim` from −2 to 2.
 
 ## DC, AC and transient measurements
 
-The tests run SPICECraft netlists with `.MEAS` cards and the corresponding
+The waveform tests run SPICECraft netlists with `.MEAS` cards and the corresponding
 ngspice `meas` control commands. The commands expose named results with
 about seven significant digits. The tolerance also covers small differences
 in numerical integration.
@@ -225,6 +226,28 @@ Two ngspice 44.2 behaviors affect the comparisons.
   SPICECraft includes the interpolated endpoints and returns the bounds.
   The reference statistics use bounds on the grid and a full descending
   sweep for RMS and integral.
+
+### Derived measurements
+
+The `.MEAS PARAM` tests send both simulators identical measurement cards.
+The tests read the named values in ngspice's batch report because its
+`meas` control command does not expose these formulas as scalar vectors.
+The 5 ppm tolerance allows for rounding to six significant digits. Each
+formula uses earlier results, and each report includes a global `.PARAM`.
+
+- A DC sweep measures the output of a 1 kΩ and 2 kΩ divider at −2 and 4 V
+  input. The output difference is 4 V. Dividing by the 6 V input span
+  gives a gain of 2/3, so a 5 V input produces 10/3 V.
+- A series RLC circuit with 50 Ω, 1 mH and 250 nF has two half-power
+  crossings. Their difference gives a bandwidth of 7957.75 Hz. Their
+  geometric mean gives a center frequency of 10065.84 Hz. The report
+  divides the center by the bandwidth for a quality factor of 1.26491
+  and by the nominal 10 kHz for a ratio of 1.00658.
+- An RC filter with a 1 µs time constant receives a pulse with 100 ns
+  edges. The rising delay comes from two `WHEN` times. The falling delay
+  uses `TRIG` and `TARG`. Their average is about 693.54 ns, or 0.69354
+  time constants. The analytical check allows 2 ps on each delay and
+  accounts for the residual charging error when the falling edge starts.
 
 ## Forward-biased junctions
 
