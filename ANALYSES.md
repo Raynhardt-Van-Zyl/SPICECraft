@@ -77,7 +77,8 @@ One top-level `.TEMP 85` sets the operating temperature in °C for the assembled
 circuit, including devices inside subcircuits. The value must be finite and above
 −273.15 °C. A [temperature expression](spice-core/tests/parser_temperature.rs)
 such as `.TEMP {BASE + 5}` can use global parameters. Prepared `.STEP PARAM`
-sweeps require a literal temperature.
+sweeps recompute the temperature and any dependent global parameters before
+assembling each DC operating point. See the [gain sweep](spice-core/examples/parameter_gain.cir).
 
 Use `.STEP TEMP LIST -40 27 85` to solve DC operating points in the written
 order, including repeated temperatures. Use `.STEP TEMP 85 -40 -25` for a signed

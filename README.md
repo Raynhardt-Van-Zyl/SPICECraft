@@ -321,11 +321,19 @@ on the authored decimal grid. The kernel rejects grids above 1,000,000 samples a
 whose samples cannot advance at floating-point precision. Rust callers can also use
 `parser::parse_prepared_netlist` with `ParamSweepAnalysis::sweep_prepared` for a fixed count
 or `ParamSweepAnalysis::sweep_step` with `ParameterStep::from_literals` for an explicit
-increment. The supported devices are
-top-level R/C/L elements (including inline resistor temperature coefficients),
-literal DC voltage and current supplies, and behavioral `V=` and
-`I=` expressions. Derived globals, models, subcircuits, and unsupported directives or
-dependencies produce a sweep error before the first sample.
+increment.
+
+A step can drive several values through a chain of global parameters. Declare each
+parameter once, after its dependencies. Stepping a derived parameter overrides its
+formula for that trial and recomputes the parameters that depend on it. In the
+[gain example](spice-core/examples/parameter_gain.cir), changing `trim` from 1 to 3
+raises the current from 1 to 3 mA and the temperature from 27 to 47 °C. The
+temperature-dependent load and amplifier produce 2, 6.12 and 12.48 V.
+
+Supported operands include R/C/L values, inline resistor temperature coefficients,
+DC voltage and current supplies, E/G/F/H gains, behavioral `V=` and `I=` expressions
+and the ambient `.TEMP`. Models, subcircuits, mixed source waveforms and unsupported
+directives or dependencies produce a sweep error before the first sample.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the issue and verification workflow, and
 [ATTRIBUTION.md](ATTRIBUTION.md) for the kernel's source and licence.

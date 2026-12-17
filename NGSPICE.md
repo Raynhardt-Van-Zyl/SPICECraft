@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 83 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,666 scalar
+The 85 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,700 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -27,6 +27,7 @@ control commands or output conventions.
 | Diode `.DC TEMP` sweeps in both directions | Exact temperature grid and 2 µV absolute on voltage and changes from the first sample |
 | Nested `.DC` divider sweep, 12 resistance and voltage pairs | Exact grids and 1e−8 relative on output voltage |
 | Nested `.DC` NPN collector curves, 12 voltage and current pairs | Exact collector voltage grid, 1e−18 A on base drive, 2 µV on base voltage, larger of 10 pA and 2 ppm on collector current |
+| `.STEP PARAM` with derived parameters, 34 node voltages at nine operating points | 20 nV absolute |
 | Signed divider sweeps and RC frequency response, 28 DC and 25 AC `.MEAS` results | 2 ppm relative |
 | First AC crossing frequency and phase from raw ngspice samples | 1e−7 relative |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
@@ -140,6 +141,24 @@ SPICECraft restores the original operating point.
   voltage source in SPICECraft converts collector current to 1 V per mA for
   comparison with ngspice's `−I(Vce)`, including the negative current at
   zero collector voltage.
+
+## Parameter steps
+
+ngspice 44.2 does not implement `.STEP`. For each step, the test starts a
+fresh ngspice process, omits `.STEP` and sets `.PARAM trim` to that value.
+All downstream expressions stay intact. SPICECraft runs the complete sweep
+from a prepared netlist after discarding the original text. Both tests check
+the step coordinates and confirm that the nominal bias and temperature
+remain unchanged.
+
+- From −1 to 1 in steps of 0.5, `trim` sets `slope = trim − 0.5` and
+  `gain = 2 × slope`. Those parameters drive independent voltage and current
+  sources and set the gains of E, G, F and H sources. Six node voltages per
+  step check the drive levels and the signs of the controlled outputs.
+- A descending sweep overrides the nominal expression `trim = offset + 0.25`
+  with 2, 1, 0 and −1. The derived ambient temperature takes values of 60,
+  35, 10 and −15 °C. The upper divider resistor changes its nominal value
+  and both temperature coefficients at every step.
 
 ## DC and AC measurements
 

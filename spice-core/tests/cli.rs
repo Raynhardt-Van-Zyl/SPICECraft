@@ -127,6 +127,32 @@ fn named_parameters_reach_the_csv_axis_and_all_solved_rows() {
 }
 
 #[test]
+fn one_step_rebinds_the_supply_gain_and_temperature_before_solving_each_row() {
+    let text = csv(pipe(
+        ".PARAM TRIM=2
+.PARAM DRIVE={TRIM + 1}
+.TEMP {27 + 10 * TRIM}
+Vdrive in 0 DC {DRIVE / 2}
+G1 0 out in 0 {TRIM * 1m}
+Rload out 0 1k TC1=5m
+.STEP PARAM TRIM 1 3 1
+.END",
+    ));
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("Parameter (TRIM),in,out"));
+    // G1 injects TRIM mA per input volt. The load grows by 50 Ω per
+    // unit of TRIM because the temperature rises by 10 °C per unit.
+    for (trim, input, output) in [(1., 1., 1.05), (2., 1.5, 3.3), (3., 2., 6.9)] {
+        let row = numbers(lines.next().unwrap());
+        assert_eq!(row.len(), 3);
+        assert_eq!(row[0], trim);
+        assert!((row[1] - input).abs() < 1e-12, "{row:?}");
+        assert!((row[2] - output).abs() < 1e-8, "{row:?}");
+    }
+    assert_eq!(lines.next(), None);
+}
+
+#[test]
 fn explicit_temperature_reaches_the_operating_point() {
     let deck = "V1 in 0 5\nR1 in out 1k\nD1 out 0 DM\n.MODEL DM D\n";
     for (temp, expected) in [(27, 0.692888), (85, 0.596611)] {

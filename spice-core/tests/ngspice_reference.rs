@@ -446,6 +446,90 @@ fn compare_measures<const N: usize>(
 
 #[test]
 #[ignore = "requires ngspice"]
+fn step_param_indirect_drive_and_controlled_gains() {
+    // Only slope refers to the stepped parameter. Both levels of derived
+    // parameters affect the DC sources and gains, including their signs.
+    let circuit = ".PARAM slope={trim - .5}\n.PARAM gain={2 * slope}\n\
+        Vref ref 0 1\nVdrive pin ref DC {gain + offset}\n\
+        Iload ref load DC {slope * 1m}\nRload load ref 1k\n\
+        E1 e ref pin ref {gain + 1}\nG1 g ref pin ref {gain * 1m}\n\
+        F1 f ref Vsense {slope - offset}\nH1 h ref Vsense {gain * 1k}\n\
+        Vsense pin tap 0\nRin tap ref 1k\n\
+        Re e ref 1k\nRg g ref 1k\nRf f ref 1k\nRh h ref 1k\n";
+    compare_step_biases(
+        circuit,
+        ".25",
+        "-1 1 .5",
+        &[-1., -0.5, 0., 0.5, 1.],
+        ["pin", "load", "e", "g", "f", "h"],
+    );
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn step_param_overrides_derived_trim_and_updates_temperature() {
+    let circuit = ".PARAM shifted={trim + 1}\n.PARAM ambient={25 * shifted - 15}\n\
+        .PARAM linear={shifted * 1m}\n.PARAM quadratic={(2 - shifted) * 1u}\n\
+        .TEMP {ambient}\nV1 in 0 9\n\
+        R1 in out {1k + shifted * 100} TC1={linear} TC2={quadratic}\nR2 out 0 2k\n";
+    // The nominal expression gives trim=0.5. The step overrides that
+    // expression before resolving temperature, resistance and coefficients.
+    compare_step_biases(
+        circuit,
+        "{offset + .25}",
+        "2 -1 -1",
+        &[2., 1., 0., -1.],
+        ["out"],
+    );
+}
+
+fn compare_step_biases<const N: usize>(
+    circuit: &str,
+    nominal: &str,
+    range: &str,
+    grid: &[f64],
+    nodes: [&str; N],
+) {
+    let deck = |trim: &str, step: &str| {
+        format!("* Parameter trials\n.PARAM offset=.25\n.PARAM trim={trim}\n{circuit}{step}.OP\n")
+    };
+    let input = deck(nominal, &format!(".STEP PARAM trim {range}\n"));
+    let prepared = spice_core::parser::parse_prepared_netlist(&input)
+        .unwrap()
+        .without_source_text();
+    let mut session = SimulationSession::from_prepared(prepared).unwrap();
+    let bias = DCAnalysis::new().run(session.circuit()).unwrap();
+    let temperature = session.circuit().ambient_temperature_c();
+    let RunOutput::ParameterSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+    else {
+        panic!("expected a parameter sweep for {input}")
+    };
+    assert_eq!(result.step_values, grid);
+    assert_eq!(result.node_voltages.len(), grid.len());
+    assert_eq!(session.circuit().ambient_temperature_c(), temperature);
+    assert_eq!(DCAnalysis::new().run(session.circuit()).unwrap(), bias);
+
+    // ngspice 44.2 has no .STEP. Start a new process per value, replacing
+    // only the trim declaration and omitting .STEP. Both engines evaluate
+    // the same downstream expressions independently.
+    for (row, trim) in result.node_voltages.iter().zip(grid) {
+        let fixed = deck(&trim.to_string(), "");
+        let reference = ngspice(&fixed, "run", nodes.map(|node| format!("v({node})")));
+        for (node, voltage) in nodes.into_iter().zip(reference) {
+            let actual = real_node_value(session.circuit(), row, node).unwrap();
+            compare(
+                &format!("V({node}) at trim={trim}"),
+                actual,
+                voltage,
+                2e-8,
+                0.,
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn fractional_dc_sweep() {
     let mut session =
         SimulationSession::from_netlist(&format!("{DIVIDER}.DC V1 0 1 0.3\n")).unwrap();
