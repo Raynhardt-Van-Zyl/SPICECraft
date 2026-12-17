@@ -27,6 +27,29 @@ impl<'a> super::NetlistParser<'a> {
         )
     }
 
+    /// Split V(p) or V(p,n) from optional following arguments. Preserve
+    /// node spelling, and let callers decide which suffixes they accept.
+    pub(crate) fn voltage_probe(text: &str) -> Option<(&str, Option<&str>, &str)> {
+        let (arguments, tail) = text
+            .strip_prefix(['V', 'v'])?
+            .trim_start()
+            .strip_prefix('(')?
+            .split_once(')')?;
+        let mut names = arguments.split(',').map(str::trim);
+        let first = names.next()?;
+        let second = names.next();
+        if names.next().is_some()
+            || [Some(first), second].into_iter().flatten().any(|name| {
+                name.is_empty()
+                    || name.contains(['(', ')', '=', '{', '}', '\'', '"'])
+                    || name.contains(|c: char| c.is_whitespace() || c.is_control())
+            })
+        {
+            return None;
+        }
+        Some((first, second, tail))
+    }
+
     pub fn parse_value(s: &str) -> f64 {
         let s = s.trim();
         crate::decimal::legacy_value(s)

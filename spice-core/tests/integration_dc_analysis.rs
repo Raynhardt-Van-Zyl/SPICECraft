@@ -211,7 +211,9 @@ fn unsupported_transfer_directives_do_not_fall_back_to_dc() {
         "",
         "V(out)",
         "V() V1",
-        "V(out,in) V1",
+        "V(out,in,0) V1",
+        "V(out,) V1",
+        "V(,in) V1",
         "I(V1) V1",
         "V(out) V1 extra",
     ] {
@@ -247,4 +249,29 @@ fn statistical_and_sensitivity_trials_recompute_the_diode_operating_point() {
         .with_runs(usize::MAX)
         .run(&mut circuit, "out", None)
         .is_err());
+}
+
+#[test]
+fn differential_tf_survives_round_trips_and_includes_the_shared_load() {
+    use spice_core::parser::{parse_netlist_full, parse_prepared_netlist};
+    let bridge = "V1 in 0 5\nR1 in a 1k\nR2 a 0 3k\nR3 in b 3k\nR4 b 0 1k\nR5 a b 1.5k\n";
+    for (p, n, sign) in [("a", "b", 1.), ("b", "a", -1.)] {
+        let deck = format!("{bridge}.tf V( {p} , {n} ) V1 ; bridge\n");
+        let prepared = parse_prepared_netlist(&deck).unwrap().without_source_text();
+        for mut session in [
+            SimulationSession::from_netlist(&deck).unwrap(),
+            SimulationSession::from_prepared(prepared).unwrap(),
+            SimulationSession::from_parsed(parse_netlist_full(&deck).unwrap()).unwrap(),
+        ] {
+            let RunOutput::TransferFunction { result } =
+                session.run(AnalysisRequest::Infer).unwrap()
+            else {
+                panic!("expected transfer function")
+            };
+            assert_eq!(result.output_node, format!("V({p},{n})"));
+            close(result.gain, sign * 0.25);
+            close(result.input_impedance, 12000. / 7.);
+            close(result.output_impedance, 750.);
+        }
+    }
 }

@@ -66,6 +66,11 @@ pub enum AnalysisRequest {
         output_node: Option<String>,
         input_source: Option<String>,
     },
+    DifferentialTransfer {
+        output_positive: String,
+        output_negative: String,
+        input_source: String,
+    },
     TransferFunction {
         input_source: String,
         output_node: String,
@@ -169,6 +174,17 @@ impl AnalysisRequest {
                         step: *step,
                     };
                 }
+                AnalysisSpec::DifferentialTransfer {
+                    output_positive,
+                    output_negative,
+                    input_source,
+                } => {
+                    return Self::DifferentialTransfer {
+                        output_positive: output_positive.clone(),
+                        output_negative: output_negative.clone(),
+                        input_source: input_source.clone(),
+                    }
+                }
                 AnalysisSpec::TransferFunction {
                     output_node,
                     input_source,
@@ -200,14 +216,11 @@ pub(super) fn sensitivity_node(line: &str) -> crate::Result<String> {
         return Err(invalid());
     }
     let text = args.join(" ");
-    let (probe, extra) = crate::analysis::measure::voltage_probe(&text).map_err(|_| invalid())?;
-    if !extra.is_empty() {
+    let Some((node, None | Some("0"), "")) = crate::parser::NetlistParser::voltage_probe(&text)
+    else {
         return Err(invalid());
-    }
-    // voltage_probe canonicalizes its result as V(a) or V(a,b).
-    let nodes = &probe[2..probe.len() - 1];
-    let node = nodes.strip_suffix(",0").unwrap_or(nodes);
-    if node == "0" || node.contains(',') {
+    };
+    if node == "0" {
         return Err(invalid());
     }
     Ok(node.to_owned())

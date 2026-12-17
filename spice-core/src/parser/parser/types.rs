@@ -34,6 +34,11 @@ pub enum AnalysisDirective {
         start: f64,
         max_step: Option<f64>,
     },
+    DifferentialTransfer {
+        output_positive: String,
+        output_negative: String,
+        input_source: String,
+    },
     TransferFunction {
         output_node: String,
         input_source: String,

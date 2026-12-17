@@ -69,23 +69,11 @@ fn valid_name(name: &str) -> bool {
 }
 
 pub(crate) fn voltage_probe(text: &str) -> Result<(String, &str)> {
-    let malformed = || invalid("expected V(node) or V(positive,negative)");
-    let (nodes, tail) = text
-        .strip_prefix(['V', 'v'])
-        .and_then(|rest| rest.trim_start().strip_prefix('('))
-        .and_then(|rest| rest.split_once(')'))
-        .ok_or_else(malformed)?;
-    let mut nodes = nodes.split(',').map(str::trim);
-    let first = nodes
-        .next()
-        .filter(|s| valid_name(s))
-        .ok_or_else(malformed)?;
-    let expr = match nodes.next() {
+    let (first, second, tail) = NetlistParser::voltage_probe(text)
+        .ok_or_else(|| invalid("expected V(node) or V(positive,negative)"))?;
+    let expr = match second {
+        Some(second) => format!("V({first},{second})"),
         None => format!("V({first})"),
-        Some(second) if valid_name(second) && nodes.next().is_none() => {
-            format!("V({first},{second})")
-        }
-        _ => return Err(malformed()),
     };
     Ok((expr, tail))
 }

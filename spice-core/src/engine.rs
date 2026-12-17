@@ -364,6 +364,19 @@ impl SimulationSession {
                 let result = analysis.run(&self.circuit)?;
                 Ok(RunOutput::PoleZero { result })
             }
+            AnalysisRequest::DifferentialTransfer {
+                output_positive,
+                output_negative,
+                input_source,
+            } => {
+                let result = TransferFunctionAnalysis::new().run_differential(
+                    &mut self.circuit,
+                    &input_source,
+                    &output_positive,
+                    &output_negative,
+                )?;
+                Ok(RunOutput::TransferFunction { result })
+            }
             AnalysisRequest::TransferFunction {
                 input_source,
                 output_node,

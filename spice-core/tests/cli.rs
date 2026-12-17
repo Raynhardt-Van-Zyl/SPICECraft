@@ -199,3 +199,19 @@ fn dc_sensitivity_report_includes_a_zero_bias_input() {
     assert_eq!(fields[4], "out");
     assert_eq!(fields[5].parse::<f64>().unwrap(), 0.0);
 }
+
+#[test]
+fn differential_tf_quotes_the_voltage_probe_in_csv() {
+    let text = csv(pipe(
+        "V1 in 0 9\nR1 in out 1k\nR2 out 0 2k\n.TF V(out,in) V1\n",
+    ));
+    let values = numbers(
+        text.lines()
+            .nth(1)
+            .unwrap()
+            .strip_prefix("V1,\"V(out,in)\",")
+            .unwrap(),
+    );
+    assert!((values[0] + 1. / 3.).abs() < 1e-8);
+    assert!((values[2] - 2000. / 3.).abs() < 1e-5);
+}

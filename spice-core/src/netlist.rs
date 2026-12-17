@@ -381,6 +381,11 @@ pub enum AnalysisSpec {
         start: f64,
         max_step: Option<f64>,
     },
+    DifferentialTransfer {
+        output_positive: String,
+        output_negative: String,
+        input_source: String,
+    },
     TransferFunction {
         output_node: String,
         input_source: String,
@@ -433,6 +438,15 @@ impl From<AnalysisDirective> for AnalysisSpec {
                 stop,
                 start,
                 max_step,
+            },
+            AnalysisDirective::DifferentialTransfer {
+                output_positive,
+                output_negative,
+                input_source,
+            } => Self::DifferentialTransfer {
+                output_positive,
+                output_negative,
+                input_source,
             },
             AnalysisDirective::TransferFunction {
                 output_node,
@@ -490,6 +504,15 @@ impl From<AnalysisSpec> for AnalysisDirective {
                 stop,
                 start,
                 max_step,
+            },
+            AnalysisSpec::DifferentialTransfer {
+                output_positive,
+                output_negative,
+                input_source,
+            } => Self::DifferentialTransfer {
+                output_positive,
+                output_negative,
+                input_source,
             },
             AnalysisSpec::TransferFunction {
                 output_node,

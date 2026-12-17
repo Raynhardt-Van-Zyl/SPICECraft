@@ -101,19 +101,26 @@ impl<'a> super::NetlistParser<'a> {
 }
 
 fn parse_transfer_function(parts: &[&str]) -> crate::Result<AnalysisDirective> {
-    let invalid = || SpicError::Parse(".TF requires V(node) and an independent source name".into());
-    let [_, output, source] = parts else {
+    let invalid =
+        || SpicError::Parse(".TF requires V(out[,ref]) and an independent source name".into());
+    let [_, measurement @ .., source] = parts else {
         return Err(invalid());
     };
-    let node = output
-        .strip_prefix(['V', 'v'])
-        .and_then(|v| v.strip_prefix('('))
-        .and_then(|v| v.strip_suffix(')'))
-        .filter(|v| !v.is_empty() && !v.contains(['(', ')', ',']))
-        .ok_or_else(invalid)?;
-    Ok(AnalysisDirective::TransferFunction {
-        output_node: node.to_string(),
-        input_source: source.to_string(),
+    let measurement = measurement.join(" ");
+    let Some((positive, negative, "")) = super::NetlistParser::voltage_probe(&measurement) else {
+        return Err(invalid());
+    };
+    let input_source = (*source).to_string();
+    Ok(match negative {
+        Some(reference) => AnalysisDirective::DifferentialTransfer {
+            output_positive: positive.to_string(),
+            output_negative: reference.to_string(),
+            input_source,
+        },
+        None => AnalysisDirective::TransferFunction {
+            output_node: positive.to_string(),
+            input_source,
+        },
     })
 }
 
@@ -193,18 +200,10 @@ fn parse_noise_sweep(
     };
     // Spaces around the comma in a differential voltage are optional.
     let measurement = measurement.join(" ");
-    let nodes = measurement
-        .strip_prefix(['V', 'v'])
-        .and_then(|text| text.trim_start().strip_prefix('('))
-        .and_then(|text| text.strip_suffix(')'))
-        .ok_or_else(invalid)?;
-    let (output, reference) = nodes.split_once(',').unwrap_or((nodes, "0"));
-    let (output, reference) = (output.trim(), reference.trim());
-    if [output, reference].iter().any(|name| {
-        name.is_empty() || name.contains(['(', ')', ',']) || name.contains(char::is_whitespace)
-    }) {
+    let Some((output, reference, "")) = super::NetlistParser::voltage_probe(&measurement) else {
         return Err(invalid());
-    }
+    };
+    let reference = reference.unwrap_or("0");
     let (sweep, points, start, stop) =
         parse_frequency_sweep(".NOISE", &[mode, count, start, stop], params)?;
     Ok(AnalysisDirective::NoiseSweep(VoltageNoiseSweep {
