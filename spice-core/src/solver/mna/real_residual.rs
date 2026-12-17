@@ -81,7 +81,60 @@ impl RowResidual {
     }
 }
 
-pub(super) fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Result<()> {
+/// Check a candidate from a validated real system. Pivoting can introduce
+/// roundoff in variables that must be exactly zero (e.g. the branch current
+/// through an unloaded 0 V source). Correct only those variables, then apply
+/// the same residual test to every row of the original system.
+pub(super) fn verify_candidate(
+    equations: &EquationSystem,
+    solution: &mut DVector<f64>,
+) -> Result<()> {
+    let Err(error) = verify(equations, solution) else {
+        return Ok(());
+    };
+    if solution.len() != equations.num_nodes || solution.iter().any(|value| !value.is_finite()) {
+        return Err(error);
+    }
+
+    // In a homogeneous row with just one unknown, that unknown is zero.
+    // Propagate these constraints through other homogeneous rows. Each row
+    // enters the queue at most once and each coefficient is visited O(1) times.
+    let mut columns = vec![Vec::new(); equations.num_nodes];
+    let mut rows = vec![Vec::new(); equations.num_nodes];
+    for (row, col, value) in equations.sparse_entries() {
+        if equations.rhs[row] == 0.0 && value != 0.0 {
+            columns[row].push(col);
+            rows[col].push(row);
+        }
+    }
+    let mut remaining: Vec<_> = columns.iter().map(Vec::len).collect();
+    let mut pending: Vec<_> = (0..equations.num_nodes)
+        .filter(|&i| remaining[i] == 1)
+        .collect();
+    let mut forced = vec![false; equations.num_nodes];
+    let mut changed = false;
+    while let Some(row) = pending.pop() {
+        let Some(&col) = columns[row].iter().find(|&&col| !forced[col]) else {
+            continue;
+        };
+        forced[col] = true;
+        changed |= solution[col] != 0.0;
+        solution[col] = 0.0;
+        for &other_row in &rows[col] {
+            remaining[other_row] -= 1;
+            if remaining[other_row] == 1 {
+                pending.push(other_row);
+            }
+        }
+    }
+    if changed {
+        verify(equations, solution)
+    } else {
+        Err(error)
+    }
+}
+
+fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Result<()> {
     let n = equations.num_nodes;
     if equations.rhs.len() != n || solution.len() != n {
         return Err(SpicError::Solver(format!(
@@ -215,6 +268,35 @@ pub(super) fn verify_ac(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_constraints_propagate_and_stop_at_a_nonzero_rhs() {
+        let mut equations = EquationSystem::new(5);
+        equations.add_matrix(0, 0, 1e-300);
+        equations.add_matrix(1, 0, 1e-12);
+        equations.add_matrix(1, 1, 1.0);
+        equations.add_matrix(2, 0, 1.0);
+        equations.add_matrix(2, 1, -1.0);
+        equations.add_matrix(2, 2, 1.0);
+        equations.add_matrix(3, 2, -1.0);
+        equations.add_matrix(3, 3, 1.0);
+        equations.add_rhs(3, 1e-310);
+        equations.add_matrix(4, 3, -1.0);
+        equations.add_matrix(4, 4, 1.0);
+
+        let mut x = DVector::from_vec(vec![0.0, -1e-29, 1e-29, 1e-310, 1e-310]);
+        verify_candidate(&equations, &mut x).unwrap();
+        assert_eq!(x.as_slice(), &[0.0, 0.0, 0.0, 1e-310, 1e-310]);
+
+        // A correction cannot excuse a residual in another row, even when
+        // both the expected value and the discrepancy are subnormal.
+        x[1] = 1e-29;
+        x[4] = 0.0;
+        assert!(verify_candidate(&equations, &mut x).is_err());
+        x[1] = f64::NAN;
+        x[4] = 1e-310;
+        assert!(verify_candidate(&equations, &mut x).is_err());
+    }
 
     #[test]
     fn complex_residual_checks_both_components_even_when_products_overflow() {

@@ -1,7 +1,7 @@
 use nalgebra::DVector;
 use spice_core::{
     analysis::{DCAnalysis, DCSweepAnalysis, ParamSweepAnalysis},
-    circuit::Circuit,
+    circuit::{elements::VT, Circuit, ElementState},
     parser::parse_netlist,
     solver::{MNAMatrix, SolverConfig},
     stamping::EquationSystem,
@@ -70,6 +70,29 @@ fn ordinary_dc_operating_points_solve_the_wide_vccs_equations() {
 
     let (solution, _) = analysis.operating_point_state(&circuit).unwrap();
     check_wide_vccs(&circuit, "operating point with state", &solution, 1.0);
+}
+
+#[test]
+fn unloaded_zero_volt_control_keeps_exact_zero_current_after_pivoting() {
+    let circuit = parse_netlist(
+        "V1 in 0 DC 0\nBbias 0 x I={1m+V(in)}\n\
+         D1 x 0 DM\n.MODEL DM D IS=1e-14 N=1\nBout out 0 V={-2*V(x)+3}\n",
+    )
+    .unwrap();
+    let input = circuit.get_node_index("in").unwrap() - 1;
+    let out = circuit.get_node_index("out").unwrap() - 1;
+    // A unit transconductance can pivot ahead of the 0 V constraint. The
+    // control node drives only an ideal input and its own gmin shunt.
+    let mut initial = MNAMatrix::stamp_operating_point(&circuit, &ElementState::new());
+    for result in [initial.solve_dc(), initial.solve_dc_sparse()] {
+        let values = result.unwrap();
+        assert_eq!(values[input], 0.0);
+        assert_eq!(initial.branch_current_solution(&values)["v1"], 0.0);
+    }
+    let (values, state) = DCAnalysis::new().operating_point_state(&circuit).unwrap();
+    assert_eq!(state.branch_currents["v1"], 0.0);
+    let diode_voltage = VT * (1.0 + 1e-3_f64 / 1e-14).ln();
+    assert!((values[out] - (3.0 - 2.0 * diode_voltage)).abs() < 1e-8);
 }
 
 #[test]

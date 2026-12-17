@@ -201,8 +201,8 @@ impl MNAMatrix {
             }
         };
 
-        let solution = factor_and_solve(original)?;
-        let Err(error) = real_residual::verify(original, &solution) else {
+        let mut solution = factor_and_solve(original)?;
+        let Err(error) = real_residual::verify_candidate(original, &mut solution) else {
             return Ok(solution);
         };
         // Keep factorization and non-finite-solution refusals. Pivoting again
@@ -211,8 +211,8 @@ impl MNAMatrix {
             return Err(error);
         }
         if let Some(scaled) = equilibrate(original) {
-            if let Ok(candidate) = factor_and_solve(&scaled) {
-                if real_residual::verify(original, &candidate).is_ok() {
+            if let Ok(mut candidate) = factor_and_solve(&scaled) {
+                if real_residual::verify_candidate(original, &mut candidate).is_ok() {
                     return Ok(candidate);
                 }
             }
