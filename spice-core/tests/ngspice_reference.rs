@@ -1,6 +1,8 @@
 //! Optional comparisons against the ngspice executable. See NGSPICE.md.
 #[path = "ngspice_reference/mos_body.rs"]
 mod mos_body;
+#[path = "ngspice_reference/tf_current.rs"]
+mod tf_current;
 
 use spice_core::analysis::measure::AnalysisKind;
 use spice_core::analysis::{

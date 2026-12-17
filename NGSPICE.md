@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 105 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,511 scalar
+The 109 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,550 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -17,6 +17,7 @@ control commands or output conventions.
 | Circuit and measurement | Allowed difference |
 |---|---|
 | 9 V divider operating point, transfer gain and port resistances | 1e−8 relative |
+| `.TF I(Vsense)`, gain and both port resistances on 12 linear circuits and one biased diode | 1e−8 relative on linear circuits and 10 ppm on the diode |
 | Loaded and unpowered divider `.SENS V(out)` | 1e−8 relative on bias and source sensitivities, 2 ppm on resistor sensitivities |
 | Loaded diode `.SENS V(out)` against centered ngspice DC sweeps | 2 µV absolute on bias and 5 ppm relative on sensitivities |
 | 0 to 1 V source sweep with 0.3 V steps | Larger of 1 pV and 1e−8 relative |
@@ -98,6 +99,30 @@ constants used for thermal voltage. The RC noise test sets ngspice to 26.85 °C 
 match SPICECraft's 300 K default. The charging test starts with a discharged
 1 µF capacitor, uses ngspice's `uic` option and compares the endpoint despite the
 two integrators choosing different time grids.
+
+## Current-output transfer functions
+
+The [current-output tests](spice-core/tests/ngspice_reference/tf_current.rs)
+measure current from the positive to the negative terminal of a voltage
+source. A floating zero-volt sensor sits in the 2 kΩ branch of a parallel
+2 kΩ and 4 kΩ load behind a 1 kΩ series resistor. The gain is 1/3500 A/V
+for voltage drive and 2/3 A/A for current injected at the input. Reversing
+either source reverses the gain. Reversing both restores the original sign.
+
+The first ngspice run supplies the gain and input resistance. For a
+distinct current output, ngspice 44.2 reports `1e20` Ω on the passive
+divider and a positive resistance on the negative-conductance circuit.
+To measure output resistance, a second run uses `.TF I(Vsense) Vsense`
+and reads `vsense#input_impedance`. This drives the sense port while
+keeping the original source at its DC bias with zero incremental drive.
+The divider gives 2.8 kΩ with the voltage input shorted and 6 kΩ with
+the current input open. The active circuit gives −1 kΩ and −500 Ω.
+
+When the input and output are the same voltage source, both port
+resistances are equal and the current gain is their negative reciprocal.
+The diode circuit uses a 0.1 V sense voltage, which sets the operating
+point together with the 0.7 V input. Both ports see approximately
+1.782 kΩ including the diode's dynamic resistance.
 
 ## DC resistance and temperature sweeps
 
