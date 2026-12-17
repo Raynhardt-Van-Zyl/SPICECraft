@@ -1,7 +1,7 @@
 # Comparing SPICECraft with ngspice
 
-The [reference tests](spice-core/tests/ngspice_reference.rs) use the Rust
-`SimulationSession` API and run the same circuits through a separate ngspice process.
+The 20 [reference tests](spice-core/tests/ngspice_reference.rs) compare 164 scalar
+values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
 
@@ -27,6 +27,8 @@ control commands or output conventions.
 | RC output voltage at 10, 100 and 1000 Hz | 1e−8 relative on each real and imaginary component |
 | RC output noise inferred from `.NOISE V(out) V1 DEC 1 10 1k` at 300 K | 20 ppm relative in V/√Hz |
 | 1 kΩ resistor output noise at 1 kHz with `.TEMP` at −40, 27 and 85 °C | 1 ppm relative in V/√Hz |
+| RC ladder output and equivalent input noise from 10 Hz to 100 kHz | 1 ppm relative in V/√Hz or A/√Hz |
+| RC ladder transfer for voltage and current inputs over the same frequencies | 1e−8 relative per complex component in V/V or V/A |
 | Affine voltage source with current feedback at 200 Hz | 2 nV on output voltage and 2 pA on sense current, per component |
 | RLC conjugate poles, RC ladder poles and finite zero | Larger of 1e−6 rad/s and 1e−7 relative per component |
 | Biased diode RC pole | Larger of 1e−6 rad/s and 100 ppm relative per component |
@@ -53,6 +55,19 @@ ambient temperature through `.TEMP {TC}`. Its model keeps `TNOM=20` throughout.
 The resistor test uses `.NOISE V(out) I1 LIN 1 1k 1k`. SPICECraft must also
 match the Johnson noise density `√(4 k T R)` within 1e−8 relative, using the
 specified Celsius temperature plus 273.15 to obtain kelvin.
+
+## Input-referred noise
+
+The two-stage RC ladder tests call `NoiseAnalysis::run_sweep_with_input` at
+27 °C and compare both densities with ngspice's `onoise_spectrum` and
+`inoise_spectrum` at five frequencies, one per decade. A separate ngspice AC
+sweep checks the real and imaginary parts of the transfer with a unit drive.
+
+One test uses a voltage source in series with 1 kΩ. The other uses a current
+sink in parallel with 1 kΩ. The two circuits have the same output noise, but the
+sink reverses the transfer polarity. At 10 Hz the gains are about 0.5 V/V
+and −500 V/A. Dividing the output noise by the transfer magnitude gives
+approximately 9.97 nV/√Hz and 9.97 pA/√Hz at the respective inputs.
 
 ## Level 1 MOSFETs
 

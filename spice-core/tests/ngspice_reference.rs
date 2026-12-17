@@ -1,5 +1,5 @@
 //! Optional comparisons against the ngspice executable. See NGSPICE.md.
-use spice_core::analysis::PZResult;
+use spice_core::analysis::{noise::NoiseInputKind, ACSweepMode, NoiseAnalysis, PZResult};
 use spice_core::engine::{
     real_node_value, AnalysisRequest, ParameterSweepKind, RunOutput, SimulationSession,
 };
@@ -338,6 +338,89 @@ fn resistor_noise_with_temp_directive() {
             0.0,
             1e-6,
         );
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn noise_referred_to_voltage_source() {
+    compare_input_noise(
+        "V1",
+        "V1 in 0 DC 0 AC 1\nR1 in mid 1k",
+        NoiseInputKind::Voltage,
+    );
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn noise_referred_to_current_source() {
+    // The current source sinks current, reversing the transfer polarity.
+    compare_input_noise(
+        "I1",
+        "I1 mid 0 DC 0 AC 1\nR1 mid 0 1k",
+        NoiseInputKind::Current,
+    );
+}
+
+fn compare_input_noise(source: &str, drive: &str, kind: NoiseInputKind) {
+    let deck = format!(
+        "* Two-stage RC ladder\n{drive}\nC1 mid 0 100n\nR2 mid out 2k\n\
+         C2 out 0 10n\nR3 out 0 3k\n.TEMP 27\n.NOISE V(out) {source} DEC 1 10 100k\n"
+    );
+    let session = SimulationSession::from_netlist(&deck).unwrap();
+    let samples = NoiseAnalysis::new(10.0, 100_000.0, 1)
+        .run_sweep_with_input(session.circuit(), source, ACSweepMode::Decade)
+        .unwrap();
+
+    // A separate unit-drive AC solve gives the complex transfer, including
+    // the sign and phase that cannot be inferred from the two noise densities.
+    let probes: [String; 20] = std::array::from_fn(|index| {
+        let i = index / 4;
+        match index % 4 {
+            0 => format!("noise1.onoise_spectrum[{i}]"),
+            1 => format!("noise1.inoise_spectrum[{i}]"),
+            2 => format!("real(v(out)[{i}])"),
+            _ => format!("imag(v(out)[{i}])"),
+        }
+    });
+    let reference = ngspice(&deck, "run\nac dec 1 10 100k", probes);
+    let unit = match kind {
+        NoiseInputKind::Voltage => "V",
+        NoiseInputKind::Current => "A",
+    };
+    assert_eq!(samples.len(), 5);
+    for (i, (point, &[output, input, re, im])) in
+        samples.iter().zip(reference.as_chunks::<4>().0).enumerate()
+    {
+        let frequency = point.output.frequency;
+        assert!((frequency / 10_f64.powi(i as i32 + 1) - 1.0).abs() < 1e-12);
+        assert_eq!(point.input_kind, kind);
+        compare(
+            &format!("{source} output V/√Hz at {frequency} Hz"),
+            point.output.total_noise,
+            output,
+            0.0,
+            1e-6,
+        );
+        compare(
+            &format!("{source} input {unit}/√Hz at {frequency} Hz"),
+            point.input_noise.unwrap(),
+            input,
+            0.0,
+            1e-6,
+        );
+        for (component, actual, expected) in [
+            ("real", point.transfer.re, re),
+            ("imaginary", point.transfer.im, im),
+        ] {
+            compare(
+                &format!("{source} {component} transfer V/{unit} at {frequency} Hz"),
+                actual,
+                expected,
+                0.0,
+                1e-8,
+            );
+        }
     }
 }
 
