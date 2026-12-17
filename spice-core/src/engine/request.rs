@@ -40,6 +40,13 @@ pub enum AnalysisRequest {
         time_step: f64,
         stop_time: f64,
     },
+    /// Simulate from zero, reporting adaptive samples starting at start_time.
+    TransientWindow {
+        time_step: f64,
+        stop_time: f64,
+        start_time: f64,
+        max_step: Option<f64>,
+    },
     Noise {
         start: f64,
         stop: f64,
@@ -125,6 +132,19 @@ impl AnalysisRequest {
                     return Self::Transient {
                         time_step: *step,
                         stop_time: *stop,
+                    };
+                }
+                AnalysisSpec::TransientWindow {
+                    step,
+                    stop,
+                    start,
+                    max_step,
+                } => {
+                    return Self::TransientWindow {
+                        time_step: *step,
+                        stop_time: *stop,
+                        start_time: *start,
+                        max_step: *max_step,
                     };
                 }
                 AnalysisSpec::DcSweep {

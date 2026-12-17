@@ -162,6 +162,26 @@ impl SimulationSession {
         }))
     }
 
+    fn run_transient(
+        &self,
+        time_step: f64,
+        stop_time: f64,
+        start_time: f64,
+        max_step: Option<f64>,
+    ) -> Result<RunOutput> {
+        let result = TransientAnalysis::new(stop_time, time_step).run_window(
+            &self.circuit,
+            start_time,
+            max_step,
+        )?;
+        Ok(RunOutput::Transient {
+            nodes: self.node_names(),
+            time_step,
+            stop_time,
+            result,
+        })
+    }
+
     pub fn run(&mut self, request: AnalysisRequest) -> Result<RunOutput> {
         match request {
             AnalysisRequest::Infer => {
@@ -253,15 +273,13 @@ impl SimulationSession {
             AnalysisRequest::Transient {
                 time_step,
                 stop_time,
-            } => {
-                let result = TransientAnalysis::new(stop_time, time_step).run(&self.circuit)?;
-                Ok(RunOutput::Transient {
-                    nodes: self.node_names(),
-                    time_step,
-                    stop_time,
-                    result,
-                })
-            }
+            } => self.run_transient(time_step, stop_time, 0.0, None),
+            AnalysisRequest::TransientWindow {
+                time_step,
+                stop_time,
+                start_time,
+                max_step,
+            } => self.run_transient(time_step, stop_time, start_time, max_step),
             AnalysisRequest::Noise {
                 start,
                 stop,

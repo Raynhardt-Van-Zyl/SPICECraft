@@ -48,6 +48,18 @@ impl TransientAnalysis {
     /// Return a trace through the exact stop time, or an error. A run is
     /// limited to 100,000 accepted steps and 32 retries per integration step.
     pub fn run(&self, circuit: &Circuit) -> Result<TransientResult> {
+        self.run_window(circuit, 0.0, None)
+    }
+
+    /// Integrate from zero and return adaptive samples from `start_time` through
+    /// `stop_time`, inclusive. A maximum step also applies before the first saved
+    /// sample. All accepted steps count toward the same work limit.
+    pub fn run_window(
+        &self,
+        circuit: &Circuit,
+        start_time: f64,
+        max_step: Option<f64>,
+    ) -> Result<TransientResult> {
         if !self.stop_time.is_finite() || self.stop_time <= 0.0 {
             return Err(SpicError::Analysis(
                 "transient stop time must be finite and positive".into(),
@@ -58,8 +70,22 @@ impl TransientAnalysis {
                 "transient time step must be finite and positive".into(),
             ));
         }
+        if !start_time.is_finite() || start_time < 0.0 || start_time >= self.stop_time {
+            return Err(SpicError::Analysis(
+                "transient start time must be finite, nonnegative and before the stop".into(),
+            ));
+        }
+        if max_step.is_some_and(|limit| !limit.is_finite() || limit <= 0.0) {
+            return Err(SpicError::Analysis(
+                "transient maximum step must be finite and positive".into(),
+            ));
+        }
         let controller = &self.timestep_controller;
         controller.validate()?;
+        // A per-run cap may be smaller than the controller's usual minimum.
+        // Keep the caller's configured bounds intact for subsequent runs.
+        let max_step = max_step.unwrap_or(controller.max_timestep);
+        let clamp_step = |dt| controller.clamp_timestep(dt).min(max_step);
         let nonlinear = circuit
             .elements()
             .iter()
@@ -69,8 +95,9 @@ impl TransientAnalysis {
         let mut voltages = Vec::new();
 
         let mut t = 0.0;
-        let mut dt = controller.clamp_timestep(self.time_step);
+        let mut dt = clamp_step(self.time_step);
         let mut retries = 0;
+        let mut accepted_steps = 0;
 
         let mut state = ElementState::new();
         state.integration.method = self.method;
@@ -79,15 +106,17 @@ impl TransientAnalysis {
         if nonlinear {
             DCAnalysis::update_device_state(circuit, &solution_old, &mut state);
         }
-        Self::update_device_state(circuit, &solution_old, self.time_step, &mut state);
+        Self::update_device_state(circuit, &solution_old, dt, &mut state);
 
         let breakpoints = self.compute_breakpoints(circuit)?;
 
-        time_points.push(t);
-        voltages.push(solution_old.clone());
+        if start_time == 0.0 {
+            time_points.push(t);
+            voltages.push(solution_old.clone());
+        }
 
         while t < self.stop_time {
-            if time_points.len() > MAX_STEPS {
+            if accepted_steps >= MAX_STEPS {
                 return Err(SpicError::Analysis(format!(
                     "transient reached the {MAX_STEPS} step limit at t={t:e} s before stop time {:e} s",
                     self.stop_time
@@ -95,7 +124,10 @@ impl TransientAnalysis {
             }
             // Clip once to the next event. Applying the controller twice here
             // would grow retries and could send them straight back to a failed edge.
-            let boundary = breakpoints.next_breakpoint(t).unwrap_or(self.stop_time);
+            let mut boundary = breakpoints.next_breakpoint(t).unwrap_or(self.stop_time);
+            if t < start_time {
+                boundary = boundary.min(start_time);
+            }
             let t_next = (t + dt).min(boundary);
             let step_dt = t_next - t;
             if step_dt <= 0.0 {
@@ -110,7 +142,7 @@ impl TransientAnalysis {
             match Self::solve_step(circuit, step_dt, &mut state, nonlinear) {
                 Ok(sol) => {
                     let error = controller.compute_error(&sol, &solution_old, step_dt);
-                    dt = controller.clamp_timestep(controller.suggest_timestep(step_dt, error));
+                    dt = clamp_step(controller.suggest_timestep(step_dt, error));
                     retries = 0;
                     t = t_next;
                     Self::update_device_state(circuit, &sol, step_dt, &mut state);
@@ -121,7 +153,7 @@ impl TransientAnalysis {
                     state.time = t;
                     // Shrink the actual attempted interval, including steps
                     // clipped to a source breakpoint or the requested stop time.
-                    let reduced = controller.clamp_timestep(step_dt * controller.shrink_factor);
+                    let reduced = clamp_step(step_dt * controller.shrink_factor);
                     if retries >= MAX_RETRIES || t + reduced >= t_next || t + reduced <= t {
                         return Err(SpicError::Solver(format!(
                             "transient solve failed at t={t_next:e} s (step {step_dt:e} s, {retries} retries): {e}"
@@ -133,8 +165,11 @@ impl TransientAnalysis {
                 }
             }
 
-            time_points.push(t);
-            voltages.push(solution_old.clone());
+            accepted_steps += 1;
+            if t >= start_time {
+                time_points.push(t);
+                voltages.push(solution_old.clone());
+            }
         }
 
         Ok(TransientResult {

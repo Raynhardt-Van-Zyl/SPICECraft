@@ -27,6 +27,13 @@ pub enum AnalysisDirective {
         step: f64,
         stop: f64,
     },
+    /// Simulate from zero and retain samples from start through stop.
+    TranWindow {
+        step: f64,
+        stop: f64,
+        start: f64,
+        max_step: Option<f64>,
+    },
     TransferFunction {
         output_node: String,
         input_source: String,

@@ -338,6 +338,13 @@ pub enum AnalysisSpec {
         step: f64,
         stop: f64,
     },
+    /// Simulate from zero and retain samples from start through stop.
+    TransientWindow {
+        step: f64,
+        stop: f64,
+        start: f64,
+        max_step: Option<f64>,
+    },
     TransferFunction {
         output_node: String,
         input_source: String,
@@ -378,6 +385,17 @@ impl From<AnalysisDirective> for AnalysisSpec {
                 stop,
             },
             AnalysisDirective::Tran { step, stop } => Self::Transient { step, stop },
+            AnalysisDirective::TranWindow {
+                step,
+                stop,
+                start,
+                max_step,
+            } => Self::TransientWindow {
+                step,
+                stop,
+                start,
+                max_step,
+            },
             AnalysisDirective::TransferFunction {
                 output_node,
                 input_source,
@@ -423,6 +441,17 @@ impl From<AnalysisSpec> for AnalysisDirective {
                 stop,
             },
             AnalysisSpec::Transient { step, stop } => Self::Tran { step, stop },
+            AnalysisSpec::TransientWindow {
+                step,
+                stop,
+                start,
+                max_step,
+            } => Self::TranWindow {
+                step,
+                stop,
+                start,
+                max_step,
+            },
             AnalysisSpec::TransferFunction {
                 output_node,
                 input_source,

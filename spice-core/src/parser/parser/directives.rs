@@ -208,11 +208,19 @@ fn parse_transient(
     parts: &[&str],
     params: &HashMap<String, f64>,
 ) -> crate::Result<AnalysisDirective> {
-    let [_, step, stop] = parts else {
+    let [_, step, stop, window @ ..] = parts else {
         return Err(SpicError::Parse(
-            ".TRAN requires exactly a time step and stop time".into(),
+            ".TRAN requires a time step and stop time".into(),
         ));
     };
+    if window.iter().any(|arg| arg.eq_ignore_ascii_case("UIC")) {
+        return Err(SpicError::Parse(".TRAN UIC is unsupported".into()));
+    }
+    if window.len() > 2 {
+        return Err(SpicError::Parse(
+            ".TRAN expects TSTEP TSTOP [TSTART [TMAX]]".into(),
+        ));
+    }
     let step = analysis_operand(params, ".TRAN", "step", step)?;
     let stop = analysis_operand(params, ".TRAN", "stop", stop)?;
     if step <= 0.0 || stop <= 0.0 {
@@ -220,5 +228,26 @@ fn parse_transient(
             ".TRAN step and stop time must be positive".into(),
         ));
     }
-    Ok(AnalysisDirective::Tran { step, stop })
+    let Some(start) = window.first() else {
+        return Ok(AnalysisDirective::Tran { step, stop });
+    };
+    let start = analysis_operand(params, ".TRAN", "start", start)?;
+    let max_step = window
+        .get(1)
+        .map(|token| analysis_operand(params, ".TRAN", "maximum step", token))
+        .transpose()?;
+    if start < 0.0 || start >= stop {
+        return Err(SpicError::Parse(
+            ".TRAN requires 0 <= TSTART < TSTOP".into(),
+        ));
+    }
+    if max_step.is_some_and(|dt| dt <= 0.0) {
+        return Err(SpicError::Parse(".TRAN TMAX must be positive".into()));
+    }
+    Ok(AnalysisDirective::TranWindow {
+        step,
+        stop,
+        start,
+        max_step,
+    })
 }
