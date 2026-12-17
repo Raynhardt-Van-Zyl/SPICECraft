@@ -13,6 +13,7 @@ From the repository root with a stable Rust toolchain:
 
 ```sh
 cargo run --locked -p spice-core --example dc_operating_point
+cargo run --locked -p spice-core --example diode_temperature
 cargo run --locked -p spice-core --example ac_response
 cargo run --locked -p spice-core --example transient_step
 cargo test --locked --workspace
@@ -20,6 +21,33 @@ cargo test --locked --workspace
 
 The DC example simulates a resistive divider and reports `v(out): 5.000000 V`. The examples are
 under [spice-core/examples](spice-core/examples).
+
+The diode example drives a silicon diode through 1 kΩ from 5 V. It prints 0.692490 V at
+27 °C, 0.644622 V at 56 °C and 0.596147 V at 85 °C. A final nominal solve gives 0.692490 V
+again. See [analysis behavior and limits](ANALYSES.md) for the model assumptions, numerical
+checks and API changes.
+
+## Running DC analyses from a netlist
+
+Pass a deck to `SimulationSession::from_netlist` and run `AnalysisRequest::Infer`. This example
+requests the small-signal gain and resistances at the DC operating point.
+
+```spice
+.TITLE Resistive divider
+V1 in 0 9
+R1 in out 1k
+R2 out 0 2k
+.TF V(out) V1
+.END
+```
+
+The gain is 2/3, the input resistance is 3 kΩ and the output resistance is about 667 Ω.
+Replace the `.TF` line with `.DC V1 0 1 0.3` to sample 0, 0.3, 0.6 and 0.9 V. Use a negative
+increment for a descending sweep. The source returns to its original 9 V after the sweep.
+
+Use `.TITLE` when a title could also be a valid component, such as `Fgain out ref Vsense 2`.
+The parser accepts titleless decks and uses the first line's syntax to recognize a component.
+A numbered identifier or a braced value can help disambiguate an all-word first line.
 
 Real DC matrix solves check the residual of each stamped equation. If factorization produces
 a finite solution that fails this check, the kernel can retry with exact power-of-two row
