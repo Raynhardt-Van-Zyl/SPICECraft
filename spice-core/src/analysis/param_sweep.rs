@@ -1,9 +1,6 @@
 use super::dc::{solve_dc_node_voltages, DCAnalysis};
 use crate::{
-    circuit::{
-        elements::{uses_nonlinear_bias, Diode, Mosfet, BJT},
-        Circuit, ElementType,
-    },
+    circuit::{elements::uses_nonlinear_bias, validate_temperature, Circuit},
     netlist::{ParameterStep, PreparedNetlist},
     solver::{mna::require_no_live_references, MNAMatrix},
     Result, SpicError,
@@ -200,79 +197,30 @@ impl ParamSweepAnalysis {
                 "temperature sweep requires 1 to 1000000 samples".into(),
             ));
         }
-        if !start.is_finite() || !end.is_finite() || start <= -273.15 || end <= -273.15 {
-            return Err(SpicError::Analysis(
-                "temperature bounds must be finite and above absolute zero (-273.15 °C)".into(),
-            ));
-        }
-        let mut needs_bias = false;
-        for element in circuit.elements() {
-            if matches!(
-                element.element_type(),
-                ElementType::Diode
-                    | ElementType::Mosfet
-                    | ElementType::VDMOS
-                    | ElementType::BJT
-                    | ElementType::JFET
-                    | ElementType::BSIM3
-            ) && !element.capabilities().supports_temperature
-            {
-                return Err(SpicError::Analysis(format!(
-                    "temperature sweep unsupported for {:?} '{}'",
-                    element.element_type(),
-                    element.get_name()
-                )));
-            }
-            needs_bias |= uses_nonlinear_bias(element.as_ref());
-        }
-        let step_values = fixed_sweep_grid(start, end, points)?;
-        let original_temperatures = circuit
+        validate_temperature(start)?;
+        validate_temperature(end)?;
+        let needs_bias = circuit
             .elements()
             .iter()
-            .map(|element| element.get_temperature())
-            .collect::<Vec<_>>();
-
-        let node_voltages = step_values
-            .iter()
-            .map(|&temperature| {
-                for element in circuit.elements_mut() {
-                    element.set_temperature(temperature);
-                    let device = element.as_any();
-                    let invalid = device
-                        .downcast_ref::<Diode>()
-                        .is_some_and(|d| !d.valid_temperature_model())
-                        || device
-                            .downcast_ref::<BJT>()
-                            .is_some_and(|q| !q.model.valid_temperature_model())
-                        || device
-                            .downcast_ref::<Mosfet>()
-                            .is_some_and(|m| !m.model.valid_temperature_model());
-                    if invalid {
-                        return Err(SpicError::Analysis(format!(
-                            "{:?} '{}' model out of range at {temperature} °C",
-                            element.element_type(),
-                            element.get_name()
-                        )));
-                    }
-                }
-                if needs_bias {
-                    DCAnalysis { newton: self.inner }.run(circuit)
-                } else {
-                    // One DC stamp suffices for linear circuits and custom probes.
-                    solve_dc_node_voltages(circuit)
-                }
-            })
-            .collect::<Result<Vec<_>>>();
-        for (element, original_temperature) in
-            circuit.elements_mut().iter_mut().zip(original_temperatures)
-        {
-            element.set_temperature(original_temperature);
+            .any(|element| uses_nonlinear_bias(element.as_ref()));
+        let step_values = fixed_sweep_grid(start, end, points)?;
+        let mut node_voltages = sweep_buffer(step_values.len())?;
+        let mut trial = circuit.temperature_change()?;
+        for &temperature in &step_values {
+            let circuit = trial.apply(temperature)?;
+            let solution = if needs_bias {
+                DCAnalysis { newton: self.inner }.run(circuit)?
+            } else {
+                // One DC stamp suffices for linear circuits and custom probes.
+                solve_dc_node_voltages(circuit)?
+            };
+            node_voltages.push(solution);
         }
 
         Ok(StepResult {
             step_values,
             step_type: StepType::Temp,
-            node_voltages: node_voltages?,
+            node_voltages,
             measurements: HashMap::new(),
         })
     }

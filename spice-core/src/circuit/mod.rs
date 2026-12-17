@@ -21,11 +21,15 @@ pub use nodes::NodeTable;
 pub use switches::{parse_switch, CurrentControlledSwitch, SwitchState, VoltageControlledSwitch};
 pub use urc::{URCLine, URCParameters};
 
+use crate::{Result, SpicError};
+use elements::{Diode, Mosfet, BJT};
+
 pub struct Circuit {
     pub name: String,
     nodes: NodeTable,
     elements: Vec<Box<dyn Element>>,
     ground_node: usize,
+    ambient_temperature_c: Option<f64>,
 }
 
 impl Circuit {
@@ -35,7 +39,57 @@ impl Circuit {
             nodes: NodeTable::new(),
             elements: Vec::new(),
             ground_node: 0,
+            ambient_temperature_c: None,
         }
+    }
+
+    /// Explicit ambient temperature in degrees Celsius. When unset, device
+    /// models retain their own defaults and resistor noise uses 300 K.
+    pub fn ambient_temperature_c(&self) -> Option<f64> {
+        self.ambient_temperature_c
+    }
+
+    /// Set the ambient temperature and apply it to all existing elements.
+    /// Temperatures are in degrees Celsius and must be above absolute zero.
+    /// On failure the previous ambient and individual temperatures are restored.
+    ///
+    /// Elements added later retain their own temperatures. Call this after
+    /// assembling the circuit to set all devices together.
+    pub fn set_temperature(&mut self, celsius: f64) -> Result<()> {
+        let mut change = self.temperature_change()?;
+        change.apply(celsius)?;
+        change.restore = false;
+        Ok(())
+    }
+
+    /// Take a single snapshot for a sequence of temporary operating points.
+    pub(crate) fn temperature_change(&mut self) -> Result<TemperatureChange<'_>> {
+        let mut original = Vec::with_capacity(self.elements.len());
+        for element in &self.elements {
+            if matches!(
+                element.element_type(),
+                ElementType::Diode
+                    | ElementType::Mosfet
+                    | ElementType::VDMOS
+                    | ElementType::BJT
+                    | ElementType::JFET
+                    | ElementType::BSIM3
+            ) && !element.capabilities().supports_temperature
+            {
+                return Err(SpicError::Analysis(format!(
+                    "temperature setting unsupported for {:?} '{}'",
+                    element.element_type(),
+                    element.get_name()
+                )));
+            }
+            original.push(element.get_temperature());
+        }
+        Ok(TemperatureChange {
+            original,
+            ambient: self.ambient_temperature_c,
+            circuit: self,
+            restore: false,
+        })
     }
 
     pub fn get_or_create_node(&mut self, name: &str) -> usize {
@@ -87,5 +141,65 @@ impl Default for Circuit {
         circuit.get_or_create_node("0");
         circuit.ground_node = 0;
         circuit
+    }
+}
+
+pub(crate) fn validate_temperature(celsius: f64) -> Result<()> {
+    if !celsius.is_finite() || celsius <= -273.15 {
+        return Err(SpicError::Analysis(
+            "temperature must be finite and above absolute zero (-273.15 °C)".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Keep the element list fixed while a temperature change is in progress.
+/// A failed device update or solve unwinds to the same original snapshot.
+pub(crate) struct TemperatureChange<'a> {
+    circuit: &'a mut Circuit,
+    original: Vec<f64>,
+    ambient: Option<f64>,
+    restore: bool,
+}
+
+impl TemperatureChange<'_> {
+    pub(crate) fn apply(&mut self, celsius: f64) -> Result<&Circuit> {
+        validate_temperature(celsius)?;
+        self.restore = true;
+        for element in &mut self.circuit.elements {
+            // Custom elements may implement the temperature hooks even
+            // when the default capability for their element type is false.
+            element.set_temperature(celsius);
+            let device = element.as_any();
+            let invalid = device
+                .downcast_ref::<Diode>()
+                .is_some_and(|d| !d.valid_temperature_model())
+                || device
+                    .downcast_ref::<BJT>()
+                    .is_some_and(|q| !q.model.valid_temperature_model())
+                || device
+                    .downcast_ref::<Mosfet>()
+                    .is_some_and(|m| !m.model.valid_temperature_model());
+            if invalid {
+                return Err(SpicError::Analysis(format!(
+                    "{:?} '{}' model out of range at {celsius} °C",
+                    element.element_type(),
+                    element.get_name()
+                )));
+            }
+        }
+        self.circuit.ambient_temperature_c = Some(celsius);
+        Ok(self.circuit)
+    }
+}
+
+impl Drop for TemperatureChange<'_> {
+    fn drop(&mut self) {
+        if self.restore {
+            self.circuit.ambient_temperature_c = self.ambient;
+            for (element, &original) in self.circuit.elements.iter_mut().zip(&self.original) {
+                element.set_temperature(original);
+            }
+        }
     }
 }
