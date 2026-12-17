@@ -52,6 +52,14 @@ both polarities, reverse operation and small-signal gain. Temperature sweeps rej
 built-in transistor models without temperature support. Passive component values
 remain fixed.
 
+The [Level 1 MOSFET model](spice-core/tests/integration_mosfet_temperature.rs)
+scales KP by `r^(-3/2)` and adjusts the surface potential and threshold using
+the temperature-dependent silicon bandgap. The model handles NMOS and PMOS
+in both terminal orientations with an enhancement-mode |VTO| convention.
+It omits substrate diode leakage, parasitic capacitances, process-derived
+parameters and instance TEMP overrides. A declared level other than 1
+returns an error.
+
 [Temperature tests](spice-core/tests/integration_temperature.rs) compare a current-driven
 diode to the inverse Shockley equation within 2 µV, including series resistance and
 non-default model coefficients.
@@ -67,8 +75,8 @@ and increasing finite bounds. Linear sweeps may start at zero.
 Decade and octave sweeps require positive frequencies. AC returns all samples or an
 error. Real and complex matrix solutions undergo scaled per-equation residual checks
 with a relative tolerance of 1e−8. Nonlinear devices require a successful DC bias.
-The basic MOSFET gain model uses gm and gds and omits body transconductance and
-parasitic capacitances. See the [AC tests](spice-core/tests/integration_ac_verification.rs).
+The basic MOSFET gain model includes gate, drain and body transconductance.
+The AC response omits parasitic capacitances. See the [AC tests](spice-core/tests/integration_ac_verification.rs).
 
 [Affine behavioral sources](spice-core/tests/integration_behavioral_ac.rs) contribute
 their linear coefficients to the AC matrix. DC offsets affect the bias but contribute
@@ -126,7 +134,11 @@ after the initial sample and up to 32 retries per step. A failed solve must make
 strictly smaller retry possible. The first sample at zero time has zero node
 voltages, capacitor voltages and inductor currents. The requested step initializes the
 adaptive controller. A source corner limits the next step to at most the initial
-step, subject to the controller bounds.
+step, subject to the controller bounds. A nonzero sine drive limits the interval
+from its delay onward to at most 1/16 of the period. The controller tightens this
+to `sqrt(8 × reltol) / (2πf)` when smaller, to bound the piecewise-linear
+interpolation error for an undamped sine. This cap can override the usual
+minimum step. A run that would exceed the step budget returns an error.
 
 `.TRAN step stop [start [max_step]]` and `.TRANS` integrate from zero. A nonzero
 start keeps only the requested [output window](spice-core/tests/integration_transient_window.rs)
@@ -203,6 +215,9 @@ before opening the destination. A successful export replaces its contents.
 - Explicit DC and AC drives can coexist with SIN, PULSE or PWL waveforms. An explicit
   DC value takes precedence over the waveform's implicit bias. Malformed independent
   sources now propagate errors through top-level and subcircuit assembly.
+- Global parameter assignments, passive values and controlled-source gains
+  must be finite, complete expressions. A missing or malformed operand
+  reports its owner. Scaled literals such as `913u` round once, as `913e-6`.
 - Single-line numeric `.MODEL` assignments may refer to global parameters. Invalid,
   non-finite or runtime-dependent values report the model and parameter name.
 - The explicit source fallback preserves typed validation errors. Use typed assembly
@@ -217,5 +232,6 @@ before opening the destination. A successful export replaces its contents.
   `AnalysisSpec::TransientWindow`, `AcSweep::Logarithmic`, `IntegrationMethod::BackwardEuler` and the `TransferFunction` variants of
   `AnalysisDirective` and `AnalysisSpec`. Source and temperature sweep voltage rows
   contain only non-ground node voltages, in node order.
+- `MosfetModel` literals now include `tnom` and `temperature_c` in °C. Both default to 27.
 - `BJTModel` literals now include `eg`, `xti`, `xtb` and `temperature_c`. Prefer
   `..BJTModel::default()` when using the nominal model.
