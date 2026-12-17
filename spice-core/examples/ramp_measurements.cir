@@ -1,0 +1,9 @@
+.TITLE Differential voltage during a linear ramp
+VA a 0 PWL(0 0 1m 3)
+VB b 0 PWL(0 0 1m 1)
+.TRAN 100u 1m 200u 100u
+.MEAS TRAN mean AVG V(a,b)
+.MEAS TRAN rms RMS V(a,b)
+.MEAS TRAN sample FIND V(b,a) AT=375u
+.MEAS TRAN area INTEG V(a,b)
+.END

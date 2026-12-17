@@ -76,6 +76,11 @@ pub enum RunOutput {
         stop: f64,
         result: StepResult,
     },
+    /// Named .MEAS results in the order requested by the netlist.
+    Measurements {
+        analysis: crate::analysis::measure::AnalysisKind,
+        results: Vec<crate::analysis::MeasureResult>,
+    },
     TransientMeasurements {
         time_step: f64,
         stop_time: f64,
@@ -99,7 +104,7 @@ impl RunOutput {
             Self::MonteCarlo { .. } => "monte_carlo",
             Self::WorstCase { .. } => "worst_case",
             Self::ParameterSweep { .. } => "parameter_sweep",
-            Self::TransientMeasurements { .. } => "measurements",
+            Self::Measurements { .. } | Self::TransientMeasurements { .. } => "measurements",
         }
     }
 

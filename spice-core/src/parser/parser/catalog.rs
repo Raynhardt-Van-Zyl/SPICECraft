@@ -128,17 +128,19 @@ impl<'a> NetlistParser<'a> {
                 continue;
             }
 
-            if keyword == Some(".STEP") {
+            if let Some(directive @ (".STEP" | ".MEAS" | ".MEASURE" | ".FOUR")) = keyword {
                 if in_control {
                     control_lines.push(trimmed.to_string());
                     continue;
                 }
                 if in_subckt {
-                    return Err(SpicError::Parse(
-                        ".STEP must be a top-level directive".into(),
-                    ));
+                    return Err(SpicError::Parse(format!(
+                        "{directive} must be a top-level directive"
+                    )));
                 }
-                step_directives.push(directive_operands(trimmed));
+                if directive == ".STEP" {
+                    step_directives.push(directive_operands(trimmed));
+                }
             }
 
             if keyword == Some(".MODEL") || sweep_keyword == Some(".MODEL") {

@@ -20,7 +20,7 @@ Read a UTF-8 SPICE netlist from a file or use - for standard input.
 Write the first inferred analysis as CSV to standard output.
 
 Supported analyses: .OP (default), .DC, .AC, .TRAN, .TF, .NOISE,
-.STEP PARAM and .STEP TEMP.
+.STEP PARAM and .STEP TEMP. Reports: .MEAS with .TRAN or .AC, .FOUR with .TRAN.
 Use --help for this message or --version for the version.";
 
 fn main() -> ExitCode {
@@ -75,9 +75,7 @@ fn simulate(input: &OsStr, writer: &mut impl Write) -> io::Result<()> {
     // operating point as if it were the requested plot.
     for spec in session.analyses() {
         let statement = match spec {
-            AnalysisSpec::Measure(line)
-            | AnalysisSpec::Fourier(line)
-            | AnalysisSpec::Distortion(line)
+            AnalysisSpec::Distortion(line)
             | AnalysisSpec::Sensitivity(line)
             | AnalysisSpec::PoleZero(line) => line,
             _ => continue,

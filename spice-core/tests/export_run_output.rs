@@ -187,9 +187,11 @@ fn invalid_data_and_unsupported_outputs_do_not_touch_files_or_streams() {
                 zero_imag: vec![],
             },
         },
-        RunOutput::TransientMeasurements {
-            time_step: 1.,
-            stop_time: 1.,
+        RunOutput::Distortion {
+            start: 1.,
+            stop: 1.,
+            points: 1,
+            reference_signal: "out".into(),
             results: vec![],
         },
     ] {

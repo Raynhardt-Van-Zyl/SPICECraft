@@ -1,6 +1,6 @@
 use super::chrono_lite_date;
 use crate::{
-    analysis::{PZResult, StepType},
+    analysis::{FourierResult, PZResult, StepType},
     engine::RunOutput,
 };
 use nalgebra::DVector;
@@ -16,6 +16,8 @@ use std::iter::once;
 /// Operating points, sweeps, AC and transient report node voltages. AC uses
 /// magnitude and phase. Noise reports total output voltage density. Transfer
 /// functions produce a single row. Poles precede zeros in the root table.
+/// Named measurements retain request order. Fourier repeats the spectrum
+/// summary alongside each harmonic so the result remains a single table.
 pub fn write_csv(writer: &mut impl Write, output: &RunOutput) -> io::Result<()> {
     validate_output(output)?;
     write_validated(writer, output)
@@ -203,6 +205,45 @@ fn roots(result: &PZResult) -> [(&'static str, &[f64], &[f64]); 2] {
     ]
 }
 
+fn validate_measurements(values: impl Iterator<Item = f64>) -> io::Result<()> {
+    for (index, value) in values.enumerate() {
+        finite("measurement", index, [value])?;
+    }
+    Ok(())
+}
+
+fn validate_fourier(result: &FourierResult) -> io::Result<()> {
+    if result.harmonics.is_empty() {
+        return Err(invalid(
+            "Fourier export requires at least one harmonic".into(),
+        ));
+    }
+    finite(
+        "Fourier",
+        0,
+        [
+            result.fundamental_frequency,
+            result.dc_component,
+            result.thd,
+            result.thd_percent,
+            result.total_rms,
+            result.signal_rms,
+        ],
+    )?;
+    for (index, harmonic) in result.harmonics.iter().enumerate() {
+        finite(
+            "Fourier",
+            index,
+            [
+                harmonic.frequency,
+                harmonic.amplitude,
+                harmonic.phase_degrees,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 fn validate_output(output: &RunOutput) -> io::Result<()> {
     match output {
         RunOutput::OperatingPoint { nodes, voltages } => validate_dc(nodes, voltages),
@@ -258,6 +299,13 @@ fn validate_output(output: &RunOutput) -> io::Result<()> {
                 }
             }
             Ok(())
+        }
+        RunOutput::Fourier { result, .. } => validate_fourier(result),
+        RunOutput::Measurements { results, .. } => {
+            validate_measurements(results.iter().map(|result| result.value))
+        }
+        RunOutput::TransientMeasurements { results, .. } => {
+            validate_measurements(results.iter().map(|result| result.value))
         }
         _ => Err(unsupported(output)),
     }
@@ -342,9 +390,46 @@ fn write_validated(writer: &mut impl Write, output: &RunOutput) -> io::Result<()
                 }
             }
         }
+        RunOutput::Fourier { node, result, .. } => write_fourier(writer, node, result)?,
+        RunOutput::Measurements { results, .. } => {
+            write_measurements(writer, results.iter().map(|r| (r.name.as_str(), r.value)))?;
+        }
+        RunOutput::TransientMeasurements { results, .. } => {
+            write_measurements(writer, results.iter().map(|r| (r.name.as_str(), r.value)))?;
+        }
         _ => return Err(unsupported(output)),
     }
     writer.flush()
+}
+
+fn write_measurements<'a>(
+    writer: &mut impl Write,
+    rows: impl Iterator<Item = (&'a str, f64)>,
+) -> io::Result<()> {
+    writeln!(writer, "Name,Value")?;
+    for (name, value) in rows {
+        write_text(writer, name, "")?;
+        writeln!(writer, ",{value:e}")?;
+    }
+    Ok(())
+}
+
+fn write_fourier(writer: &mut impl Write, node: &str, result: &FourierResult) -> io::Result<()> {
+    writeln!(writer, "Harmonic,Frequency (Hz),Peak amplitude (V),Phase (deg),DC (V),THD (%),Combined harmonic RMS (V),Signal RMS (V),Node")?;
+    let summary = format!(
+        "{:e},{:e},{:e},{:e}",
+        result.dc_component, result.thd_percent, result.total_rms, result.signal_rms
+    );
+    for harmonic in &result.harmonics {
+        write!(
+            writer,
+            "{},{:e},{:e},{:e},{summary},",
+            harmonic.harmonic, harmonic.frequency, harmonic.amplitude, harmonic.phase_degrees
+        )?;
+        write_text(writer, node, "")?;
+        writeln!(writer)?;
+    }
+    Ok(())
 }
 
 fn write_text(writer: &mut impl Write, name: &str, suffix: &str) -> io::Result<()> {

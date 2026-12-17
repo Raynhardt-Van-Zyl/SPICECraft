@@ -157,3 +157,23 @@ fn temperature_sweep_prints_celsius_and_each_bias() {
         assert!(output.stdout.is_empty());
     }
 }
+
+#[test]
+fn netlist_reports_use_csv_and_never_print_partial_measurements() {
+    let text = csv(pipe(include_str!("../examples/ramp_measurements.cir")));
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("Name,Value"));
+    let (name, value) = lines.next().unwrap().split_once(',').unwrap();
+    assert_eq!(name, "mean");
+    assert!((value.parse::<f64>().unwrap() - 1.2).abs() < 1e-10);
+    assert_eq!(lines.count(), 3);
+    let deck = "V1 out 0 SIN(0 1 1k)\n.TRAN 10u 4m\n";
+    let spectrum = csv(pipe(&format!("{deck}.FOUR 1k V(out)\n")));
+    assert!(spectrum.starts_with("Harmonic,Frequency (Hz),Peak amplitude (V)"));
+    assert_eq!(spectrum.lines().count(), 11);
+    let output = pipe(&format!(
+        "{deck}.MEAS TRAN v AVG V(out)\n.MEAS TRAN w RMS V(missing)\n"
+    ));
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+}

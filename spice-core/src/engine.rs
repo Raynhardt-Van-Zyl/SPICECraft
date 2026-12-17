@@ -1,6 +1,7 @@
 mod control;
 mod measurements;
 mod output;
+mod reports;
 mod request;
 mod temperature;
 #[cfg(test)]
@@ -190,6 +191,9 @@ impl SimulationSession {
                     return Ok(output);
                 }
                 if let Some(output) = self.infer_temperature_sweep()? {
+                    return Ok(output);
+                }
+                if let Some(output) = self.infer_report()? {
                     return Ok(output);
                 }
                 let inferred = AnalysisRequest::infer_from_specs(&self.analyses);
