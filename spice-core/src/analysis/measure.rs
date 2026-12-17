@@ -630,7 +630,9 @@ impl MeasureEvaluator {
 
     /// Measure an AC sweep. Bare nodes, V and VM give magnitude. VR and VI
     /// give real and imaginary parts, VDB gives dB relative to one volt, and
-    /// VP gives principal phase in radians. Interpolation is linear in hertz.
+    /// VP gives principal phase in radians. The corresponding I, IM, IR, II,
+    /// IDB and IP probes use named branch currents in amperes. Interpolation
+    /// is linear in hertz.
     /// A failed request clears the result cache without publishing partial data.
     pub fn evaluate_ac_with_circuit(
         &mut self,

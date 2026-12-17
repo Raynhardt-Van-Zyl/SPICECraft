@@ -131,8 +131,12 @@ impl<'a> super::NetlistParser<'a> {
             .strip_prefix(['I', 'i'])?
             .trim_start()
             .strip_prefix('(')?
-            .strip_suffix(')')?
-            .trim();
+            .strip_suffix(')')?;
+        Self::current_argument(source)
+    }
+
+    pub(crate) fn current_argument(argument: &str) -> Option<&str> {
+        let source = argument.trim();
         valid_source_name(source).then_some(source)
     }
 

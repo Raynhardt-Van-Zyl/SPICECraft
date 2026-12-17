@@ -131,6 +131,20 @@ fn ac_projections_apply_to_both_find_and_crossing_probes() {
 }
 
 #[test]
+fn ac_current_projections_preserve_branch_names_and_accept_mixed_crossings() {
+    for function in ["i", "Im", "iDb", "ir", "Ii", "iP"] {
+        let line = format!(".measure AC y FIND {function} ( X1.Vsense ) WHEN vr(out)=0");
+        let request = Measurement::from_directive(&line).unwrap();
+        let expected = format!("{}(X1.Vsense)", function.to_ascii_uppercase());
+        assert_eq!(request.expr, expected);
+        assert!(
+            matches!(request.measure_type, MeasureType::When { condition, find }
+            if condition.probe == "VR(out)" && find == Some(expected))
+        );
+    }
+}
+
+#[test]
 fn find_at_and_when_decode_signed_dc_values_and_ac_frequencies() {
     for (analysis, at, expected, probe) in [
         ("DC", "-1.5m", -1.5e-3, "V(Out)"),
@@ -214,6 +228,13 @@ fn sweeps_reject_invalid_windows_and_transient_timing_options() {
         "MAX V DB(a)",
         "MAX VMAG(a)",
         "MAX VDB(V(a))",
+        "MAX I()",
+        "MAX I(Va,Vb)",
+        "MAX IR(Va Vb)",
+        "MAX IM(I(V1))",
+        "MAX I({Vs})",
+        "FIND V(a) WHEN IP(V1))=0",
+        "MAX Idbx(V1)",
     ] {
         rejects(&format!(".MEAS AC x {query}"));
     }

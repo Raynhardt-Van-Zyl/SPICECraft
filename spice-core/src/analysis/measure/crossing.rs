@@ -1,4 +1,4 @@
-use super::{interpolate_segment, validate_axis, validate_trace, Edge, Samples, VoltageProbe};
+use super::{interpolate_segment, samples::Probe, validate_axis, validate_trace, Edge, Samples};
 use crate::{circuit::Circuit, Result, SpicError};
 
 /// An independent time reference for a TRIG or TARG event.
@@ -22,7 +22,7 @@ impl TimingEvent {
             ));
         }
         if let (None, Self::Crossing(a), Self::Crossing(b)) = (circuit, self, target) {
-            if !same_signal(
+            if !compatible_signals(
                 &samples.probe(None, &a.probe)?,
                 &samples.probe(None, &b.probe)?,
             ) {
@@ -93,7 +93,7 @@ impl Crossing {
         validate_axis(axis, levels.len(), samples.descending())?;
         let signal = if let Some(expr) = find {
             let probe = samples.probe(circuit, expr)?;
-            if circuit.is_none() && !same_signal(&trigger, &probe) {
+            if circuit.is_none() && !compatible_signals(&trigger, &probe) {
                 return Err(SpicError::Analysis(
                     "FIND WHEN with two signals requires a circuit".into(),
                 ));
@@ -130,7 +130,7 @@ impl Crossing {
                 continue;
             }
             matches += 1;
-            // Interpolate with the original voltage fraction. The crossing
+            // Interpolate with the original crossing fraction. The crossing
             // coordinate can round to one endpoint on a very short interval.
             let value = signal.as_deref().map_or(coordinate, at_crossing);
             if self.count == Some(matches) {
@@ -157,8 +157,12 @@ impl Crossing {
     }
 }
 
-fn same_signal(a: &VoltageProbe<'_>, b: &VoltageProbe<'_>) -> bool {
-    // With no circuit, the wrapper has just one anonymous trace plus ground.
+fn compatible_signals(a: &Probe<'_>, b: &Probe<'_>) -> bool {
+    // Without a circuit, only the voltage trace is anonymous. Branch
+    // currents are recorded by name and can be combined with any signal.
+    let (Probe::Voltage(a), Probe::Voltage(b)) = (a, b) else {
+        return true;
+    };
     let a = if a.positive.index == 0 {
         &a.negative
     } else {

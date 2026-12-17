@@ -846,6 +846,31 @@ SPICECraft converts each phasor to the requested scalar before interpolating
 linearly in hertz, including for logarithmic grids. Increase the sample density
 near sharp transitions or a phase wrap.
 
+### AC branch currents
+
+Use `I` or `IM` for current magnitude in amperes. For signed components,
+use `IR` (real) or `II` (imaginary). In ngspice 44.2, a plain `.MEAS AC`
+`I` probe corresponds to SPICECraft's `IR`. The phase `IP` is in radians
+and `IDB` gives decibels relative to 1 A. Both require nonzero current.
+Any of these probes can share a `FIND … WHEN` request with a voltage probe.
+
+Current flows into the first terminal of the named branch. AC reports
+can read independent voltage sources, inductors, E sources, H sources with
+named controls and behavioral voltage sources with live references.
+Names are case-insensitive and can include a subcircuit path such as
+`I(Xstage.Eamp)`. To measure a resistor current, insert a 0 V source
+in series and probe its current. An unavailable branch fails the report.
+
+The [series RL example](spice-core/examples/rl_impedance.cir) evaluates
+the impedance magnitude at 1 kHz from a 1 V excitation and a measured
+current of 8.467 mA.
+
+```spice
+.MEAS AC drive_v FIND VM(in) AT=1k
+.MEAS AC coil_a FIND IM(L1) AT=1k
+.MEAS AC impedance_ohm PARAM='drive_v / coil_a'
+```
+
 ### Calculations from measurements
 
 Use `PARAM=` in a DC, AC or transient report to evaluate a scalar expression.

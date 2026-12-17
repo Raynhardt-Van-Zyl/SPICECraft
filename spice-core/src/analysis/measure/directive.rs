@@ -175,13 +175,18 @@ pub(super) fn measurement_probe(text: &str, analysis: AnalysisKind) -> Result<(S
     }
     let (function, rest) = text
         .split_once('(')
-        .ok_or_else(|| invalid("expected an AC voltage probe"))?;
+        .ok_or_else(|| invalid("expected an AC voltage or current probe"))?;
     let function = function.trim_end().to_ascii_uppercase();
     super::Projection::parse(&function)
-        .ok_or_else(|| invalid("expected V, VM, VDB, VR, VI or VP for AC"))?;
+        .ok_or_else(|| invalid("expected an AC voltage or current projection"))?;
     let (args, tail) = rest
         .split_once(')')
-        .ok_or_else(|| invalid("unterminated AC voltage probe"))?;
+        .ok_or_else(|| invalid("unterminated AC probe"))?;
+    if function.starts_with('I') {
+        let branch = NetlistParser::current_argument(args)
+            .ok_or_else(|| invalid("expected a single branch name for current"))?;
+        return Ok((format!("{function}({branch})"), tail));
+    }
     // Use the same node validation as V(), without allowing AC projections
     // in other directives or changing the spelling of the node names.
     let (mut probe, _) = voltage_probe(&format!("V({args})"))?;

@@ -174,6 +174,10 @@ The cutoff is about 1,591.55 Hz and the phase there is −0.7854 radians.
 The transistor reaches 2.5 V at its collector with 0.71954 V at its base.
 Each report interpolates between the recorded samples.
 
+The [RL impedance example](spice-core/examples/rl_impedance.cir) divides the
+input magnitude by `IM(L1)`. With 1 V across 100 Ω and 10 mH in series at
+1 kHz, the current is 8.467 mA and the impedance magnitude is 118.101 Ω.
+
 Use [`.MEAS PARAM`](ANALYSES.md#calculations-from-measurements) to calculate
 new values from earlier results. The [RLC example](spice-core/examples/rlc_bandwidth.cir)
 finds half-power frequencies of 4,299.67 and 5,891.22 Hz. It subtracts them
