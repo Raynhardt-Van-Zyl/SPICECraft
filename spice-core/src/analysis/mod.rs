@@ -27,7 +27,9 @@ pub use monte_carlo::{
     parse_monte_carlo_directive, parse_wcase_directive, MonteCarloAnalysis, MonteCarloResult,
     WorstCaseAnalysis, WorstCaseResult,
 };
-pub use noise::{NoiseAnalysis, NoiseContribution, NoiseResult, NoiseType};
+pub use noise::{
+    InputNoiseResult, NoiseAnalysis, NoiseContribution, NoiseInputKind, NoiseResult, NoiseType,
+};
 pub use param_sweep::{ParamSweepAnalysis, StepConfig, StepResult, StepType};
 pub use pz::{PZResult, PoleZeroAnalysis};
 pub use sens::{parse_sens_directive, SensResult, SensValue, SensitivityAnalysis};

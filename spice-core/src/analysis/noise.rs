@@ -1,8 +1,11 @@
 use super::ac::{ac_bias, ACAnalysis, ACSweepMode};
 use super::dc::DCSweepAnalysis;
-use crate::circuit::elements::{Diode, ElementType, Mosfet, Resistor, BJT};
+use crate::circuit::elements::{
+    CurrentSource, Diode, ElementType, Mosfet, Resistor, VoltageSource, BJT,
+};
 use crate::circuit::{Circuit, ElementState};
 use crate::solver::MNAMatrixComplex;
+use crate::stamping::ComplexEquationSystem;
 use crate::{Result, SpicError};
 use num_complex::Complex64;
 
@@ -27,6 +30,30 @@ pub struct NoiseResult {
     /// Alias of total_noise in V/√Hz.
     pub noise_spectral_density: f64,
     pub contributions: Vec<NoiseContribution>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoiseInputKind {
+    Voltage,
+    Current,
+}
+
+/// Output and equivalent input noise at one frequency.
+#[derive(Debug, Clone)]
+pub struct InputNoiseResult {
+    pub output: NoiseResult,
+    pub input_kind: NoiseInputKind,
+    /// Complex output voltage per unit input in the declared polarity (V/V or V/A).
+    pub transfer: Complex64,
+    /// Amplitude density in V/√Hz or A/√Hz. Undefined at zero gain.
+    pub input_noise: Option<f64>,
+}
+
+impl InputNoiseResult {
+    /// Magnitude of the small-signal transfer, in V/V or V/A.
+    pub fn gain(&self) -> f64 {
+        self.transfer.norm()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -71,15 +98,84 @@ impl NoiseAnalysis {
     /// Time-independent affine behavioral sources transfer noise through
     /// their small-signal gains and contribute no intrinsic noise.
     pub fn run(&self, circuit: &Circuit) -> Result<Vec<NoiseResult>> {
-        let output = circuit
-            .get_node_index(&self.output_node)
-            .ok_or_else(|| SpicError::NodeNotFound(self.output_node.clone()))?;
-        let reference = circuit
-            .get_node_index(&self.ref_node)
-            .ok_or_else(|| SpicError::NodeNotFound(self.ref_node.clone()))?;
-        let frequencies =
-            ACAnalysis::new(self.start_freq, self.end_freq, self.num_points).frequencies()?;
-        Self::solve_frequencies(circuit, output, reference, frequencies)
+        self.solve_frequencies(circuit, None, |output, _, _| Ok(output))
+    }
+
+    /// Use the same frequency grid as [Self::run] and refer output noise to
+    /// one independent source. Its AC magnitude and phase are ignored. Its DC
+    /// value still contributes to the operating point of nonlinear devices.
+    pub fn run_with_input(
+        &self,
+        circuit: &Circuit,
+        input_source: &str,
+    ) -> Result<Vec<InputNoiseResult>> {
+        self.run_input(circuit, input_source, None)
+    }
+
+    /// Refer noise to one independent source using .NOISE sweep semantics.
+    /// LIN specifies the total point count, DEC and OCT use points per interval.
+    pub fn run_sweep_with_input(
+        &self,
+        circuit: &Circuit,
+        input_source: &str,
+        mode: ACSweepMode,
+    ) -> Result<Vec<InputNoiseResult>> {
+        self.run_input(circuit, input_source, Some(mode))
+    }
+
+    fn run_input(
+        &self,
+        circuit: &Circuit,
+        input_source: &str,
+        mode: Option<ACSweepMode>,
+    ) -> Result<Vec<InputNoiseResult>> {
+        let index = input_source_index(circuit, input_source)?;
+        let source = circuit.elements()[index].as_any();
+        let (input_kind, p, n) = if let Some(v) = source.downcast_ref::<VoltageSource>() {
+            (NoiseInputKind::Voltage, v.node_p, v.node_n)
+        } else if let Some(i) = source.downcast_ref::<CurrentSource>() {
+            (NoiseInputKind::Current, i.node_p, i.node_n)
+        } else {
+            return Err(SpicError::Analysis(format!(
+                "invalid noise input '{input_source}'"
+            )));
+        };
+        if p == n || p >= circuit.node_count() || n >= circuit.node_count() {
+            return Err(SpicError::Analysis(format!(
+                "invalid terminals on noise input '{input_source}'"
+            )));
+        }
+        self.solve_frequencies(circuit, mode, |output, eq, z| {
+            // The transfer is z^T b for a unit real source. The voltage
+            // source drives its branch equation, and a positive current
+            // source removes current from p and injects it at n.
+            let transfer = match input_kind {
+                NoiseInputKind::Voltage => {
+                    let branch = eq.branch_current_index(input_source).ok_or_else(|| {
+                        SpicError::Analysis(format!("missing noise input branch '{input_source}'"))
+                    })?;
+                    z[branch]
+                }
+                NoiseInputKind::Current => adjoint_node(z, n) - adjoint_node(z, p),
+            };
+            let gain = transfer.norm();
+            let input_noise = (gain != 0.0).then(|| output.total_noise / gain);
+            if !gain.is_finite()
+                || input_noise
+                    .is_some_and(|x| !x.is_finite() || (x == 0.0 && output.total_noise != 0.0))
+            {
+                return Err(SpicError::Analysis(format!(
+                    "unrepresentable input noise for '{input_source}' at {} Hz",
+                    output.frequency
+                )));
+            }
+            Ok(InputNoiseResult {
+                output,
+                input_kind,
+                transfer,
+                input_noise,
+            })
+        })
     }
 
     /// .NOISE uses the .AC frequency grid. The named independent source is
@@ -90,20 +186,28 @@ impl NoiseAnalysis {
         input_source: &str,
         mode: ACSweepMode,
     ) -> Result<Vec<NoiseResult>> {
-        DCSweepAnalysis::find_source_index(circuit, input_source)?;
-        // A constant B... DC card can be lowered to a VoltageSource too.
-        let mut name = input_source;
-        while name.starts_with(['x', 'X']) {
-            let Some((_, local)) = name.split_once('.') else {
-                break;
+        input_source_index(circuit, input_source)?;
+        self.solve_frequencies(circuit, Some(mode), |output, _, _| Ok(output))
+    }
+
+    fn grid(
+        &self,
+        circuit: &Circuit,
+        mode: Option<ACSweepMode>,
+    ) -> Result<(usize, usize, Vec<f64>)> {
+        let grid = ACAnalysis::new(self.start_freq, self.end_freq, self.num_points);
+        let Some(mode) = mode else {
+            let node = |name: &str| {
+                circuit
+                    .get_node_index(name)
+                    .ok_or_else(|| SpicError::NodeNotFound(name.to_owned()))
             };
-            name = local;
-        }
-        if name.starts_with(['b', 'B']) {
-            return Err(SpicError::Analysis(format!(
-                ".NOISE requires an independent source, found '{input_source}'"
-            )));
-        }
+            return Ok((
+                node(&self.output_node)?,
+                node(&self.ref_node)?,
+                grid.frequencies()?,
+            ));
+        };
         let output = noise_node(circuit, &self.output_node)?;
         let reference = noise_node(circuit, &self.ref_node)?;
         if output == reference {
@@ -111,21 +215,21 @@ impl NoiseAnalysis {
                 ".NOISE requires distinct output and reference nodes".into(),
             ));
         }
-        let grid =
-            ACAnalysis::new(self.start_freq, self.end_freq, self.num_points).with_sweep_mode(mode);
+        let grid = grid.with_sweep_mode(mode);
         let frequencies = match mode {
             ACSweepMode::Linear => grid.frequencies()?,
             ACSweepMode::Decade | ACSweepMode::Octave => grid.interval_frequencies()?,
         };
-        Self::solve_frequencies(circuit, output, reference, frequencies)
+        Ok((output, reference, frequencies))
     }
 
-    fn solve_frequencies(
+    fn solve_frequencies<R>(
+        &self,
         circuit: &Circuit,
-        output: usize,
-        reference: usize,
-        frequencies: Vec<f64>,
-    ) -> Result<Vec<NoiseResult>> {
+        mode: Option<ACSweepMode>,
+        finish: impl Fn(NoiseResult, &ComplexEquationSystem, &[Complex64]) -> Result<R>,
+    ) -> Result<Vec<R>> {
+        let (output, reference, frequencies) = self.grid(circuit, mode)?;
         let bias = ac_bias(circuit)?;
         let sources = noise_sources(circuit, bias.as_ref())?;
         let mut results = Vec::with_capacity(frequencies.len());
@@ -161,17 +265,11 @@ impl NoiseAnalysis {
                     SpicError::Solver(format!("noise solve failed at {frequency} Hz: {other}"))
                 }
             })?;
-            let voltage = |node| {
-                if node == 0 {
-                    Complex64::ZERO
-                } else {
-                    z[node - 1]
-                }
-            };
+            let z = z.as_slice();
             let mut total = 0.0_f64;
             let mut contributions = Vec::new();
             for source in &sources {
-                let transfer = voltage(source.p) - voltage(source.n);
+                let transfer = adjoint_node(z, source.p) - adjoint_node(z, source.n);
                 let value = transfer.norm() * source.amplitude;
                 if value > 0.0 {
                     contributions.push(NoiseContribution {
@@ -188,15 +286,38 @@ impl NoiseAnalysis {
                     )));
                 }
             }
-            results.push(NoiseResult {
+            let point = NoiseResult {
                 frequency,
                 total_noise: total,
                 noise_spectral_density: total,
                 contributions,
-            });
+            };
+            results.push(finish(point, &mna.eq, z)?);
         }
         Ok(results)
     }
+}
+
+fn adjoint_node(z: &[Complex64], node: usize) -> Complex64 {
+    node.checked_sub(1).map_or(Complex64::ZERO, |i| z[i])
+}
+
+fn input_source_index(circuit: &Circuit, input_source: &str) -> Result<usize> {
+    let index = DCSweepAnalysis::find_source_index(circuit, input_source)?;
+    // A constant B... DC card can be lowered to a VoltageSource too.
+    let mut name = input_source;
+    while name.starts_with(['x', 'X']) {
+        let Some((_, local)) = name.split_once('.') else {
+            break;
+        };
+        name = local;
+    }
+    if name.starts_with(['b', 'B']) {
+        return Err(SpicError::Analysis(format!(
+            ".NOISE requires an independent source, found '{input_source}'"
+        )));
+    }
+    Ok(index)
 }
 
 fn noise_node(circuit: &Circuit, name: &str) -> Result<usize> {
