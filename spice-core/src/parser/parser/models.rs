@@ -182,14 +182,22 @@ fn mosfet_options(
     operands: &[&str],
     mut visit: impl FnMut(&str, &str) -> Result<()>,
 ) -> Result<()> {
-    let text = operands.join(" ");
-    let options = match text.strip_prefix('(') {
-        Some(inner) => inner
-            .strip_suffix(')')
-            .ok_or_else(|| SpicError::Parse(format!("unterminated MOSFET options for '{name}'")))?,
-        None => &text,
-    };
-    let (prefix, mut rest) = super::values::split_assignment_operand(options);
+    let mut text = operands.join(" ");
+    if text.contains(['(', ')']) {
+        // Both (W=... L=...) and W=... (L=...) occur in legacy decks.
+        // Keep parentheses belonging to scalar arithmetic and functions.
+        let mut groups = super::lines::split_operands(&text, true)
+            .map_err(|error| SpicError::Parse(format!("MOSFET '{name}': {error}")))?;
+        for group in &mut groups {
+            if let Some(inner) = group.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+                if inner.contains('=') {
+                    *group = inner;
+                }
+            }
+        }
+        text = groups.join(" ");
+    }
+    let (prefix, mut rest) = super::values::split_assignment_operand(&text);
     for flag in prefix.split_whitespace() {
         visit(&flag.to_ascii_uppercase(), "")?;
     }
@@ -199,8 +207,12 @@ fn mosfet_options(
         })?;
         let key = key.to_ascii_uppercase();
         if let Some((operand, _)) = value
-            .rsplit_once(char::is_whitespace)
-            .filter(|(_, tail)| tail.eq_ignore_ascii_case("OFF"))
+            .rsplit_once(|ch: char| ch.is_whitespace() || ch == ',')
+            .filter(|(operand, tail)| {
+                // OFF can also be a parameter, as in W=1u + OFF.
+                tail.eq_ignore_ascii_case("OFF")
+                    && !operand.trim_end().ends_with(['+', '-', '*', '/', '^'])
+            })
         {
             visit(&key, operand.trim_end_matches(',').trim_end())?;
             visit("OFF", "")?;

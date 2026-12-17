@@ -56,6 +56,20 @@ fn geometry_overrides_only_the_dimensions_given_on_the_instance() {
 }
 
 #[test]
+fn grouped_dimensions_and_off_flags_keep_the_geometry_operands_intact() {
+    for options in [
+        "W=4u (L=3u)",
+        "(W=4u) (L=3u)",
+        "W=4u,OFF,L=3u",
+        "W=1u + OFF L=OFF",
+        "(W = max(1u, OFF) + 1u, L=(2u + 1u))",
+    ] {
+        let deck = format!(".param OFF=3u\nM1 d g s b NM {options}\n.model NM NMOS");
+        check_geometry(&parse_netlist(&deck).unwrap(), 4e-6, 3e-6);
+    }
+}
+
+#[test]
 fn malformed_geometry_cannot_fall_back_to_model_defaults() {
     for options in [
         "W",
@@ -68,6 +82,10 @@ fn malformed_geometry_cannot_fall_back_to_model_defaults() {
         "W={V(g)}",
         "L={TIME}",
         "(W=2u",
+        "W=2u (L=1u",
+        "W=2u (L=)",
+        "W=2u (L=1u))",
+        "W=2u,OFF,L=0",
         "W=2u L=1e999",
     ] {
         let card = format!("Mbad d g 0 0 NM {options}");
