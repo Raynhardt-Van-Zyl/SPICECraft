@@ -60,6 +60,53 @@ fn controlled_source_transfers_input_noise_through_a_nonreciprocal_network() {
 }
 
 #[test]
+fn behavioral_feedback_preserves_correlated_paths_to_a_differential_output() {
+    let circuit = parse_netlist(
+        "Rin in 0 1k\n\
+         Bamp out 0 V={3*V(in)+1k*I(Bamp)+7}\n\
+         Rload out 0 1k\nCload out 0 1u\n",
+    )
+    .unwrap();
+    let results = NoiseAnalysis::new(1., 1e5, 6)
+        .ref_node("in")
+        .run(&circuit)
+        .unwrap();
+    let thermal = (4. * KB * T * 1000.).sqrt();
+    for point in results {
+        // I(Bamp) flows out of the load. For Rin's noise, Vout/Vin = 3/(2+jwRC).
+        // The same Vin also appears at the reference, so subtract before taking
+        // the magnitude. Rload has a separate transfer factor 1/(2+jwRC).
+        let wrc = TAU * point.frequency * 1e-3;
+        let load = thermal / wrc.hypot(2.);
+        let input = load * wrc.hypot(1.);
+        assert_eq!(point.contributions.len(), 2);
+        assert_eq!(point.contributions[0].source_name, "Rin");
+        assert_eq!(point.contributions[1].source_name, "Rload");
+        close(point.contributions[0].value, input);
+        close(point.contributions[1].value, load);
+        close(point.total_noise, input.hypot(load));
+    }
+}
+
+#[test]
+fn behavioral_dc_offset_biases_diode_and_live_gain_transfers_shot_noise() {
+    let circuit = parse_netlist(
+        "V1 in 0 DC 1 AC 100\nBbias 0 x I={0.5m+0.5m*V(in)}\n\
+         D1 x 0 DM\n.MODEL DM D IS=1e-14 N=1\nBout out 0 V={-2*V(x)+3}\n",
+    )
+    .unwrap();
+    let point = NoiseAnalysis::new(1., 1., 1)
+        .run(&circuit)
+        .unwrap()
+        .remove(0);
+    let expected = 2. * (2. * Q * 1e-3).sqrt() * VT / (1e-3 + 1e-14);
+    assert_eq!(point.contributions.len(), 1);
+    assert_eq!(point.contributions[0].source_name, "D1");
+    assert_eq!(point.contributions[0].noise_type, NoiseType::Shot);
+    assert!((point.total_noise / expected - 1.).abs() < 5e-5);
+}
+
+#[test]
 fn diode_noise_uses_dc_bias_and_differential_resistance() {
     let circuit =
         parse_netlist("* Diode\nI1 0 out 1m\nD1 out 0 DM\n.MODEL DM D IS=1e-14 N=1\n").unwrap();

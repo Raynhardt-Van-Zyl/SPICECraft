@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use spice_core::{
     analysis::{
-        DCAnalysis, DCSweepAnalysis, MonteCarloAnalysis, NoiseAnalysis, ParamSweepAnalysis,
-        PoleZeroAnalysis, TransferFunctionAnalysis, WorstCaseAnalysis,
+        DCAnalysis, DCSweepAnalysis, MonteCarloAnalysis, ParamSweepAnalysis, PoleZeroAnalysis,
+        TransferFunctionAnalysis, WorstCaseAnalysis,
     },
     engine::{AnalysisRequest, RunOutput, SimulationSession},
     parser::parse_netlist,
@@ -165,7 +165,7 @@ fn differently_cased_node_names_cannot_make_reference_resolution_ambiguous() {
 }
 
 #[test]
-fn unsupported_analysis_reports_live_behavioral_source() {
+fn pole_zero_reports_unsupported_live_behavioral_source() {
     let circuit = parse_netlist(
         ".TITLE Unsupported live behavioral analysis\n\
          V1 in 0 2\n\
@@ -173,21 +173,15 @@ fn unsupported_analysis_reports_live_behavioral_source() {
          RLOAD out 0 1k\n",
     )
     .unwrap();
-    let cases = [
-        (
-            NoiseAnalysis::new(1.0, 2.0, 2).run(&circuit).map(|_| ()),
-            "noise",
-        ),
-        (
-            PoleZeroAnalysis::new().run(&circuit).map(|_| ()),
-            "pole-zero",
-        ),
-    ];
-    for (result, mode) in cases {
-        let error = result.unwrap_err().to_string();
-        assert!(error.contains("B1") && error.contains(mode), "{error}");
-        assert!(error.contains("unsupported"), "{error}");
-    }
+    let error = PoleZeroAnalysis::new()
+        .run(&circuit)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("B1") && error.contains("pole-zero"),
+        "{error}"
+    );
+    assert!(error.contains("unsupported"), "{error}");
 }
 
 #[test]

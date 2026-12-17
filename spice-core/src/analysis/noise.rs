@@ -67,8 +67,9 @@ impl NoiseAnalysis {
 
     /// Output-referred, uncorrelated white noise in V/√Hz between the two named nodes.
     /// The requested number of samples spans the full logarithmic range.
+    /// Time-independent affine behavioral sources transfer noise through
+    /// their small-signal gains and contribute no intrinsic noise.
     pub fn run(&self, circuit: &Circuit) -> Result<Vec<NoiseResult>> {
-        crate::solver::mna::require_no_live_references(circuit, "noise")?;
         let output = circuit
             .get_node_index(&self.output_node)
             .ok_or_else(|| SpicError::NodeNotFound(self.output_node.clone()))?;
@@ -88,7 +89,6 @@ impl NoiseAnalysis {
         input_source: &str,
         mode: ACSweepMode,
     ) -> Result<Vec<NoiseResult>> {
-        crate::solver::mna::require_no_live_references(circuit, "noise")?;
         DCSweepAnalysis::find_source_index(circuit, input_source)?;
         // A constant B... DC card can be lowered to a VoltageSource too.
         let mut name = input_source;
@@ -152,8 +152,13 @@ impl NoiseAnalysis {
             if reference != 0 {
                 mna.eq.add_rhs(reference - 1, -Complex64::ONE);
             }
-            let z = mna.solve_ac().map_err(|e| {
-                SpicError::Solver(format!("noise solve failed at {frequency} Hz: {e}"))
+            let z = mna.solve_ac().map_err(|error| match error {
+                SpicError::Analysis(reason) => {
+                    SpicError::Analysis(format!("noise at {frequency} Hz: {reason}"))
+                }
+                other => {
+                    SpicError::Solver(format!("noise solve failed at {frequency} Hz: {other}"))
+                }
             })?;
             let voltage = |node| {
                 if node == 0 {

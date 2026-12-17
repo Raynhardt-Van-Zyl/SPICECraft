@@ -1,11 +1,13 @@
 use spice_core::{
     analysis::{
         noise::{KB, T},
-        NoiseResult,
+        NoiseAnalysis, NoiseResult,
     },
     engine::{AnalysisRequest, RunOutput, SimulationSession},
     netlist::AnalysisSpec,
-    parser::{parse_netlist_document, parse_netlist_full, parse_prepared_netlist, AcSweep},
+    parser::{
+        parse_netlist, parse_netlist_document, parse_netlist_full, parse_prepared_netlist, AcSweep,
+    },
     SpicError,
 };
 use std::f64::consts::TAU;
@@ -52,6 +54,55 @@ fn voltage_noise_is_output_referred_and_uses_ac_grids() {
             assert_eq!(sample.noise_spectral_density, sample.total_noise);
             assert_eq!(sample.contributions.len(), 1);
             assert_eq!(sample.contributions[0].source_name, "R1");
+        }
+    }
+}
+
+#[test]
+fn named_branch_noise_passes_through_an_ideal_behavioral_current_source() {
+    let circuit = ".PARAM gain=2\nVdrive in 0 DC 1 AC 100 90\n\
+                   Bcopy out 0 I={gain*I(Vsense)+3m*V(out)+7m}\n\
+                   Vsense in x 0\nRin x 0 1k\nCload out 0 1u\n";
+    let results = noise(
+        infer(&format!("{circuit}.NOISE V(out) Vdrive DEC 2 1 10k\n")).unwrap(),
+        ("out", "0"),
+    );
+    assert_eq!(results.len(), 9);
+    for point in results {
+        // With Vdrive suppressed, Vsense carries the full Rin noise current.
+        // The feedback term supplies a noiseless 3 mS output conductance.
+        let expected =
+            2. * (4. * KB * T / 1000.).sqrt() / (TAU * point.frequency * 1e-6).hypot(3e-3);
+        assert_eq!(point.contributions.len(), 1);
+        assert_eq!(point.contributions[0].source_name, "Rin");
+        assert!((point.total_noise / expected - 1.).abs() < 1e-7);
+    }
+    let error = infer(&format!("{circuit}.NOISE V(out) Bcopy LIN 1 1 1\n")).unwrap_err();
+    assert!(error.to_string().contains("independent"), "{error}");
+}
+
+#[test]
+fn noise_reports_invalid_live_references_even_without_intrinsic_noise_sources() {
+    for (expression, reason) in [
+        ("V(missing)-V(missing)", "unknown node"),
+        ("I(Bbad)", "supported AC branch current"),
+        ("I(absent)", "unknown device"),
+        ("V(in)*V(in)", "non-affine"),
+        ("V(in)*TIME", "TIME"),
+        ("V(in)+SIN(TIME(1))", "TIME"),
+        ("1e308*V(in)*1e308", "non-finite"),
+    ] {
+        let deck = format!("Vin in 0 AC 1\nBbad out 0 I={{{expression}}}\n");
+        let circuit = parse_netlist(&deck).unwrap();
+        for error in [
+            NoiseAnalysis::new(10., 100., 2).run(&circuit).unwrap_err(),
+            infer(&format!("{deck}.NOISE V(out) Vin LIN 2 10 100\n")).unwrap_err(),
+        ] {
+            assert!(
+                matches!(&error, SpicError::Analysis(message)
+                    if message.contains("noise at 10 Hz") && message.contains("Bbad") && message.contains(reason)),
+                "{expression}: {error}"
+            );
         }
     }
 }
