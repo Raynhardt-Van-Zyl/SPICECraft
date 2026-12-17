@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 102 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,223 scalar
+The 105 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,511 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -59,6 +59,8 @@ control commands or output conventions.
 | MOS1 with lateral diffusion and an instance multiplier, linear region and saturation | 10 nV absolute on DC bias and 1e−8 relative on real gain at 1 kHz |
 | MOS1 overlap capacitances, imaginary currents at all four terminals from 1 kHz to 1 MHz | 1e−8 relative |
 | MOS1 gate voltage during and after a drain ramp, eight samples per geometry and polarity | 100 nV absolute |
+| MOS1 bulk junctions, 138 DC branch currents and 138 signed conductances at 1 kHz | Larger of 10 ppm and 1e−21 A or S |
+| MOS1 substrate voltage under 1 mA DC and 1 µA AC drive | 1 µV absolute on bias and 1 ppm on the real AC voltage at 1 kHz |
 | MOS1 body junctions at −40, 35 and 100 °C, imaginary drain, source and body currents at 1 MHz | 1e−7 relative |
 | MOS1 area and sidewall capacitances with default grading and explicit overrides, 24 samples | 1e−7 relative |
 | MOS1 drain and source voltages during body junction charging and discharging | 0.5 µV absolute |
@@ -497,8 +499,9 @@ shunts to isolate the much smaller reverse leakage at −40 °C.
 The NMOS and PMOS tests each use a 5 kΩ load and repeat the measurements
 after swapping drain and source. At 0.5 V reverse body bias, the four DC
 samples span the nominal model temperature of 20 °C. The wider tolerance at
-100 °C accounts for substrate junction leakage in ngspice that SPICECraft's
-channel model omits.
+100 °C accounts for different default substrate leakage. For compatibility
+with earlier decks, SPICECraft defaults to `IS=0`. ngspice 44.2 defaults to
+`IS=1e-14`.
 
 At 27 °C, the tests sweep the reverse body bias from zero to 1 V. After
 restoring the 0.5 V bias they apply a 1 V AC drive to the gate and then to
@@ -527,6 +530,27 @@ capacitance give a 360 ns time constant. Both simulators must reproduce
 the exponential rise to ±48.507 mV and the subsequent decay toward zero.
 Repeating the ramp on the 16 µm wide device with `M=2.5` gives a 750 ns
 time constant and a peak of ±49.931 mV.
+
+The [body current tests](spice-core/tests/ngspice_reference/mos_body.rs)
+hold the channel in cutoff and measure the signed drain, source and
+substrate currents. A 1 V AC substrate drive gives the corresponding
+conductances. With `IS=1n JS=20 AD=100p AS=80p M=2.5`, the density times
+each area and multiplier gives saturation currents of 5 and 4 nA. Omitting
+or zeroing either area or `JS` selects `M × IS` on both junctions, giving
+2.5 nA each.
+
+Both polarities run at the nominal 35 °C and at −40, 27 and 100 °C.
+The tests set ngspice's junction shunts to `1e-30` S and remove the current
+drawn by SPICECraft's 1 pS node shunts. ngspice 44.2 drops the exponential
+term at a reverse bias of three thermal voltages. This causes a jump of
+about 5% of the saturation current. SPICECraft evaluates the smooth
+Shockley law throughout. The reverse-bias comparisons use 25 mV, where
+both models retain the exponential, and 1.8 to 2 V, where it is negligible.
+
+A current-driven test grounds both diffusions, putting the two junctions
+in parallel. With `JS=.05` their combined nominal saturation current is
+22.5 pA. At 35 °C a 1 mA bias gives a substrate voltage magnitude of
+0.467615 V. A 1 µA AC drive produces about 26.55 µV at 1 kHz.
 
 The body junction tests drive the substrate at 1 MHz with the gate
 grounded and the drain and source held at fixed voltages. Comparing

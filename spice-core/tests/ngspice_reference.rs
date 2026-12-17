@@ -1,4 +1,7 @@
 //! Optional comparisons against the ngspice executable. See NGSPICE.md.
+#[path = "ngspice_reference/mos_body.rs"]
+mod mos_body;
+
 use spice_core::analysis::measure::AnalysisKind;
 use spice_core::analysis::{
     ACAnalysis, ACSweepMode, DCAnalysis, NoiseAnalysis, NoiseInputKind, NoiseType, PZResult,
