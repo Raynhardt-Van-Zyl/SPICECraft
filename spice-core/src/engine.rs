@@ -407,6 +407,17 @@ impl SimulationSession {
                 )?;
                 Ok(RunOutput::TransferFunction { result })
             }
+            AnalysisRequest::CurrentTransfer {
+                output_source,
+                input_source,
+            } => {
+                let result = TransferFunctionAnalysis::new().run_current(
+                    &self.circuit,
+                    &input_source,
+                    &output_source,
+                )?;
+                Ok(RunOutput::TransferFunction { result })
+            }
             AnalysisRequest::TransferFunction {
                 input_source,
                 output_node,

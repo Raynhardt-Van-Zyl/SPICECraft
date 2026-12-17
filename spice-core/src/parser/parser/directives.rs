@@ -142,16 +142,42 @@ impl<'a> super::NetlistParser<'a> {
 }
 
 fn parse_transfer_function(parts: &[&str]) -> crate::Result<AnalysisDirective> {
-    let invalid =
-        || SpicError::Parse(".TF requires V(out[,ref]) and an independent source name".into());
+    let invalid = || {
+        SpicError::Parse(
+            ".TF requires V(out[,ref]) or I(Vsense) followed by an independent source name".into(),
+        )
+    };
+    let valid_source = |name: &str| {
+        !name.is_empty()
+            && !name.contains(['(', ')', ',', '=', '{', '}', '\'', '"'])
+            && !name.contains(|ch: char| ch.is_whitespace() || ch.is_control())
+    };
     let [_, measurement @ .., source] = parts else {
         return Err(invalid());
     };
+    if !valid_source(source) {
+        return Err(invalid());
+    }
+    let input_source = (*source).to_string();
     let measurement = measurement.join(" ");
+    if let Some(rest) = measurement.strip_prefix(['I', 'i']) {
+        // Flattened source names can start with a subcircuit instance.
+        // Validate the device type after the circuit has been assembled.
+        let output_source = rest
+            .trim_start()
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .map(str::trim)
+            .filter(|name| valid_source(name))
+            .ok_or_else(invalid)?;
+        return Ok(AnalysisDirective::CurrentTransfer {
+            output_source: output_source.to_owned(),
+            input_source,
+        });
+    }
     let Some((positive, negative, "")) = super::NetlistParser::voltage_probe(&measurement) else {
         return Err(invalid());
     };
-    let input_source = (*source).to_string();
     Ok(match negative {
         Some(reference) => AnalysisDirective::DifferentialTransfer {
             output_positive: positive.to_string(),

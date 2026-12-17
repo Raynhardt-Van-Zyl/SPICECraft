@@ -50,7 +50,27 @@ in logarithmic form when needed to keep the current and its derivative finite.
   Use `.TF V(a,b) V1` for a [differential
   output](spice-core/tests/integration_differential_transfer.rs). The test
   current flows into a and out of b. Swapping terminals reverses gain and keeps
-  output resistance unchanged. Current-output directives are unsupported.
+  output resistance unchanged.
+- `.TF I(Vsense) Vin` measures the small-signal current entering the positive
+  terminal of an independent voltage source. Gain is A/V for voltage drive
+  and A/A for current drive. Insert a 0 V source in series with a load to
+  sense current without changing its DC bias. A nonzero source sets the
+  nominal bias before linearization. Reversing a zero-volt sensor reverses
+  the gain. Both source names support case-insensitive hierarchical lookup.
+  The [current transfer tests](spice-core/tests/integration_current_transfer.rs)
+  include a floating sensor and a biased diode.
+- Output resistance at a current sensor is `−1 / I(Vsense)` with a 1 V
+  increment on that source, all other independent increments zero and
+  dependent sources active. This retains negative resistance. When the
+  input and sensor are the same source, both impedances are identical.
+  Call `TransferFunctionAnalysis::run_current(&circuit, "Vin", "Vsense")`
+  from Rust. The existing result and CSV output label is `I(Vsense)`.
+
+In the [feedback example](spice-core/examples/current_transfer.cir), a
+transconductance of 2 mA/V drives two parallel 1 kΩ loads. An F source
+withdraws an additional half of the sensed load current. The drive splits
+into `I + I + 0.5 I`, giving a gain of 0.8 mA/V. The sensor sees 2.5 kΩ
+because the dependent source remains active during the resistance test.
 
 [DC tests](spice-core/tests/integration_dc_analysis.rs) check the 1 kΩ and 2 kΩ divider,
 a current sink's sign, the diode differential resistance, switch feedback and source
@@ -935,7 +955,8 @@ evaluate to finite constants using the netlist parameters.
   failed device iteration can trigger a shorter retry.
 - Construct diodes with `Diode::new` or `Diode::with_params`. Update exhaustive matches
   for `RunOutput::Measurements`, `AnalysisRequest::PoleZeroLine`,
-  `AnalysisRequest::SensitivityLine`, `AnalysisRequest::DcSweepStep`, `AnalysisRequest::AcPerInterval`,
+  `AnalysisRequest::CurrentTransfer`, `AnalysisDirective::CurrentTransfer`,
+  `AnalysisSpec::CurrentTransfer`, `AnalysisRequest::SensitivityLine`, `AnalysisRequest::DcSweepStep`, `AnalysisRequest::AcPerInterval`,
   `AnalysisRequest::TransientWindow`, `AnalysisDirective::TranWindow`,
   `AnalysisSpec::TransientWindow`, `AcSweep::Logarithmic`, `IntegrationMethod::BackwardEuler` and the `TransferFunction` variants of
   `AnalysisDirective` and `AnalysisSpec`. Source and temperature sweep voltage rows

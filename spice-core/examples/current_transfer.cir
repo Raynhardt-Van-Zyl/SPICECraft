@@ -1,0 +1,11 @@
+.TITLE Measure load current with a zero-volt series sensor
+Vin in 0 1
+Rin in 0 10k
+Gdrive 0 out in 0 2m
+Rout out 0 1k
+Vsense out load 0
+Rload load 0 1k
+* Feed half of the sensed current back into the output load
+Ffeedback out 0 Vsense .5
+.TF I(Vsense) Vin
+.END

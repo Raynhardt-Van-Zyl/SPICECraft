@@ -376,6 +376,40 @@ fn transfer_directive_round_trips_through_the_parser_and_engine() {
 }
 
 #[test]
+fn current_transfer_preserves_bare_source_names_in_all_request_forms() {
+    use spice_core::{
+        netlist::AnalysisSpec,
+        parser::{parse_netlist_document, AnalysisDirective},
+    };
+
+    for (line, sense, drive) in [
+        (".TF I(V1) V1", "V1", "V1"),
+        (".tf i ( Xbias.Vtap ) Iin ; sensor", "Xbias.Vtap", "Iin"),
+        (".Tf i( Vsense ) X1.vIn", "Vsense", "X1.vIn"),
+    ] {
+        let document = parse_netlist_document(&format!("{DIVIDER}{line}\n")).unwrap();
+        let directive = AnalysisDirective::CurrentTransfer {
+            output_source: sense.into(),
+            input_source: drive.into(),
+        };
+        assert_eq!(document.analyses, [AnalysisSpec::from(directive.clone())]);
+        assert_eq!(
+            AnalysisDirective::from(document.analyses[0].clone()),
+            directive
+        );
+        let AnalysisRequest::CurrentTransfer {
+            output_source,
+            input_source,
+        } = AnalysisRequest::infer_from_specs(&document.analyses)
+        else {
+            panic!("expected current transfer for {line}");
+        };
+        assert_eq!(output_source, sense);
+        assert_eq!(input_source, drive);
+    }
+}
+
+#[test]
 fn unsupported_transfer_directives_do_not_fall_back_to_dc() {
     for operands in [
         "",
@@ -384,12 +418,27 @@ fn unsupported_transfer_directives_do_not_fall_back_to_dc() {
         "V(out,in,0) V1",
         "V(out,) V1",
         "V(,in) V1",
-        "I(V1) V1",
+        "I() V1",
+        "I ( ) V1",
+        "I(V1)",
+        "I V1 V1",
+        "I(V1 V1",
+        "I(V1)) V1",
+        "I(V1,Vsense) V1",
+        "I(V1 V2) V1",
+        "I(V(V1)) V1",
+        "I({V1}) V1",
+        "I(V1)=0 V1",
+        "I(V1) V(V1)",
+        "I(V1) V1 extra",
         "V(out) V1 extra",
     ] {
         let deck = format!("{DIVIDER}.TF {operands}\n");
-        assert!(matches!(SimulationSession::from_netlist(&deck),
-            Err(SpicError::Parse(message)) if message.contains(".TF")));
+        assert!(
+            matches!(SimulationSession::from_netlist(&deck),
+            Err(SpicError::Parse(message)) if message.contains(".TF")),
+            "{operands}"
+        );
     }
 }
 

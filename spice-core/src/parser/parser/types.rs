@@ -50,6 +50,11 @@ pub enum AnalysisDirective {
         output_negative: String,
         input_source: String,
     },
+    /// Small-signal current into the positive terminal of a voltage source.
+    CurrentTransfer {
+        output_source: String,
+        input_source: String,
+    },
     TransferFunction {
         output_node: String,
         input_source: String,

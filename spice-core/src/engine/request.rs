@@ -85,6 +85,12 @@ pub enum AnalysisRequest {
         output_negative: String,
         input_source: String,
     },
+    /// DC transfer to the branch current of an independent voltage source.
+    /// Both fields take bare source names, for example `Vsense` and `Vin`.
+    CurrentTransfer {
+        output_source: String,
+        input_source: String,
+    },
     TransferFunction {
         input_source: String,
         output_node: String,
@@ -219,6 +225,15 @@ impl AnalysisRequest {
                         output_negative: output_negative.clone(),
                         input_source: input_source.clone(),
                     }
+                }
+                AnalysisSpec::CurrentTransfer {
+                    output_source,
+                    input_source,
+                } => {
+                    return Self::CurrentTransfer {
+                        output_source: output_source.clone(),
+                        input_source: input_source.clone(),
+                    };
                 }
                 AnalysisSpec::TransferFunction {
                     output_node,
