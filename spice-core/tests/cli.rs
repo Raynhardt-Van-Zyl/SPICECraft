@@ -125,3 +125,17 @@ fn named_parameters_reach_the_csv_axis_and_all_solved_rows() {
     }
     assert!(lines.next().is_none());
 }
+
+#[test]
+fn explicit_temperature_reaches_the_operating_point() {
+    let deck = "V1 in 0 5\nR1 in out 1k\nD1 out 0 DM\n.MODEL DM D\n";
+    for (temp, expected) in [(27, 0.692888), (85, 0.596611)] {
+        let text = csv(pipe(&format!("{deck}.TEMP {temp}\n.OP\n")));
+        let row = numbers(text.lines().nth(1).unwrap());
+        assert!((row[1] - expected).abs() < 1e-6, "{text}");
+    }
+    let output = pipe(&format!("{deck}.TEMP -300\n"));
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains(".TEMP"));
+}

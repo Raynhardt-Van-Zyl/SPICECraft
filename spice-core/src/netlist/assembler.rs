@@ -107,6 +107,11 @@ fn assemble_source_text(document: &NetlistDocument) -> Result<AssemblyResult> {
             control_block: parsed.control_block,
         }
     };
+    if let Some(celsius) = document.temperature_c {
+        if result.circuit.ambient_temperature_c() != Some(celsius) {
+            result.circuit.set_temperature(celsius)?;
+        }
+    }
     if !document.analyses.is_empty() {
         result.analyses.clone_from(&document.analyses);
     }

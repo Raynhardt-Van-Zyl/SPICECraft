@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 pub(crate) struct NetlistCatalog {
     pub(crate) params: HashMap<String, f64>,
+    pub(crate) temperature_c: Option<f64>,
     pub(crate) subcircuit_defs: Vec<SubcircuitSpec>,
     pub(crate) control_block: Option<ControlBlock>,
     pub(crate) analyses: Vec<AnalysisDirective>,
@@ -43,6 +44,7 @@ impl<'a> NetlistParser<'a> {
         let mut analyses: Vec<AnalysisDirective> = Vec::new();
         let mut default_ac_source: Option<(f64, f64)> = None;
         let mut model_lines = Vec::new();
+        let mut temperature = None;
         let mut parameter_declarations = Ok(Vec::new());
         let mut step_directives = Vec::new();
         let mut incompatible_step_analysis = None;
@@ -61,6 +63,29 @@ impl<'a> NetlistParser<'a> {
                 .next()
                 .and_then(|line| line.split_whitespace().next())
                 .filter(|_| !in_control && !in_subckt);
+            if !in_control && (keyword == Some(".TEMP") || sweep_keyword == Some(".TEMP")) {
+                if in_subckt || temperature.is_some() {
+                    return Err(SpicError::Parse(
+                        "only one top-level .TEMP directive is supported".into(),
+                    ));
+                }
+                let statement = trimmed.split(';').next().unwrap_or_default();
+                let operand = statement[5..].trim();
+                if operand.is_empty()
+                    || (operand.contains(char::is_whitespace) && !operand.starts_with(['{', '\'']))
+                {
+                    return Err(SpicError::Parse(
+                        ".TEMP requires one temperature in °C".into(),
+                    ));
+                }
+                // A prepared sweep may reuse a literal temperature. Expressions
+                // dependent on the stepped parameter would need rebinding.
+                if parameter_declarations.is_ok() && Self::finite_literal(operand).is_none() {
+                    parameter_declarations = Err("parameter sweep requires a literal .TEMP".into());
+                }
+                temperature = Some(operand);
+                continue;
+            }
             let non_dc_analysis = sweep_keyword.filter(|keyword| {
                 !matches!(keyword.trim_start_matches('.'), "OP" | "STEP")
                     && Self::is_analysis_directive(keyword)
@@ -198,8 +223,21 @@ impl<'a> NetlistParser<'a> {
         // Model values can reference globals declared later in the deck.
         // Resolve once for both the typed and source assembly paths.
         let models = Self::parse_models(&model_lines, &params)?;
+        let temperature_c = temperature
+            .map(|operand| {
+                let temperature = Self::scalar_value(operand, &params)
+                    .map_err(|message| SpicError::Parse(format!("invalid .TEMP: {message}")))?;
+                if !temperature.is_finite() || temperature <= -273.15 {
+                    return Err(SpicError::Parse(
+                        ".TEMP must be finite and above absolute zero".into(),
+                    ));
+                }
+                Ok(temperature)
+            })
+            .transpose()?;
         Ok(NetlistCatalog {
             params,
+            temperature_c,
             subcircuit_defs,
             control_block,
             analyses,

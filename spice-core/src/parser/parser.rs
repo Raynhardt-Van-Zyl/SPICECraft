@@ -168,6 +168,7 @@ impl<'a> NetlistParser<'a> {
             title: title.to_string(),
             components,
             models: catalog.models,
+            temperature_c: catalog.temperature_c,
             subcircuits: catalog.subcircuit_defs,
             analyses: catalog
                 .analyses

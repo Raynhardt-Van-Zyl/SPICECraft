@@ -405,6 +405,12 @@ pub(super) fn assemble_typed_document(
         return None;
     }
 
+    if let Some(celsius) = document.temperature_c {
+        if let Err(error) = circuit.set_temperature(celsius) {
+            return Some(Err(error));
+        }
+    }
+
     Some(Ok(AssemblyResult {
         circuit,
         analyses: document.analyses.clone(),

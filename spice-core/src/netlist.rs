@@ -19,6 +19,8 @@ pub struct NetlistDocument {
     pub analyses: Vec<AnalysisSpec>,
     pub control_block: Option<ControlBlock>,
     pub parameters: ParameterSet,
+    /// Operating temperature in °C, applied after hierarchical expansion.
+    pub temperature_c: Option<f64>,
     pub source_text: String,
 }
 
@@ -32,6 +34,7 @@ impl NetlistDocument {
             analyses: Vec::new(),
             control_block: None,
             parameters: ParameterSet::default(),
+            temperature_c: None,
             source_text: source_text.into(),
         }
     }

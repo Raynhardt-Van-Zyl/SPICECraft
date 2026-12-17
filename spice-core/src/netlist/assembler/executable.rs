@@ -18,6 +18,7 @@ impl<'a> NetlistParser<'a> {
             control_block,
             analyses,
             default_ac_source,
+            temperature_c,
             models,
             ..
         } = self.collect_catalog()?;
@@ -567,6 +568,9 @@ impl<'a> NetlistParser<'a> {
             }
         }
 
+        if let Some(celsius) = temperature_c {
+            flattened.set_temperature(celsius)?;
+        }
         Ok(ParsedNetlist {
             circuit: flattened,
             analyses,
