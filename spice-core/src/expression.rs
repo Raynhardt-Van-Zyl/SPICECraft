@@ -214,10 +214,11 @@ impl Expr {
             Expr::Div(a, b) => {
                 let a_val = a.evaluate_bounded(ctx)?;
                 let b_val = b.evaluate_bounded(ctx)?;
-                if b_val.abs() < 1e-30 {
+                if b_val == 0.0 || !b_val.is_finite() {
                     return None;
                 }
-                Some(a_val / b_val)
+                let quotient = a_val / b_val;
+                quotient.is_finite().then_some(quotient)
             }
             Expr::Pow(a, b) => {
                 let a_val = a.evaluate_bounded(ctx)?;

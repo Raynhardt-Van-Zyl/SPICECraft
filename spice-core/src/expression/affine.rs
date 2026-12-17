@@ -67,17 +67,29 @@ impl<'a> AffineExpression<'a> {
         self.check_finite()
     }
 
+    fn map_terms(mut self, apply: impl Fn(f64) -> Result<f64, String>) -> Result<Self, String> {
+        self.constant = apply(self.constant)?;
+        for coefficient in self.coefficients.values_mut() {
+            *coefficient = apply(*coefficient)?;
+        }
+        self.check_finite()
+    }
+
     fn scale(mut self, factor: f64) -> Result<Self, String> {
         if factor == 0.0 {
             self.constant = 0.0;
             self.coefficients.clear();
             return Ok(self);
         }
-        self.constant = scale_coefficient(self.constant, factor)?;
-        for coefficient in self.coefficients.values_mut() {
-            *coefficient = scale_coefficient(*coefficient, factor)?;
-        }
-        self.check_finite()
+        self.map_terms(|value| {
+            let product = value * factor;
+            // A sign change or a unit reference times a subnormal literal is exact.
+            if factor.abs() == 1.0 || value.abs() == 1.0 {
+                Ok(product)
+            } else {
+                check_underflow(value, product)
+            }
+        })
     }
 
     fn multiply(mut self, mut other: Self) -> Result<Self, String> {
@@ -93,11 +105,12 @@ impl<'a> AffineExpression<'a> {
 
     fn divide(mut self, divisor: Self) -> Result<Self, String> {
         let constant = divisor.require_constant("division by a circuit-dependent term")?;
-        if constant.abs() < 1e-30 {
+        if constant == 0.0 {
             return Err("division by zero in behavioral expression".into());
         }
         self.references.extend(divisor.references);
-        self.scale(1.0 / constant)
+        // The reciprocal of a subnormal can overflow even when every quotient is finite.
+        self.map_terms(|value| check_underflow(value, value / constant))
     }
 
     fn power(mut self, exponent: Self) -> Result<Self, String> {
@@ -117,8 +130,7 @@ impl<'a> AffineExpression<'a> {
     }
 }
 
-fn scale_coefficient(value: f64, factor: f64) -> Result<f64, String> {
-    let scaled = value * factor;
+fn check_underflow(value: f64, scaled: f64) -> Result<f64, String> {
     if value != 0.0 && scaled.abs() < f64::MIN_POSITIVE {
         return Err("floating-point underflow in a behavioral expression coefficient".into());
     }
