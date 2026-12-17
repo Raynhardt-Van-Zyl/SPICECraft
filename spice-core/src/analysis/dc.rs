@@ -3,7 +3,8 @@ use crate::circuit::elements::{
     ElementType, Inductor, Mosfet, MosfetState, Resistor, VoltageSource, BJT,
 };
 use crate::circuit::{
-    Circuit, CurrentControlledSwitch, Element, ElementState, VoltageControlledSwitch,
+    validate_temperature, Circuit, CurrentControlledSwitch, Element, ElementState,
+    VoltageControlledSwitch,
 };
 use crate::solver::mna::first_live_source_name;
 use crate::solver::{MNAMatrix, NewtonRaphson};
@@ -69,6 +70,11 @@ pub(super) fn validate_dc_trial_value(element: &dyn Element, value: f64) -> Resu
     if value == 0.0 && device.is::<Resistor>() {
         return Err(SpicError::Analysis(format!(
             "zero trial resistance for element '{name}'"
+        )));
+    }
+    if device.is::<Resistor>() && !value.recip().is_finite() {
+        return Err(SpicError::Analysis(format!(
+            "non-finite trial conductance for element '{name}'"
         )));
     }
     Ok(value)
@@ -370,9 +376,46 @@ impl DCAnalysis {
 
 #[derive(Debug, Clone)]
 pub struct DCSweepResult {
+    /// Sweep coordinates in volts, amperes, ohms or degrees Celsius.
     pub source_values: Vec<f64>,
     pub node_voltages: Vec<DVector<f64>>,
+    /// Original spelling of the swept element name or TEMP.
     pub source_name: String,
+}
+
+enum DcTarget {
+    Source(usize),
+    Resistor(usize),
+    Temperature,
+}
+
+impl DcTarget {
+    fn resolve(circuit: &Circuit, name: &str) -> Result<Self> {
+        if name.eq_ignore_ascii_case("TEMP") {
+            return Ok(Self::Temperature);
+        }
+        let mut matches = circuit
+            .elements()
+            .iter()
+            .enumerate()
+            .filter(|(_, element)| element.get_name().eq_ignore_ascii_case(name));
+        let (index, element) = matches
+            .next()
+            .ok_or_else(|| SpicError::Analysis(format!("DC target '{name}' not found")))?;
+        if matches.next().is_some() {
+            return Err(SpicError::Analysis(format!("Ambiguous DC target '{name}'")));
+        }
+        let device = element.as_any();
+        if device.is::<VoltageSource>() || device.is::<CurrentSource>() {
+            Ok(Self::Source(index))
+        } else if device.is::<Resistor>() {
+            Ok(Self::Resistor(index))
+        } else {
+            Err(SpicError::Analysis(format!(
+                "'{name}' must be an independent voltage or current source, a resistor or TEMP"
+            )))
+        }
+    }
 }
 
 pub struct DCSweepAnalysis {
@@ -393,26 +436,12 @@ impl DCSweepAnalysis {
     }
 
     pub(super) fn find_source_index(circuit: &Circuit, source_name: &str) -> Result<usize> {
-        let mut sources = circuit
-            .elements()
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.get_name().eq_ignore_ascii_case(source_name));
-        let (index, element) = sources
-            .next()
-            .ok_or_else(|| SpicError::Analysis(format!("Source '{source_name}' not found")))?;
-        if sources.next().is_some() {
-            return Err(SpicError::Analysis(format!(
-                "Ambiguous source '{source_name}'"
-            )));
-        }
-        let device = element.as_any();
-        if !device.is::<VoltageSource>() && !device.is::<CurrentSource>() {
-            return Err(SpicError::Analysis(format!(
+        match DcTarget::resolve(circuit, source_name)? {
+            DcTarget::Source(index) => Ok(index),
+            _ => Err(SpicError::Analysis(format!(
                 "'{source_name}' must be an independent voltage or current source"
-            )));
+            ))),
         }
-        Ok(index)
     }
 
     /// Sweep a fixed number of evenly spaced samples, including both endpoints for points > 1.
@@ -430,7 +459,7 @@ impl DCSweepAnalysis {
             ));
         }
         let values = super::param_sweep::fixed_sweep_grid(start, end, points)?;
-        self.sweep_values(circuit, source_name, values)
+        self.sweep_values(circuit, source_name, end, values)
     }
 
     /// Sweep in signed increments. An off-grid stop is a bound, not an extra sample.
@@ -452,17 +481,41 @@ impl DCSweepAnalysis {
         .map_err(|error| {
             SpicError::Analysis(format!("invalid .DC grid for '{source_name}': {error}"))
         })?;
-        self.sweep_values(circuit, source_name, values)
+        self.sweep_values(circuit, source_name, end, values)
     }
 
     fn sweep_values(
         &self,
         circuit: &mut Circuit,
         source_name: &str,
+        stop: f64,
         source_values: Vec<f64>,
     ) -> Result<DCSweepResult> {
-        let index = Self::find_source_index(circuit, source_name)?;
+        let target = DcTarget::resolve(circuit, source_name)?;
         MNAMatrix::validate_dc_references(circuit)?;
+        // Both grids include the start. The stop can be off-grid, or
+        // omitted by a one-point request, but must still be admissible.
+        let start = source_values[0];
+        let index = match target {
+            DcTarget::Temperature => {
+                validate_temperature(start)?;
+                validate_temperature(stop)?;
+                let result = super::ParamSweepAnalysis { inner: self.newton }
+                    .solve_temperature_trials(circuit, source_values)?;
+                return Ok(DCSweepResult {
+                    source_name: source_name.to_owned(),
+                    source_values: result.step_values,
+                    node_voltages: result.node_voltages,
+                });
+            }
+            DcTarget::Resistor(index) => {
+                let resistor = circuit.elements()[index].as_ref();
+                validate_dc_trial_value(resistor, start)?;
+                validate_dc_trial_value(resistor, stop)?;
+                index
+            }
+            DcTarget::Source(index) => index,
+        };
         let original = circuit.elements()[index].get_value();
         let analysis = DCAnalysis {
             newton: self.newton,

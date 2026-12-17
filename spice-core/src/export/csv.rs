@@ -1,6 +1,6 @@
-use super::chrono_lite_date;
+use super::{chrono_lite_date, SweepAxis};
 use crate::{
-    analysis::{DistoResult, FourierResult, PZResult, SensResult, StepType},
+    analysis::{DistoResult, FourierResult, PZResult, SensResult},
     engine::RunOutput,
 };
 use nalgebra::DVector;
@@ -378,13 +378,22 @@ fn unsupported(output: &RunOutput) -> io::Error {
     ))
 }
 
+fn sweep_header(axis: SweepAxis<'_>) -> String {
+    match axis {
+        SweepAxis::Temperature => "Temperature (degC)".into(),
+        SweepAxis::Resistance(name) => format!("Resistance ({name}, ohm)"),
+        SweepAxis::Source(name) => format!("Source ({name})"),
+        SweepAxis::Parameter(name) => format!("Parameter ({name})"),
+    }
+}
+
 fn write_validated(writer: &mut impl Write, output: &RunOutput) -> io::Result<()> {
     match output {
         RunOutput::OperatingPoint { nodes, voltages } => write_dc(writer, nodes, voltages)?,
         RunOutput::DcSweep { nodes, result } => {
             write_series(
                 writer,
-                &format!("Source ({})", result.source_name),
+                &sweep_header(SweepAxis::dc(&result.source_name)),
                 &result.source_values,
                 nodes,
                 &result.node_voltages,
@@ -408,14 +417,9 @@ fn write_validated(writer: &mut impl Write, output: &RunOutput) -> io::Result<()
             )?;
         }
         RunOutput::ParameterSweep { nodes, result, .. } => {
-            let axis = match &result.step_type {
-                StepType::Source { name } => format!("Source ({name})"),
-                StepType::Param { name } => format!("Parameter ({name})"),
-                StepType::Temp => "Temperature (degC)".into(),
-            };
             write_series(
                 writer,
-                &axis,
+                &sweep_header(SweepAxis::step(&result.step_type)),
                 &result.step_values,
                 nodes,
                 &result.node_voltages,

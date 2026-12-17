@@ -1,5 +1,5 @@
-use super::chrono_lite_date;
-use crate::analysis::{DCSweepResult, StepResult, StepType};
+use super::{chrono_lite_date, designator, SweepAxis};
+use crate::analysis::{DCSweepResult, StepResult};
 use nalgebra::DVector;
 use num_complex::Complex64;
 use std::collections::HashSet;
@@ -65,9 +65,9 @@ impl RawFileWriter {
         node_names: &[String],
         result: &DCSweepResult,
     ) -> io::Result<()> {
-        self.write_source_sweep(
+        self.write_sweep(
             node_names,
-            &result.source_name,
+            SweepAxis::dc(&result.source_name),
             &result.source_values,
             &result.node_voltages,
         )
@@ -80,64 +80,51 @@ impl RawFileWriter {
         node_names: &[String],
         result: &StepResult,
     ) -> io::Result<()> {
-        let values = &result.step_values;
-        let voltages = &result.node_voltages;
-        match &result.step_type {
-            StepType::Source { name } => {
-                self.write_source_sweep(node_names, name, values, voltages)
-            }
-            StepType::Temp => self.write_plot(
-                "DC Temperature Sweep (degC)",
-                "DC transfer characteristic",
-                Some(Scale {
-                    name: "temp-sweep",
-                    kind: "temp-sweep",
-                    values,
-                }),
-                node_names,
-                voltages,
-            ),
-            StepType::Param { name } => {
-                validate_target(name)?;
-                self.write_plot(
-                    &format!("DC Parameter Sweep ({name})"),
-                    "DC transfer characteristic",
-                    Some(Scale {
-                        name,
-                        kind: "notype",
-                        values,
-                    }),
-                    node_names,
-                    voltages,
-                )
-            }
-        }
+        self.write_sweep(
+            node_names,
+            SweepAxis::step(&result.step_type),
+            &result.step_values,
+            &result.node_voltages,
+        )
     }
 
-    fn write_source_sweep(
+    fn write_sweep(
         &self,
         node_names: &[String],
-        target: &str,
+        axis: SweepAxis<'_>,
         values: &[f64],
         voltages: &[DVector<f64>],
     ) -> io::Result<()> {
-        validate_target(target)?;
-        // Flattened names are scoped as X1.X2.Vbias. A programmatic
-        // source can have no SPICE designator, so leave its units unknown.
-        let mut local = target;
-        while local.starts_with(['X', 'x']) {
-            let Some((_, rest)) = local.split_once('.') else {
-                break;
-            };
-            local = rest;
-        }
-        let (name, kind) = match local.as_bytes().first() {
-            Some(b'V' | b'v') => ("v(v-sweep)", "voltage"),
-            Some(b'I' | b'i') => ("i(i-sweep)", "current"),
-            _ => (target, "notype"),
+        let (title, name, kind) = match axis {
+            SweepAxis::Temperature => (
+                "DC Temperature Sweep (degC)".into(),
+                "temp-sweep",
+                "temp-sweep",
+            ),
+            SweepAxis::Resistance(target) => {
+                validate_target(target)?;
+                (
+                    format!("DC Resistance Sweep ({target})"),
+                    "res-sweep",
+                    "res-sweep",
+                )
+            }
+            SweepAxis::Parameter(target) => {
+                validate_target(target)?;
+                (format!("DC Parameter Sweep ({target})"), target, "notype")
+            }
+            SweepAxis::Source(target) => {
+                validate_target(target)?;
+                let (name, kind) = match designator(target) {
+                    Some(b'V') => ("v(v-sweep)", "voltage"),
+                    Some(b'I') => ("i(i-sweep)", "current"),
+                    _ => (target, "notype"),
+                };
+                (format!("DC Source Sweep ({target})"), name, kind)
+            }
         };
         self.write_plot(
-            &format!("DC Source Sweep ({target})"),
+            &title,
             "DC transfer characteristic",
             Some(Scale { name, kind, values }),
             node_names,

@@ -9,13 +9,14 @@ use crate::{
 pub enum AnalysisRequest {
     Infer,
     OperatingPoint,
+    /// Sweep an independent source, resistor or TEMP at a fixed sample count.
     DcSweep {
         source: String,
         start: f64,
         stop: f64,
         points: usize,
     },
-    /// Source sweep with a signed increment, as specified by .DC.
+    /// Sweep an independent source, resistor or TEMP with a signed .DC increment.
     DcSweepStep {
         source: String,
         start: f64,

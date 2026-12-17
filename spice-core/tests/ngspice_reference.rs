@@ -250,6 +250,105 @@ fn fractional_dc_sweep() {
     }
 }
 
+// Both simulators read exactly the same .DC card. Compare the actual
+// abscissas as well as the solution, including the last point before a bound.
+fn dc_trace(deck: &str, scale: &str, grid: [f64; 4]) -> ([f64; 4], [f64; 4]) {
+    let mut session = SimulationSession::from_netlist(deck).unwrap();
+    let operating_point = |session: &mut SimulationSession| {
+        let RunOutput::OperatingPoint { voltages, .. } =
+            session.run(AnalysisRequest::OperatingPoint).unwrap()
+        else {
+            panic!("expected an operating point")
+        };
+        real_node_value(session.circuit(), &voltages, "out").unwrap()
+    };
+    let nominal = operating_point(&mut session);
+    let RunOutput::DcSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap() else {
+        panic!("expected a DC sweep for {deck}")
+    };
+    assert_eq!(result.source_values, grid);
+    assert_eq!(result.node_voltages.len(), grid.len());
+    assert_eq!(operating_point(&mut session), nominal);
+
+    let [count, x0, x1, x2, x3, y0, y1, y2, y3] = ngspice(
+        deck,
+        &format!("run\nlet axis = \"{scale}\""),
+        [
+            "length(axis)",
+            "axis[0]",
+            "axis[1]",
+            "axis[2]",
+            "axis[3]",
+            "v(out)[0]",
+            "v(out)[1]",
+            "v(out)[2]",
+            "v(out)[3]",
+        ],
+    );
+    assert_eq!(count, grid.len() as f64);
+    for (value, expected) in result.source_values.iter().zip([x0, x1, x2, x3]) {
+        compare(scale, *value, expected, 0.0, 0.0);
+    }
+    let actual = std::array::from_fn(|i| {
+        real_node_value(session.circuit(), &result.node_voltages[i], "out").unwrap()
+    });
+    (actual, [y0, y1, y2, y3])
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn dc_resistor_sweep_in_both_directions() {
+    for (range, grid) in [
+        ("250 3.25k 1k", [250., 1250., 2250., 3250.]),
+        ("3k 100 -800", [3000., 2200., 1400., 600.]),
+    ] {
+        let deck = format!("{DIVIDER}.DC R1 {range}\n");
+        let (actual, reference) = dc_trace(&deck, "res-sweep", grid);
+        for (i, resistance) in grid.into_iter().enumerate() {
+            compare(
+                &format!("divider V at R1={resistance} Ω"),
+                actual[i],
+                reference[i],
+                0.,
+                1e-8,
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn dc_temperature_sweep_in_both_directions() {
+    for (range, grid) in [
+        ("-40 80 40", [-40., 0., 40., 80.]),
+        ("100 -20 -35", [100., 65., 30., -5.]),
+    ] {
+        let deck = format!(
+            "* Diode temperature sweep\nI1 0 out 1m\nD1 out 0 DM\n\
+             .model DM D(IS=1e-14 N=1 TNOM=20 EG=1.11 XTI=3)\n.TEMP 37\n.DC TEMP {range}\n"
+        );
+        let (actual, reference) = dc_trace(&deck, "temp-sweep", grid);
+        for (i, celsius) in grid.into_iter().enumerate() {
+            compare(
+                &format!("diode V at {celsius} °C"),
+                actual[i],
+                reference[i],
+                2e-6,
+                0.,
+            );
+            if i > 0 {
+                compare(
+                    &format!("diode ΔV from {} to {celsius} °C", grid[0]),
+                    actual[i] - actual[0],
+                    reference[i] - reference[0],
+                    2e-6,
+                    0.,
+                );
+            }
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires ngspice"]
 fn diode_operating_point_and_temperature() {

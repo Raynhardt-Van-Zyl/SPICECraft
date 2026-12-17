@@ -102,6 +102,9 @@ impl ParamSweepAnalysis {
         end: f64,
         points: usize,
     ) -> Result<StepResult> {
+        // A StepType::Source always denotes an independent drive, even
+        // though a general .DC sweep also accepts resistors and TEMP.
+        super::dc::DCSweepAnalysis::find_source_index(circuit, source_name)?;
         let result = super::dc::DCSweepAnalysis { newton: self.inner }.sweep_1d(
             circuit,
             source_name,
@@ -216,7 +219,7 @@ impl ParamSweepAnalysis {
         self.solve_temperature_trials(circuit, step_values)
     }
 
-    fn solve_temperature_trials(
+    pub(super) fn solve_temperature_trials(
         &self,
         circuit: &mut Circuit,
         step_values: Vec<f64>,

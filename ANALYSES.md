@@ -12,13 +12,21 @@ current switches select their resistance from the previous bias and must settle 
 the solver accepts the operating point. Current switches follow the transient convention
 of positive current delivered by the sensing voltage source.
 
-- `.DC source start stop increment` and `AnalysisRequest::DcSweepStep` use a signed
+- `.DC target start stop increment` and `AnalysisRequest::DcSweepStep` use a signed
   increment. Decimal suffixes are scaled before conversion to `f64`. Grid arithmetic uses
   the decimal representations of the resulting values. A stop between samples is excluded.
 - `AnalysisRequest::DcSweep` takes a point count. It includes both endpoints for two or
   more points. A single point uses the start value.
-- These source sweeps support independent voltage and current supplies. They permit up
-  to 1,000,000 samples and restore the source on success or error.
+- Both forms accept independent voltage and current sources, resistors in ohms
+  and `TEMP` in °C. Element names are case-insensitive. Use a full name such as
+  `X1.Rload` to sweep a single subcircuit instance. Resistance must be positive
+  with finite conductance, and temperatures must exceed −273.15 °C. Both bounds
+  must be valid even when the stop falls between samples. Sweeps permit up to
+  1,000,000 samples and restore all original values on success or error.
+- `.DC TEMP 100 -20 -35` visits 100, 65, 30 and −5 °C. A fixed `.TEMP` applies
+  again after the sweep. Use `.STEP TEMP LIST` for an arbitrary sequence.
+  `DCSweepResult::source_name` and `source_values` store the requested target
+  and its actual grid. `ParamSweepAnalysis::sweep_source` accepts only supplies.
 - `.TF V(node) source` linearizes at the DC bias. A unit input drive gives the output
   gain in V/V for a voltage source or V/A for a current source. A separate 1 A output
   injection with independent drives suppressed gives the output resistance. Both
@@ -458,8 +466,9 @@ underlying transient or AC data.
 
 `SimulationSession::export` supports operating points, AC sweeps, transient
 traces and [DC sweeps](spice-core/tests/export_raw_sweeps.rs) in CSV and RAW
-format. Source, parameter and temperature sweeps retain their original order and
-signed values. CSV also supports DC sensitivity, measurement and Fourier reports, transfer
+format. Source, resistance, parameter and temperature sweeps retain their original
+order and signed values. The RAW axes for `.DC R1` and `.DC TEMP` are
+`res-sweep` and `temp-sweep`. CSV also supports DC sensitivity, measurement and Fourier reports, transfer
 functions, distortion sweeps, total output noise and pole-zero results. Use `export::write_csv` to
 send a `RunOutput` to a Rust writer or `CsvExporter::write_output` to create a file. [CSV files](spice-core/tests/export_csv.rs) retain round-trip numeric
 precision and quote headers when needed. Standalone AC columns hold magnitudes
@@ -470,6 +479,8 @@ before opening the destination. A successful export replaces its contents.
 
 ## Parser and Rust API notes
 
+- `MeasureType::Window` stores an `analysis::measure::WindowStatistic` and
+  optional `from` and `to` bounds in seconds.
 - `MeasureType::When` holds an `analysis::measure::Crossing` and an optional
   voltage expression. The `Rise` and `Fall` variants return crossing times.
   `MeasureType::Delay` accepts two `analysis::measure::TimingEvent` values.

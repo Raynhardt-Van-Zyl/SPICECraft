@@ -5,7 +5,46 @@ mod utils;
 pub use csv::{write_csv, CsvExporter};
 pub use raw::RawFileWriter;
 
+use crate::analysis::StepType;
 use utils::chrono_lite_date;
+
+enum SweepAxis<'a> {
+    Temperature,
+    Resistance(&'a str),
+    Source(&'a str),
+    Parameter(&'a str),
+}
+
+impl<'a> SweepAxis<'a> {
+    // DC results retain the original target spelling. Classify the target
+    // only for .DC, since an explicit step already carries its own type.
+    fn dc(target: &'a str) -> Self {
+        if target.eq_ignore_ascii_case("TEMP") {
+            Self::Temperature
+        } else if designator(target) == Some(b'R') {
+            Self::Resistance(target)
+        } else {
+            Self::Source(target)
+        }
+    }
+
+    fn step(kind: &'a StepType) -> Self {
+        match kind {
+            StepType::Source { name } => Self::Source(name),
+            StepType::Param { name } => Self::Parameter(name),
+            StepType::Temp => Self::Temperature,
+        }
+    }
+}
+
+// Flattened devices use X-instance scopes, e.g. X1.X2.Rload.
+fn designator(mut target: &str) -> Option<u8> {
+    while target.starts_with(['X', 'x']) {
+        let (_, local) = target.split_once('.')?;
+        target = local;
+    }
+    target.as_bytes().first().map(u8::to_ascii_uppercase)
+}
 
 #[cfg(test)]
 mod tests {

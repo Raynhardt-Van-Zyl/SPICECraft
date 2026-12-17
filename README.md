@@ -160,7 +160,11 @@ R2 out 0 2k
 
 The gain is 2/3, the input resistance is 3 kΩ and the output resistance is about 667 Ω.
 Replace the `.TF` line with `.DC V1 0 1 0.3` to sample 0, 0.3, 0.6 and 0.9 V. Use a negative
-increment for a descending sweep. The source returns to its original 9 V after the sweep.
+increment for a descending sweep. To vary the top resistor, use `.DC R1 1k 3k 1k`.
+The output falls from 6 V to 4.5 V to 3.6 V. On the
+[diode deck](spice-core/examples/diode_temperature.cir), replace the temperature
+step with `.DC TEMP -40 85 25` to sweep the operating temperature in degrees Celsius.
+Each sweep restores the original circuit.
 
 Use `.TITLE` when a title could also be a valid component, such as `Fgain out ref Vsense 2`.
 The parser accepts titleless decks and uses the first line's syntax to recognize a component.

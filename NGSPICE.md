@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 51 [reference tests](spice-core/tests/ngspice_reference.rs) compare 860 scalar
+The 53 [reference tests](spice-core/tests/ngspice_reference.rs) compare 898 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -20,6 +20,8 @@ control commands or output conventions.
 | Loaded and unpowered divider `.SENS V(out)` | 1e−8 relative on bias and source sensitivities, 2 ppm on resistor sensitivities |
 | Loaded diode `.SENS V(out)` against centered ngspice DC sweeps | 2 µV absolute on bias and 5 ppm relative on sensitivities |
 | 0 to 1 V source sweep with 0.3 V steps | Larger of 1 pV and 1e−8 relative |
+| Divider `.DC R1` sweeps in both directions | Exact resistance grid and 1e−8 relative on voltage |
+| Diode `.DC TEMP` sweeps in both directions | Exact temperature grid and 2 µV absolute on voltage and changes from the first sample |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
 | Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |
 | Diode complex admittance at 1, 10 and 100 MHz with 0 or 22 Ω series resistance | Larger of 2 pS and 20 ppm per component |
@@ -63,6 +65,24 @@ constants used for thermal voltage. The RC noise test sets ngspice to 26.85 °C 
 match SPICECraft's 300 K default. The charging test starts with a discharged
 1 µF capacitor, uses ngspice's `uic` option and compares the endpoint despite the
 two integrators choosing different time grids.
+
+## DC resistance and temperature sweeps
+
+Both simulators run the same `.DC` cards. The tests read ngspice's
+`res-sweep` and `temp-sweep` vectors and check every output voltage.
+The rising sweeps land on their stop values. The descending sweeps end at
+the last full step before the specified bound.
+
+| Directive | Expected samples |
+|---|---|
+| `.DC R1 250 3.25k 1k` | 250, 1250, 2250, 3250 Ω |
+| `.DC R1 3k 100 -800` | 3000, 2200, 1400, 600 Ω |
+| `.DC TEMP -40 80 40` | −40, 0, 40, 80 °C |
+| `.DC TEMP 100 -20 -35` | 100, 65, 30, −5 °C |
+
+The divider uses a 9 V supply and a fixed 2 kΩ lower resistor. The diode
+receives 1 mA and has `TNOM=20`. After each sweep, SPICECraft must reproduce
+the original operating point with `R1=1k` or `.TEMP 37` respectively.
 
 ## DC sensitivity
 
