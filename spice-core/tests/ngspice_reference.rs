@@ -3239,3 +3239,82 @@ fn check_mos1(model: &str, sign: f64) {
         }
     }
 }
+
+const MOS_OVERLAP: &str = "LEVEL=1 KP=100u CGSO=1u CGDO=0.5u CGBO=3u";
+
+#[test]
+#[ignore = "requires ngspice"]
+fn mos_overlap_terminal_currents() {
+    const BRANCHES: [&str; 4] = ["vs", "vd", "vb", "vg"];
+    // Clamp each terminal independently. Reversing the DC drain and source
+    // biases must leave overlap attached to the same physical terminals.
+    for (kind, sign) in [("NMOS", 1.0), ("PMOS", -1.0)] {
+        for (geometry, vs, vd, pf) in [
+            ("W=20u L=2u", 0.0, 0.1, [20.0, 10.0, 6.0, -36.0]),
+            ("W=8u L=4u", 0.1, 0.0, [8.0, 4.0, 12.0, -24.0]),
+        ] {
+            let deck = format!(
+                "* MOS1 overlap in cutoff\nVg g 0 DC 0 AC 1\nVs s 0 DC {}\nVd d 0 DC {}\n\
+                 Vb b 0 DC {}\nM1 d g s b MOD {geometry}\n\
+                 .MODEL MOD {kind}(VTO={sign} {MOS_OVERLAP})\n.AC DEC 1 1k 1meg\n",
+                sign * vs,
+                sign * vd,
+                -sign * 0.1
+            );
+            let mut session = SimulationSession::from_netlist(&deck).unwrap();
+            let RunOutput::Ac { results, .. } = session.run(AnalysisRequest::Infer).unwrap() else {
+                panic!("expected AC output")
+            };
+            assert_eq!(results.len(), 4);
+            let probes: [String; 16] =
+                std::array::from_fn(|i| format!("imag(i({})[{}])", BRANCHES[i % 4], i / 4));
+            let reference = ngspice(&deck, "run", probes);
+            for (point, samples) in results.iter().zip(reference.as_chunks::<4>().0) {
+                for ((branch, c), &sample) in BRANCHES.into_iter().zip(pf).zip(samples) {
+                    let actual = point.branch_currents[branch].im;
+                    let label =
+                        format!("{kind} {geometry} Im I({branch}) at {} Hz", point.frequency);
+                    compare(&label, actual, sample, 0.0, 1e-8);
+                    let exact = point.omega * c * 1e-12;
+                    assert!((actual - exact).abs() <= exact.abs() * 1e-8, "{label}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn mos_overlap_gate_response_to_drain_ramp() {
+    for (kind, sign) in [("NMOS", 1.0), ("PMOS", -1.0)] {
+        let drain = sign * 0.2;
+        let deck = format!(
+            "* MOS1 overlap charge transfer\nVd d 0 PWL(0 0 100n {drain} 1u {drain})\n\
+             Rg out 0 10k\nM1 d out 0 0 MOD W=20u L=2u\n\
+             .MODEL MOD {kind}(VTO={sign} {MOS_OVERLAP})\n.TRAN 1n 1u 0 100p\n"
+        );
+        let mut session = SimulationSession::from_netlist(&deck).unwrap();
+        let RunOutput::Transient { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected transient output")
+        };
+        let out = session.circuit().get_node_index("out").unwrap() - 1;
+        assert_eq!(result.time_points.last(), Some(&1e-6));
+        let ticks = [25, 50, 100, 150, 300, 500, 750, 1000];
+        let reference = ngspice(
+            &deck,
+            "run\nlinearize v(out)",
+            ticks.map(|i| format!("v(out)[{i}]")),
+        );
+        for (tick, sample) in ticks.into_iter().zip(reference) {
+            // Cgd dVd/dt = ±20 µA for 100 ns. All three overlaps load
+            // the gate, so the rise and decay have τ = 10 kΩ × 36 pF.
+            let ns = f64::from(tick);
+            let ramp = -sign * 0.2 * (-ns.min(100.0) / 360.0).exp_m1();
+            let exact = ramp * (-(ns - 100.0).max(0.0) / 360.0).exp();
+            let actual = transient_voltage(&result, out, ns / 1e9);
+            let label = format!("{kind} gate voltage at {tick} ns");
+            compare_startup(&label, actual, sample, exact, 1e-7);
+        }
+    }
+}

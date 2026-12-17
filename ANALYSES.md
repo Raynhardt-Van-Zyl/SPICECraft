@@ -145,8 +145,8 @@ The [Level 1 MOSFET model](spice-core/tests/integration_mosfet_temperature.rs)
 scales KP by `r^(-3/2)` and adjusts the surface potential and threshold using
 the temperature-dependent silicon bandgap. The model handles NMOS and PMOS
 in both terminal orientations with an enhancement-mode |VTO| convention.
-It omits substrate diode leakage, parasitic capacitances, process-derived
-parameters and instance TEMP overrides. A declared level other than 1
+It omits substrate diode leakage and junction capacitance, intrinsic channel
+charge, process-derived parameters and instance TEMP overrides. A declared level other than 1
 returns an error.
 
 [Temperature tests](spice-core/tests/integration_temperature.rs) compare a current-driven
@@ -161,6 +161,28 @@ BJT bias, resistor temperature coefficients and alias precedence. The [FET
 tests](spice-core/tests/fet_parameter_sweep.rs) cover shared models and per-instance
 geometry. An assignment shadowed by a later declaration or overridden on every
 instance does not by itself make a sweep target eligible.
+
+## MOSFET gate overlap
+
+The Level 1 model accepts three fixed gate overlap coefficients in F/m. All
+default to zero. The instance dimensions `W` and `L` take precedence over model
+defaults. Capacitance stays attached to the physical pins if the channel reverses.
+
+| Model field | Physical terminals | Capacitance |
+| --- | --- | --- |
+| `CGSO` | Gate and source | `CGSO × W` |
+| `CGDO` | Gate and drain | `CGDO × W` |
+| `CGBO` | Gate and bulk | `CGBO × L` |
+
+The [AC and pole-zero tests](spice-core/tests/integration_mosfet_overlap_ac.rs)
+compare terminal currents and amplifier poles with equivalent discrete capacitors.
+Each branch keeps a separate charge history for [transient analysis](spice-core/tests/integration_mosfet_overlap_transient.rs),
+including initial conditions and variable timesteps.
+
+In the [drain ramp example](spice-core/examples/mos_gate_feedthrough.cir), the
+MOSFET is off. A 0.2 V rise in 100 ns injects 20 µA through the 10 pF gate-drain
+capacitance. The gate sees 36 pF in total and a 10 kΩ resistance to ground. Its
+voltage peaks at 48.507 mV and decays with a 360 ns time constant.
 
 ## Junction field-effect transistors
 
@@ -244,8 +266,9 @@ with a relative tolerance of 1e−8. After a failed check, the solver can
 recover values imposed by a single matrix coefficient, such as a grounded
 voltage source. It repeats the same checks on all original equations before
 accepting a corrected solution. Nonlinear devices require a successful DC bias.
-The basic MOSFET model includes gate and body transconductance and drain output conductance.
-The basic MOSFET AC response omits parasitic capacitances. See the [AC tests](spice-core/tests/integration_ac_verification.rs).
+The basic MOSFET model includes gate and body transconductance, drain output
+conductance and [gate overlap capacitances](#mosfet-gate-overlap).
+See the [AC tests](spice-core/tests/integration_ac_verification.rs).
 
 [Affine behavioral sources](spice-core/tests/integration_behavioral_ac.rs) contribute
 their linear coefficients to the AC matrix. DC offsets affect the bias but contribute

@@ -1,0 +1,9 @@
+.TITLE Drain ramp coupling into a gate held low through 10 kOhm
+Vd drain 0 PWL(0 0 100n 0.2 1u 0.2)
+Rg gate 0 10k
+M1 drain gate 0 0 NM W=20u L=2u
+.MODEL NM NMOS(LEVEL=1 VTO=1 KP=100u CGSO=1u CGDO=0.5u CGBO=3u)
+.TRAN 1n 1u 0 100p
+.MEAS TRAN gate_peak MAX V(gate)
+.MEAS TRAN after_one_tau FIND V(gate) AT=460n
+.END

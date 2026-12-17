@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 88 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,730 scalar
+The 90 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,810 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -54,6 +54,8 @@ control commands or output conventions.
 | MOS1 output voltage at −20, 20, 60 and 100 °C | 1 µV absolute through 60 °C and 5 µV at 100 °C |
 | MOS1 output voltage at 0, 0.5 and 1 V reverse body bias | 1 µV absolute |
 | MOS1 gate and body gains at 1 Hz and 27 °C | 1 ppm relative on signed real gain |
+| MOS1 overlap capacitances, imaginary currents at all four terminals from 1 kHz to 1 MHz | 1e−8 relative |
+| MOS1 gate voltage during and after a drain ramp, eight samples per polarity | 100 nV absolute |
 | RC output voltage at 10, 100 and 1000 Hz | 1e−8 relative on each real and imaginary component |
 | RC output noise inferred from `.NOISE V(out) V1 DEC 1 10 1k` at 300 K | 20 ppm relative in V/√Hz |
 | 1 kΩ resistor output noise at 1 kHz with `.TEMP` at −40, 27 and 85 °C | 1 ppm relative in V/√Hz |
@@ -461,6 +463,20 @@ At 27 °C, the tests sweep the reverse body bias from zero to 1 V. After
 restoring the 0.5 V bias they apply a 1 V AC drive to the gate and then to
 the body. Each run holds the other terminal at AC ground. The signed real gain at
 1 Hz checks the two transconductances without relying on a capacitance model.
+
+The overlap tests keep the channel in cutoff and omit `TOX` and `LD`. A
+1 V AC gate drive with the other terminals held at AC ground isolates
+`CGSO × W`, `CGDO × W` and `CGBO × L` in the source, drain and body
+currents. The gate supply carries their negative sum. The tests check two
+geometries for both polarities and reverse the DC drain and source biases
+on the second geometry.
+
+For the 20 µm wide, 2 µm long devices, ramping the drain by ±0.2 V in
+100 ns gives an equivalent gate drive of `Cgd × dVd/dt = ±20 µA` for a
+10 pF gate-drain overlap. The 10 kΩ gate resistor and 36 pF total gate
+capacitance give a 360 ns time constant.
+Both simulators must reproduce the exponential rise to ±48.507 mV and the
+subsequent decay toward zero.
 
 ## Poles, zeros and harmonic distortion
 
