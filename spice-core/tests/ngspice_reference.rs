@@ -1,5 +1,7 @@
 //! Optional comparisons against the ngspice executable. See NGSPICE.md.
-use spice_core::analysis::{noise::NoiseInputKind, ACSweepMode, NoiseAnalysis, PZResult};
+use spice_core::analysis::{
+    noise::NoiseInputKind, ACSweepMode, NoiseAnalysis, PZResult, TransientAnalysis,
+};
 use spice_core::engine::{
     real_node_value, AnalysisRequest, ParameterSweepKind, RunOutput, SimulationSession,
 };
@@ -476,6 +478,142 @@ fn affine_feedback_with_signed_sense_current() {
     compare("feedback imaginary V", voltage.im, vi, 2e-9, 0.0);
     compare("sense real A", current.re, ir, 2e-12, 0.0);
     compare("sense imaginary A", current.im, ii, 2e-12, 0.0);
+}
+
+const CONTROLLED_OUTPUTS: [&str; 4] = ["e", "g", "f", "h"];
+
+fn controlled_decks() -> [(&'static str, String); 2] {
+    const TOP: &str = "* Controlled sources with a non-ground reference\nVref ref 0 DC 1 AC 0.5\n";
+    // F1 and H1 refer to a branch declared later in their own scope.
+    const CELL: &str =
+        "E1 e ref p ref 2\nG1 g ref p ref 2m\nF1 f ref Vsense 3\nH1 h ref Vsense 4k\n\
+        Vsense p ref DC 2 AC 1 90 PWL(0 0 1m 3 2m -1)\nRin p ref 1k\n\
+        Re e ref 1k\nRg g ref 1k\nRf f ref 1k\nRh h ref 1k\n";
+    let nested = format!(
+        "{TOP}Xstage ref e g f h wrapper\n.SUBCKT wrapper ref e g f h\n\
+         Xcell ref e g f h controls\n.ENDS wrapper\n\
+         .SUBCKT controls ref e g f h\n{CELL}.ENDS controls\n"
+    );
+    [("flat", format!("{TOP}{CELL}")), ("nested", nested)]
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn controlled_sources_dc() {
+    for (scope, deck) in controlled_decks() {
+        let mut session = SimulationSession::from_netlist(&deck).unwrap();
+        let RunOutput::OperatingPoint { voltages, .. } =
+            session.run(AnalysisRequest::OperatingPoint).unwrap()
+        else {
+            panic!("expected DC output")
+        };
+        let reference = ngspice(&deck, "op", CONTROLLED_OUTPUTS.map(|n| format!("v({n})")));
+        for (node, expected) in CONTROLLED_OUTPUTS.into_iter().zip(reference) {
+            compare(
+                &format!("{scope} DC v({node})"),
+                real_node_value(session.circuit(), &voltages, node).unwrap(),
+                expected,
+                2e-8,
+                0.0,
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn controlled_sources_ac() {
+    for (scope, deck) in controlled_decks() {
+        let mut session =
+            SimulationSession::from_netlist(&format!("{deck}.AC LIN 1 1k 1k\n")).unwrap();
+        let RunOutput::Ac { results, .. } = session.run(AnalysisRequest::Infer).unwrap() else {
+            panic!("expected AC output")
+        };
+        assert_eq!(results.len(), 1);
+        let (sense, ng_sense) = if scope == "nested" {
+            ("xstage.xcell.vsense", "v.xstage.xcell.vsense")
+        } else {
+            ("vsense", "vsense")
+        };
+        let probes: [String; 10] = std::array::from_fn(|i| {
+            let component = ["real", "imag"][i % 2];
+            match CONTROLLED_OUTPUTS.get(i / 2) {
+                Some(node) => format!("{component}(v({node}))"),
+                None => format!("{component}(i({ng_sense}))"),
+            }
+        });
+        let reference = ngspice(&deck, "ac lin 1 1k 1k", probes);
+        let (voltages, &[ir, ii]) = reference.split_last_chunk::<2>().unwrap();
+        let current = results[0].branch_currents[sense];
+        compare(
+            &format!("{scope} real i({sense})"),
+            current.re,
+            ir,
+            2e-12,
+            0.0,
+        );
+        compare(
+            &format!("{scope} imaginary i({sense})"),
+            current.im,
+            ii,
+            2e-12,
+            0.0,
+        );
+        for (node, &[re, im]) in CONTROLLED_OUTPUTS
+            .into_iter()
+            .zip(voltages.as_chunks::<2>().0)
+        {
+            let voltage = results[0].voltages[session.circuit().get_node_index(node).unwrap() - 1];
+            compare(
+                &format!("{scope} real v({node})"),
+                voltage.re,
+                re,
+                2e-8,
+                0.0,
+            );
+            compare(
+                &format!("{scope} imaginary v({node})"),
+                voltage.im,
+                im,
+                2e-8,
+                0.0,
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn controlled_sources_transient() {
+    for (scope, deck) in controlled_decks() {
+        let session = SimulationSession::from_netlist(&deck).unwrap();
+        // With only resistive loads the voltage tracks the PWL input exactly.
+        // Sample both ramps on the same fixed grid as ngspice's linearize.
+        let mut analysis = TransientAnalysis::new(2e-3, 500e-6);
+        analysis.timestep_controller.min_timestep = 500e-6;
+        analysis.timestep_controller.max_timestep = 500e-6;
+        let result = analysis.run(session.circuit()).unwrap();
+        assert_eq!(result.time_points, [0.0, 500e-6, 1e-3, 1.5e-3, 2e-3]);
+        let probes: [String; 16] =
+            std::array::from_fn(|i| format!("v({})[{}]", CONTROLLED_OUTPUTS[i / 4], i % 4 + 1));
+        let reference = ngspice(&deck, "tran 500u 2m\nlinearize v(e) v(g) v(f) v(h)", probes);
+        for (node, samples) in CONTROLLED_OUTPUTS
+            .into_iter()
+            .zip(reference.as_chunks::<4>().0)
+        {
+            let index = session.circuit().get_node_index(node).unwrap() - 1;
+            for (i, &expected) in samples.iter().enumerate() {
+                let time = result.time_points[i + 1];
+                compare(
+                    &format!("{scope} v({node}) at {time} s"),
+                    result.voltages[i + 1][index],
+                    expected,
+                    2e-8,
+                    0.0,
+                );
+            }
+        }
+    }
 }
 
 // Compare at the same times, independent of each solver's adaptive grid.

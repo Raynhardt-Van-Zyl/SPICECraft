@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 20 [reference tests](spice-core/tests/ngspice_reference.rs) compare 164 scalar
+The 23 [reference tests](spice-core/tests/ngspice_reference.rs) compare 224 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -29,6 +29,7 @@ control commands or output conventions.
 | 1 kΩ resistor output noise at 1 kHz with `.TEMP` at −40, 27 and 85 °C | 1 ppm relative in V/√Hz |
 | RC ladder output and equivalent input noise from 10 Hz to 100 kHz | 1 ppm relative in V/√Hz or A/√Hz |
 | RC ladder transfer for voltage and current inputs over the same frequencies | 1e−8 relative per complex component in V/V or V/A |
+| Flat and nested E, G, F and H sources in DC, AC at 1 kHz and transient analysis | 20 nV per output component and 2 pA per AC sense current component |
 | Affine voltage source with current feedback at 200 Hz | 2 nV on output voltage and 2 pA on sense current, per component |
 | RLC conjugate poles, RC ladder poles and finite zero | Larger of 1e−6 rad/s and 1e−7 relative per component |
 | Biased diode RC pole | Larger of 1e−6 rad/s and 100 ppm relative per component |
@@ -44,6 +45,20 @@ constants used for thermal voltage. The RC noise test sets ngspice to 26.85 °C 
 match SPICECraft's 300 K default. The charging test starts with a discharged
 1 µF capacitor, uses ngspice's `uic` option and compares the endpoint despite the
 two integrators choosing different time grids.
+
+## Controlled sources
+
+The same four sources run at the top level and inside two nested subcircuits.
+Each output drives a 1 kΩ load connected to a 1 V reference. The F and H
+sources sense current through a local voltage source declared later in the deck.
+With a 2 V drive, its signed current is −2 mA. The resulting node voltages
+relative to ground are 5 V, −3 V, 7 V and −7 V for E, G, F and H.
+
+At 1 kHz the reference has a 0.5 V AC component and the drive has a 90°
+phase shift. The tests check both components of the resulting voltages
+and sense current. A piecewise linear drive then rises from 0 V to 3 V
+and falls to −1 V. Four samples at 0.5 ms intervals through 2 ms check
+both ramps, the peak and the current reversal.
 
 ## Explicit temperature
 
@@ -102,7 +117,7 @@ the fundamental amplitude H1 taken from the separate ngspice AC solve.
 
 ## Transient comparisons
 
-The three multi-sample tests use SPICECraft's adaptive transient analysis with
+The diode and coupled inductor tests use SPICECraft's adaptive transient analysis with
 initial steps of 50 ns for the RC pulse, 1 ns for the clipper and 100 ns for
 the coupled windings. The engine chooses subsequent steps. Each test starts
 from zero and compares linearly interpolated values at the same physical times.
