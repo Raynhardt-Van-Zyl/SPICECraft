@@ -1953,6 +1953,83 @@ fn jfet_gate_junction_startup() {
     );
 }
 
+fn check_uic_charge_sharing(device: &str, circuit: &str, voltage: impl Fn(f64) -> f64) {
+    let deck = format!("* {device} charge sharing\n{circuit}\n.TRAN 1n 2u 0 1n UIC\n");
+    let mut session = SimulationSession::from_netlist(&deck).unwrap();
+    let RunOutput::Transient { result, .. } = session.run(AnalysisRequest::Infer).unwrap() else {
+        panic!("expected transient output")
+    };
+    let out = session.circuit().get_node_index("out").unwrap() - 1;
+    assert_eq!(result.time_points[0], 0.0);
+    assert_eq!(result.time_points.last(), Some(&2e-6));
+    let start = result.voltages[0][out];
+    assert!(
+        (start - voltage(0.0)).abs() < 1e-9,
+        "{device} initial voltage {start:e}, expected {:e}",
+        voltage(0.0)
+    );
+    // ngspice starts at a positive time. At the instantaneous voltage step
+    // its usual tight reference tolerances can exhaust the minimum timestep.
+    let ticks = [1, 10, 50, 100, 200, 500, 1000, 1500, 2000];
+    let reference = ngspice(
+        &deck,
+        "option reltol=1e-4 gmin=1e-18\nrun\nlinearize v(out)",
+        ticks.map(|i| format!("v(out)[{i}]")),
+    );
+    for (ns, sample) in ticks.into_iter().zip(reference) {
+        let t = f64::from(ns) / 1e9;
+        let actual = transient_voltage(&result, out, t);
+        let label = format!("{device} shared charge V(out) at {ns} ns");
+        compare_startup(&label, actual, sample, voltage(t), 1e-7);
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn mos_uic_charge_sharing_between_body_and_gate() {
+    for (kind, sign) in [("NMOS", 1.0), ("PMOS", -1.0)] {
+        // Two equal 10 pF capacitors share the gate step. The 1 MΩ drain
+        // resistor then sees their sum, giving a 20 µs time constant.
+        let circuit = format!(
+            "Vg g 0 {}\nI1 0 out {sign}u\nR1 out 0 1meg\nM1 out g 0 0 MM W=10u L=1u\n\
+             .MODEL MM {kind}(LEVEL=1 VTO={} CBD=10p CGDO=1u MJ=0 IS=0)",
+            sign * 0.4,
+            sign * 0.7
+        );
+        check_uic_charge_sharing(kind, &circuit, |t| sign * (1.0 - 0.8 * (-t / 20e-6).exp()));
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn uic_charge_sharing_between_graded_junctions() {
+    for (device, n, p, model) in [
+        ("J1", "NJF", "PJF", "CGS=10p CGD=10p PB=.8"),
+        (
+            "Q1",
+            "NPN",
+            "PNP",
+            "CJE=10p CJC=10p VJE=.8 VJC=.8 MJE=.5 MJC=.5",
+        ),
+    ] {
+        for (kind, sign) in [(n, 1.0), (p, -1.0)] {
+            let circuit = format!(
+                "V1 in 0 {}\nI1 out 0 {sign}u\n{device} in out 0 MOD\n\
+                 .MODEL MOD {kind}(IS=1e-24 {model})",
+                sign * 0.4
+            );
+            check_uic_charge_sharing(kind, &circuit, |t| {
+                // For u = sqrt(1 − Vout/PB), v = sqrt(1 − (Vout−Vin)/PB),
+                // Q = 2 PB C (2 − u − v) and v² − u² = Vin/PB.
+                // Solving with Q = −I t gives Vout(0+) = 0.1875 V for NJF and NPN.
+                let sum = 2.0 + 1e-6 * t / (2.0 * 0.8 * 10e-12);
+                let u = (sum - 0.4 / (0.8 * sum)) / 2.0;
+                sign * 0.8 * (1.0 - u * u)
+            });
+        }
+    }
+}
+
 // Compare at the same times, independent of each solver's adaptive grid.
 // ngspice linearize samples the requested output grid, starting at zero.
 fn transient_samples<const N: usize>(

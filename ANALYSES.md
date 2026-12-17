@@ -470,12 +470,29 @@ determines where the assigned values apply.
   a voltage source. An explicit capacitor `IC=` takes precedence, including
   `IC=0`. Inductor currents still use `IC=` or zero.
 - With `UIC`, [semiconductor junctions](spice-core/tests/integration_initial_junction_voltages.rs)
-  with storage use the assigned terminal difference unless an ideal voltage
-  constraint fixes the junction voltage. For a diode with series resistance,
+  start with charge computed from the assigned terminal differences. An
+  ideal voltage constraint fixes the voltage across the terminals it links.
+  For a diode with series resistance,
   the assignment sets the internal junction voltage. A 1 mA drive through
   500 Ω adds 0.5 V to that voltage at the device terminals. Without `UIC`
   the [initial diode charge](spice-core/tests/integration_transient_prebias_diode.rs)
   comes from the static junction solution.
+
+If a voltage step and the initial junction voltages form a conflicting loop,
+the solver balances total charge at each floating group of terminals. Nodes
+linked by ideal voltage sources or capacitor voltage constraints can exchange
+charge. The solver enforces the signed sum of the nonlinear junction charges
+in the initial bias iterations. Discrete capacitor voltages remain hard
+constraints, including `IC=0`. This can [differ from ngspice](NGSPICE.md).
+
+In the [charge-sharing example](spice-core/examples/uic_charge_sharing.cir),
+a 10 pF gate-drain overlap and a 10 pF drain-body junction start uncharged.
+The gate steps to 0.4 V while the body stays grounded. The floating drain
+starts at 0.2 V and reaches 0.27613 V after 2 µs. Adding `.IC V(gate)=0.4`
+precharges the overlap and makes the drain start at zero.
+[Sharing tests](spice-core/tests/integration_uic_charge_sharing.rs) cover
+floating groups and reversed device order. [Junction tests](spice-core/tests/integration_uic_junction_sharing.rs)
+cover nonlinear charge and prebias.
 
 For netlist behavior, use `AnalysisRequest::Infer`, `AnalysisRequest::TransientDeck`
 or `TransientAnalysis::run_window_with_startup` with

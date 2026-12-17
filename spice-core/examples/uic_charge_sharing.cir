@@ -1,0 +1,11 @@
+.TITLE Charge sharing at a MOSFET drain
+* With no gate precharge, the 0.4 V drive steps across two equal capacitances.
+Vg gate 0 0.4
+I1 0 drain 1u
+R1 drain 0 1meg
+M1 drain gate 0 0 NM W=10u L=1u
+.MODEL NM NMOS(LEVEL=1 VTO=.7 CBD=10p CGDO=1u MJ=0)
+.TRAN 1n 2u 0 1n UIC
+.MEAS TRAN initial_v FIND V(drain) AT=0
+.MEAS TRAN end_v FIND V(drain) AT=2u
+.END

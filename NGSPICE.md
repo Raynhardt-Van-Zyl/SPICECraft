@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 96 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,010 scalar
+The 98 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,064 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -80,6 +80,7 @@ control commands or output conventions.
 | Reverse-biased diode with `.IC`, `UIC` and 500 Ω series resistance, four terminal voltages | 10 nV absolute |
 | Delayed sine with 30° initial phase, one `.OP` and ten transient samples | 10 nV for `.OP`, 1 µV for `.TRAN` |
 | Diode, NPN and NJF startup with and without `UIC`, 42 voltage samples | 2 µV absolute |
+| MOS1 drain, JFET gate and BJT base charge sharing with `UIC`, 54 voltage samples | 100 nV absolute |
 | NPN and PNP base voltage during and after a 100 ns ramp, six samples per circuit | 2 µV absolute |
 | Graded BJT junctions crossing the forward-bias boundary, 17 transient samples | 2 µV absolute |
 | NJF and PJF charge redistribution at 27 and 85 °C, eight gate samples per circuit | 5 µV absolute |
@@ -622,6 +623,32 @@ charge. Both simulators must also match these analytic responses within 2 µV.
   2 V source biases the collector or drain. The constant 10 pF base-emitter
   capacitance gives a 1 µs exponential. The gate-source capacitance follows
   `10 pF / sqrt(1 − Vgs / 0.8 V)`. The test integrates this law analytically.
+
+Two more `UIC` tests apply a 0.4 V step to one terminal and check how
+charge redistributes at another. The shared node starts with zero net
+charge. The two capacitors can each acquire a nonzero voltage immediately.
+Reversing the device polarity and drive reverses the results.
+
+- A MOS1 drain has 10 pF to the body and 10 pF to the gate. The gate step
+  brings the drain to 0.2 V. With a 1 µA drive and a 1 MΩ return, the
+  drain follows `1 − 0.8 × exp(−t / 20 µs)` volts, reaching 0.276130 V at 2 µs.
+- The JFET gate and BJT base each have two 10 pF junctions with a grading
+  coefficient of 0.5 and potential of 0.8 V. Balancing their charges at
+  the drain or collector step gives 0.1875 V. A 1 µA sink removes 2 pC
+  over 2 µs, leaving the gate or base at 0.085802 V.
+
+SPICECraft's time-zero voltages must match the charge balance within 1 nV.
+Both simulators are checked against the analytical traces from 1 ns to
+2 µs. For these two tests ngspice uses `reltol=1e-4` to avoid a minimum
+timestep failure at the initial voltage step and `gmin=1e-18` to limit
+artificial junction leakage.
+
+A separate [MOS1 startup test](spice-core/tests/integration_uic_charge_sharing.rs)
+documents a difference when a discrete capacitor has an explicit initial
+voltage. With `.IC V(d)=.1` and `Cfix d 0 3p IC=.05`, SPICECraft constrains
+the drain to 0.05 V at startup. ngspice 44.2 shares charge across all
+three capacitances. Its initial drain voltage is approximately 0.267391 V,
+given by `(20 pF × 0.3 V + 3 pF × 0.05 V) / 23 pF`.
 
 The other adaptive transient tests start with 1 ns steps for the BJT ramps, JFET
 sine drives and clipper, 50 ns for the RC pulse and 100 ns for the coupled windings.
