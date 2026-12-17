@@ -804,6 +804,14 @@ fn voltage_roots(deck: &str) -> PZResult {
     result
 }
 
+fn inferred_roots(deck: &str) -> PZResult {
+    let mut session = SimulationSession::from_netlist(deck).unwrap();
+    let RunOutput::PoleZero { result } = session.run(AnalysisRequest::Infer).unwrap() else {
+        panic!("expected pole-zero output from {deck}")
+    };
+    result
+}
+
 // Match each complex pole once, independent of solver ordering.
 fn compare_poles(result: &PZResult, reference: &[[f64; 2]], relative: f64) {
     assert_eq!(result.pole_real.len(), reference.len());
@@ -850,10 +858,13 @@ fn grounded_rlc_conjugate_poles() {
 fn grounded_rc_finite_zero_and_poles() {
     let deck =
         "* RC ladder\nV1 in 0 DC 1 AC 1\nR1 in out 1k\nC1 out 0 1u\nR2 out mid 1k\nC2 mid 0 1u\n";
-    let result = voltage_roots(deck);
+    compare_ladder_roots(deck, PZ, &voltage_roots(deck));
+}
+
+fn compare_ladder_roots(deck: &str, analysis: &str, result: &PZResult) {
     let [re1, im1, re2, im2, zr, zi] = ngspice(
         deck,
-        PZ,
+        analysis,
         [
             "real(pole(1))",
             "imag(pole(1))",
@@ -863,11 +874,49 @@ fn grounded_rc_finite_zero_and_poles() {
             "imag(zero(1))",
         ],
     );
-    compare_poles(&result, &[[re1, im1], [re2, im2]], 1e-7);
+    compare_poles(result, &[[re1, im1], [re2, im2]], 1e-7);
     assert_eq!(result.zero_real.len(), 1);
     assert_eq!(result.zero_imag.len(), 1);
     compare("zero real rad/s", result.zero_real[0], zr, 1e-6, 1e-7);
     compare("zero imaginary rad/s", result.zero_imag[0], zi, 1e-6, 1e-7);
+}
+
+const SHUNTED_RC: &str = "* RC with input shunt\nR1 in out 1k\nR2 in 0 1k\nC1 out 0 1u\n";
+
+fn check_rc_port(deck: &str, expected_pole: f64) {
+    let result = inferred_roots(deck);
+    let [re, im] = ngspice(deck, "run", ["real(pole(1))", "imag(pole(1))"]);
+    assert!((re - expected_pole).abs() < 1e-6 && im.abs() < 1e-6);
+    compare_poles(&result, &[[re, im]], 1e-7);
+    assert!(result.zero_real.is_empty() && result.zero_imag.is_empty());
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn pz_directive_across_existing_voltage_source() {
+    check_rc_port(&format!("{RC}.PZ in 0 out 0 VOL PZ\n"), -1000.0);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn pz_directive_voltage_port_with_shunt() {
+    check_rc_port(&format!("{SHUNTED_RC}.PZ in 0 out 0 VOL PZ\n"), -1000.0);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn pz_directive_current_port_with_shunt() {
+    // For current drive the capacitor discharges through both 1 kΩ resistors.
+    check_rc_port(&format!("{SHUNTED_RC}.PZ in 0 out 0 CUR PZ\n"), -500.0);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn pz_directive_differential_input_and_output() {
+    let deck = "* Asymmetric differential RC network\n\
+        R1 inp op 1k\nR2 op 0 1k\nC1 op 0 1u\nR3 inn on 2k\nR4 on 0 1k\nC2 on 0 2u\n\
+        .PZ inp inn op on VOL PZ\n";
+    compare_ladder_roots(deck, "run", &inferred_roots(deck));
 }
 
 #[test]

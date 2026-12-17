@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 24 [reference tests](spice-core/tests/ngspice_reference.rs) compare 231 scalar
+The 28 [reference tests](spice-core/tests/ngspice_reference.rs) compare 243 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -33,6 +33,7 @@ control commands or output conventions.
 | E source with a 1 µΩ load, including its signed AC branch current | 1e−8 relative per DC, AC and transient component |
 | Affine voltage source with current feedback at 200 Hz | 2 nV on output voltage and 2 pA on sense current, per component |
 | RLC conjugate poles, RC ladder poles and finite zero | Larger of 1e−6 rad/s and 1e−7 relative per component |
+| Netlist `.PZ` with grounded voltage or current input and a differential RC network | Larger of 1e−6 rad/s and 1e−7 relative per component |
 | Biased diode RC pole | Larger of 1e−6 rad/s and 100 ppm relative per component |
 | Biased diode second and third harmonic amplitudes and THD at 100 Hz, 1 kHz and 10 kHz | 100 ppm relative |
 | RC voltage after charging for 1 ms | 0.1 mV absolute |
@@ -106,10 +107,21 @@ the body. Each run holds the other terminal at AC ground. The signed real gain a
 
 ## Poles, zeros and harmonic distortion
 
-The pole-zero tests use a grounded input source and measure `v(out)` relative
-to ground. Each complex pole matches one ngspice root, regardless of order.
-The RLC low-pass filter has a conjugate pair near −5000 ± j8660 rad/s. The RC
-ladder adds a finite zero near −1000 rad/s.
+Each complex pole matches one ngspice root, regardless of order. The tests
+using a named voltage source measure `v(out)` relative to ground. The RLC
+low-pass filter has a conjugate pair near −5000 ± j8660 rad/s. The RC ladder
+adds a finite zero near −1000 rad/s.
+
+Four more tests ask both simulators to read `.PZ` from the same netlist.
+With an existing voltage source, `.PZ in 0 out 0 VOL PZ` gives the expected
+−1000 rad/s pole for a 1 kΩ resistor and 1 µF capacitor. Replacing the source
+with a 1 kΩ shunt leaves the voltage transfer unchanged. Switching to `CUR`
+makes the capacitor discharge through both resistors, giving −500 rad/s.
+The current test uses a port free of ideal voltage sources.
+
+The differential test uses `.PZ inp inn op on VOL PZ` with unequal RC loads
+on the two output nodes. Its poles are near −1408.25 and −591.75 rad/s,
+and its finite zero is near −666.67 rad/s.
 
 The diode circuit has a 0.9 V supply, a 1 kΩ series resistor and a 10 nF
 capacitor across the junction. The operating point determines both its pole
