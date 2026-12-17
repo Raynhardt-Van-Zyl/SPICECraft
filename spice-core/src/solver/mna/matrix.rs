@@ -3,7 +3,9 @@ use super::{
     real_equilibration::{equilibrate, validate_system},
     real_residual, SolverConfig,
 };
-use crate::circuit::elements::{uses_nonlinear_bias, Inductor, VoltageSource, CCCS, CCVS, VCVS};
+use crate::circuit::elements::{
+    uses_nonlinear_bias, Inductor, Resistor, VoltageSource, CCCS, CCVS, VCVS,
+};
 use crate::circuit::{Circuit, ElementState};
 use crate::solver::SparseSolver;
 use crate::stamping::{ComplexEquationSystem, EquationSystem};
@@ -14,13 +16,19 @@ use std::collections::HashMap;
 
 // Allocate every named branch before resolving controls, independent of the
 // netlist order. Unnamed CCVS sensing uses the resistive companion instead.
-fn register_branch_devices(
-    circuit: &Circuit,
-    mut register: impl FnMut(&str) -> usize,
-) -> Option<String> {
+fn prepare_devices(circuit: &Circuit, mut register: impl FnMut(&str) -> usize) -> Option<String> {
     let mut next = circuit.node_count().saturating_sub(1);
     for element in circuit.elements() {
         let device = element.as_any();
+        // Nominal values and temperatures can both vary in a nested sweep.
+        // Check the combination before a negative or infinite resistance
+        // can produce a plausible finite stamp, even on grounded devices.
+        if let Some(resistor) = device.downcast_ref::<Resistor>() {
+            if let Some(message) = resistor.validate_resistance() {
+                return Some(message);
+            }
+            continue;
+        }
         if device.is::<VoltageSource>()
             || device.is::<Inductor>()
             || device.is::<VCVS>()
@@ -106,7 +114,7 @@ impl MNAMatrix {
         let matrix_size = num_nodes.saturating_sub(1);
         let mut matrix = Self::new(matrix_size);
         matrix.stamp_error =
-            register_branch_devices(circuit, |name| matrix.eq.register_branch_current(name));
+            prepare_devices(circuit, |name| matrix.eq.register_branch_current(name));
         matrix
     }
 
@@ -345,7 +353,7 @@ impl MNAMatrixComplex {
         let matrix_size = num_nodes.saturating_sub(1);
         let mut matrix = Self::new(matrix_size);
         matrix.stamp_error =
-            register_branch_devices(circuit, |name| matrix.eq.register_branch_current(name));
+            prepare_devices(circuit, |name| matrix.eq.register_branch_current(name));
         let behavioral = match prepare_ac_stamps(circuit, &mut matrix.eq) {
             Ok(stamps) => stamps,
             Err(message) => {

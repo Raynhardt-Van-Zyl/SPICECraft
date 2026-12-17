@@ -40,3 +40,21 @@ fn inductor_registers_branch_current_for_dc_short() {
     assert_eq!(eq.matrix_entries[&(0, 1)], 1.0);
     assert_eq!(eq.matrix_entries[&(1, 0)], 1.0);
 }
+
+#[test]
+fn resistor_temperature_changes_preserve_the_nominal_value() {
+    let mut r = Resistor::new("R1", 1, 0, 1_000.);
+    assert!(r.capabilities().supports_temperature);
+    r.tc1 = 0.002;
+    r.tc2 = 5e-6;
+    r.tnom = 20.;
+    for (celsius, expected) in [(85., 1151.125), (0., 962.), (20., 1000.)] {
+        r.set_temperature(celsius);
+        assert_eq!(r.get_temperature(), celsius);
+        assert_eq!(r.get_value(), 1000.);
+        assert!((r.effective_resistance() - expected).abs() < 1e-10);
+        let mut ac = ComplexEquationSystem::new(1);
+        r.stamp_ac(&mut ac, 100.);
+        assert!((ac.matrix_entries[&(0, 0)].re - 1. / expected).abs() < 1e-16);
+    }
+}

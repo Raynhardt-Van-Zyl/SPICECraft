@@ -112,12 +112,12 @@ impl SensitivityAnalysis {
             let sensitivity = if device.is::<Capacitor>() || device.is::<Inductor>() {
                 0.0
             } else if let Some(r) = device.downcast_ref::<Resistor>() {
-                // Differentiating (Vp - Vn)/R gives an equivalent current
-                // injected into p and withdrawn from n. Divide each factor
-                // separately to avoid forming R² at extreme scales.
+                // At fixed temperature R_eff = factor * R_nom. The derivative
+                // of branch current with respect to R_nom is -I / R_nom.
+                // Keep the two divisions separate to avoid forming R².
                 let drop = voltage(r.node_p)? - voltage(r.node_n)?;
                 let gain = response(r.node_p)? - response(r.node_n)?;
-                (drop / value) * (gain / value)
+                (drop / r.effective_resistance()) * (gain / value)
             } else if device.is::<VoltageSource>() || device.is::<CurrentSource>() {
                 // Preserve the checked DC trials for live expressions, which
                 // may overflow when evaluated at a perturbed operating point.

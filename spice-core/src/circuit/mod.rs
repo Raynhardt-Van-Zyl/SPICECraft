@@ -22,7 +22,7 @@ pub use switches::{parse_switch, CurrentControlledSwitch, SwitchState, VoltageCo
 pub use urc::{URCLine, URCParameters};
 
 use crate::{Result, SpicError};
-use elements::{Diode, Mosfet, BJT, JFET};
+use elements::{Diode, Mosfet, Resistor, BJT, JFET};
 use std::collections::{BTreeMap, HashMap};
 
 pub struct Circuit {
@@ -112,7 +112,18 @@ impl Circuit {
     /// assembling the circuit to set all devices together.
     pub fn set_temperature(&mut self, celsius: f64) -> Result<()> {
         let mut change = self.temperature_change()?;
-        change.apply(celsius)?;
+        // Validate before committing. A temporary nested sweep instead
+        // validates at each stamp after applying *both* trial coordinates.
+        let circuit = change.apply(celsius)?;
+        for element in circuit.elements() {
+            if let Some(message) = element
+                .as_any()
+                .downcast_ref::<Resistor>()
+                .and_then(Resistor::validate_resistance)
+            {
+                return Err(SpicError::Analysis(message));
+            }
+        }
         change.restore = false;
         Ok(())
     }

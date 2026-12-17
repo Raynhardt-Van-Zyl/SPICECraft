@@ -387,7 +387,12 @@ fn noise_sources<'a>(
         match element.element_type() {
             ElementType::Resistor => {
                 let r = device.downcast_ref::<Resistor>().ok_or_else(unavailable)?;
-                add(r.node_p, r.node_n, NoiseType::Thermal, four_kt / r.value)?;
+                add(
+                    r.node_p,
+                    r.node_n,
+                    NoiseType::Thermal,
+                    four_kt / r.effective_resistance(),
+                )?;
             }
             ElementType::Diode => {
                 let diode = diode.ok_or_else(unavailable)?;

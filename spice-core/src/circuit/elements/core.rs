@@ -94,6 +94,7 @@ impl ElementCapabilities {
             },
             ElementType::Resistor | ElementType::VCCS | ElementType::CCCS => Self {
                 supports_scalar_value_mutation: true,
+                supports_temperature: matches!(element_type, ElementType::Resistor),
                 ..Self::default()
             },
         }
