@@ -191,19 +191,40 @@ impl ParamSweepAnalysis {
         end: f64,
         points: usize,
     ) -> Result<StepResult> {
-        MNAMatrix::validate_dc_references(circuit)?;
-        if !(1..=1_000_000).contains(&points) {
-            return Err(SpicError::Analysis(
-                "temperature sweep requires 1 to 1000000 samples".into(),
-            ));
-        }
+        validate_temperature_sweep(circuit, points)?;
         validate_temperature(start)?;
         validate_temperature(end)?;
+        let step_values = fixed_sweep_grid(start, end, points)?;
+        self.solve_temperature_trials(circuit, step_values)
+    }
+
+    /// Solve DC operating points at the given temperatures in degrees Celsius.
+    /// The list must contain 1 to 1,000,000 finite values above absolute zero.
+    /// Each entry produces a sample in input order, including repetitions.
+    /// Ambient and individual device temperatures are restored on return.
+    pub fn sweep_temperatures(
+        &self,
+        circuit: &mut Circuit,
+        temperatures_c: &[f64],
+    ) -> Result<StepResult> {
+        validate_temperature_sweep(circuit, temperatures_c.len())?;
+        for &temperature in temperatures_c {
+            validate_temperature(temperature)?;
+        }
+        let mut step_values = sweep_buffer(temperatures_c.len())?;
+        step_values.extend_from_slice(temperatures_c);
+        self.solve_temperature_trials(circuit, step_values)
+    }
+
+    fn solve_temperature_trials(
+        &self,
+        circuit: &mut Circuit,
+        step_values: Vec<f64>,
+    ) -> Result<StepResult> {
         let needs_bias = circuit
             .elements()
             .iter()
             .any(|element| uses_nonlinear_bias(element.as_ref()));
-        let step_values = fixed_sweep_grid(start, end, points)?;
         let mut node_voltages = sweep_buffer(step_values.len())?;
         let mut trial = circuit.temperature_change()?;
         for &temperature in &step_values {
@@ -224,6 +245,16 @@ impl ParamSweepAnalysis {
             measurements: HashMap::new(),
         })
     }
+}
+
+fn validate_temperature_sweep(circuit: &Circuit, points: usize) -> Result<()> {
+    MNAMatrix::validate_dc_references(circuit)?;
+    if !(1..=1_000_000).contains(&points) {
+        return Err(SpicError::Analysis(
+            "temperature sweep requires 1 to 1000000 samples".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn fixed_sweep_grid(start: f64, end: f64, points: usize) -> Result<Vec<f64>> {
