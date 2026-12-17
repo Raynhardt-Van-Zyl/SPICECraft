@@ -1,8 +1,7 @@
-use crate::analysis::ACAnalysis;
+use crate::analysis::{ACAnalysis, ACResult};
 use crate::circuit::Circuit;
-use crate::Result;
+use crate::{Result, SpicError};
 use num_complex::Complex64;
-use std::f64::consts::PI;
 
 #[derive(Debug, Clone)]
 pub struct DistortionAnalysis {
@@ -41,81 +40,81 @@ impl DistortionAnalysis {
         self
     }
 
+    /// Normalizes the harmonic estimates to the reference node's AC magnitude
+    /// at each frequency. Device harmonic amplitudes are heuristic estimates
+    /// using fixed model parameters and bias assumptions.
     pub fn run(&self, circuit: &Circuit) -> Result<Vec<DistoResult>> {
-        let mut results = Vec::with_capacity(self.num_points);
-        let decades = (self.end_freq / self.start_freq).log10();
-        let points_per_decade = self.num_points as f64 / decades;
-
-        for i in 0..self.num_points {
-            let decade = i as f64 / points_per_decade;
-            let freq = self.start_freq * 10.0_f64.powf(decade);
-
-            let disto_result = self.compute_distortion_at_frequency(circuit, freq)?;
-            results.push(disto_result);
+        let node = circuit
+            .get_node_index(&self.reference_signal)
+            .ok_or_else(|| SpicError::NodeNotFound(self.reference_signal.clone()))?;
+        let column = node.checked_sub(1).ok_or_else(|| {
+            SpicError::Analysis("distortion reference must be a non-ground node".into())
+        })?;
+        if !self.temperature.is_finite() || self.temperature <= 0.0 {
+            return Err(SpicError::Analysis(
+                "distortion temperature must be positive and finite in kelvin".into(),
+            ));
         }
-
-        Ok(results)
+        ACAnalysis::new(self.start_freq, self.end_freq, self.num_points)
+            .run(circuit)?
+            .into_iter()
+            .map(|sample| self.compute_distortion_at_frequency(circuit, &sample, column))
+            .collect()
     }
 
-    fn compute_distortion_at_frequency(&self, circuit: &Circuit, freq: f64) -> Result<DistoResult> {
-        let omega = 2.0 * PI * freq;
-        let ac = ACAnalysis::new(self.start_freq, self.end_freq, self.num_points);
-        let ac_results = ac.run(circuit)?;
+    fn compute_distortion_at_frequency(
+        &self,
+        circuit: &Circuit,
+        sample: &ACResult,
+        column: usize,
+    ) -> Result<DistoResult> {
+        let freq = sample.frequency;
+        let fundamental = sample
+            .voltages
+            .get(column)
+            .ok_or_else(|| SpicError::NodeNotFound(self.reference_signal.clone()))?
+            .norm();
+        if !fundamental.is_finite() || fundamental == 0.0 {
+            return Err(SpicError::Analysis(format!(
+                "distortion reference '{}' has zero or non-finite AC amplitude at {freq} Hz",
+                self.reference_signal
+            )));
+        }
 
         let mut second_harmonic = Complex64::new(0.0, 0.0);
         let mut third_harmonic = Complex64::new(0.0, 0.0);
-        let mut fundamental = Complex64::new(0.0, 0.0);
-
-        if let Some(ref ac_result) = ac_results.first() {
-            fundamental = ac_result
-                .voltages
-                .iter()
-                .fold(Complex64::new(0.0, 0.0), |acc, &v| acc + v)
-                / ac_result.voltages.len() as f64;
+        for element in circuit.elements() {
+            let (second, third) = self.compute_device_distortion(element.as_ref(), freq);
+            second_harmonic += second;
+            third_harmonic += third;
         }
 
-        let _two_omega = 2.0 * omega;
-        for elem in circuit.elements() {
-            match elem.element_type() {
-                crate::circuit::elements::ElementType::Diode
-                | crate::circuit::elements::ElementType::Mosfet
-                | crate::circuit::elements::ElementType::VDMOS
-                | crate::circuit::elements::ElementType::BJT
-                | crate::circuit::elements::ElementType::JFET
-                | crate::circuit::elements::ElementType::BSIM3 => {
-                    let distortion = self.compute_device_distortion(elem.as_ref(), circuit, freq);
-                    second_harmonic = second_harmonic + distortion.0;
-                    third_harmonic = third_harmonic + distortion.1;
-                }
-                _ => {}
-            }
+        let second = second_harmonic.norm();
+        let third = third_harmonic.norm();
+        let total = second.hypot(third);
+        let total_distortion_percent = total / fundamental * 100.0;
+        if !total_distortion_percent.is_finite() {
+            return Err(SpicError::Analysis(format!(
+                "non-finite distortion estimate at {freq} Hz"
+            )));
         }
-
-        let second_harm_db =
-            20.0 * (second_harmonic.norm() / fundamental.norm().max(1e-12)).log10();
-        let third_harm_db = 20.0 * (third_harmonic.norm() / fundamental.norm().max(1e-12)).log10();
-        let total_distortion = ((second_harmonic.norm().powi(2) + third_harmonic.norm().powi(2))
-            .sqrt()
-            / fundamental.norm().max(1e-12))
-        .sqrt();
-        let total_distortion_db = 20.0 * total_distortion.log10();
-
+        // Zero harmonic content corresponds to -infinity dB.
+        let relative_db = |magnitude: f64| 20.0 * (magnitude.log10() - fundamental.log10());
         Ok(DistoResult {
             frequency: freq,
-            omega,
-            second_harmonic_amplitude: second_harmonic.norm(),
-            second_harmonic_dB: second_harm_db,
-            third_harmonic_amplitude: third_harmonic.norm(),
-            third_harmonic_dB: third_harm_db,
-            total_distortion_percent: total_distortion * 100.0,
-            total_distortion_dB: total_distortion_db,
+            omega: sample.omega,
+            second_harmonic_amplitude: second,
+            second_harmonic_dB: relative_db(second),
+            third_harmonic_amplitude: third,
+            third_harmonic_dB: relative_db(third),
+            total_distortion_percent,
+            total_distortion_dB: relative_db(total),
         })
     }
 
     fn compute_device_distortion(
         &self,
         element: &dyn crate::circuit::elements::Element,
-        _circuit: &Circuit,
         freq: f64,
     ) -> (Complex64, Complex64) {
         let k = 1.38e-23;

@@ -1,0 +1,95 @@
+use spice_core::{
+    analysis::{
+        noise::{total_integrated_noise, KB, Q, T},
+        NoiseAnalysis, NoiseType,
+    },
+    parser::parse_netlist,
+};
+use std::f64::consts::TAU;
+
+fn close(actual: f64, expected: f64) {
+    assert!(
+        (actual - expected).abs() < expected.abs() * 1e-7,
+        "{actual:e} vs {expected:e}"
+    );
+}
+
+#[test]
+fn resistor_noise_is_filtered_at_the_requested_output() {
+    let circuit = parse_netlist("* RC\nV1 in 0 DC 3 AC 100\nR1 in out 1k\nC1 out 0 1u\n").unwrap();
+    let result = NoiseAnalysis::new(1., 1e5, 6).run(&circuit).unwrap();
+    assert_eq!(result.len(), 6);
+    assert_eq!(result.last().unwrap().frequency, 1e5);
+    for point in result {
+        let expected =
+            (4. * KB * T * 1000.).sqrt() / (1. + (TAU * point.frequency * 1e-3).powi(2)).sqrt();
+        close(point.noise_spectral_density, expected);
+        assert_eq!(point.contributions.len(), 1);
+        assert_eq!(point.contributions[0].source_name, "R1");
+        assert_eq!(point.contributions[0].noise_type, NoiseType::Thermal);
+        close(point.contributions[0].value, expected);
+    }
+}
+
+#[test]
+fn independent_sources_add_in_power_and_integrate_over_bandwidth() {
+    let circuit =
+        parse_netlist("* Independent nodes\nR1 out 0 100\nR2 ref 0 200\nR3 unused 0 3k\n").unwrap();
+    let result = NoiseAnalysis::new(10., 110., 2)
+        .ref_node("ref")
+        .run(&circuit)
+        .unwrap();
+    let expected = (4. * KB * T * 300.).sqrt();
+    assert_eq!(result[0].contributions.len(), 2);
+    close(result[0].total_noise, expected);
+    close(total_integrated_noise(&result), 10. * expected);
+    let common = NoiseAnalysis::new(1., 1., 1)
+        .ref_node("out")
+        .run(&circuit)
+        .unwrap();
+    assert_eq!(common[0].total_noise, 0.);
+}
+
+#[test]
+fn controlled_source_transfers_input_noise_through_a_nonreciprocal_network() {
+    let circuit = parse_netlist("* Amplifier\nR1 x 0 1k\nG1 out 0 x 0 2m\nR2 out 0 1k\n").unwrap();
+    let result = NoiseAnalysis::new(10., 10., 1).run(&circuit).unwrap();
+    // Gain is -2, so the two equal resistors contribute in a 4:1 power ratio.
+    close(result[0].total_noise, (4. * KB * T * 1000. * 5.).sqrt());
+}
+
+#[test]
+fn diode_noise_uses_dc_bias_and_differential_resistance() {
+    let circuit =
+        parse_netlist("* Diode\nI1 0 out 1m\nD1 out 0 DM\n.MODEL DM D IS=1e-14 N=1\n").unwrap();
+    let point = NoiseAnalysis::new(1., 1., 1)
+        .run(&circuit)
+        .unwrap()
+        .remove(0);
+    let expected = (2. * Q * 1e-3).sqrt() * 0.02585 / (1e-3 + 1e-14);
+    assert_eq!(point.contributions[0].noise_type, NoiseType::Shot);
+    assert!((point.total_noise / expected - 1.).abs() < 5e-5);
+}
+
+#[test]
+fn invalid_noise_sweeps_and_singular_circuits_fail() {
+    let circuit = parse_netlist("* Singular\nV1 out 0 0\nV2 out 0 1\nR1 out 0 1k\n").unwrap();
+    for noise in [
+        NoiseAnalysis::new(1., 1., 1),
+        NoiseAnalysis::new(0., 10., 2),
+        NoiseAnalysis::new(1., 10., usize::MAX),
+    ] {
+        assert!(noise.run(&circuit).is_err());
+    }
+}
+
+#[test]
+fn vccs_gain_does_not_include_a_fictitious_output_shunt() {
+    let circuit =
+        parse_netlist("* Ideal VCCS\nV1 x 0 DC 1 AC 1\nG1 out 0 x 0 2m\nR2 out 0 1k\n").unwrap();
+    let response = spice_core::analysis::ACAnalysis::new(10., 10., 1)
+        .run(&circuit)
+        .unwrap();
+    let out = circuit.get_node_index("out").unwrap() - 1;
+    close(response[0].voltages[out].re, -2.);
+}
