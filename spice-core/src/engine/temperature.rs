@@ -85,5 +85,5 @@ fn temperature_grid(mut words: std::str::SplitWhitespace<'_>) -> Result<(f64, f6
     // Check the requested bounds even if the last sample falls short of the stop.
     validate_temperature(step.start())?;
     validate_temperature(step.stop())?;
-    Ok((step.start(), step.stop(), step.increment_grid()?))
+    Ok((step.start(), step.stop(), step.sample_values()?))
 }

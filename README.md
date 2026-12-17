@@ -303,7 +303,7 @@ with `spice_core::analysis::TransientAnalysis` and `spice_core::solver::Integrat
 
 ## DC parameter sweeps
 
-Use a global `.PARAM` and a `.STEP PARAM` directive with a start, stop, and increment.
+Use a global `.PARAM` and a `.STEP PARAM` directive with a range or a list.
 `SimulationSession::from_netlist` retains the operands, and `AnalysisRequest::Infer` runs the
 parameter sweep when the deck specifies DC operating-point analysis. Each sample assembles a
 scratch circuit. The session keeps its original circuit and nominal parameters.
@@ -318,10 +318,18 @@ RDOWN out 0 1k
 
 The example samples 1, 2, and 3 kΩ. An increment sweep includes the stop only when it lies
 on the authored decimal grid. The kernel rejects grids above 1,000,000 samples and grids
-whose samples cannot advance at floating-point precision. Rust callers can also use
+whose samples cannot advance at floating-point precision.
+
+For an ordered sweep, replace the last line with `.STEP PARAM RVAL LIST 2k 470 1k 2k`.
+The solver visits every listed value in order, including the second 2 kΩ trial.
+A list accepts 1 to 1,000,000 finite decimal literals with optional SPICE suffixes.
+
+Rust callers can use
 `parser::parse_prepared_netlist` with `ParamSweepAnalysis::sweep_prepared` for a fixed count
 or `ParamSweepAnalysis::sweep_step` with `ParameterStep::from_literals` for an explicit
-increment.
+increment. Use `ParameterStep::from_list("RVAL", &[2000., 470., 1000., 2000.])`
+with `sweep_step` to specify an ordered list. For a list, `start()` and `stop()` give
+the first and last entries, `increment()` returns zero and `list_values()` returns the samples.
 
 A step can drive several values through a chain of global parameters. Declare each
 parameter once, after its dependencies. Stepping a derived parameter overrides its

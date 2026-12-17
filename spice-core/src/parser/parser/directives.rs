@@ -17,10 +17,18 @@ impl<'a> super::NetlistParser<'a> {
         let [operands] = directives else {
             return Err("only one .STEP directive is supported for a parameter sweep".into());
         };
-        let [_, name, start, stop, increment] = operands.as_slice() else {
-            return Err(".STEP PARAM requires a name, start, stop and increment".into());
-        };
-        ParameterStep::parse_literals(name, start, stop, increment).map(Some)
+        match operands.as_slice() {
+            [_, name, keyword, values @ ..] if keyword.eq_ignore_ascii_case("LIST") => {
+                ParameterStep::parse_list(name, values).map(Some)
+            }
+            [_, name, start, stop, increment] => {
+                ParameterStep::parse_literals(name, start, stop, increment).map(Some)
+            }
+            _ => Err(
+                ".STEP PARAM requires a name and either start, stop, increment or LIST values"
+                    .into(),
+            ),
+        }
     }
 
     pub(crate) fn parse_analysis_directive(

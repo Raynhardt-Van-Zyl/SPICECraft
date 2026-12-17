@@ -127,6 +127,20 @@ fn named_parameters_reach_the_csv_axis_and_all_solved_rows() {
 }
 
 #[test]
+fn ordered_parameter_lists_retain_repeated_csv_rows() {
+    let deck = ".PARAM RVAL=1k\nI1 0 out 1m\nR1 out 0 {RVAL}\n.STEP PARAM RVAL LIST 2k 470 1k 2k\n";
+    let text = csv(pipe(deck));
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("Parameter (RVAL),out"));
+    for resistance in [2000., 470., 1000., 2000.] {
+        let row = numbers(lines.next().unwrap());
+        assert_eq!(row[0], resistance);
+        assert!((row[1] - 1e-3 * resistance).abs() < 1e-8);
+    }
+    assert_eq!(lines.next(), None);
+}
+
+#[test]
 fn one_step_rebinds_the_supply_gain_and_temperature_before_solving_each_row() {
     let text = csv(pipe(
         ".PARAM TRIM=2

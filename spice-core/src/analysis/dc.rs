@@ -472,7 +472,7 @@ fn dc_grid(name: &str, start: f64, stop: f64, step: f64) -> Result<Vec<f64>> {
         &stop.to_string(),
         &step.to_string(),
     )
-    .and_then(|grid| grid.increment_grid())
+    .and_then(|grid| grid.sample_values())
     .map_err(|error| SpicError::Analysis(format!("invalid .DC grid for '{name}': {error}")))
 }
 

@@ -153,14 +153,15 @@ impl ParamSweepAnalysis {
         self.solve_parameter_trials(prepared, param_name, values)
     }
 
-    /// Runs the DC trials on the specified signed increment grid.
+    /// Runs DC trials over a signed increment range or an explicit LIST,
+    /// preserving the order and repetitions of list entries.
     pub fn sweep_step(
         &self,
         prepared: &PreparedNetlist,
         step: &ParameterStep,
     ) -> Result<StepResult> {
         prepared.validate_target(&step.name)?;
-        self.solve_parameter_trials(prepared, &step.name, step.increment_grid()?)
+        self.solve_parameter_trials(prepared, &step.name, step.sample_values()?)
     }
 
     fn solve_parameter_trials(
@@ -172,7 +173,7 @@ impl ParamSweepAnalysis {
         let mut node_voltages = sweep_buffer(step_values.len())?;
         for &value in &step_values {
             let trial = prepared.assemble_trial(param_name, value)?;
-            node_voltages.push(solve_dc_node_voltages(&trial.circuit)?);
+            node_voltages.push(self.solve_trial(&trial.circuit)?);
         }
         Ok(StepResult {
             step_values,
@@ -182,6 +183,20 @@ impl ParamSweepAnalysis {
             node_voltages,
             measurements: HashMap::new(),
         })
+    }
+
+    fn solve_trial(&self, circuit: &Circuit) -> Result<DVector<f64>> {
+        if circuit
+            .elements()
+            .iter()
+            .any(|element| uses_nonlinear_bias(element.as_ref()))
+        {
+            // Each trial needs its own bias, independent of sweep order.
+            DCAnalysis { newton: self.inner }.run(circuit)
+        } else {
+            // One DC stamp suffices for linear circuits and custom probes.
+            solve_dc_node_voltages(circuit)
+        }
     }
 
     /// DC operating points over a temperature grid in degrees Celsius.
@@ -224,21 +239,11 @@ impl ParamSweepAnalysis {
         circuit: &mut Circuit,
         step_values: Vec<f64>,
     ) -> Result<StepResult> {
-        let needs_bias = circuit
-            .elements()
-            .iter()
-            .any(|element| uses_nonlinear_bias(element.as_ref()));
         let mut node_voltages = sweep_buffer(step_values.len())?;
         let mut trial = circuit.temperature_change()?;
         for &temperature in &step_values {
             let circuit = trial.apply(temperature)?;
-            let solution = if needs_bias {
-                DCAnalysis { newton: self.inner }.run(circuit)?
-            } else {
-                // One DC stamp suffices for linear circuits and custom probes.
-                solve_dc_node_voltages(circuit)?
-            };
-            node_voltages.push(solution);
+            node_voltages.push(self.solve_trial(circuit)?);
         }
 
         Ok(StepResult {
@@ -333,6 +338,25 @@ impl StepResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newton_limits_apply_only_to_nonlinear_trials() {
+        let linear = crate::parser::parse_netlist("V1 x 0 1\nR1 x 0 1k\n").unwrap();
+        let diode =
+            crate::parser::parse_netlist("I1 0 x 1m\nD1 x 0 DM\n.MODEL DM D(IS=1e-14 N=1)\n")
+                .unwrap();
+        let mut sweep = ParamSweepAnalysis::new();
+        let bias = sweep.solve_trial(&diode).unwrap();
+        let expected = crate::circuit::elements::VT * (1e-3_f64 / 1e-14).ln_1p();
+        assert!((bias[0] - expected).abs() < 2e-6);
+
+        sweep.inner.max_iterations = 1;
+        assert!(matches!(
+            sweep.solve_trial(&diode),
+            Err(SpicError::ConvergenceFailed { iterations: 1 })
+        ));
+        assert_eq!(sweep.solve_trial(&linear).unwrap().as_slice(), &[1.0]);
+    }
 
     #[test]
     fn test_step_config_source() {
