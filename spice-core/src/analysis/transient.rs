@@ -274,7 +274,9 @@ impl TransientAnalysis {
         controller.validate()?;
         // A per-run cap may be smaller than the controller's usual minimum.
         // Keep the caller's configured bounds intact for subsequent runs.
-        let max_step = max_step.unwrap_or(controller.max_timestep);
+        let max_step = max_step
+            .unwrap_or(controller.max_timestep)
+            .min(controller.max_timestep);
         let clamp_step = |dt| controller.clamp_timestep(dt).min(max_step);
         let nonlinear = circuit
             .elements()
@@ -338,16 +340,21 @@ impl TransientAnalysis {
             if t < start_time {
                 boundary = boundary.min(start_time);
             }
-            // Compensated time summation keeps a run of 0.1 s steps on
-            // its grid. Snap only to the *next* scheduled boundary when
-            // rounding the step product leaves it one ulp short. Do not
-            // coalesce distinct source events, even one ulp apart.
+            // Compensated addition cannot recover the precision lost when
+            // a clipped interval (boundary - t) becomes the next dt. Its
+            // rounding error may recur once per step. Limit alignment to
+            // that accumulated error and at most sqrt(epsilon) of one dt.
+            // Only the next boundary is eligible, so even adjacent source
+            // events retain independent samples. Never lengthen a retry.
             let increment = dt - roundoff;
             let target = t + increment;
-            let reaches_boundary = target >= boundary
-                || (target > t
-                    && target.next_up() == boundary
-                    && boundary - target <= dt * (MAX_STEPS as f64 * f64::EPSILON));
+            let precision = boundary * f64::EPSILON;
+            let tolerance = (precision * (accepted_steps + 1) as f64).min(dt * f64::EPSILON.sqrt());
+            let aligned = retries == 0
+                && target > t
+                && (target - boundary).abs() <= tolerance
+                && boundary - t <= max_step + precision;
+            let reaches_boundary = target >= boundary || aligned;
             let t_next = if reaches_boundary { boundary } else { target };
             let step_dt = t_next - t;
             if step_dt <= 0.0 {
@@ -362,9 +369,12 @@ impl TransientAnalysis {
             match Self::solve_step(circuit, step_dt, &mut state, nonlinear) {
                 Ok(sol) => {
                     let error = controller.compute_error(&sol, &solution_old, step_dt);
-                    // Keep the proposed dt for unclipped steps. Deriving it
-                    // from t_next - t would feed rounding back into the clock.
-                    let interval = if reaches_boundary { step_dt } else { dt };
+                    // Only a genuine clip should change the controller's dt.
+                    let interval = if reaches_boundary && !aligned {
+                        step_dt
+                    } else {
+                        dt
+                    };
                     roundoff = if reaches_boundary {
                         0.0
                     } else {
