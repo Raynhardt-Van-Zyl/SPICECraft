@@ -95,6 +95,7 @@ impl TransientAnalysis {
         let mut voltages = Vec::new();
 
         let mut t = 0.0;
+        let mut roundoff = 0.0;
         let mut dt = clamp_step(self.time_step);
         let mut retries = 0;
         let mut accepted_steps = 0;
@@ -128,7 +129,17 @@ impl TransientAnalysis {
             if t < start_time {
                 boundary = boundary.min(start_time);
             }
-            let t_next = (t + dt).min(boundary);
+            // Compensated time summation keeps a run of 0.1 s steps on
+            // its grid. Snap only to the *next* scheduled boundary when
+            // rounding the step product leaves it one ulp short. Do not
+            // coalesce distinct source events, even one ulp apart.
+            let increment = dt - roundoff;
+            let target = t + increment;
+            let reaches_boundary = target >= boundary
+                || (target > t
+                    && target.next_up() == boundary
+                    && boundary - target <= dt * (MAX_STEPS as f64 * f64::EPSILON));
+            let t_next = if reaches_boundary { boundary } else { target };
             let step_dt = t_next - t;
             if step_dt <= 0.0 {
                 return Err(SpicError::Analysis(format!(
@@ -142,7 +153,15 @@ impl TransientAnalysis {
             match Self::solve_step(circuit, step_dt, &mut state, nonlinear) {
                 Ok(sol) => {
                     let error = controller.compute_error(&sol, &solution_old, step_dt);
-                    dt = clamp_step(controller.suggest_timestep(step_dt, error));
+                    // Keep the proposed dt for unclipped steps. Deriving it
+                    // from t_next - t would feed rounding back into the clock.
+                    let interval = if reaches_boundary { step_dt } else { dt };
+                    roundoff = if reaches_boundary {
+                        0.0
+                    } else {
+                        step_dt - increment
+                    };
+                    dt = clamp_step(controller.suggest_timestep(interval, error));
                     retries = 0;
                     t = t_next;
                     Self::update_device_state(circuit, &sol, step_dt, &mut state);

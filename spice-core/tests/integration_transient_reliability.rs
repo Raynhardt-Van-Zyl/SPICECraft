@@ -154,3 +154,34 @@ fn repeated_solve_failure_stops_at_step_floor_or_retry_limit() {
         );
     }
 }
+
+#[test]
+fn decimal_steps_hit_a_grid_aligned_stop_without_a_tiny_last_step() {
+    let circuit = Circuit::new("fixed decimal steps");
+    for (stop, step, count) in [(1.0, 0.1, 10), (0.1, 1e-6, 100_000)] {
+        let mut analysis = TransientAnalysis::new(stop, step);
+        analysis.timestep_controller.min_timestep = step;
+        analysis.timestep_controller.max_timestep = step;
+        let trace = analysis.run(&circuit).unwrap();
+        assert_eq!(trace.time_points.len(), count + 1);
+        assert_eq!(trace.time_points.last(), Some(&stop));
+        for (n, &time) in trace.time_points.iter().enumerate() {
+            assert!((time - n as f64 * step).abs() <= f64::EPSILON * stop);
+        }
+    }
+}
+
+#[test]
+fn rounding_at_a_boundary_preserves_distinct_source_events() {
+    // 1.0 and its next representable successor are two real PWL knots.
+    let circuit =
+        parse_netlist("V1 in 0 PWL(0 0 1 0 1.0000000000000002 1 2 1)\nR1 in 0 1k\n").unwrap();
+    let mut analysis = TransientAnalysis::new(2.0, 0.1);
+    analysis.timestep_controller.min_timestep = 0.1;
+    analysis.timestep_controller.max_timestep = 0.1;
+    let trace = analysis.run(&circuit).unwrap();
+    assert_eq!(trace.time_points[10], 1.0);
+    assert_eq!(trace.time_points[11], 1.0_f64.next_up());
+    assert_eq!(trace.voltages[10][0], 0.0);
+    assert_eq!(trace.voltages[11][0], 1.0);
+}
