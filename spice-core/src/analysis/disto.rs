@@ -409,19 +409,41 @@ fn nonlinear_currents(
             let bc = Port(q.node_b, q.node_c);
             let [forward, reverse, base_emitter, base_collector] =
                 q.current_derivatives(state.vbe, state.vbc);
-            let [cbe, cbc] = q.junction_capacitors(id);
+            let [qbe, qbc] = q.charge_derivatives(state.vbe, state.vbc);
             let boundary = |junction: &str| {
+                let transit = if junction == "BE" && q.model.tf > 0.0 {
+                    " or the Early-modulated TF charge boundary (VBE = 0)"
+                } else {
+                    ""
+                };
                 SpicError::Analysis(format!(
-                    "distortion bias for '{}' is on the {junction} depletion boundary (FC × VJ)",
+                    "distortion bias for '{}' is on the {junction} depletion boundary (FC × VJ){transit}",
                     q.name
                 ))
             };
-            let qbe = cbe.derivatives(state.vbe).ok_or_else(|| boundary("BE"))?;
-            let qbc = cbc.derivatives(state.vbc).ok_or_else(|| boundary("BC"))?;
-            junction(Port(q.node_c, q.node_e), be, forward, (0.0, 0.0));
-            junction(Port(q.node_e, q.node_c), bc, reverse, (0.0, 0.0));
-            junction(be, be, base_emitter, qbe);
-            junction(bc, bc, base_collector, qbc);
+            let qbe = qbe.ok_or_else(|| boundary("BE"))?;
+            let qbc = qbc.ok_or_else(|| boundary("BC"))?;
+            let ce = Port(q.node_c, q.node_e);
+            let ec = Port(q.node_e, q.node_c);
+            let zero = (0.0, 0.0);
+            junction(ce, be, forward.pure, zero);
+            junction(ec, bc, reverse.pure, zero);
+            junction(be, be, base_emitter.pure, qbe.pure);
+            junction(bc, bc, base_collector.pure, qbc.pure);
+
+            // Early modulation multiplies each exponential by a linear
+            // function of both junction voltages. In local coordinates x is
+            // the exponential's drive. The mixed Taylor terms are f_xy·xy
+            // and f_xxy·x²y/2, with x and y exchanged for reverse transport.
+            for (output, x, y, (i_xy, i_xxy), (q_xy, q_xxy)) in [
+                (ce, be, bc, forward.mixed, zero),
+                (ec, bc, be, reverse.mixed, zero),
+                (be, be, bc, base_emitter.mixed, qbe.mixed),
+                (bc, bc, be, base_collector.mixed, qbc.mixed),
+            ] {
+                add(output, i_xy, q_xy, Product::Quadratic(x, y));
+                add(output, i_xxy / 2.0, q_xxy / 2.0, Product::Cubic(x, x, y));
+            }
         } else if let Some(j) = device.downcast_ref::<JFET>() {
             let model = &j.model;
             if !model.valid_temperature_model()
@@ -438,7 +460,7 @@ fn nonlinear_currents(
                 let port = Port(branch.p, branch.n);
                 let v = vg - voltage(branch.n)?;
                 let derivatives = j.gate_derivatives(v).ok_or_else(invalid)?;
-                let charge = branch.derivatives(v).ok_or_else(|| {
+                let charge = branch.depletion_derivatives(v).ok_or_else(|| {
                     SpicError::Analysis(format!(
                         "distortion bias for '{}' is on the gate depletion boundary (FC × PB)",
                         j.name

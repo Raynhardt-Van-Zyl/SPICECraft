@@ -178,12 +178,19 @@ impl<'a> ModelRegistry<'a> {
         bjt_model.cjc = nonnegative("CJC")?;
         bjt_model.tf = nonnegative("TF")?;
         bjt_model.tr = nonnegative("TR")?;
-        if let Some(value) = model_parameter(model, &["VAF", "VA"]) {
-            bjt_model.vaf = value;
-        }
-        if let Some(value) = model_parameter(model, &["VAR", "VB"]) {
-            bjt_model.var = value;
-        }
+        // Zero disables each Early effect. Otherwise the signed reciprocal
+        // enters the transport equations and must be representable.
+        let early_voltage = |name: &str, alias: &str| {
+            let value = model_parameter(model, &[name, alias]).unwrap_or(0.0);
+            if !value.is_finite() || (value != 0.0 && !value.recip().is_finite()) {
+                return Err(SpicError::Circuit(format!(
+                    "BJT {name}/{alias} in model '{model_name}' must be zero or a finite voltage with a finite reciprocal"
+                )));
+            }
+            Ok(value)
+        };
+        bjt_model.vaf = early_voltage("VAF", "VA")?;
+        bjt_model.var = early_voltage("VAR", "VB")?;
         bjt_model.tnom = model_parameter(model, &["TNOM"]).unwrap_or(bjt_model.tnom);
         bjt_model.eg = model_parameter(model, &["EG"]).unwrap_or(bjt_model.eg);
         bjt_model.xti = model_parameter(model, &["XTI"]).unwrap_or(bjt_model.xti);

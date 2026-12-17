@@ -29,25 +29,21 @@ impl JunctionBranch {
         self.p != self.n && (self.model.zero_bias != 0.0 || self.diffusion.is_some())
     }
 
-    /// Both terms share the same physical terminals and integration history.
-    pub fn charge_and_slope(&self, voltage: f64) -> (f64, f64) {
+    /// Total charge and its two partial derivatives. Only forward BJT
+    /// diffusion has a second control voltage. It shares one history with
+    /// depletion, including during a rejected Newton step.
+    pub(super) fn linearize(&self, voltage: f64, control: f64) -> (f64, f64, f64) {
         let (q, c) = self.model.charge_and_slope(voltage);
         if let Some(diffusion) = self.diffusion {
-            let (qd, cd) = diffusion.charge_and_slope(voltage, self.model.polarity);
-            (q + qd, c + cd)
+            let (qd, cd, cross) = diffusion.linearize(voltage, control, self.model.polarity);
+            (q + qd, c + cd, cross)
         } else {
-            (q, c)
+            (q, c, 0.0)
         }
     }
 
-    pub fn derivatives(&self, voltage: f64) -> Option<(f64, f64)> {
-        let (second, third) = self.model.derivatives(voltage)?;
-        if let Some(diffusion) = self.diffusion {
-            let (d2, d3) = diffusion.derivatives(voltage, self.model.polarity);
-            Some((second + d2, third + d3))
-        } else {
-            Some((second, third))
-        }
+    pub fn depletion_derivatives(&self, voltage: f64) -> Option<(f64, f64)> {
+        self.model.derivatives(voltage)
     }
 
     pub fn voltage(&self, state: &ElementState) -> f64 {
@@ -55,25 +51,65 @@ impl JunctionBranch {
         value(self.p) - value(self.n)
     }
 
-    pub fn stamp(&self, eq: &mut EquationSystem, dt: f64, accepted: &ElementState, voltage: f64) {
-        let (g, history) = accepted.integration.charge_stamp(
+    fn control_voltage(&self, state: &ElementState) -> f64 {
+        self.diffusion.map_or(0.0, |diffusion| {
+            let value = |node| state.node_voltages.get(&node).copied().unwrap_or_default();
+            value(self.p) - value(diffusion.collector)
+        })
+    }
+
+    // I(p→n) = g V(p,n) + gm V(p,c) − history. The collector voltage
+    // controls this branch but does not receive its displacement current.
+    fn stamp_companion(&self, eq: &mut EquationSystem, g: f64, gm: f64, history: f64) {
+        eq.stamp_capacitor(self.p, self.n, g, history);
+        if gm == 0.0 {
+            return;
+        }
+        if let Some(diffusion) = self.diffusion {
+            for (row, sign) in [(self.p, 1.), (self.n, -1.)] {
+                if row == 0 {
+                    continue;
+                }
+                if self.p > 0 {
+                    eq.add_matrix(row - 1, self.p - 1, sign * gm);
+                }
+                if diffusion.collector > 0 {
+                    eq.add_matrix(row - 1, diffusion.collector - 1, -sign * gm);
+                }
+            }
+        }
+    }
+
+    pub(super) fn stamp(
+        &self,
+        eq: &mut EquationSystem,
+        dt: f64,
+        accepted: &ElementState,
+        voltage: f64,
+        control: f64,
+    ) {
+        let (g, gm, history) = accepted.integration.charge_stamp(
             self.key,
             dt,
             voltage,
-            self.charge_and_slope(voltage),
+            control,
+            self.linearize(voltage, control),
         );
-        eq.stamp_capacitor(self.p, self.n, g, history);
+        self.stamp_companion(eq, g, gm, history);
     }
 
     // The legacy unindexed element API has only previous terminal voltages.
     pub fn stamp_euler(&self, eq: &mut EquationSystem, dt: f64, state: &ElementState) {
         let voltage = self.voltage(state);
-        let g = self.charge_and_slope(voltage).1 / dt;
-        eq.stamp_capacitor(self.p, self.n, g, g * voltage);
+        let control = self.control_voltage(state);
+        let (_, c, cross) = self.linearize(voltage, control);
+        let g = c / dt;
+        let gm = cross / dt;
+        self.stamp_companion(eq, g, gm, g.mul_add(voltage, gm * control));
     }
 
     pub fn accept(&self, state: &mut ElementState, dt: f64) {
-        let (charge, _) = self.charge_and_slope(self.voltage(state));
+        let (charge, _, _) = self.linearize(self.voltage(state), self.control_voltage(state));
         state.integration.accept_charge(self.key, dt, charge);
     }
 }

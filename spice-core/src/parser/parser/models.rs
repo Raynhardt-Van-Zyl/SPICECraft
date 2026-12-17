@@ -141,17 +141,19 @@ fn parse_model_spec(line: &str, context: &EvalContext) -> Result<ModelSpec> {
     Ok(ModelSpec {
         name: name.to_string(),
         kind: kind.to_string(),
-        parameters: model_parameters(name, assignments, context)?,
+        parameters: model_parameters(name, kind, assignments, context)?,
         source_line: line.to_string(),
     })
 }
 
 fn model_parameters(
     name: &str,
+    kind: &str,
     mut assignments: &str,
     context: &EvalContext,
 ) -> Result<HashMap<String, f64>> {
     let mut parameters = HashMap::new();
+    let bjt = kind.eq_ignore_ascii_case("NPN") || kind.eq_ignore_ascii_case("PNP");
     while !assignments.is_empty() {
         let (key, operand, remaining) =
             super::values::split_assignment(assignments).ok_or_else(|| {
@@ -175,7 +177,22 @@ fn model_parameters(
                     ".MODEL '{name}' parameter {key}='{operand}': {error}"
                 ))
             })?;
-        parameters.insert(key.to_uppercase(), value);
+        let key = key.to_uppercase();
+        if bjt {
+            // Resolve repeated Early voltages while assignment order is
+            // available. Keep the final authored spelling in the typed map.
+            let other = match key.as_str() {
+                "VA" => Some("VAF"),
+                "VAF" => Some("VA"),
+                "VB" => Some("VAR"),
+                "VAR" => Some("VB"),
+                _ => None,
+            };
+            if let Some(other) = other {
+                parameters.remove(other);
+            }
+        }
+        parameters.insert(key, value);
         assignments = remaining;
     }
 

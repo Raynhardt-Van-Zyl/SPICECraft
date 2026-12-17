@@ -88,12 +88,18 @@ impl IntegrationHistory {
         id: CapacitorKey,
         dt: f64,
         voltage: f64,
-        (charge, capacitance): (f64, f64),
-    ) -> (f64, f64) {
+        control: f64,
+        (charge, capacitance, cross): (f64, f64, f64),
+    ) -> (f64, f64, f64) {
         let derivative = self.capacitor(id, 1.0, dt, 0.0);
         let conductance = derivative.slope * capacitance;
+        let transconductance = derivative.slope * cross;
         let history = conductance.mul_add(voltage, -derivative.evaluate(charge));
-        (conductance, history)
+        (
+            conductance,
+            transconductance,
+            transconductance.mul_add(control, history),
+        )
     }
 
     pub fn accept_charge(&mut self, id: CapacitorKey, dt: f64, charge: f64) {

@@ -1,3 +1,6 @@
+mod early;
+use early::EarlyEffect;
+
 use super::depletion::JunctionCapacitance;
 use super::*;
 use num_complex::Complex64;
@@ -33,7 +36,9 @@ pub struct BJTModel {
     pub tf: f64,
     /// Reverse transit time in seconds, applied to the BC transport current.
     pub tr: f64,
+    /// Forward Early voltage in volts. Zero disables collector modulation.
     pub vaf: f64,
+    /// Reverse Early voltage in volts. Zero disables emitter modulation.
     pub var: f64,
     /// Nominal temperature of IS, BF and BR in degrees Celsius.
     pub tnom: f64,
@@ -69,8 +74,8 @@ impl Default for BJTModel {
             cjc: 0.0,
             tf: 0.0,
             tr: 0.0,
-            vaf: 100.0,
-            var: 10.0,
+            vaf: 0.0,
+            var: 0.0,
             tnom: 27.0,
             eg: 1.11,
             xti: 3.0,
@@ -94,18 +99,24 @@ pub(super) struct DiffusionCharge {
     time: f64,
     is: f64,
     vt: f64,
+    early: EarlyEffect,
+    pub(super) collector: usize,
 }
 
 impl DiffusionCharge {
-    pub(super) fn charge_and_slope(self, voltage: f64, polarity: f64) -> (f64, f64) {
-        let (current, g) = BJT::junction_terms(polarity * voltage, self.is, self.vt);
-        (polarity * self.time * current, self.time * g)
-    }
-
-    pub(super) fn derivatives(self, voltage: f64, polarity: f64) -> (f64, f64) {
-        let (_, c) = self.charge_and_slope(voltage, polarity);
-        let second = c / self.vt;
-        (polarity * second, second / self.vt)
+    // Only the BE branch can depend on the opposite (BC) voltage. Its
+    // displacement current flows from base to emitter, never to collector.
+    pub(super) fn linearize(self, voltage: f64, vbc: f64, polarity: f64) -> (f64, f64, f64) {
+        let normalized = polarity * voltage;
+        let (current, g) = BJT::junction_terms(normalized, self.is, self.vt);
+        let q = polarity * self.time * current;
+        let d = self.early.forward(normalized);
+        let factor = d.factor(voltage, vbc);
+        (
+            q * factor,
+            (self.time * g).mul_add(factor, q * d.be),
+            q * d.bc,
+        )
     }
 }
 
@@ -161,6 +172,9 @@ impl BJTModel {
             && self.eg >= 0.0
             && self.xti.is_finite()
             && self.xtb.is_finite()
+            && [self.vaf, self.var]
+                .into_iter()
+                .all(|v| v.is_finite() && (v == 0.0 || v.recip().is_finite()))
             && [self.tf, self.tr]
                 .into_iter()
                 .all(|time| time.is_finite() && time >= 0.0)
@@ -192,11 +206,17 @@ impl BJT {
         ];
         if self.model.tf != 0.0 || self.model.tr != 0.0 {
             let JunctionParameters { is, vt, .. } = self.model.junction_parameters();
-            for (branch, time) in branches.iter_mut().zip([self.model.tf, self.model.tr]) {
-                if time != 0.0 {
-                    branch.diffusion = Some(DiffusionCharge { time, is, vt });
-                }
-            }
+            let diffusion = |time, early| {
+                (time != 0.0).then_some(DiffusionCharge {
+                    time,
+                    is,
+                    vt,
+                    early,
+                    collector: self.node_c,
+                })
+            };
+            branches[0].diffusion = diffusion(self.model.tf, self.early());
+            branches[1].diffusion = diffusion(self.model.tr, EarlyEffect::default());
         }
         branches
     }
@@ -218,30 +238,12 @@ impl BJT {
         }
     }
 
+    /// Collector, base and emitter currents flowing into the device, followed
+    /// by dIc/dVbe at fixed Vbc and dIc/dVc at fixed Vb and Ve, in siemens.
+    /// Voltages use physical terminal signs for both NPN and PNP devices.
     pub fn ebers_moll(&self, vbe: f64, vbc: f64) -> (f64, f64, f64, f64, f64) {
-        let JunctionParameters { vt, is, bf, br } = self.model.junction_parameters();
-        let alpha_f = bf / (bf + 1.0);
-        let alpha_r = br / (br + 1.0);
-
-        let exp_bevt = if vbe > -10.0 * vt {
-            (vbe / vt).exp()
-        } else {
-            0.0
-        };
-        let exp_bcvt = if vbc > -10.0 * vt {
-            (vbc / vt).exp()
-        } else {
-            0.0
-        };
-
-        let ie = is * (exp_bevt - 1.0) - alpha_r * is * (exp_bcvt - 1.0);
-        let ic = alpha_f * is * (exp_bevt - 1.0) - is * (exp_bcvt - 1.0);
-        let ib = -ie - ic;
-
-        let gm = is * exp_bevt / vt;
-        let gmu = is * exp_bcvt / vt;
-
-        (ie, ic, ib, gm, gmu)
+        let ([ic, ib, ie], jacobian) = self.linearize(vbe, vbc);
+        (ic, ib, ie, -jacobian[0][2], jacobian[0][0])
     }
 
     fn junction_terms(voltage: f64, scale: f64, vt: f64) -> (f64, f64) {
@@ -263,57 +265,42 @@ impl BJT {
         0.7 * self.polarity_factor()
     }
 
-    fn small_signal_jacobian(&self, vbe: f64, vbc: f64) -> [[f64; 3]; 3] {
+    /// Evaluate currents and the DC Jacobian at the same bias. The Newton
+    /// stamp needs both and can reuse the two junction exponentials.
+    fn linearize(&self, vbe: f64, vbc: f64) -> ([f64; 3], [[f64; 3]; 3]) {
         let polarity = self.polarity_factor();
-        let vbe = polarity * vbe;
-        let vbc = polarity * vbc;
+        let early = self.early();
+        let factor = early.factor(vbe, vbc);
         let JunctionParameters { vt, is, bf, br } = self.model.junction_parameters();
+        let (forward, gf) = Self::junction_terms(polarity * vbe, is, vt);
+        let (reverse, gr) = Self::junction_terms(polarity * vbc, is, vt);
+        let transport = polarity * (forward - reverse);
+        let ibe = polarity * forward / bf;
+        let ibc = polarity * reverse / br;
+        let current = transport * factor;
+        let currents = [current - ibc, ibe + ibc, -current - ibe];
 
-        let (_, gbe) = Self::junction_terms(vbe, is / bf, vt);
-        let (_, gbc) = Self::junction_terms(vbc, is / br, vt);
-        let (_, gm_f) = Self::junction_terms(vbe, is, vt);
-        let (_, gm_r) = Self::junction_terms(vbc, is, vt);
-
-        [
+        let gbe = gf / bf;
+        let gbc = gr / br;
+        let gm_f = gf.mul_add(factor, transport * early.be);
+        let gm_r = gr.mul_add(factor, -transport * early.bc);
+        let jacobian = [
             [gm_r + gbc, gm_f - gm_r - gbc, -gm_f],
             [-gbc, gbe + gbc, -gbe],
             [-gm_r, -gm_f - gbe + gm_r, gm_f + gbe],
-        ]
+        ];
+        (currents, jacobian)
     }
 
-    /// Second and third derivatives of the four currents used by
-    /// terminal_currents, ordered as forward/reverse transport and BE/BC
-    /// base currents. Polarity reverses the even derivative for a PNP.
-    pub(crate) fn current_derivatives(&self, vbe: f64, vbc: f64) -> [(f64, f64); 4] {
-        let polarity = self.polarity_factor();
-        let JunctionParameters { vt, is, bf, br } = self.model.junction_parameters();
-        [(vbe, is), (vbc, is), (vbe, is / bf), (vbc, is / br)].map(|(v, scale)| {
-            let (_, g) = Self::junction_terms(polarity * v, scale, vt);
-            (polarity * g / vt, g / (vt * vt))
-        })
-    }
-
+    /// Currents flowing into the collector, base and emitter, in amperes.
     pub fn terminal_currents(&self, vbe: f64, vbc: f64) -> (f64, f64, f64) {
-        let polarity = self.polarity_factor();
-        let vbe = polarity * vbe;
-        let vbc = polarity * vbc;
-        let JunctionParameters { vt, is, bf, br } = self.model.junction_parameters();
-        let (ibe, _) = Self::junction_terms(vbe, is / bf, vt);
-        let (ibc, _) = Self::junction_terms(vbc, is / br, vt);
-        let (ixf, _) = Self::junction_terms(vbe, is, vt);
-        let (ixr, _) = Self::junction_terms(vbc, is, vt);
-
-        let ic = polarity * (ixf - ixr - ibc);
-        let ib = polarity * (ibe + ibc);
-        let ie = polarity * (-ixf - ibe + ixr);
+        let ([ic, ib, ie], _) = self.linearize(vbe, vbc);
         (ic, ib, ie)
     }
 
     fn stamp_linearized(&self, eq: &mut crate::stamping::EquationSystem, vbe: f64, vbc: f64) {
         let n = eq.num_nodes;
-        let (ic, ib, ie) = self.terminal_currents(vbe, vbc);
-        let currents = [ic, ib, ie];
-        let jacobian = self.small_signal_jacobian(vbe, vbc);
+        let (currents, jacobian) = self.linearize(vbe, vbc);
         let nodes = [self.node_c, self.node_b, self.node_e];
 
         let vb0 = vbe;
@@ -351,13 +338,19 @@ impl BJT {
         omega: f64,
     ) {
         let n = eq.num_nodes;
-        let mut jacobian = self
-            .small_signal_jacobian(vbe, vbc)
-            .map(|row| row.map(|value| Complex64::new(value, 0.0)));
+        let (_, jacobian) = self.linearize(vbe, vbc);
+        let mut jacobian = jacobian.map(|row| row.map(|value| Complex64::new(value, 0.0)));
 
         let [be, bc] = self.junction_capacitors(0);
-        let ybe = Complex64::new(0.0, omega * be.charge_and_slope(vbe).1);
-        let ybc = Complex64::new(0.0, omega * bc.charge_and_slope(vbc).1);
+        let (_, cbe, cross) = be.linearize(vbe, vbc);
+        let (_, cbc, _) = bc.linearize(vbc, 0.0);
+        let ybe = Complex64::new(0.0, omega * cbe);
+        let ybc = Complex64::new(0.0, omega * cbc);
+        let ycross = Complex64::new(0.0, omega * cross);
+        jacobian[1][1] += ycross;
+        jacobian[1][0] -= ycross;
+        jacobian[2][1] -= ycross;
+        jacobian[2][0] += ycross;
         jacobian[1][1] += ybe + ybc;
         jacobian[1][2] -= ybe;
         jacobian[2][1] -= ybe;
@@ -457,7 +450,7 @@ impl Element for BJT {
             .filter(JunctionBranch::active)
         {
             let voltage = if branch.n == self.node_e { vbe } else { vbc };
-            branch.stamp(eq, dt, accepted, voltage);
+            branch.stamp(eq, dt, accepted, voltage, vbc);
         }
         Ok(())
     }
