@@ -8,7 +8,6 @@ use crate::{
     },
     Result, SpicError,
 };
-use std::collections::HashSet;
 
 impl SimulationSession {
     pub(super) fn infer_report(&mut self) -> Result<Option<RunOutput>> {
@@ -45,7 +44,6 @@ impl SimulationSession {
         };
         let request = AnalysisRequest::infer_from_specs(std::slice::from_ref(plot));
         let mut measurements = MeasureEvaluator::new();
-        let mut names = HashSet::new();
         let mut fourier = None;
         for spec in &self.analyses {
             match spec {
@@ -54,12 +52,6 @@ impl SimulationSession {
                     if measurement.analysis_type != kind {
                         return Err(SpicError::Analysis(format!(
                             ".MEAS '{}' does not match the selected analysis",
-                            measurement.name
-                        )));
-                    }
-                    if !names.insert(measurement.name.to_ascii_uppercase()) {
-                        return Err(SpicError::Analysis(format!(
-                            "duplicate .MEAS name '{}'",
                             measurement.name
                         )));
                     }
@@ -80,6 +72,7 @@ impl SimulationSession {
                 _ => {}
             }
         }
+        measurements.validate_names(kind)?;
         if fourier.is_some() && !measurements.measurements.is_empty() {
             return Err(SpicError::Analysis(
                 "cannot combine .MEAS and .FOUR in one report".into(),
