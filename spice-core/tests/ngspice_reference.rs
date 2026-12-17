@@ -1,7 +1,7 @@
 //! Optional comparisons against the ngspice executable. See NGSPICE.md.
 use spice_core::analysis::{
     ACAnalysis, ACSweepMode, DCAnalysis, NoiseAnalysis, NoiseInputKind, NoiseType, PZResult,
-    SensResult, TransientAnalysis,
+    SensResult, TransientAnalysis, TransientResult,
 };
 use spice_core::engine::{
     real_node_value, AnalysisRequest, ParameterSweepKind, RunOutput, SimulationSession,
@@ -866,6 +866,183 @@ fn ideal_voltage_gain_under_heavy_load() {
     }
 }
 
+// Interpolate the adaptive trace at the physical time of an ngspice sample.
+fn transient_voltage(result: &TransientResult, out: usize, t: f64) -> f64 {
+    let right = result.time_points.partition_point(|&time| time < t);
+    let t0 = result.time_points[right - 1];
+    let t1 = result.time_points[right];
+    let v0 = result.voltages[right - 1][out];
+    let v1 = result.voltages[right][out];
+    v0 + (v1 - v0) * (t - t0) / (t1 - t0)
+}
+
+fn compare_startup(label: &str, actual: f64, reference: f64, analytic: f64, tolerance: f64) {
+    compare(label, actual, reference, tolerance, 0.0);
+    for value in [actual, reference] {
+        assert!(
+            (value - analytic).abs() <= tolerance,
+            "{label} measured {value:e} V, analytic {analytic:e} V"
+        );
+    }
+}
+
+fn check_startup(source: &str, capacitor: &str, inductor: &str, drive: f64, ic_volts: [f64; 2]) {
+    const NODES: [&str; 2] = ["rc", "rl"];
+    const TICKS: [usize; 4] = [10, 50, 100, 200];
+    const TOLERANCE: f64 = 5e-6;
+
+    for uic in [false, true] {
+        let mode = if uic { " UIC" } else { "" };
+        let deck = format!(
+            "* RC and RL startup\nV1 in 0 {source}\nRc in rc 1k\n{capacitor}\n\
+             {inductor}\nRl rl 0 1k\n.TRAN 10u 2m 0 1u{mode}\n"
+        );
+        let mut session = SimulationSession::from_netlist(&deck).unwrap();
+        let RunOutput::Transient { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected transient output")
+        };
+        assert_eq!(result.time_points.last(), Some(&2e-3));
+        let probes: [String; NODES.len() * TICKS.len()] = std::array::from_fn(|i| {
+            format!("v({})[{}]", NODES[i / TICKS.len()], TICKS[i % TICKS.len()])
+        });
+        let reference = ngspice(&deck, "run\nlinearize v(rc) v(rl)", probes);
+
+        // Both time constants are 1 ms. The RL output is the voltage across
+        // 1 kΩ, so +1 mA from in to rl contributes +1 V at startup.
+        for (i, node) in NODES.into_iter().enumerate() {
+            let out = session.circuit().get_node_index(node).unwrap() - 1;
+            let start = if uic { ic_volts[i] } else { drive };
+            for (j, tick) in TICKS.into_iter().enumerate() {
+                let t = (tick as f64 * 10e-6).min(2e-3);
+                let exact = drive + (start - drive) * (-t / 1e-3).exp();
+                let actual = transient_voltage(&result, out, t);
+                let expected = reference[i * TICKS.len() + j];
+                let label =
+                    format!("{source} {capacitor} {inductor} .TRAN{mode} v({node}) at {t} s");
+                compare_startup(&label, actual, expected, exact, TOLERANCE);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn inferred_transient_startup_with_constant_drive() {
+    check_startup("DC 2", "Cc rc 0 1u", "Ll in rl 1", 2.0, [0.0, 0.0]);
+    check_startup(
+        "DC 2",
+        "Cc rc 0 1u IC=1",
+        "Ll in rl 1 IC=-3m",
+        2.0,
+        [1.0, -3.0],
+    );
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn inferred_transient_startup_with_zero_input_and_reversed_terminals() {
+    check_startup(
+        "DC 0",
+        "Cc rc 0 1u IC=-1.5",
+        "Ll in rl 1 IC=2m",
+        0.0,
+        [-1.5, 2.0],
+    );
+    check_startup(
+        "DC 0",
+        "Cc 0 rc 1u IC=-1.5",
+        "Ll rl in 1 IC=2m",
+        0.0,
+        [1.5, -2.0],
+    );
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn inferred_transient_startup_with_explicit_dc_and_waveforms() {
+    // Both delays last longer than the simulation. Transient bias must use
+    // the waveform at time zero.
+    for (source, drive) in [
+        ("DC 4 PULSE(1 3 3m 1u 1u 1m 8m)", 1.0),
+        ("DC 4 SIN(2 1 100 3m)", 2.0),
+    ] {
+        check_startup(source, "Cc rc 0 1u", "Ll in rl 1", drive, [0.0, 0.0]);
+    }
+}
+
+fn check_junction_startup(circuit: &str, equilibrium: f64, charging: impl Fn(f64) -> f64) {
+    let ticks = [5, 10, 25, 50, 100, 200, 300];
+    for uic in [false, true] {
+        let mode = if uic { " UIC" } else { "" };
+        let deck = format!("* Junction charge\n{circuit}\n.TEMP 27\n.TRAN 10n 3u 0 1n{mode}\n");
+        let mut session = SimulationSession::from_netlist(&deck).unwrap();
+        let RunOutput::Transient { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected transient output")
+        };
+        assert_eq!(result.time_points.last(), Some(&3e-6));
+        let out = session.circuit().get_node_index("out").unwrap() - 1;
+        let reference = ngspice(
+            &deck,
+            "run\nlinearize v(out)",
+            ticks.map(|i| format!("v(out)[{i}]")),
+        );
+        for (tick, sample) in ticks.into_iter().zip(reference) {
+            let t = (f64::from(tick) * 10e-9).min(3e-6);
+            let exact = if uic { charging(t / 1e-6) } else { equilibrium };
+            let actual = transient_voltage(&result, out, t);
+            let label = format!(
+                "{} .TRAN{mode} v(out) at {t} s",
+                circuit.lines().next().unwrap()
+            );
+            compare_startup(&label, actual, sample, exact, 2e-6);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn diode_diffusion_charge_startup() {
+    // With Q = TT × Ij and x = t / TT, Ij + dIj/dx = 1 mA.
+    // RS always carries the full 1 mA, including the charging current.
+    let vt = 1.380649e-23 * 300.15 / 1.602176634e-19;
+    check_junction_startup(
+        "D1 out 0 DM\nI1 0 out 1m\n.model DM D(IS=1u RS=100 TT=1u TNOM=27)",
+        0.1 + vt * 1001_f64.ln(),
+        |x| 0.1 + vt * (-1000.0 * (-x).exp_m1()).ln_1p(),
+    );
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn bjt_emitter_junction_startup() {
+    // MJE=0 makes CJE constant. The base follows the 1 µs RC response.
+    check_junction_startup(
+        "Q1 supply out 0 QM\nVcc supply 0 2\nVbias in 0 -0.1\nR1 in out 100k\n\
+         .model QM NPN(IS=1e-16 CJE=10p MJE=0)",
+        -0.1,
+        |x| 0.1 * (-x).exp_m1(),
+    );
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn jfet_gate_junction_startup() {
+    // Let u = sqrt(1 - Vgs/PB) and x = t/(R CGS). For C(V) = CGS/u
+    // we have 2 du/dx = u_inf² - u² with u(0) = 1.
+    let u_inf = (1.0_f64 + 0.1 / 0.8).sqrt();
+    check_junction_startup(
+        "J1 supply out 0 JM\nVdd supply 0 2\nVbias in 0 -0.1\nR1 in out 100k\n\
+         .model JM NJF(IS=1e-16 CGS=10p PB=.8)",
+        -0.1,
+        |x| {
+            let u = u_inf * (u_inf * x / 2.0 + u_inf.recip().atanh()).tanh();
+            0.8 * (1.0 - u * u)
+        },
+    );
+}
+
 // Compare at the same times, independent of each solver's adaptive grid.
 // ngspice linearize samples the requested output grid, starting at zero.
 fn transient_samples<const N: usize>(
@@ -901,12 +1078,7 @@ fn transient_samples<const N: usize>(
         // representable value past 1 µs.
         assert!(t > 0.0 && t <= stop.next_up());
         let t = t.min(stop);
-        let right = result.time_points.partition_point(|&time| time < t);
-        let t0 = result.time_points[right - 1];
-        let t1 = result.time_points[right];
-        let v0 = result.voltages[right - 1][out];
-        let v1 = result.voltages[right][out];
-        let voltage = v0 + (v1 - v0) * (t - t0) / (t1 - t0);
+        let voltage = transient_voltage(&result, out, t);
         compare(
             &format!("v(out) at {t:.5e} s"),
             voltage,

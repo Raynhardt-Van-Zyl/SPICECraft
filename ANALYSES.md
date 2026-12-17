@@ -266,9 +266,7 @@ or identically zero transfers may return an error.
 
 A transient run must reach its requested stop time. It allows 100,000 accepted steps
 after the initial sample and up to 32 retries per step. A failed solve must make a
-strictly smaller retry possible. The first sample at zero time has zero node
-voltages, capacitor voltages and inductor currents. The requested step initializes the
-adaptive controller. A source corner limits the next step to at most the initial
+strictly smaller retry possible. The requested step initializes the adaptive controller. A source corner limits the next step to at most the initial
 step, subject to the controller bounds. A nonzero sine drive limits the interval
 from its delay onward to at most 1/16 of the period. The controller tightens this
 to `sqrt(8 × reltol) / (2πf)` when smaller, to bound the piecewise-linear
@@ -290,12 +288,43 @@ to `sqrt(reltol)` times the source range over the run, subject to the minimum
 time step. This improves sampling of small ramps that fall below the ordinary
 voltage tolerance.
 
-`.TRAN step stop [start [max_step]]` and `.TRANS` integrate from zero. A nonzero
+`.TRAN step stop [start [max_step]] [UIC]` and `.TRANS` integrate from zero. A nonzero
 start keeps only the requested [output window](spice-core/tests/integration_transient_window.rs)
 with the original absolute times, including both ends. A maximum step applies before
-and during the window. Use `AnalysisRequest::TransientWindow` or
-`TransientAnalysis::run_window` for the equivalent Rust requests. The UIC flag
-is unsupported.
+and during the window.
+
+### Initial conditions
+
+Netlist `.TRAN` starts from the time-zero operating point by default.
+Capacitors are open, inductors are shorted, and the solver retains the
+branch currents, junction charges and switch bias for the first step.
+Independent sources use their time-zero waveforms even if a different
+`DC` value is specified. A pulse rising instantaneously at zero starts
+at the pre-edge level. Ordinary `.TRAN` ignores device `IC=` values.
+
+The trailing `UIC` flag starts with the specified storage conditions.
+Use `C1 a b 1u IC=-2` for an initial V(a,b) of −2 V or
+`L1 a b 10m IC=200m` for 200 mA flowing from a to b. Both accept signed
+[parameter expressions](spice-core/tests/parser_passive_initial_conditions.rs)
+and default to zero. The initial solve enforces these conditions while
+computing the other [time-zero voltages](spice-core/tests/integration_transient_initial_conditions.rs).
+Consistent loops of capacitor constraints are allowed. Conflicting voltage
+constraints cause an error. The separate `.IC` node directive is unsupported.
+
+With `UIC`, semiconductor junctions with storage begin at zero junction
+voltage unless ideal voltage constraints already fix their terminals.
+A [diode with series resistance](spice-core/tests/integration_transient_prebias_diode.rs)
+can start with a nonzero terminal drop and zero internal charge. Without
+`UIC` the initial charge comes from the static junction solution.
+
+For netlist behavior, use `AnalysisRequest::Infer`, `AnalysisRequest::TransientDeck`
+or `TransientAnalysis::run_window_with_startup` with
+`TransientStartup::OperatingPoint` or `TransientStartup::UseInitialConditions`.
+The existing `AnalysisRequest::Transient` and `TransientWindow` variants
+and `TransientAnalysis::run` and `run_window` retain `TransientStartup::Zero`,
+including zero node voltages in the first sample.
+
+### Integration methods
 
 `TransientAnalysis::with_method` selects the capacitor and inductor equations,
 including mutual inductance. The first step uses backward Euler. Subsequent steps
@@ -479,6 +508,10 @@ before opening the destination. A successful export replaces its contents.
 
 ## Parser and Rust API notes
 
+- `Capacitor::new` and `Inductor::new` initialize the new `initial_voltage`
+  and `initial_current` fields to `None`. Set these fields explicitly in
+  struct literals. Typed decks represent `IC=` with `ComponentPayload::InitializedPassive`
+  and retain `UIC` in `AnalysisDirective::TranUic` and `AnalysisSpec::TransientUic`.
 - `MeasureType::Window` stores an `analysis::measure::WindowStatistic` and
   optional `from` and `to` bounds in seconds.
 - `MeasureType::When` holds an `analysis::measure::Crossing` and an optional

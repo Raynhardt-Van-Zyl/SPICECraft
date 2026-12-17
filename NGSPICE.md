@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 53 [reference tests](spice-core/tests/ngspice_reference.rs) compare 898 scalar
+The 59 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,036 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -52,6 +52,8 @@ control commands or output conventions.
 | Diode `.DISTO` with LIN, DEC and OCT sweeps and explicit `DISTOF1` sources | 1e−12 relative on frequency and 100 ppm on each harmonic peak amplitude |
 | NJF and PJF `.DISTO` in saturation and the ohmic region | 1e−12 relative on frequency and 1 ppm on each harmonic peak amplitude |
 | RC voltage after charging for 1 ms | 0.1 mV absolute |
+| RC and RL startup in `.TRAN` with and without `UIC`, 96 voltage samples | 5 µV absolute |
+| Diode, NPN and NJF startup with and without `UIC`, 42 voltage samples | 2 µV absolute |
 | NPN and PNP base voltage during and after a 100 ns ramp, six samples per circuit | 2 µV absolute |
 | Graded BJT junctions crossing the forward-bias boundary, 17 transient samples | 2 µV absolute |
 | NJF and PJF charge redistribution at 27 and 85 °C, eight gate samples per circuit | 5 µV absolute |
@@ -317,7 +319,34 @@ amplifier in the ohmic region with drain and source reversed.
 
 ## Transient comparisons
 
-The adaptive transient tests start with 1 ns steps for the BJT ramps, JFET
+The RC and RL tests run the same `.TRAN 10u 2m 0 1u` deck in each simulator,
+with and without `UIC`. The 1 kΩ resistors give both the 1 µF capacitor and the
+1 H inductor a time constant of 1 ms. At 0.1, 0.5, 1 and 2 ms, each output
+must also match `Vdrive + (Vstart − Vdrive) × exp(−t / 1 ms)` within 5 µV.
+
+- Ordinary startup uses the equilibrium voltage even when the elements specify
+  `IC=`. With `UIC`, omitted initial conditions default to zero.
+- The explicit initial conditions set the capacitor voltage and the inductor
+  current. A current of 1 mA into the load gives 1 V. Reversing both elements
+  reverses both output signs during zero-input decay.
+- Two sources combine `DC 4` with a waveform delayed by 3 ms. The pulse starts
+  at 1 V and the zero-phase sine starts at 2 V. These levels set the initial
+  bias and remain constant throughout the 2 ms run.
+
+The semiconductor startup tests use `.TRAN 10n 3u 0 1n` at 27 °C and sample
+each voltage seven times from 50 ns through 3 µs. Ordinary startup keeps each
+device at equilibrium. With `UIC`, each active junction starts with zero
+charge. Both simulators must also match these analytic responses within 2 µV.
+
+- A 1 mA source drives a diode with `TT=1u RS=100 IS=1u`. The series
+  resistance drops 100 mV throughout. The current in the Shockley equation
+  grows as `1 mA × (1 − exp(−t / TT))` as the diffusion charge builds.
+- A −100 mV source drives the NPN base or NJF gate through 100 kΩ. A separate
+  2 V source biases the collector or drain. The constant 10 pF base-emitter
+  capacitance gives a 1 µs exponential. The gate-source capacitance follows
+  `10 pF / sqrt(1 − Vgs / 0.8 V)`. The test integrates this law analytically.
+
+The other adaptive transient tests start with 1 ns steps for the BJT ramps, JFET
 sine drives and clipper, 50 ns for the RC pulse and 100 ns for the coupled windings.
 SPICECraft chooses subsequent steps. Each test starts
 from zero and compares linearly interpolated values at the same physical times.

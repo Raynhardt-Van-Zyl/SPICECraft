@@ -209,10 +209,25 @@ C1 out 0 1u
 .END
 ```
 
-Replace the AC directive with `.TRAN 1u 5m` to charge the capacitor from zero
-for 5 ms. Transient analysis adapts the initial 1 µs step and returns the actual sample
-times. Use `.TRAN 1u 5m 2m 10u` to retain only 2–5 ms and cap steps at 10 µs
-throughout the simulation. The default trapezoidal method starts with one backward Euler step. To use Gear
+Replace the AC directive with `.TRAN 1u 5m` to start at the initial operating
+point. The capacitor stays at 1 V. Use `.TRAN 1u 5m UIC` to charge it from
+zero, reaching about 0.6321 V after 1 ms. For a precharged capacitor, add
+`IC=3` after `1u` on the C1 line and keep `UIC`. The voltage now falls from
+3 V toward 1 V.
+
+The [stored energy example](spice-core/examples/initial_energy.cir) uses
+`IC=` to set a capacitor voltage and an inductor current. Both circuits have
+a 1 ms time constant. After 1 ms their voltages have decayed from +3 V and
+−2 V to about +1.104 V and −0.736 V.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/initial_energy.cir
+```
+
+Transient analysis adapts the initial 1 µs step and returns the actual sample
+times. Use `.TRAN 1u 5m 2m 10u UIC` to retain only 2–5 ms of the charging
+curve and cap steps at 10 µs throughout the simulation. The default
+trapezoidal method starts with one backward Euler step. To use Gear
 from Rust, call `TransientAnalysis::new(5e-3, 1e-6).with_method(IntegrationMethod::Gear)`
 with `spice_core::analysis::TransientAnalysis` and `spice_core::solver::IntegrationMethod`.
 
