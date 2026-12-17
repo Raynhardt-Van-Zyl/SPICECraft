@@ -166,7 +166,10 @@ fn netlist_reports_use_csv_and_never_print_partial_measurements() {
     let (name, value) = lines.next().unwrap().split_once(',').unwrap();
     assert_eq!(name, "mean");
     assert!((value.parse::<f64>().unwrap() - 1.2).abs() < 1e-10);
-    assert_eq!(lines.count(), 3);
+    let (name, value) = lines.nth(3).unwrap().split_once(',').unwrap();
+    assert_eq!(name, "middle");
+    assert!((value.parse::<f64>().unwrap() - 1.125).abs() < 1e-10);
+    assert!(lines.next().is_none());
     let deck = "V1 out 0 SIN(0 1 1k)\n.TRAN 10u 4m\n";
     let spectrum = csv(pipe(&format!("{deck}.FOUR 1k V(out)\n")));
     assert!(spectrum.starts_with("Harmonic,Frequency (Hz),Peak amplitude (V)"));

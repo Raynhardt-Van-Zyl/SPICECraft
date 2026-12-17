@@ -31,6 +31,7 @@ fn measurements_share_the_requested_transient_window_without_source_text() {
             ("rms", ((0.4_f64.powi(2) + 0.4 * 2.0 + 4.0) / 3.0).sqrt()),
             ("sample", -0.75),
             ("area", 0.00096),
+            ("middle", 1.125),
         ];
         assert_eq!(results.len(), expected.len());
         for (result, (name, value)) in results.iter().zip(expected) {
