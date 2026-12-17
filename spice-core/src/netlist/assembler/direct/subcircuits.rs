@@ -11,7 +11,7 @@ use crate::{
         subcircuit::{InstanceScope, ScopeNames, SubcircuitLibrary},
         ComponentSpec, SubcircuitBodyKind, SubcircuitBodySpec, SubcircuitPassiveKind,
     },
-    parser::NetlistParser,
+    parser::{parser::types::SourceSpec, NetlistParser},
     Result, SpicError,
 };
 use std::collections::HashMap;
@@ -74,7 +74,12 @@ impl SubcircuitAssembler<'_, '_> {
                 self.circuit.add_element(passive);
             }
             SubcircuitBodyKind::VoltageSource => {
-                let source = self.voltage_source(scope, element)?;
+                let [p, n] = self.bind_nodes(scope, [fields[1], fields[2]]);
+                let signal = self.independent_signal(&name, &fields[3..])?;
+                let mut source = VoltageSource::dc(name, p, n, signal.dc_value);
+                source.ac_magnitude = signal.ac_magnitude;
+                source.ac_phase = signal.ac_phase;
+                source.waveform = signal.waveform;
                 self.circuit.add_element(Box::new(source));
             }
             SubcircuitBodyKind::VoltageControlledVoltageSource
@@ -98,40 +103,43 @@ impl SubcircuitAssembler<'_, '_> {
                     |err| SpicError::Circuit(format!("subcircuit element '{name}': {err}")),
                 )?;
                 let [p, n] = self.bind_nodes(scope, [fields[1], fields[2]]);
-                let sense = scope.voltage_source(fields[3], &name)?;
-                let source = self.voltage_source(scope, sense)?;
-                // The solver pre-registers the exact named branch for every V
-                // card. Retain the same sense metadata as a top-level F or H.
+                let sense = scope.control_branch(fields[3], &name)?;
+                let branch = scope.element_name(&sense.name);
+                let [cp, cn] = self.bind_nodes(scope, [&sense.fields[1], &sense.fields[2]]);
+                // MNA resolves named E/H branches simultaneously, so do not
+                // follow an H chain here. Only a V card has an independent signal.
+                let signal = if sense.kind == SubcircuitBodyKind::VoltageSource {
+                    let operands = sense.fields[3..]
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>();
+                    Some(self.independent_signal(&branch, &operands)?)
+                } else {
+                    None
+                };
                 if element.kind == SubcircuitBodyKind::CurrentControlledCurrentSource {
-                    let controlled = CCCS::new(name, p, n, 0, gain)
-                        .with_sense_source_name(source.name)
-                        .with_sense_source(
-                            source.node_p,
-                            source.node_n,
-                            source.value,
-                            source.waveform,
-                            1e-6,
-                        );
+                    let mut controlled =
+                        CCCS::new(name, p, n, cp, gain).with_sense_source_name(branch);
+                    controlled.sense_node_n = cn;
+                    if let Some(signal) = signal {
+                        controlled.sense_voltage = signal.dc_value;
+                        controlled.sense_waveform = signal.waveform;
+                    }
                     self.circuit.add_element(Box::new(controlled));
                 } else {
-                    let controlled = CCVS::new(name, p, n, 0, gain)
-                        .with_sense_source_name(source.name)
-                        .with_sense_source(
-                            source.node_p,
-                            source.node_n,
-                            source.value,
-                            source.waveform,
-                            1e-6,
-                        );
+                    let mut controlled =
+                        CCVS::new(name, p, n, cp, gain).with_sense_source_name(branch);
+                    controlled.sense_node_n = cn;
+                    if let Some(signal) = signal {
+                        controlled.sense_voltage = signal.dc_value;
+                        controlled.sense_waveform = signal.waveform;
+                    }
                     self.circuit.add_element(Box::new(controlled));
                 }
             }
             SubcircuitBodyKind::CurrentSource => {
                 let [node_p, node_n] = self.bind_nodes(scope, [fields[1], fields[2]]);
-                let source = NetlistParser::parse_independent_source(&fields[3..], self.params)
-                    .map_err(|err| {
-                        SpicError::Circuit(format!("subcircuit element '{name}': {err}"))
-                    })?;
+                let source = self.independent_signal(&name, &fields[3..])?;
                 let mut current_source = CurrentSource::new(&name, node_p, node_n, source.dc_value);
                 current_source.ac_magnitude = source.ac_magnitude;
                 current_source.ac_phase = source.ac_phase;
@@ -171,24 +179,9 @@ impl SubcircuitAssembler<'_, '_> {
         Ok(())
     }
 
-    fn voltage_source(
-        &mut self,
-        scope: &mut InstanceScope,
-        element: &SubcircuitBodySpec,
-    ) -> Result<VoltageSource> {
-        let name = scope.element_name(&element.name);
-        let [p, n] = self.bind_nodes(scope, [&element.fields[1], &element.fields[2]]);
-        let operands = element.fields[3..]
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        let source = NetlistParser::parse_independent_source(&operands, self.params)
-            .map_err(|err| SpicError::Circuit(format!("subcircuit element '{name}': {err}")))?;
-        let mut voltage_source = VoltageSource::dc(name, p, n, source.dc_value);
-        voltage_source.ac_magnitude = source.ac_magnitude;
-        voltage_source.ac_phase = source.ac_phase;
-        voltage_source.waveform = source.waveform;
-        Ok(voltage_source)
+    fn independent_signal(&self, name: &str, operands: &[&str]) -> Result<SourceSpec> {
+        NetlistParser::parse_independent_source(operands, self.params)
+            .map_err(|err| SpicError::Circuit(format!("subcircuit element '{name}': {err}")))
     }
 
     fn bind_nodes<const N: usize>(

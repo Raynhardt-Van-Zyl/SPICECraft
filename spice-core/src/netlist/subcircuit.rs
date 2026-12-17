@@ -228,7 +228,7 @@ impl<'a> ExpansionFrame<'a> {
 }
 
 pub(crate) struct InstanceScope<'a> {
-    voltage_sources: HashMap<String, &'a SubcircuitBodySpec>,
+    control_branches: HashMap<String, &'a SubcircuitBodySpec>,
     path: String,
     nodes: HashMap<String, ScopedNode>,
 }
@@ -246,16 +246,23 @@ impl<'a> InstanceScope<'a> {
     ) -> Result<Self> {
         // F and H may precede their controlling voltage source. Resolve only
         // against this definition, even when an outer scope has the same name.
-        let voltage_sources = call
+        let control_branches = call
             .definition
             .body
             .iter()
-            .filter(|element| element.kind == SubcircuitBodyKind::VoltageSource)
+            .filter(|element| {
+                matches!(
+                    element.kind,
+                    SubcircuitBodyKind::VoltageSource
+                        | SubcircuitBodyKind::VoltageControlledVoltageSource
+                        | SubcircuitBodyKind::CurrentControlledVoltageSource
+                )
+            })
             .map(|element| (element.name.to_ascii_lowercase(), element))
             .collect();
         let mut scope = Self {
             path,
-            voltage_sources,
+            control_branches,
             nodes: HashMap::from([("0".to_string(), ScopedNode::Bound("0".to_string()))]),
         };
         for (index, formal_pin) in call.definition.external_nodes.iter().enumerate() {
@@ -284,14 +291,14 @@ impl<'a> InstanceScope<'a> {
         format!("{}.{name}", self.path)
     }
 
-    pub(crate) fn voltage_source(&self, name: &str, owner: &str) -> Result<&'a SubcircuitBodySpec> {
+    pub(crate) fn control_branch(&self, name: &str, owner: &str) -> Result<&'a SubcircuitBodySpec> {
         let source = self
-            .voltage_sources
+            .control_branches
             .get(&name.to_ascii_lowercase())
             .copied()
             .ok_or_else(|| {
                 SpicError::Circuit(format!(
-                    "subcircuit element '{owner}' requires a local independent voltage source '{}'",
+                    "subcircuit element '{owner}' requires a local independent voltage source or E/H branch '{}'",
                     self.element_name(name)
                 ))
             })?;
