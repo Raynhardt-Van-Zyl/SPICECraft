@@ -430,12 +430,27 @@ impl SimulationSession {
                 Ok(RunOutput::TransferFunction { result })
             }
             AnalysisRequest::SensitivityLine(line) => {
-                let output_node = request::sensitivity_node(&line)?;
-                self.run(AnalysisRequest::Sensitivity { output_node })
+                self.run(request::sensitivity_request(&line)?)
             }
             AnalysisRequest::Sensitivity { output_node } => {
                 let result = SensitivityAnalysis::new().run(&mut self.circuit, &output_node)?;
                 Ok(RunOutput::Sensitivity { result })
+            }
+            AnalysisRequest::DifferentialSensitivity {
+                output_positive,
+                output_negative,
+            } => {
+                let result = SensitivityAnalysis::new().run_differential(
+                    &mut self.circuit,
+                    &output_positive,
+                    &output_negative,
+                )?;
+                Ok(RunOutput::Sensitivity { result })
+            }
+            AnalysisRequest::CurrentSensitivity { output_source } => {
+                let result =
+                    SensitivityAnalysis::new().run_current(&mut self.circuit, &output_source)?;
+                Ok(RunOutput::CurrentSensitivity { result })
             }
             AnalysisRequest::Fourier {
                 node,

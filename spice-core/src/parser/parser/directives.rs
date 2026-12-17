@@ -123,6 +123,19 @@ impl<'a> super::NetlistParser<'a> {
         )
     }
 
+    /// Parse a complete I(source) probe for .TF or .SENS. A flattened
+    /// source name can start with a subcircuit instance, so validate
+    /// the device type after the circuit has been assembled.
+    pub(crate) fn current_probe(text: &str) -> Option<&str> {
+        let source = text
+            .strip_prefix(['I', 'i'])?
+            .trim_start()
+            .strip_prefix('(')?
+            .strip_suffix(')')?
+            .trim();
+        valid_source_name(source).then_some(source)
+    }
+
     pub(crate) fn parse_legacy_ac_source(
         line: &str,
         params: &HashMap<String, f64>,
@@ -141,35 +154,27 @@ impl<'a> super::NetlistParser<'a> {
     }
 }
 
+fn valid_source_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains(['(', ')', ',', '=', '{', '}', '\'', '"'])
+        && !name.contains(|ch: char| ch.is_whitespace() || ch.is_control())
+}
+
 fn parse_transfer_function(parts: &[&str]) -> crate::Result<AnalysisDirective> {
     let invalid = || {
         SpicError::Parse(
             ".TF requires V(out[,ref]) or I(Vsense) followed by an independent source name".into(),
         )
     };
-    let valid_source = |name: &str| {
-        !name.is_empty()
-            && !name.contains(['(', ')', ',', '=', '{', '}', '\'', '"'])
-            && !name.contains(|ch: char| ch.is_whitespace() || ch.is_control())
-    };
     let [_, measurement @ .., source] = parts else {
         return Err(invalid());
     };
-    if !valid_source(source) {
+    if !valid_source_name(source) {
         return Err(invalid());
     }
     let input_source = (*source).to_string();
     let measurement = measurement.join(" ");
-    if let Some(rest) = measurement.strip_prefix(['I', 'i']) {
-        // Flattened source names can start with a subcircuit instance.
-        // Validate the device type after the circuit has been assembled.
-        let output_source = rest
-            .trim_start()
-            .strip_prefix('(')
-            .and_then(|s| s.strip_suffix(')'))
-            .map(str::trim)
-            .filter(|name| valid_source(name))
-            .ok_or_else(invalid)?;
+    if let Some(output_source) = super::NetlistParser::current_probe(&measurement) {
         return Ok(AnalysisDirective::CurrentTransfer {
             output_source: output_source.to_owned(),
             input_source,

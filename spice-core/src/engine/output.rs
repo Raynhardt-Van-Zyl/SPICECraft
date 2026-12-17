@@ -1,8 +1,8 @@
 use super::{AnalysisRequest, TransientMeasurementResult};
 use crate::analysis::{
-    ACResult, ACSweepMode, DCSweepResult, DistoResult, FourierResult, MonteCarloResult,
-    NestedDCSweepResult, NoiseResult, PZResult, SensResult, StepResult, TFResult, TransientResult,
-    WorstCaseResult,
+    ACResult, ACSweepMode, CurrentSensResult, DCSweepResult, DistoResult, FourierResult,
+    MonteCarloResult, NestedDCSweepResult, NoiseResult, PZResult, SensResult, StepResult, TFResult,
+    TransientResult, WorstCaseResult,
 };
 use nalgebra::DVector;
 
@@ -52,6 +52,10 @@ pub enum RunOutput {
     },
     Sensitivity {
         result: SensResult,
+    },
+    /// DC sensitivity of the current entering an independent voltage source.
+    CurrentSensitivity {
+        result: CurrentSensResult,
     },
     Fourier {
         node: String,
@@ -104,7 +108,7 @@ impl RunOutput {
             Self::Noise { .. } => "noise",
             Self::PoleZero { .. } => "pz",
             Self::TransferFunction { .. } => "tf",
-            Self::Sensitivity { .. } => "sens",
+            Self::Sensitivity { .. } | Self::CurrentSensitivity { .. } => "sens",
             Self::Fourier { .. } => "fourier",
             Self::Distortion { .. } => "disto",
             Self::MonteCarlo { .. } => "monte_carlo",

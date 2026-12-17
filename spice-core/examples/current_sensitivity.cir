@@ -1,0 +1,8 @@
+.TITLE Which resistor changes the load current most?
+Vdrive in 0 6
+Rfeed in mid 1k
+Rbleed mid 0 2k
+Vsense mid out 0
+Rload out 0 3k
+.SENS I(Vsense)
+.END

@@ -114,6 +114,11 @@ For a DC sensitivity report, add `.SENS V(out)` to the divider in place of
 `.OP`. The output includes the derivative of the voltage at `out` with respect
 to each resistance and the input voltage.
 
+For differential voltage, the [bridge example](spice-core/examples/bridge_sensitivity.cir)
+uses `.SENS V(a,b)`. For load current, the [current sensitivity example](spice-core/examples/current_sensitivity.cir)
+uses `.SENS I(Vsense)`. Its normalized results show that increasing the load
+resistance by 1% lowers the current by about 0.818%.
+
 ## Simulate a JFET amplifier
 
 This [common-source stage](spice-core/examples/jfet_amplifier.cir) uses a

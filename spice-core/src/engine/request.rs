@@ -2,7 +2,7 @@ use super::{ac_sweep_mode, ParameterSweepKind, TransientMeasurementRequest};
 use crate::{
     analysis::{ACSweepMode, WindowType},
     netlist::{AnalysisSpec, DcSweepRange, DistortionSweep, VoltageNoiseSweep},
-    parser::AcSweep,
+    parser::{AcSweep, NetlistParser},
 };
 
 #[derive(Debug, Clone)]
@@ -95,10 +95,20 @@ pub enum AnalysisRequest {
         input_source: String,
         output_node: String,
     },
-    /// An authored DC .SENS V(node) request.
+    /// An authored DC .SENS request.
     SensitivityLine(String),
     Sensitivity {
         output_node: String,
+    },
+    /// DC sensitivities of V(positive) − V(negative).
+    DifferentialSensitivity {
+        output_positive: String,
+        output_negative: String,
+    },
+    /// DC sensitivities of the current into an independent voltage source's
+    /// positive terminal. Supply its bare name, for example `Vsense`.
+    CurrentSensitivity {
+        output_source: String,
     },
     Fourier {
         node: String,
@@ -260,9 +270,15 @@ impl AnalysisRequest {
     }
 }
 
-pub(super) fn sensitivity_node(line: &str) -> crate::Result<String> {
-    let invalid = || crate::SpicError::Parse(".SENS requires a single DC output V(node)".into());
-    let words = crate::parser::NetlistParser::split_line_before_comment(line);
+pub(super) fn sensitivity_request(line: &str) -> crate::Result<AnalysisRequest> {
+    let invalid = || {
+        crate::SpicError::Parse(".SENS requires one DC output V(node), V(a,b) or I(Vsense)".into())
+    };
+    let line = line.trim();
+    if line.contains(['\r', '\n']) {
+        return Err(invalid());
+    }
+    let words = NetlistParser::split_line_before_comment(line);
     let [keyword, args @ ..] = words.as_slice() else {
         return Err(invalid());
     };
@@ -270,12 +286,20 @@ pub(super) fn sensitivity_node(line: &str) -> crate::Result<String> {
         return Err(invalid());
     }
     let text = args.join(" ");
-    let Some((node, None | Some("0"), "")) = crate::parser::NetlistParser::voltage_probe(&text)
-    else {
-        return Err(invalid());
-    };
-    if node == "0" {
-        return Err(invalid());
+    if let Some(source) = NetlistParser::current_probe(&text) {
+        return Ok(AnalysisRequest::CurrentSensitivity {
+            output_source: source.to_owned(),
+        });
     }
-    Ok(node.to_owned())
+    match NetlistParser::voltage_probe(&text) {
+        Some(("0", None | Some("0"), "")) => Err(invalid()),
+        Some((node, None | Some("0"), "")) => Ok(AnalysisRequest::Sensitivity {
+            output_node: node.to_owned(),
+        }),
+        Some((positive, Some(negative), "")) => Ok(AnalysisRequest::DifferentialSensitivity {
+            output_positive: positive.to_owned(),
+            output_negative: negative.to_owned(),
+        }),
+        _ => Err(invalid()),
+    }
 }

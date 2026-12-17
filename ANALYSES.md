@@ -79,17 +79,42 @@ including a 3 nV step ending exactly at 9 nV.
 
 ## DC sensitivity
 
-`.SENS V(out)` reports the derivative of one node voltage with respect to
-independent voltage and current sources and each resistance. The units are
-V/V, V/A and V/Ω respectively. Ideal C and L values have zero DC sensitivity.
-Model parameters and controlled-source gains are omitted. AC sensitivity and
-differential outputs are unsupported.
+Use `.SENS` to find how one DC output changes with each independent supply
+and resistance. The output can be a voltage, a difference between two
+voltages or the current entering the positive terminal of an independent
+voltage source.
 
-A single [adjoint solve](spice-core/tests/integration_sensitivity.rs) uses
-the nominal DC Jacobian. It works at zero source amplitude and includes
-nonlinear device conductances. Normalized sensitivity is
-`(p / Vout) × dVout/dp` and is reported as zero when Vout is exactly zero.
-For a zero-bias current drive into 1 kΩ the raw slope remains about 1000 V/A.
+| Directive | Output | Derivative units for V, I and R |
+| --- | --- | --- |
+| `.SENS V(out)` | Node voltage | V/V, V/A, V/Ω |
+| `.SENS V(a,b)` | Voltage at a minus voltage at b | V/V, V/A, V/Ω |
+| `.SENS I(Vsense)` | Current through Vsense | A/V, A/A, A/Ω |
+
+The [bridge example](spice-core/examples/bridge_sensitivity.cir) has a
+1.25 V differential output. Increasing the 1.5 kΩ meter resistance by 1 Ω
+raises the reading by about 417 µV. Reversing the probe reverses the
+voltage and its derivatives.
+
+The [current example](spice-core/examples/current_sensitivity.cir) sends
+1.091 mA through a 3 kΩ load. A 1% increase in that resistance lowers the
+current by about 0.818%. The fractional change per unit fractional change
+of parameter `p` is the normalized sensitivity `(p/y) × dy/dp`. If the bias
+`y` is zero, this column reports zero and the raw derivative remains
+available. A zero-bias current drive into 1 kΩ gives about 1000 V/A.
+
+A single [adjoint solve](spice-core/tests/integration_sensitivity_ports.rs)
+uses the DC Jacobian at the nominal operating point. The output sets the
+right-hand side of the transposed system. For a voltage difference, the
+two nodes receive opposite signs. For current, the source branch receives
+a unit entry. This includes nonlinear device conductances and feedback.
+Ideal C and L values have zero DC sensitivity. Model parameters,
+controlled-source gains and AC sensitivity are outside this report.
+
+Rust callers can use `SensitivityAnalysis::run_differential` for a voltage
+pair and `run_current` for a voltage-source branch. Voltage outputs return
+`SensResult`. A current output returns `CurrentSensResult` with the declared
+source name, signed bias current and sensitivity rows. The CSV header
+[identifies the bias units](spice-core/tests/export_sensitivity.rs).
 
 ## Temperature
 
@@ -956,7 +981,9 @@ evaluate to finite constants using the netlist parameters.
 - Construct diodes with `Diode::new` or `Diode::with_params`. Update exhaustive matches
   for `RunOutput::Measurements`, `AnalysisRequest::PoleZeroLine`,
   `AnalysisRequest::CurrentTransfer`, `AnalysisDirective::CurrentTransfer`,
-  `AnalysisSpec::CurrentTransfer`, `AnalysisRequest::SensitivityLine`, `AnalysisRequest::DcSweepStep`, `AnalysisRequest::AcPerInterval`,
+  `AnalysisSpec::CurrentTransfer`, `AnalysisRequest::DifferentialSensitivity`,
+  `AnalysisRequest::CurrentSensitivity`, `RunOutput::CurrentSensitivity`,
+  `AnalysisRequest::SensitivityLine`, `AnalysisRequest::DcSweepStep`, `AnalysisRequest::AcPerInterval`,
   `AnalysisRequest::TransientWindow`, `AnalysisDirective::TranWindow`,
   `AnalysisSpec::TransientWindow`, `AcSweep::Logarithmic`, `IntegrationMethod::BackwardEuler` and the `TransferFunction` variants of
   `AnalysisDirective` and `AnalysisSpec`. Source and temperature sweep voltage rows

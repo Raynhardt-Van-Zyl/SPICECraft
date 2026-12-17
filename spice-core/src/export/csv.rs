@@ -1,6 +1,6 @@
 use super::{chrono_lite_date, validate_grid, validate_nested_targets, SweepAxis};
 use crate::{
-    analysis::{DistoResult, FourierResult, PZResult, SensResult},
+    analysis::{DistoResult, FourierResult, PZResult, SensValue},
     engine::RunOutput,
 };
 use nalgebra::DVector;
@@ -17,6 +17,7 @@ use std::iter::once;
 /// Operating points, sweeps, AC and transient report node voltages. AC uses
 /// magnitude and phase. Noise reports total output voltage density. Transfer
 /// functions produce a single row. Poles precede zeros in the root table.
+/// DC sensitivity rows include the output voltage or source current at bias.
 /// Named measurements retain request order. Fourier repeats the spectrum
 /// summary alongside each harmonic so the result remains a single table.
 pub fn write_csv(writer: &mut impl Write, output: &RunOutput) -> io::Result<()> {
@@ -283,6 +284,18 @@ fn validate_distortion(points: usize, results: &[DistoResult]) -> io::Result<()>
     Ok(())
 }
 
+fn validate_sensitivity(bias: f64, rows: &[SensValue]) -> io::Result<()> {
+    finite("sensitivity", 0, [bias])?;
+    for (index, row) in rows.iter().enumerate() {
+        finite(
+            "sensitivity",
+            index,
+            [row.sensitivity, row.normalized_sensitivity],
+        )?;
+    }
+    Ok(())
+}
+
 fn validate_output(output: &RunOutput) -> io::Result<()> {
     match output {
         RunOutput::OperatingPoint { nodes, voltages } => validate_dc(nodes, voltages),
@@ -355,15 +368,10 @@ fn validate_output(output: &RunOutput) -> io::Result<()> {
             Ok(())
         }
         RunOutput::Sensitivity { result } => {
-            finite("sensitivity", 0, [result.output_voltage])?;
-            for (index, row) in result.sensitivities.iter().enumerate() {
-                finite(
-                    "sensitivity",
-                    index,
-                    [row.sensitivity, row.normalized_sensitivity],
-                )?;
-            }
-            Ok(())
+            validate_sensitivity(result.output_voltage, &result.sensitivities)
+        }
+        RunOutput::CurrentSensitivity { result } => {
+            validate_sensitivity(result.output_current, &result.sensitivities)
         }
         RunOutput::Fourier { result, .. } => validate_fourier(result),
         RunOutput::Distortion {
@@ -492,7 +500,20 @@ fn write_validated(writer: &mut impl Write, output: &RunOutput) -> io::Result<()
                 }
             }
         }
-        RunOutput::Sensitivity { result } => write_sensitivity(writer, result)?,
+        RunOutput::Sensitivity { result } => write_sensitivity(
+            writer,
+            "Output node,DC bias (V)",
+            &result.output_node,
+            result.output_voltage,
+            &result.sensitivities,
+        )?,
+        RunOutput::CurrentSensitivity { result } => write_sensitivity(
+            writer,
+            "Output source,DC bias (A)",
+            &result.output_source,
+            result.output_current,
+            &result.sensitivities,
+        )?,
         RunOutput::Fourier { node, result, .. } => write_fourier(writer, node, result)?,
         RunOutput::Distortion {
             reference_signal,
@@ -537,12 +558,18 @@ fn write_distortion(
     Ok(())
 }
 
-fn write_sensitivity(writer: &mut impl Write, result: &SensResult) -> io::Result<()> {
+fn write_sensitivity(
+    writer: &mut impl Write,
+    output_columns: &str,
+    output_name: &str,
+    bias: f64,
+    rows: &[SensValue],
+) -> io::Result<()> {
     writeln!(
         writer,
-        "Element,Parameter,Sensitivity,Normalized sensitivity,Output node,DC bias (V)"
+        "Element,Parameter,Sensitivity,Normalized sensitivity,{output_columns}"
     )?;
-    for row in &result.sensitivities {
+    for row in rows {
         write_text(writer, &row.element_name, "")?;
         write!(writer, ",")?;
         write_text(writer, &row.parameter, "")?;
@@ -551,8 +578,8 @@ fn write_sensitivity(writer: &mut impl Write, result: &SensResult) -> io::Result
             ",{:e},{:e},",
             row.sensitivity, row.normalized_sensitivity
         )?;
-        write_text(writer, &result.output_node, "")?;
-        writeln!(writer, ",{:e}", result.output_voltage)?;
+        write_text(writer, output_name, "")?;
+        writeln!(writer, ",{bias:e}")?;
     }
     Ok(())
 }
