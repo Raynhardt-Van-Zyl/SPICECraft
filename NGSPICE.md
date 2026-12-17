@@ -19,12 +19,14 @@ control commands or output conventions.
 | 9 V divider operating point, transfer gain and port resistances | 1e−8 relative |
 | 0 to 1 V source sweep with 0.3 V steps | Larger of 1 pV and 1e−8 relative |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
+| Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |
 | Diode-connected NPN at 1 mA and 20, 60 and 100 °C | 2 µV absolute and on changes from 20 °C |
 | MOS1 output voltage at −20, 20, 60 and 100 °C | 1 µV absolute through 60 °C and 5 µV at 100 °C |
 | MOS1 output voltage at 0, 0.5 and 1 V reverse body bias | 1 µV absolute |
 | MOS1 gate and body gains at 1 Hz and 27 °C | 1 ppm relative on signed real gain |
 | RC output voltage at 10, 100 and 1000 Hz | 1e−8 relative on each real and imaginary component |
 | RC output noise inferred from `.NOISE V(out) V1 DEC 1 10 1k` at 300 K | 20 ppm relative in V/√Hz |
+| 1 kΩ resistor output noise at 1 kHz with `.TEMP` at −40, 27 and 85 °C | 1 ppm relative in V/√Hz |
 | Affine voltage source with current feedback at 200 Hz | 2 nV on output voltage and 2 pA on sense current, per component |
 | RLC conjugate poles, RC ladder poles and finite zero | Larger of 1e−6 rad/s and 1e−7 relative per component |
 | Biased diode RC pole | Larger of 1e−6 rad/s and 100 ppm relative per component |
@@ -36,10 +38,21 @@ control commands or output conventions.
 
 The linear tests allow for SPICECraft's 1 pS node shunts. The semiconductor tests
 allow for solver convergence tolerances and small differences in the physical
-constants used for thermal voltage. The noise test sets ngspice to 26.85 °C to match
-SPICECraft's 300 K resistor noise model. The charging test starts with a discharged
+constants used for thermal voltage. The RC noise test sets ngspice to 26.85 °C to
+match SPICECraft's 300 K default. The charging test starts with a discharged
 1 µF capacitor, uses ngspice's `uic` option and compares the endpoint despite the
 two integrators choosing different time grids.
+
+## Explicit temperature
+
+Both simulators read the same `.TEMP` and analysis directives for each temperature.
+The flat diode circuit uses a 5 V supply, a 1 kΩ resistor and a literal temperature.
+The second circuit drives a diode inside a subcircuit with 1 mA and sets the
+ambient temperature through `.TEMP {TC}`. Its model keeps `TNOM=20` throughout.
+
+The resistor test uses `.NOISE V(out) I1 LIN 1 1k 1k`. SPICECraft must also
+match the Johnson noise density `√(4 k T R)` within 1e−8 relative, using the
+specified Celsius temperature plus 273.15 to obtain kelvin.
 
 ## Level 1 MOSFETs
 

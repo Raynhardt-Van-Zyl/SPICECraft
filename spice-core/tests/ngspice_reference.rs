@@ -162,6 +162,39 @@ fn diode_operating_point_and_temperature() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn diode_operating_points_with_temp_directive() {
+    const CELL: &str = "* Current-driven diode in a subcircuit\nI1 0 out 1m\nX1 out cell\n\
+        .SUBCKT cell n\nD1 n 0 DM\n.ENDS\n\
+        .MODEL DM D(IS=1e-14 N=1 TNOM=20 EG=1.11 XTI=3)\n";
+    for celsius in [-40, 27, 85] {
+        // Each simulator reads both the temperature and analysis from the same deck.
+        for (name, deck) in [
+            ("flat", format!("{DIODE}.TEMP {celsius}\n.OP\n")),
+            (
+                "subcircuit",
+                format!("{CELL}.PARAM TC={celsius}\n.TEMP {{TC}}\n.OP\n"),
+            ),
+        ] {
+            let mut session = SimulationSession::from_netlist(&deck).unwrap();
+            let RunOutput::OperatingPoint { voltages, .. } =
+                session.run(AnalysisRequest::Infer).unwrap()
+            else {
+                panic!("expected DC output")
+            };
+            let [reference] = ngspice(&deck, "run", ["v(out)"]);
+            compare(
+                &format!("{name} diode V at .TEMP {celsius} °C"),
+                real_node_value(session.circuit(), &voltages, "out").unwrap(),
+                reference,
+                2e-6,
+                0.0,
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn diode_connected_bjt_temperature() {
     let deck = "* BJT\nI1 0 out 1m\nQ1 out out 0 0 QMOD\n\
         .MODEL QMOD NPN(IS=2e-14 BF=5 TNOM=20 EG=0.9 XTI=2 XTB=1.5)\n";
@@ -276,6 +309,34 @@ fn rc_output_noise() {
             value,
             0.0,
             2e-5,
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn resistor_noise_with_temp_directive() {
+    for celsius in [-40.0_f64, 27.0, 85.0] {
+        let deck = format!(
+            "* Resistor noise\nI1 0 out DC 1m AC 1\nR1 out 0 1k\n\
+             .TEMP {celsius}\n.NOISE V(out) I1 LIN 1 1k 1k\n"
+        );
+        let mut session = SimulationSession::from_netlist(&deck).unwrap();
+        let RunOutput::Noise { results, .. } = session.run(AnalysisRequest::Infer).unwrap() else {
+            panic!("expected noise output")
+        };
+        let [reference] = ngspice(&deck, "run\nsetplot noise1", ["onoise_spectrum"]);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].frequency, 1000.0);
+        let actual = results[0].noise_spectral_density;
+        let johnson = (4.0 * 1.380_649e-23 * (celsius + 273.15) * 1000.0).sqrt();
+        assert!((actual / johnson - 1.0).abs() < 1e-8);
+        compare(
+            &format!("resistor noise V/√Hz at .TEMP {celsius} °C"),
+            actual,
+            reference,
+            0.0,
+            1e-6,
         );
     }
 }
