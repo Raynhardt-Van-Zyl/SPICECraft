@@ -1,3 +1,6 @@
+mod directive;
+pub use directive::{PoleZeroInput, PoleZeroRoots, PoleZeroSweep};
+
 use crate::circuit::elements::{CurrentSource, NonlinearMagneticCore, VoltageSource};
 use crate::circuit::{Circuit, ElementType};
 use crate::solver::MNAMatrixComplex;
@@ -74,147 +77,264 @@ impl PoleZeroAnalysis {
             )));
         }
 
-        for element in circuit.elements() {
-            if element
-                .get_nodes()
-                .iter()
-                .any(|&pin| pin >= circuit.node_count())
-            {
-                return Err(SpicError::InvalidElement(format!(
-                    "out-of-range terminal on '{}'",
-                    element.get_name()
-                )));
-            }
-            if matches!(
-                element.element_type(),
-                ElementType::LosslessTransmissionLine
-                    | ElementType::LossyTransmissionLine
-                    | ElementType::BSIM3
-                    | ElementType::VDMOS
-                    | ElementType::JFET
-            ) || element.as_any().is::<NonlinearMagneticCore>()
-            {
-                return Err(SpicError::Analysis(format!(
-                    "pole-zero analysis does not support '{}'",
-                    element.get_name()
-                )));
-            }
-        }
-        // For the supported lumped models the AC stamp is exactly G + jωE.
-        // Use the biased AC path so branch ordering, mutual inductance and the
-        // semiconductor Jacobian agree with frequency-response calculations.
-        let bias = super::ac::ac_bias(circuit)?;
-        let stamp = |omega| match &bias {
-            Some(state) => MNAMatrixComplex::stamp_ac_operating_point(circuit, omega, state),
-            None => MNAMatrixComplex::stamp_ac(circuit, omega),
-        };
-        let eq = stamp(1.0).into_checked_equations()?;
-        let n = eq.num_nodes;
-        if n > 512 {
-            return Err(SpicError::Analysis(
-                "dense pole-zero analysis supports at most 512 unknowns".into(),
-            ));
-        }
-        let mut drive = DVector::zeros(n);
-        if source.as_any().is::<VoltageSource>() {
-            let branch = eq
-                .branch_current_index(source.get_name())
-                .ok_or_else(|| SpicError::Analysis("missing voltage source branch".into()))?;
-            drive[branch] = 1.0;
+        let drive = if source.as_any().is::<VoltageSource>() {
+            Drive::Source(source.get_name())
         } else if let Some(current) = source.as_any().downcast_ref::<CurrentSource>() {
-            if current.node_p != 0 {
-                drive[current.node_p - 1] -= 1.0;
-            }
-            if current.node_n != 0 {
-                drive[current.node_n - 1] += 1.0;
-            }
+            Drive::Current(current.node_n, current.node_p)
         } else {
             return Err(SpicError::Analysis(format!(
                 "pole-zero input '{}' must be an independent source",
                 self.input_source
             )));
-        }
-
-        let mut g = DMatrix::zeros(n, n);
-        let mut e = DMatrix::zeros(n, n);
-        for (&(row, col), &value) in &eq.matrix_entries {
-            g[(row, col)] = value.re;
-            e[(row, col)] = value.im;
-        }
-        let unit_drive = drive.map(|v| C::new(v, 0.0));
-        let response = |omega| {
-            let mut matrix = stamp(omega);
-            matrix.eq.rhs.copy_from(&unit_drive);
-            Ok(matrix.solve_ac()?[output])
         };
-        // A grounded ideal source fixes one voltage. Pair the voltage
-        // equation with that unknown, and KCL with its branch current.
-        // The measured voltage then depends only on the source voltage,
-        // unless a current-controlled element also needs the source KCL.
-        for device in circuit.elements() {
-            if let Some(v) = device.as_any().downcast_ref::<VoltageSource>() {
-                if (v.node_p == 0) != (v.node_n == 0) {
-                    let row = v.node_p.max(v.node_n) - 1;
-                    let branch = eq
-                        .branch_current_index(&v.name)
-                        .ok_or(SpicError::SingularMatrix)?;
-                    g.swap_rows(row, branch);
-                    e.swap_rows(row, branch);
-                    drive.swap_rows(row, branch);
+        transfer(circuit, drive, output, None)
+    }
+}
+
+impl PoleZeroSweep {
+    /// Solve the small-signal transfer between two ordered ports. Retain
+    /// the DC bias and suppress other AC stimuli. An input voltage source
+    /// already across the port supplies the drive, otherwise the small-signal
+    /// matrix receives an extra ideal voltage constraint.
+    pub fn run(&self, circuit: &Circuit) -> Result<PZResult> {
+        let port = |positive: &str, negative: &str| {
+            let resolve = |name: &str| {
+                circuit
+                    .get_node_index(name)
+                    .ok_or_else(|| SpicError::NodeNotFound(name.into()))
+            };
+            let pair = (resolve(positive)?, resolve(negative)?);
+            if pair.0 == pair.1 {
+                return Err(SpicError::Analysis(
+                    ".PZ ports require distinct terminals".into(),
+                ));
+            }
+            Ok(pair)
+        };
+        let (p, n) = port(&self.input_positive, &self.input_negative)?;
+        let (op, om) = port(&self.output_positive, &self.output_negative)?;
+        let mut sources = circuit
+            .elements()
+            .iter()
+            .filter_map(|element| element.as_any().downcast_ref::<VoltageSource>())
+            .filter(|source| {
+                let pair = (source.node_p, source.node_n);
+                pair == (p, n) || pair == (n, p)
+            });
+        let drive = match (self.input, sources.next(), sources.next()) {
+            (PoleZeroInput::Voltage, Some(source), None) => Drive::Source(&source.name),
+            (PoleZeroInput::Voltage, None, _) => Drive::Voltage(p, n),
+            (PoleZeroInput::Current, None, _) => Drive::Current(p, n),
+            _ => {
+                return Err(SpicError::Analysis(
+                    ".PZ input port is shorted by an ideal voltage source".into(),
+                ))
+            }
+        };
+        // Reversing either port only flips the constant gain, leaving the roots unchanged.
+        let (output, reference) = if op == 0 {
+            (om - 1, None)
+        } else {
+            (op - 1, om.checked_sub(1))
+        };
+        let mut result = transfer(circuit, drive, output, reference)?;
+        // Compute and check the complete transfer before selecting either subset.
+        match self.roots {
+            PoleZeroRoots::Poles => {
+                result.zero_real.clear();
+                result.zero_imag.clear();
+            }
+            PoleZeroRoots::Zeros => {
+                result.pole_real.clear();
+                result.pole_imag.clear();
+            }
+            PoleZeroRoots::Both => {}
+        }
+        Ok(result)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Drive<'a> {
+    Source(&'a str),
+    Voltage(usize, usize),
+    Current(usize, usize),
+}
+
+fn transfer(
+    circuit: &Circuit,
+    excitation: Drive<'_>,
+    output: usize,
+    reference: Option<usize>,
+) -> Result<PZResult> {
+    for element in circuit.elements() {
+        if element
+            .get_nodes()
+            .iter()
+            .any(|&pin| pin >= circuit.node_count())
+        {
+            return Err(SpicError::InvalidElement(format!(
+                "out-of-range terminal on '{}'",
+                element.get_name()
+            )));
+        }
+        if matches!(
+            element.element_type(),
+            ElementType::LosslessTransmissionLine
+                | ElementType::LossyTransmissionLine
+                | ElementType::BSIM3
+                | ElementType::VDMOS
+                | ElementType::JFET
+        ) || element.as_any().is::<NonlinearMagneticCore>()
+        {
+            return Err(SpicError::Analysis(format!(
+                "pole-zero analysis does not support '{}'",
+                element.get_name()
+            )));
+        }
+    }
+    // For the supported lumped models the AC stamp is exactly G + jωE.
+    // Use the biased AC path so branch ordering, mutual inductance and the
+    // semiconductor Jacobian agree with frequency-response calculations.
+    let bias = super::ac::ac_bias(circuit)?;
+    let stamp = |omega| {
+        let mut matrix = match &bias {
+            Some(state) => MNAMatrixComplex::stamp_ac_operating_point(circuit, omega, state),
+            None => MNAMatrixComplex::stamp_ac(circuit, omega),
+        };
+        if let Drive::Voltage(p, n) = excitation {
+            let branch = matrix.eq.allocate_branch();
+            for (terminal, sign) in [(p, 1.0), (n, -1.0)] {
+                if let Some(index) = terminal.checked_sub(1) {
+                    matrix.eq.add_matrix(index, branch, C::new(sign, 0.0));
+                    matrix.eq.add_matrix(branch, index, C::new(sign, 0.0));
                 }
             }
         }
-        // Remove unrelated blocks structurally. Computing the same hidden
-        // mode twice can leave a spurious pair after numerical cancellation.
-        let indices = connected_indices(&g, &e, output);
-        let output = indices.iter().position(|&i| i == output).unwrap();
-        let mut drive = drive.select_rows(&indices);
-        if drive.amax() == 0.0 {
-            return Err(SpicError::Analysis(
-                "pole-zero drive is disconnected from the output".into(),
-            ));
-        }
-        let mut g = g.select_rows(&indices).select_columns(&indices);
-        let mut e = e.select_rows(&indices).select_columns(&indices);
-        let rates = (0..indices.len())
-            .filter_map(|i| {
-                let storage = e.row(i).amax();
-                (storage > 0.0).then(|| g.row(i).amax() / storage)
-            })
-            .collect();
-        // Balance storage variables before testing numerical rank. An
-        // inductor in henries and capacitor in farads can differ by many
-        // orders of magnitude even when both determine the same resonance.
-        for i in 0..indices.len() {
-            let scale = e.row(i).amax().sqrt();
-            if scale > 0.0 {
-                e.row_mut(i).unscale_mut(scale);
-                g.row_mut(i).unscale_mut(scale);
-                drive[i] /= scale;
-            }
-        }
-        for i in 0..indices.len() {
-            let scale = e.column(i).amax();
-            if scale > 0.0 {
-                e.column_mut(i).unscale_mut(scale);
-                g.column_mut(i).unscale_mut(scale);
-            }
-        }
-        // Cramer's rule gives H(s) = det(N(s)) / det(G + sE), where N
-        // replaces exactly the requested output column by the unit drive.
-        let mut poles = finite_roots(g.clone(), e.clone(), "denominator")?;
-        g.set_column(output, &drive);
-        e.column_mut(output).fill(0.0);
-        let mut zeros = finite_roots(g, e, "numerator")?;
-        cancel_common_roots(&mut poles, &mut zeros);
-        verify_transfer(&poles, &zeros, rates, response)?;
-        Ok(PZResult {
-            pole_real: poles.iter().map(|p| p.re).collect(),
-            pole_imag: poles.iter().map(|p| p.im).collect(),
-            zero_real: zeros.iter().map(|p| p.re).collect(),
-            zero_imag: zeros.iter().map(|p| p.im).collect(),
-        })
+        matrix
+    };
+    let eq = stamp(1.0).into_checked_equations()?;
+    let n = eq.num_nodes;
+    if n > 512 {
+        return Err(SpicError::Analysis(
+            "dense pole-zero analysis supports at most 512 unknowns".into(),
+        ));
     }
+    let mut drive = DVector::zeros(n);
+    match excitation {
+        Drive::Source(name) => {
+            let branch = eq
+                .branch_current_index(name)
+                .ok_or_else(|| SpicError::Analysis("missing voltage source branch".into()))?;
+            drive[branch] = 1.0;
+        }
+        Drive::Voltage(..) => drive[n - 1] = 1.0,
+        Drive::Current(positive, negative) => {
+            if positive != 0 {
+                drive[positive - 1] += 1.0;
+            }
+            if negative != 0 {
+                drive[negative - 1] -= 1.0;
+            }
+        }
+    }
+    let mut g = DMatrix::zeros(n, n);
+    let mut e = DMatrix::zeros(n, n);
+    for (&(row, col), &value) in &eq.matrix_entries {
+        g[(row, col)] = value.re;
+        e[(row, col)] = value.im;
+    }
+    let unit_drive = drive.map(|v| C::new(v, 0.0));
+    let response = |omega| {
+        let mut matrix = stamp(omega);
+        matrix.eq.rhs.copy_from(&unit_drive);
+        let x = matrix.solve_ac()?;
+        Ok(x[output] - reference.map_or(C::default(), |i| x[i]))
+    };
+    // A grounded ideal source fixes one voltage. Pair the voltage
+    // equation with that unknown, and KCL with its branch current.
+    // The measured voltage then depends only on the source voltage,
+    // unless a current-controlled element also needs the source KCL.
+    for device in circuit.elements() {
+        if let Some(v) = device.as_any().downcast_ref::<VoltageSource>() {
+            if (v.node_p == 0) != (v.node_n == 0) {
+                let row = v.node_p.max(v.node_n) - 1;
+                let branch = eq
+                    .branch_current_index(&v.name)
+                    .ok_or(SpicError::SingularMatrix)?;
+                g.swap_rows(row, branch);
+                e.swap_rows(row, branch);
+                drive.swap_rows(row, branch);
+            }
+        }
+    }
+    if let Drive::Voltage(p, m) = excitation {
+        if p == 0 || m == 0 {
+            let row = p.max(m) - 1;
+            g.swap_rows(row, n - 1);
+            e.swap_rows(row, n - 1);
+            drive.swap_rows(row, n - 1);
+        }
+    }
+    if let Some(reference) = reference {
+        // Substitute V(out) = V(diff) + V(ref) in both pencils.
+        // Cramer's rule can now use the differential voltage as a
+        // single unknown. The verification solve uses the original nodes.
+        for i in 0..n {
+            g[(i, reference)] += g[(i, output)];
+            e[(i, reference)] += e[(i, output)];
+        }
+    }
+    // Remove unrelated blocks structurally. Computing the same hidden
+    // mode twice can leave a spurious pair after numerical cancellation.
+    let indices = connected_indices(&g, &e, output);
+    let output = indices.iter().position(|&i| i == output).unwrap();
+    let mut drive = drive.select_rows(&indices);
+    if drive.amax() == 0.0 {
+        return Err(SpicError::Analysis(
+            "pole-zero drive is disconnected from the output".into(),
+        ));
+    }
+    let mut g = g.select_rows(&indices).select_columns(&indices);
+    let mut e = e.select_rows(&indices).select_columns(&indices);
+    let rates = (0..indices.len())
+        .filter_map(|i| {
+            let storage = e.row(i).amax();
+            (storage > 0.0).then(|| g.row(i).amax() / storage)
+        })
+        .collect();
+    // Balance storage variables before testing numerical rank. An
+    // inductor in henries and capacitor in farads can differ by many
+    // orders of magnitude even when both determine the same resonance.
+    for i in 0..indices.len() {
+        let scale = e.row(i).amax().sqrt();
+        if scale > 0.0 {
+            e.row_mut(i).unscale_mut(scale);
+            g.row_mut(i).unscale_mut(scale);
+            drive[i] /= scale;
+        }
+    }
+    for i in 0..indices.len() {
+        let scale = e.column(i).amax();
+        if scale > 0.0 {
+            e.column_mut(i).unscale_mut(scale);
+            g.column_mut(i).unscale_mut(scale);
+        }
+    }
+    // Cramer's rule gives H(s) = det(N(s)) / det(G + sE), where N
+    // replaces exactly the requested output column by the unit drive.
+    let mut poles = finite_roots(g.clone(), e.clone(), "denominator")?;
+    g.set_column(output, &drive);
+    e.column_mut(output).fill(0.0);
+    let mut zeros = finite_roots(g, e, "numerator")?;
+    cancel_common_roots(&mut poles, &mut zeros);
+    verify_transfer(&poles, &zeros, rates, response)?;
+    Ok(PZResult {
+        pole_real: poles.iter().map(|p| p.re).collect(),
+        pole_imag: poles.iter().map(|p| p.im).collect(),
+        zero_real: zeros.iter().map(|p| p.re).collect(),
+        zero_imag: zeros.iter().map(|p| p.im).collect(),
+    })
 }
 
 /// Cross-check the roots against newly stamped AC responses. The gain factor

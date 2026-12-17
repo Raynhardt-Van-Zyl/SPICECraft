@@ -341,6 +341,11 @@ impl SimulationSession {
                     results,
                 })
             }
+            AnalysisRequest::PoleZeroLine(line) => {
+                let sweep = crate::analysis::PoleZeroSweep::from_directive(&line)?;
+                let result = sweep.run(&self.circuit)?;
+                Ok(RunOutput::PoleZero { result })
+            }
             AnalysisRequest::PoleZero {
                 input_node,
                 output_node,

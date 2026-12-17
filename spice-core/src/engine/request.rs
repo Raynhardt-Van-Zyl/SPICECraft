@@ -59,6 +59,8 @@ pub enum AnalysisRequest {
     NoiseSweep(VoltageNoiseSweep),
     /// Compatibility path for a raw .NOISE line from an older AnalysisSpec.
     NoiseLine(String),
+    /// An authored .PZ two-port transfer directive.
+    PoleZeroLine(String),
     PoleZero {
         input_node: Option<String>,
         output_node: Option<String>,
@@ -177,6 +179,7 @@ impl AnalysisRequest {
                 AnalysisSpec::OperatingPoint => return Self::OperatingPoint,
                 AnalysisSpec::NoiseSweep(sweep) => return Self::NoiseSweep(sweep.clone()),
                 AnalysisSpec::Noise(line) => return Self::NoiseLine(line.clone()),
+                AnalysisSpec::PoleZero(line) => return Self::PoleZeroLine(line.clone()),
                 _ => {}
             }
         }

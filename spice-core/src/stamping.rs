@@ -130,10 +130,16 @@ impl ComplexEquationSystem {
             return idx;
         }
 
+        let idx = self.allocate_branch();
+        self.branch_currents.insert(key, idx);
+        idx
+    }
+
+    /// Add a matrix-only port without reserving a user-visible device name.
+    pub(crate) fn allocate_branch(&mut self) -> usize {
         let idx = self.num_nodes;
         self.num_nodes += 1;
         self.rhs = resize_complex_vector(&self.rhs, self.num_nodes);
-        self.branch_currents.insert(key, idx);
         idx
     }
 

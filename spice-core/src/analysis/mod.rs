@@ -31,7 +31,7 @@ pub use noise::{
     InputNoiseResult, NoiseAnalysis, NoiseContribution, NoiseInputKind, NoiseResult, NoiseType,
 };
 pub use param_sweep::{ParamSweepAnalysis, StepConfig, StepResult, StepType};
-pub use pz::{PZResult, PoleZeroAnalysis};
+pub use pz::{PZResult, PoleZeroAnalysis, PoleZeroInput, PoleZeroRoots, PoleZeroSweep};
 pub use sens::{parse_sens_directive, SensResult, SensValue, SensitivityAnalysis};
 pub use transient::TransientAnalysis;
 

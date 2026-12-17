@@ -177,3 +177,15 @@ fn netlist_reports_use_csv_and_never_print_partial_measurements() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
 }
+
+#[test]
+fn differential_pole_zero_report_has_two_poles_and_one_zero() {
+    let text = csv(pipe(include_str!("../examples/rc_ports.cir")));
+    assert!(text.starts_with("Type,Real (rad/s),Imaginary (rad/s)"));
+    assert_eq!(
+        text.lines().filter(|row| row.starts_with("pole,")).count(),
+        2
+    );
+    let zero = text.lines().find(|row| row.starts_with("zero,")).unwrap();
+    assert!((numbers(&zero[5..])[0] + 2000. / 3.).abs() < 1e-5);
+}
