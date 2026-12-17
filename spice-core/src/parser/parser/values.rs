@@ -216,6 +216,54 @@ impl<'a> super::NetlistParser<'a> {
         }
         Ok(declarations)
     }
+
+    pub(super) fn parse_initial_voltages(
+        line: &str,
+        params: &HashMap<String, f64>,
+        entries: &mut Vec<(String, f64)>,
+    ) -> crate::Result<()> {
+        let statement = line.split_once(';').map_or(line, |(line, _)| line);
+        let mut remaining = statement
+            .split_once(char::is_whitespace)
+            .map_or("", |(_, rest)| rest.trim());
+        let invalid = || {
+            crate::SpicError::Parse(format!(
+                ".IC expects V(node)=value assignments in '{statement}'"
+            ))
+        };
+        loop {
+            let Some((node, None, tail)) = Self::voltage_probe(remaining) else {
+                return Err(invalid());
+            };
+            let value = tail
+                .trim_start()
+                .strip_prefix('=')
+                .ok_or_else(invalid)?
+                .trim_start();
+            // A separator followed by V( starts the next assignment. Keep
+            // spaces and commas inside scalar expressions such as min(a, b).
+            let next = value.match_indices(['v', 'V']).find_map(|(at, _)| {
+                (value[..at].ends_with(|c: char| c.is_whitespace() || c == ',')
+                    && value[at + 1..].trim_start().starts_with('('))
+                .then_some(at)
+            });
+            let operand = match next {
+                Some(at) => {
+                    remaining = &value[at..];
+                    let operand = value[..at].trim_end();
+                    operand.strip_suffix(',').unwrap_or(operand).trim_end()
+                }
+                None => value,
+            };
+            let voltage = Self::scalar_value(operand, params).map_err(|error| {
+                crate::SpicError::Parse(format!("invalid .IC V({node})='{operand}': {error}"))
+            })?;
+            entries.push((node.to_owned(), voltage));
+            if next.is_none() {
+                return Ok(());
+            }
+        }
+    }
 }
 
 // An equals sign starts another assignment. Scan back over its key so

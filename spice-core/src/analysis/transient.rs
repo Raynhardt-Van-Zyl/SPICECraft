@@ -589,15 +589,11 @@ impl TransientAnalysis {
                 );
             } else if let Some(diode) = element.as_any().downcast_ref::<Diode>() {
                 if diode.has_storage() {
-                    let vd = if uic && diode.rs > 0.0 {
-                        // The internal junction is uncharged even with a
-                        // finite terminal voltage across the series resistor.
-                        0.0
-                    } else {
-                        Self::node_voltage(solution, diode.node_p)
-                            - Self::node_voltage(solution, diode.node_n)
-                    };
-                    diode.accept_storage(state, element_id, dt, vd)?;
+                    let vd = Self::node_voltage(solution, diode.node_p)
+                        - Self::node_voltage(solution, diode.node_n);
+                    let junction_ic = (uic && diode.rs > 0.0)
+                        .then(|| circuit.initial_difference(diode.node_p, diode.node_n));
+                    diode.accept_storage(state, element_id, dt, vd, junction_ic)?;
                 }
             } else if let Some(inductor) = element.as_any().downcast_ref::<Inductor>() {
                 let current = state

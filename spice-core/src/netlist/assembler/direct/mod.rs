@@ -404,6 +404,9 @@ pub(super) fn assemble_typed_document(
             return Some(Err(error));
         }
     }
+    if let Err(error) = circuit.set_initial_voltages(&document.initial_voltages) {
+        return Some(Err(error));
+    }
 
     Some(Ok(AssemblyResult {
         circuit,

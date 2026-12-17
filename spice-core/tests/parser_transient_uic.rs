@@ -105,21 +105,6 @@ fn uic_must_be_the_last_argument_and_does_not_bypass_time_validation() {
 }
 
 #[test]
-fn unsupported_node_initial_conditions_are_not_silently_ignored() {
-    for card in [".IC V(out)=1", ".ic v(out) = 0 v(in) = 1", ".Ic"] {
-        let deck = format!("{DECK}{card}\n.TRAN 10u 1m UIC\n");
-        assert!(matches!(
-            parse_prepared_netlist(&deck),
-            Err(SpicError::Parse(message)) if message.contains(".IC")
-        ));
-        assert!(matches!(
-            parse_netlist_full(&deck),
-            Err(SpicError::Parse(message)) if message.contains(".IC")
-        ));
-    }
-}
-
-#[test]
 fn measurement_and_fourier_reports_accept_uic_plots() {
     let deck = format!("{DECK}.TRAN 10u 1m UIC\n.MEAS TRAN initial FIND V(out) AT=0\n");
     let mut session = SimulationSession::from_netlist(&deck).unwrap();

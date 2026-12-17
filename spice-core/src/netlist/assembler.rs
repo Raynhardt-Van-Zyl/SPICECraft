@@ -112,6 +112,13 @@ fn assemble_source_text(document: &NetlistDocument) -> Result<AssemblyResult> {
     // A source-only caller may have supplied no typed components at all.
     // Prefer native assembly so nested definitions and scoping are checked.
     let mut source = parser.parse_document()?;
+    // Source-only documents inherit the parsed .IC cards. For a typed
+    // document, even an explicitly cleared list replaces the source values.
+    if !document.components.is_empty() || !document.initial_voltages.is_empty() {
+        source
+            .initial_voltages
+            .clone_from(&document.initial_voltages);
+    }
     if !source.subcircuits.is_empty() {
         // Keep hierarchical expansion native even alongside a legacy model-less diode.
         for component in &mut source.components {
@@ -123,7 +130,7 @@ fn assemble_source_text(document: &NetlistDocument) -> Result<AssemblyResult> {
     let mut result = if let Some(assembly) = direct::assemble_typed_document(&source, None) {
         assembly?
     } else {
-        let parsed = parser.parse_executable()?;
+        let parsed = parser.parse_executable(&source.initial_voltages)?;
         // Legacy-only flat cards (e.g. a model-less diode) are valid, but the
         // legacy parser can also silently omit a malformed or unknown card.
         if !parsed

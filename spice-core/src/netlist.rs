@@ -21,6 +21,8 @@ pub struct NetlistDocument {
     pub parameters: ParameterSet,
     /// Operating temperature in °C, applied after hierarchical expansion.
     pub temperature_c: Option<f64>,
+    /// Ordered .IC node voltages, with the original spelling of each node.
+    pub initial_voltages: Vec<(String, f64)>,
     pub source_text: String,
 }
 
@@ -35,6 +37,7 @@ impl NetlistDocument {
             control_block: None,
             parameters: ParameterSet::default(),
             temperature_c: None,
+            initial_voltages: Vec::new(),
             source_text: source_text.into(),
         }
     }

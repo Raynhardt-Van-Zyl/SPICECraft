@@ -11,7 +11,10 @@ use crate::Result;
 use std::collections::HashMap;
 
 impl<'a> NetlistParser<'a> {
-    pub(crate) fn parse_executable(&mut self) -> Result<ParsedNetlist> {
+    pub(crate) fn parse_executable(
+        &mut self,
+        initial_voltages: &[(String, f64)],
+    ) -> Result<ParsedNetlist> {
         let NetlistCatalog {
             params,
             subcircuit_defs,
@@ -503,6 +506,7 @@ impl<'a> NetlistParser<'a> {
         if let Some(celsius) = temperature_c {
             flattened.set_temperature(celsius)?;
         }
+        flattened.set_initial_voltages(initial_voltages)?;
         Ok(ParsedNetlist {
             circuit: flattened,
             analyses,

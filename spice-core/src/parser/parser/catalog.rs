@@ -7,6 +7,7 @@ use std::collections::HashMap;
 pub(crate) struct NetlistCatalog {
     pub(crate) params: HashMap<String, f64>,
     pub(crate) temperature_c: Option<f64>,
+    pub(crate) initial_voltages: Vec<(String, f64)>,
     pub(crate) subcircuit_defs: Vec<SubcircuitSpec>,
     pub(crate) control_block: Option<ControlBlock>,
     pub(crate) analyses: Vec<AnalysisDirective>,
@@ -46,6 +47,7 @@ impl<'a> NetlistParser<'a> {
         let mut default_ac_source: Option<(f64, f64)> = None;
         let mut model_lines = Vec::new();
         let mut temperature = None;
+        let mut initial_conditions = Vec::new();
         let mut parameter_declarations = Ok(Vec::new());
         let mut step_directives = Vec::new();
         let mut incompatible_step_analysis = None;
@@ -59,11 +61,18 @@ impl<'a> NetlistParser<'a> {
 
             let upper = trimmed.to_uppercase();
             let keyword = upper.split_whitespace().next();
-            let sweep_keyword = upper
+            let directive = upper
                 .split(';')
                 .next()
-                .and_then(|line| line.split_whitespace().next())
-                .filter(|_| !in_control && !in_subckt);
+                .and_then(|line| line.split_whitespace().next());
+            let sweep_keyword = directive.filter(|_| !in_control && !in_subckt);
+            if !in_control && directive == Some(".IC") {
+                if in_subckt {
+                    return Err(SpicError::Parse(".IC must be a top-level directive".into()));
+                }
+                initial_conditions.push(trimmed);
+                continue;
+            }
             if !in_control && (keyword == Some(".TEMP") || sweep_keyword == Some(".TEMP")) {
                 if in_subckt || temperature.is_some() {
                     return Err(SpicError::Parse(
@@ -281,9 +290,14 @@ impl<'a> NetlistParser<'a> {
                 Ok(temperature)
             })
             .transpose()?;
+        let mut initial_voltages = Vec::new();
+        for card in initial_conditions {
+            Self::parse_initial_voltages(card, &params, &mut initial_voltages)?;
+        }
         Ok(NetlistCatalog {
             params,
             temperature_c,
+            initial_voltages,
             subcircuit_defs,
             control_block,
             analyses,

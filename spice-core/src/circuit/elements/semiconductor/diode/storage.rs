@@ -117,13 +117,21 @@ impl Diode {
         id: usize,
         dt: f64,
         vd: f64,
+        junction_ic: Option<f64>,
     ) -> Result<()> {
         let key = CapacitorKey::Diode(id);
         let charge = if state.time == 0.0 {
             // There is no displacement current at equilibrium. A trial step
             // from zero charge would introduce an artificial drop across Rs
             // that depends on the first timestep.
-            let (vj, current, _) = self.junction_solution(vd);
+            let (vj, current) = if let Some(vj) = junction_ic {
+                // UIC sets the internal junction directly. Rs has already
+                // been accounted for in the time-zero terminal solution.
+                (vj, Self::intrinsic(vj, self.junction_parameters()).0)
+            } else {
+                let (vj, current, _) = self.junction_solution(vd);
+                (vj, current)
+            };
             let (depletion, _) = self.depletion().charge_and_slope(vj);
             let charge = self.tt.mul_add(current, depletion);
             if !charge.is_finite() {

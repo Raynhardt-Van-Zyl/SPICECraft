@@ -23,6 +23,7 @@ pub use urc::{URCLine, URCParameters};
 
 use crate::{Result, SpicError};
 use elements::{Diode, Mosfet, BJT, JFET};
+use std::collections::{BTreeMap, HashMap};
 
 pub struct Circuit {
     pub name: String,
@@ -30,6 +31,7 @@ pub struct Circuit {
     elements: Vec<Box<dyn Element>>,
     ground_node: usize,
     ambient_temperature_c: Option<f64>,
+    initial_voltages: BTreeMap<usize, f64>,
 }
 
 impl Circuit {
@@ -40,7 +42,60 @@ impl Circuit {
             elements: Vec::new(),
             ground_node: 0,
             ambient_temperature_c: None,
+            initial_voltages: BTreeMap::new(),
         }
+    }
+
+    /// Replace the node voltages requested by .IC. Repeated assignments use
+    /// the last value. A failed update leaves the existing settings intact.
+    /// This does not change the circuit's DC operating point.
+    pub fn set_initial_voltages(&mut self, entries: &[(String, f64)]) -> Result<()> {
+        if entries.is_empty() {
+            self.initial_voltages.clear();
+            return Ok(());
+        }
+        // Programmatic circuits can contain two names differing only by
+        // case. Reject ambiguous .IC references without renaming either node.
+        let mut nodes = HashMap::new();
+        for index in 0..self.node_count() {
+            if let Some(name) = self.node_name(index) {
+                nodes
+                    .entry(name.to_ascii_lowercase())
+                    .and_modify(|index| *index = None)
+                    .or_insert(Some(index));
+            }
+        }
+        let mut settings = BTreeMap::new();
+        for (name, voltage) in entries {
+            let node = match nodes.get(&name.to_ascii_lowercase()) {
+                Some(Some(index)) => *index,
+                Some(None) => {
+                    return Err(SpicError::Circuit(format!("ambiguous .IC node '{name}'")))
+                }
+                None => return Err(SpicError::Circuit(format!("unknown .IC node '{name}'"))),
+            };
+            if !voltage.is_finite() || (node == 0 && *voltage != 0.0) {
+                return Err(SpicError::Circuit(format!(
+                    "invalid .IC V({name})={voltage}"
+                )));
+            }
+            settings.insert(node, *voltage);
+        }
+        self.initial_voltages = settings;
+        Ok(())
+    }
+
+    /// The specified .IC voltage, in volts, before transient initialization.
+    pub fn initial_voltage(&self, node: usize) -> Option<f64> {
+        self.initial_voltages.get(&node).copied()
+    }
+
+    pub(crate) fn initial_voltages(&self) -> &BTreeMap<usize, f64> {
+        &self.initial_voltages
+    }
+
+    pub(crate) fn initial_difference(&self, p: usize, n: usize) -> f64 {
+        self.initial_voltage(p).unwrap_or_default() - self.initial_voltage(n).unwrap_or_default()
     }
 
     /// Explicit ambient temperature in degrees Celsius. When unset, device

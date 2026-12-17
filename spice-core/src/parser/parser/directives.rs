@@ -41,11 +41,6 @@ impl<'a> super::NetlistParser<'a> {
             "DC" => Some(parse_dc_sweep(&parts, params)?),
             "AC" => Some(parse_ac_sweep(&parts, params)?),
             "TRAN" | "TRANS" => Some(parse_transient(&parts, params)?),
-            "IC" => {
-                return Err(SpicError::Parse(
-                    ".IC node initial conditions are unsupported".into(),
-                ))
-            }
             "MEASURE" | "MEAS" => Some(AnalysisDirective::Measure(line.to_string())),
             "STEP" => Some(AnalysisDirective::Step(line.to_string())),
             "NOISE" => Some(parse_noise_sweep(&parts, params)?),

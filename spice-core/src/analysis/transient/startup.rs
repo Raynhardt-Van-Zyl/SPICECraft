@@ -30,11 +30,8 @@ impl TransientStartup {
             return Ok((voltages, state));
         }
 
-        let constraints = if self == Self::UseInitialConditions {
-            Some(independent_constraints(circuit)?)
-        } else {
-            None
-        };
+        let uic = self == Self::UseInitialConditions;
+        let constraints = independent_constraints(circuit, uic)?;
         let mut dc = DCAnalysis::new();
         dc.newton.vntol = 1e-9;
         let (voltages, state) = dc.solve_bias(circuit, ElementState::new(), |bias| {
@@ -42,36 +39,35 @@ impl TransientStartup {
                 let device = element.as_any();
                 if let Some(v) = device.downcast_ref::<VoltageSource>() {
                     v.stamp_value(eq, initial_drive(v.waveform.as_ref(), v.value));
-                } else if let Some(i) = device.downcast_ref::<CurrentSource>() {
+                    return;
+                }
+                if let Some(i) = device.downcast_ref::<CurrentSource>() {
                     i.stamp_value(eq, initial_drive(i.waveform.as_ref(), i.value));
-                } else {
-                    if constraints.is_some() {
-                        if let Some(l) = device.downcast_ref::<Inductor>() {
-                            stamp_current(eq, l);
+                    return;
+                }
+                if uic {
+                    if let Some(l) = device.downcast_ref::<Inductor>() {
+                        stamp_current(eq, l);
+                        return;
+                    }
+                    if let Some(d) = device.downcast_ref::<Diode>() {
+                        if d.has_storage() && d.rs > 0.0 {
+                            // A specified junction voltage is behind Rs.
+                            // The terminal current is (Vterminal − Vj) / Rs.
+                            let vj = circuit.initial_difference(d.node_p, d.node_n);
+                            eq.stamp_capacitor(d.node_p, d.node_n, d.rs.recip(), vj / d.rs);
                             return;
                         }
-                        if let Some(d) = device.downcast_ref::<Diode>() {
-                            if d.has_storage() && d.rs > 0.0 {
-                                // At zero junction charge the full terminal
-                                // voltage drops across the series resistance.
-                                eq.stamp_capacitor(d.node_p, d.node_n, d.rs.recip(), 0.0);
-                                return;
-                            }
-                        }
                     }
-                    element.stamp_operating_point(eq, bias, id);
                 }
+                element.stamp_operating_point(eq, bias, id);
             });
-            if let Some(ic) = &constraints {
-                for &(p, n, voltage) in &ic.voltages {
-                    stamp_voltage(&mut matrix.eq, p, n, voltage);
-                }
+            for &(p, n, voltage) in &constraints.voltages {
+                stamp_voltage(&mut matrix.eq, p, n, voltage);
             }
             Ok(matrix)
         })?;
-        if let Some(ic) = constraints {
-            ic.validate(&voltages)?;
-        }
+        constraints.validate(&voltages, uic)?;
         Ok((voltages, state))
     }
 }
@@ -93,22 +89,21 @@ fn initial_drive(waveform: Option<&SourceWaveform>, dc: f64) -> f64 {
 #[derive(Default)]
 struct Constraints<'a> {
     voltages: Vec<(usize, usize, f64)>,
-    redundant: Vec<&'a Capacitor>,
+    redundant: Vec<(&'a str, usize, usize, f64)>,
 }
 
 impl Constraints<'_> {
     // A loop of voltage constraints leaves a circulating current
     // undetermined. Verify the skipped equations against the solution.
-    fn validate(&self, voltages: &DVector<f64>) -> Result<()> {
-        for c in &self.redundant {
-            let p = super::TransientAnalysis::node_voltage(voltages, c.node_p);
-            let n = super::TransientAnalysis::node_voltage(voltages, c.node_n);
-            let expected = c.initial_voltage.unwrap_or_default();
+    fn validate(&self, voltages: &DVector<f64>, uic: bool) -> Result<()> {
+        let directive = if uic { ".TRAN UIC" } else { ".IC" };
+        for &(name, p, n, expected) in &self.redundant {
+            let p = super::TransientAnalysis::node_voltage(voltages, p);
+            let n = super::TransientAnalysis::node_voltage(voltages, n);
             let scale = p.abs().max(n.abs()).max(expected.abs());
             if ((p - n) - expected).abs() > 1e-12 + 1e-12 * scale {
                 return Err(SpicError::Analysis(format!(
-                    "inconsistent .TRAN UIC voltage for '{}': expected {expected} V, got {} V",
-                    c.name,
+                    "inconsistent {directive} voltage for '{name}': expected {expected} V, got {} V",
                     p - n
                 )));
             }
@@ -119,7 +114,11 @@ impl Constraints<'_> {
 
 // Keep a spanning forest of independent ideal voltage constraints, giving
 // named voltage sources priority so their branch currents remain available.
-fn independent_constraints(circuit: &Circuit) -> Result<Constraints<'_>> {
+fn independent_constraints(circuit: &Circuit, uic: bool) -> Result<Constraints<'_>> {
+    let mut constraints = Constraints::default();
+    if !uic && circuit.initial_voltages().is_empty() {
+        return Ok(constraints);
+    }
     let mut parents: Vec<_> = (0..circuit.node_count()).collect();
     fn root(parents: &mut [usize], mut node: usize) -> usize {
         while parents[node] != node {
@@ -130,7 +129,9 @@ fn independent_constraints(circuit: &Circuit) -> Result<Constraints<'_>> {
     }
     let mut join = |p: usize, n: usize| -> Result<bool> {
         if p >= parents.len() || n >= parents.len() {
-            return Err(SpicError::Analysis("invalid .TRAN UIC terminal".into()));
+            return Err(SpicError::Analysis(
+                "invalid transient startup terminal".into(),
+            ));
         }
         let a = root(&mut parents, p);
         let b = root(&mut parents, n);
@@ -138,24 +139,46 @@ fn independent_constraints(circuit: &Circuit) -> Result<Constraints<'_>> {
         Ok(a != b)
     };
     for element in circuit.elements() {
-        if let Some(v) = element.as_any().downcast_ref::<VoltageSource>() {
+        let device = element.as_any();
+        if let Some(v) = device.downcast_ref::<VoltageSource>() {
             join(v.node_p, v.node_n)?;
+        } else if !uic {
+            if let Some(l) = device.downcast_ref::<Inductor>() {
+                join(l.node_p, l.node_n)?;
+            }
         }
     }
-    let mut constraints = Constraints::default();
+
+    // During ordinary startup the node clamp is present in the initial
+    // bias equations only. The first integration step releases it.
+    if !uic {
+        for (&node, &voltage) in circuit.initial_voltages() {
+            if join(node, 0)? {
+                constraints.voltages.push((node, 0, voltage));
+            } else {
+                let name = circuit.node_name(node).unwrap_or_default();
+                constraints.redundant.push((name, node, 0, voltage));
+            }
+        }
+        return Ok(constraints);
+    }
+
+    // With UIC only the storage elements retain the requested voltages.
+    // An explicit device IC (even zero) takes precedence over .IC.
     for element in circuit.elements() {
         let device = element.as_any();
         let value = if let Some(c) = device.downcast_ref::<Capacitor>() {
+            let voltage = c
+                .initial_voltage
+                .unwrap_or_else(|| circuit.initial_difference(c.node_p, c.node_n));
             if join(c.node_p, c.node_n)? {
-                constraints.voltages.push((
-                    c.node_p,
-                    c.node_n,
-                    c.initial_voltage.unwrap_or_default(),
-                ));
+                constraints.voltages.push((c.node_p, c.node_n, voltage));
             } else {
-                constraints.redundant.push(c);
+                constraints
+                    .redundant
+                    .push((&c.name, c.node_p, c.node_n, voltage));
             }
-            c.initial_voltage
+            voltage
         } else if let Some(l) = device.downcast_ref::<Inductor>() {
             if l.node_p >= circuit.node_count() || l.node_n >= circuit.node_count() {
                 return Err(SpicError::Analysis(format!(
@@ -163,29 +186,40 @@ fn independent_constraints(circuit: &Circuit) -> Result<Constraints<'_>> {
                     l.name
                 )));
             }
-            l.initial_current
+            l.initial_current.unwrap_or_default()
         } else {
             continue;
         };
-        if value.is_some_and(|ic| !ic.is_finite()) {
+        if !value.is_finite() {
             return Err(SpicError::Analysis(format!(
                 "non-finite IC on '{}'",
                 element.get_name()
             )));
         }
     }
-    // An initially uncharged junction starts at zero voltage unless its
-    // terminals are already forced by ideal sources or explicit conditions.
+    // Junctions whose terminals are already forced by ideal voltage
+    // constraints start at that imposed voltage.
     for (id, element) in circuit.elements().iter().enumerate() {
+        let mut junction = |p, n, series_resistance: bool| -> Result<()> {
+            let voltage = circuit.initial_difference(p, n);
+            if !voltage.is_finite() {
+                return Err(SpicError::Analysis(format!(
+                    "non-finite junction IC on '{}'",
+                    element.get_name()
+                )));
+            }
+            if !series_resistance && join(p, n)? {
+                constraints.voltages.push((p, n, voltage));
+            }
+            Ok(())
+        };
         if let Some(d) = element.as_any().downcast_ref::<Diode>() {
-            if d.has_storage() && d.rs == 0.0 && join(d.node_p, d.node_n)? {
-                constraints.voltages.push((d.node_p, d.node_n, 0.0));
+            if d.has_storage() {
+                junction(d.node_p, d.node_n, d.rs > 0.0)?;
             }
         }
         for branch in junction_capacitors(element.as_ref(), id) {
-            if join(branch.p, branch.n)? {
-                constraints.voltages.push((branch.p, branch.n, 0.0));
-            }
+            junction(branch.p, branch.n, false)?;
         }
     }
     Ok(constraints)
