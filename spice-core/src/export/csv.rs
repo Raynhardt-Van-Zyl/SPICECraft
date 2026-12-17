@@ -1,6 +1,6 @@
 use super::chrono_lite_date;
 use crate::{
-    analysis::{FourierResult, PZResult, StepType},
+    analysis::{FourierResult, PZResult, SensResult, StepType},
     engine::RunOutput,
 };
 use nalgebra::DVector;
@@ -300,6 +300,17 @@ fn validate_output(output: &RunOutput) -> io::Result<()> {
             }
             Ok(())
         }
+        RunOutput::Sensitivity { result } => {
+            finite("sensitivity", 0, [result.output_voltage])?;
+            for (index, row) in result.sensitivities.iter().enumerate() {
+                finite(
+                    "sensitivity",
+                    index,
+                    [row.sensitivity, row.normalized_sensitivity],
+                )?;
+            }
+            Ok(())
+        }
         RunOutput::Fourier { result, .. } => validate_fourier(result),
         RunOutput::Measurements { results, .. } => {
             validate_measurements(results.iter().map(|result| result.value))
@@ -390,6 +401,7 @@ fn write_validated(writer: &mut impl Write, output: &RunOutput) -> io::Result<()
                 }
             }
         }
+        RunOutput::Sensitivity { result } => write_sensitivity(writer, result)?,
         RunOutput::Fourier { node, result, .. } => write_fourier(writer, node, result)?,
         RunOutput::Measurements { results, .. } => {
             write_measurements(writer, results.iter().map(|r| (r.name.as_str(), r.value)))?;
@@ -400,6 +412,26 @@ fn write_validated(writer: &mut impl Write, output: &RunOutput) -> io::Result<()
         _ => return Err(unsupported(output)),
     }
     writer.flush()
+}
+
+fn write_sensitivity(writer: &mut impl Write, result: &SensResult) -> io::Result<()> {
+    writeln!(
+        writer,
+        "Element,Parameter,Sensitivity,Normalized sensitivity,Output node,DC bias (V)"
+    )?;
+    for row in &result.sensitivities {
+        write_text(writer, &row.element_name, "")?;
+        write!(writer, ",")?;
+        write_text(writer, &row.parameter, "")?;
+        write!(
+            writer,
+            ",{:e},{:e},",
+            row.sensitivity, row.normalized_sensitivity
+        )?;
+        write_text(writer, &result.output_node, "")?;
+        writeln!(writer, ",{:e}", result.output_voltage)?;
+    }
+    Ok(())
 }
 
 fn write_measurements<'a>(
