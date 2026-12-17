@@ -1,6 +1,6 @@
 use super::chrono_lite_date;
 use crate::{
-    analysis::{FourierResult, PZResult, SensResult, StepType},
+    analysis::{DistoResult, FourierResult, PZResult, SensResult, StepType},
     engine::RunOutput,
 };
 use nalgebra::DVector;
@@ -9,9 +9,10 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::iter::once;
 
-/// Stream one analysis as CSV and flush the writer. Invalid dimensions,
-/// non-finite exported values and unsupported analyses return
-/// [io::ErrorKind::InvalidInput] before any bytes are written.
+/// Stream one analysis as CSV and flush the writer. Invalid dimensions and
+/// unsupported analyses return [io::ErrorKind::InvalidInput] before any bytes
+/// are written. Exported numbers must be finite except for distortion levels
+/// of exactly zero magnitude, represented as `-inf` in the dB columns.
 ///
 /// Operating points, sweeps, AC and transient report node voltages. AC uses
 /// magnitude and phase. Noise reports total output voltage density. Transfer
@@ -244,6 +245,44 @@ fn validate_fourier(result: &FourierResult) -> io::Result<()> {
     Ok(())
 }
 
+fn validate_distortion(points: usize, results: &[DistoResult]) -> io::Result<()> {
+    validate_count("distortion", points, results.len())?;
+    let valid_db = |zero: bool, db: f64| {
+        if zero {
+            db == f64::NEG_INFINITY
+        } else {
+            db.is_finite()
+        }
+    };
+    for (index, sample) in results.iter().enumerate() {
+        let h2 = sample.second_harmonic_amplitude;
+        let h3 = sample.third_harmonic_amplitude;
+        let percent = sample.total_distortion_percent;
+        finite(
+            "distortion",
+            index,
+            [sample.frequency, sample.omega, h2, h3, percent],
+        )?;
+        // The percentage can underflow even when a harmonic is present.
+        // Use the magnitudes to decide if the combined dB level is -inf.
+        let silent = h2 == 0.0 && h3 == 0.0;
+        if h2 < 0.0
+            || h3 < 0.0
+            || percent < 0.0
+            || (silent && percent != 0.0)
+            || !valid_db(h2 == 0.0, sample.second_harmonic_dB)
+            || !valid_db(h3 == 0.0, sample.third_harmonic_dB)
+            || !valid_db(silent, sample.total_distortion_dB)
+        {
+            return Err(invalid(format!(
+                "invalid distortion levels in export row {}",
+                index + 1
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn validate_output(output: &RunOutput) -> io::Result<()> {
     match output {
         RunOutput::OperatingPoint { nodes, voltages } => validate_dc(nodes, voltages),
@@ -312,6 +351,16 @@ fn validate_output(output: &RunOutput) -> io::Result<()> {
             Ok(())
         }
         RunOutput::Fourier { result, .. } => validate_fourier(result),
+        RunOutput::Distortion {
+            start,
+            stop,
+            points,
+            results,
+            ..
+        } => {
+            finite("distortion sweep", 0, [*start, *stop])?;
+            validate_distortion(*points, results)
+        }
         RunOutput::Measurements { results, .. } => {
             validate_measurements(results.iter().map(|result| result.value))
         }
@@ -403,6 +452,13 @@ fn write_validated(writer: &mut impl Write, output: &RunOutput) -> io::Result<()
         }
         RunOutput::Sensitivity { result } => write_sensitivity(writer, result)?,
         RunOutput::Fourier { node, result, .. } => write_fourier(writer, node, result)?,
+        RunOutput::Distortion {
+            reference_signal,
+            results,
+            ..
+        } => {
+            write_distortion(writer, reference_signal, results)?;
+        }
         RunOutput::Measurements { results, .. } => {
             write_measurements(writer, results.iter().map(|r| (r.name.as_str(), r.value)))?;
         }
@@ -412,6 +468,31 @@ fn write_validated(writer: &mut impl Write, output: &RunOutput) -> io::Result<()
         _ => return Err(unsupported(output)),
     }
     writer.flush()
+}
+
+fn write_distortion(
+    writer: &mut impl Write,
+    node: &str,
+    results: &[DistoResult],
+) -> io::Result<()> {
+    writeln!(writer, "Reference node,Frequency (Hz),H2 peak (V),H2 (dB),H3 peak (V),H3 (dB),Total distortion (%),Total distortion (dB)")?;
+    for sample in results {
+        write_text(writer, node, "")?;
+        write!(writer, ",")?;
+        write_values(
+            writer,
+            [
+                sample.frequency,
+                sample.second_harmonic_amplitude,
+                sample.second_harmonic_dB,
+                sample.third_harmonic_amplitude,
+                sample.third_harmonic_dB,
+                sample.total_distortion_percent,
+                sample.total_distortion_dB,
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 fn write_sensitivity(writer: &mut impl Write, result: &SensResult) -> io::Result<()> {

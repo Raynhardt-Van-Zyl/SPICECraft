@@ -146,7 +146,7 @@ fn transfer_noise_and_roots_have_explicit_units_and_data_columns() {
 }
 
 #[test]
-fn invalid_data_and_unsupported_outputs_do_not_touch_files_or_streams() {
+fn invalid_outputs_do_not_touch_files_or_streams() {
     let path = std::env::temp_dir().join(format!("spice-invalid-run-{}.csv", std::process::id()));
     let exporter = CsvExporter::new(path.to_str().unwrap());
     fs::write(&path, "original").unwrap();
