@@ -1,3 +1,5 @@
+mod voltage_paths;
+
 use super::{
     junction_capacitors, Capacitor, Circuit, CurrentSource, DCAnalysis, DVector, Diode,
     ElementState, Inductor, MNAMatrix, Result, SourceWaveform, SpicError, VoltageSource,
@@ -31,7 +33,7 @@ impl TransientStartup {
         }
 
         let uic = self == Self::UseInitialConditions;
-        let constraints = independent_constraints(circuit, uic)?;
+        let mut constraints = None;
         let mut dc = DCAnalysis::new();
         dc.newton.vntol = 1e-9;
         let (voltages, state) = dc.solve_bias(circuit, ElementState::new(), |bias| {
@@ -62,12 +64,20 @@ impl TransientStartup {
                 }
                 element.stamp_operating_point(eq, bias, id);
             });
-            for &(p, n, voltage) in &constraints.voltages {
+            // Select the constraints from the first time-zero linearization
+            // and keep the same unknowns throughout the Newton iteration.
+            let active = match &mut constraints {
+                Some(active) => active,
+                None => constraints.insert(independent_constraints(circuit, uic, &matrix)?),
+            };
+            for &(p, n, voltage) in &active.voltages {
                 stamp_voltage(&mut matrix.eq, p, n, voltage);
             }
             Ok(matrix)
         })?;
-        constraints.validate(&voltages, uic)?;
+        if let Some(active) = constraints {
+            active.validate(&voltages, uic)?;
+        }
         Ok((voltages, state))
     }
 }
@@ -114,46 +124,22 @@ impl Constraints<'_> {
 
 // Keep a spanning forest of independent ideal voltage constraints, giving
 // named voltage sources priority so their branch currents remain available.
-fn independent_constraints(circuit: &Circuit, uic: bool) -> Result<Constraints<'_>> {
+fn independent_constraints<'a>(
+    circuit: &'a Circuit,
+    uic: bool,
+    matrix: &MNAMatrix,
+) -> Result<Constraints<'a>> {
     let mut constraints = Constraints::default();
     if !uic && circuit.initial_voltages().is_empty() {
         return Ok(constraints);
     }
-    let mut parents: Vec<_> = (0..circuit.node_count()).collect();
-    fn root(parents: &mut [usize], mut node: usize) -> usize {
-        while parents[node] != node {
-            parents[node] = parents[parents[node]];
-            node = parents[node];
-        }
-        node
-    }
-    let mut join = |p: usize, n: usize| -> Result<bool> {
-        if p >= parents.len() || n >= parents.len() {
-            return Err(SpicError::Analysis(
-                "invalid transient startup terminal".into(),
-            ));
-        }
-        let a = root(&mut parents, p);
-        let b = root(&mut parents, n);
-        parents[a] = b;
-        Ok(a != b)
-    };
-    for element in circuit.elements() {
-        let device = element.as_any();
-        if let Some(v) = device.downcast_ref::<VoltageSource>() {
-            join(v.node_p, v.node_n)?;
-        } else if !uic {
-            if let Some(l) = device.downcast_ref::<Inductor>() {
-                join(l.node_p, l.node_n)?;
-            }
-        }
-    }
+    let mut paths = voltage_paths::VoltagePaths::new(circuit, uic, matrix)?;
 
     // During ordinary startup the node clamp is present in the initial
     // bias equations only. The first integration step releases it.
     if !uic {
         for (&node, &voltage) in circuit.initial_voltages() {
-            if join(node, 0)? {
+            if paths.join(node, 0, &constraints.voltages)? {
                 constraints.voltages.push((node, 0, voltage));
             } else {
                 let name = circuit.node_name(node).unwrap_or_default();
@@ -171,7 +157,7 @@ fn independent_constraints(circuit: &Circuit, uic: bool) -> Result<Constraints<'
             let voltage = c
                 .initial_voltage
                 .unwrap_or_else(|| circuit.initial_difference(c.node_p, c.node_n));
-            if join(c.node_p, c.node_n)? {
+            if paths.join(c.node_p, c.node_n, &constraints.voltages)? {
                 constraints.voltages.push((c.node_p, c.node_n, voltage));
             } else {
                 constraints
@@ -208,7 +194,7 @@ fn independent_constraints(circuit: &Circuit, uic: bool) -> Result<Constraints<'
                     element.get_name()
                 )));
             }
-            if !series_resistance && join(p, n)? {
+            if !series_resistance && paths.join(p, n, &constraints.voltages)? {
                 constraints.voltages.push((p, n, voltage));
             }
             Ok(())

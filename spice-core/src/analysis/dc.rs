@@ -162,7 +162,7 @@ impl DCAnalysis {
         &self,
         circuit: &Circuit,
         mut state: ElementState,
-        stamp: impl Fn(&ElementState) -> Result<MNAMatrix>,
+        mut stamp: impl FnMut(&ElementState) -> Result<MNAMatrix>,
     ) -> Result<(DVector<f64>, ElementState)> {
         if !self.newton.vntol.is_finite() || self.newton.vntol <= 0.0 {
             return Err(SpicError::Analysis(

@@ -397,7 +397,16 @@ Use `C1 a b 1u IC=-2` for an initial V(a,b) of −2 V or
 and default to zero. The initial solve enforces these conditions while
 computing the other [time-zero voltages](spice-core/tests/integration_transient_initial_conditions.rs).
 Consistent loops of capacitor constraints are allowed. Conflicting voltage
-constraints cause an error.
+constraints cause an error. An ideal E, named H or voltage-output B source
+with live references can impose the voltage across a storage element. At
+startup, [current feedback](spice-core/tests/integration_controlled_startup.rs)
+can give the drive a finite resistance. In that case the capacitor can start
+at its own voltage and charge through the drive. A separate branch monitoring
+the current leaves the voltage constraint intact. For a loop with a controlled
+drive and possible [indirect feedback](spice-core/tests/integration_startup_feedback.rs),
+the engine checks whether the initial linearized network can sustain a change in
+terminal voltage. This check runs once per ambiguous constraint before the
+initial bias iterations.
 
 Use a top-level [node assignment](spice-core/tests/parser_initial_voltages.rs)
 such as `.IC V(out)=3 V(ref)={bias}` to set one or more starting voltages.
