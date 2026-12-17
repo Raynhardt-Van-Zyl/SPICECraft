@@ -21,6 +21,7 @@ pub struct PreparedNetlist {
     document: NetlistDocument,
     step: std::result::Result<Option<ParameterStep>, String>,
     bindings: std::result::Result<Bindings, String>,
+    malformed_analysis: Option<String>,
 }
 
 impl PreparedNetlist {
@@ -28,6 +29,7 @@ impl PreparedNetlist {
         document: NetlistDocument,
         declarations: std::result::Result<Vec<Vec<String>>, String>,
         step: std::result::Result<Option<ParameterStep>, String>,
+        malformed_analysis: Option<String>,
     ) -> Self {
         let bindings =
             declarations.and_then(|declarations| Bindings::compile(&document, declarations));
@@ -35,7 +37,15 @@ impl PreparedNetlist {
             document,
             step,
             bindings,
+            malformed_analysis,
         }
+    }
+
+    pub(crate) fn validate_inferred_analysis(&self) -> Result<()> {
+        if let Some(message) = &self.malformed_analysis {
+            return Err(SpicError::Analysis(message.clone()));
+        }
+        Ok(())
     }
 
     /// Returns the nominal typed document.

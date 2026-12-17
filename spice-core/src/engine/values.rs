@@ -150,7 +150,7 @@ pub struct NamedComplexValue {
 pub fn ac_sweep_mode(sweep: AcSweep) -> ACSweepMode {
     match sweep {
         AcSweep::Linear => ACSweepMode::Linear,
-        AcSweep::Decade => ACSweepMode::Decade,
+        AcSweep::Decade | AcSweep::Logarithmic => ACSweepMode::Decade,
         AcSweep::Octave => ACSweepMode::Octave,
     }
 }

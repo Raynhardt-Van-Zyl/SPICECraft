@@ -69,7 +69,7 @@ impl<'a> NetlistParser<'a> {
     }
 
     pub fn parse_prepared_document(&mut self) -> Result<PreparedNetlist> {
-        let mut catalog = self.collect_catalog()?;
+        let mut catalog = self.collect_prepared_catalog()?;
         let declarations = std::mem::replace(&mut catalog.parameter_declarations, Ok(Vec::new()));
         let step = Self::prepare_parameter_step(&catalog.step_directives).and_then(|step| {
             match (&step, &catalog.incompatible_step_analysis) {
@@ -79,8 +79,21 @@ impl<'a> NetlistParser<'a> {
                 _ => Ok(step),
             }
         });
+        // A prepared parameter deck can still solve its nominal circuit. Preserve
+        // its analysis diagnostic even when the original source is discarded.
+        let malformed_analysis = catalog.malformed_analysis.take();
+        if catalog.params.is_empty() && matches!(step, Ok(None)) {
+            if let Some(message) = malformed_analysis {
+                return Err(crate::SpicError::Parse(message));
+            }
+        }
         let document = self.build_document(catalog)?;
-        Ok(PreparedNetlist::from_parsed(document, declarations, step))
+        Ok(PreparedNetlist::from_parsed(
+            document,
+            declarations,
+            step,
+            malformed_analysis,
+        ))
     }
 
     fn build_document(&self, catalog: catalog::NetlistCatalog) -> Result<NetlistDocument> {

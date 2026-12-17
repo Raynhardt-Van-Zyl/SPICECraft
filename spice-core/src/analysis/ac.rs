@@ -5,6 +5,8 @@ use crate::solver::MNAMatrixComplex;
 use crate::{Result, SpicError};
 use std::f64::consts::TAU;
 
+const MAX_POINTS: usize = 1_000_000;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ACSweepMode {
     Linear,
@@ -34,8 +36,7 @@ impl ACAnalysis {
         self
     }
 
-    pub(super) fn frequencies(&self) -> Result<Vec<f64>> {
-        const MAX_POINTS: usize = 1_000_000;
+    fn validate_bounds(&self) -> Result<()> {
         if !(1..=MAX_POINTS).contains(&self.num_points) {
             return Err(SpicError::Analysis(format!(
                 "AC sweep requires 1 to {MAX_POINTS} points"
@@ -45,7 +46,6 @@ impl ACAnalysis {
             || !self.end_freq.is_finite()
             || self.start_freq < 0.0
             || self.end_freq < self.start_freq
-            || (self.num_points > 1 && self.start_freq == self.end_freq)
         {
             return Err(SpicError::Analysis(
                 "AC sweep requires finite, non-negative, increasing frequency bounds".into(),
@@ -57,6 +57,16 @@ impl ACAnalysis {
             ));
         }
 
+        Ok(())
+    }
+
+    pub(super) fn frequencies(&self) -> Result<Vec<f64>> {
+        self.validate_bounds()?;
+        if self.num_points > 1 && self.start_freq == self.end_freq {
+            return Err(SpicError::Analysis(
+                "multiple AC points require distinct frequency bounds".into(),
+            ));
+        }
         let generate = match self.sweep_mode {
             ACSweepMode::Linear => linear_freq_points,
             ACSweepMode::Decade => log_freq_points,
@@ -68,6 +78,10 @@ impl ACAnalysis {
         if self.num_points > 1 {
             frequencies[self.num_points - 1] = self.end_freq;
         }
+        Self::check_grid(frequencies)
+    }
+
+    fn check_grid(frequencies: Vec<f64>) -> Result<Vec<f64>> {
         if frequencies.iter().any(|f| !(TAU * f).is_finite())
             || frequencies
                 .windows(2)
@@ -80,13 +94,74 @@ impl ACAnalysis {
         Ok(frequencies)
     }
 
+    // Standard DEC/OCT cards specify how many steps fit in a factor of 10/2.
+    // Generate each interval from its own anchor, without stretching a partial
+    // interval to hit an off-grid stop or accumulating roundoff across steps.
+    fn interval_frequencies(&self) -> Result<Vec<f64>> {
+        self.validate_bounds()?;
+        let base: f64 = match self.sweep_mode {
+            ACSweepMode::Decade => 10.0,
+            ACSweepMode::Octave => 2.0,
+            ACSweepMode::Linear => {
+                return Err(SpicError::Analysis(
+                    "AC interval density requires a decade or octave sweep".into(),
+                ))
+            }
+        };
+        let too_many = || SpicError::Analysis(format!("AC sweep exceeds {MAX_POINTS} points"));
+        let density = self.num_points as f64;
+        // Logs are only a capacity estimate. Near the limit, count actual
+        // samples to avoid accepting or rejecting a grid on a rounded log.
+        let estimate = (self.end_freq.log2() - self.start_freq.log2()) / base.log2() * density;
+        if estimate > MAX_POINTS as f64 + 1.0 {
+            return Err(too_many());
+        }
+        let mut points = Vec::with_capacity((estimate as usize + 2).min(MAX_POINTS));
+        let mut anchor = self.start_freq;
+        let mut interval = 0;
+        while anchor <= self.end_freq {
+            for index in 0..self.num_points {
+                let frequency = anchor * base.powf(index as f64 / density);
+                if frequency > self.end_freq {
+                    return Self::check_grid(points);
+                }
+                if points.len() == MAX_POINTS {
+                    return Err(too_many());
+                }
+                points.push(frequency);
+                if frequency == self.end_freq {
+                    return Self::check_grid(points);
+                }
+            }
+            interval += 1;
+            anchor = if self.sweep_mode == ACSweepMode::Octave {
+                // Binary scaling is exact until overflow.
+                anchor * 2.0
+            } else {
+                // Scaling the decimal spelling keeps 0.07 -> 0.7 on-grid
+                // and avoids overflowing 10^interval on very wide sweeps.
+                format!("{}e{interval}", self.start_freq)
+                    .parse::<f64>()
+                    .map_err(|_| SpicError::Analysis("invalid AC decade boundary".into()))?
+            };
+        }
+        Self::check_grid(points)
+    }
+
     /// Returns one result per requested frequency or an error for the entire sweep.
     pub fn run(&self, circuit: &Circuit) -> Result<Vec<ACResult>> {
         require_no_live_references(circuit, "AC")?;
-        let frequencies = self.frequencies()?;
+        Self::solve_frequencies(circuit, self.frequencies()?)
+    }
 
+    pub(crate) fn run_per_interval(&self, circuit: &Circuit) -> Result<Vec<ACResult>> {
+        require_no_live_references(circuit, "AC")?;
+        Self::solve_frequencies(circuit, self.interval_frequencies()?)
+    }
+
+    fn solve_frequencies(circuit: &Circuit, frequencies: Vec<f64>) -> Result<Vec<ACResult>> {
         let bias = ac_bias(circuit)?;
-        let mut results = Vec::with_capacity(self.num_points);
+        let mut results = Vec::with_capacity(frequencies.len());
         for frequency in frequencies {
             let omega = TAU * frequency;
             let mut mna = if let Some(state) = &bias {

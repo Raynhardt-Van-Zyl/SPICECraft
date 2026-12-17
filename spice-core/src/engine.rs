@@ -140,6 +140,7 @@ impl SimulationSession {
             return Ok(None);
         };
         let Some(step) = origin.netlist.parameter_step()? else {
+            origin.netlist.validate_inferred_analysis()?;
             return Ok(None);
         };
         let prepared = self.prepared_for_parameter_sweep()?;
@@ -227,6 +228,24 @@ impl SimulationSession {
                     start,
                     stop,
                     points,
+                    sweep_mode,
+                    results,
+                })
+            }
+            AnalysisRequest::AcPerInterval {
+                start,
+                stop,
+                points_per_interval,
+                sweep_mode,
+            } => {
+                let results = ACAnalysis::new(start, stop, points_per_interval)
+                    .with_sweep_mode(sweep_mode)
+                    .run_per_interval(&self.circuit)?;
+                Ok(RunOutput::Ac {
+                    nodes: self.node_names(),
+                    start,
+                    stop,
+                    points: results.len(),
                     sweep_mode,
                     results,
                 })

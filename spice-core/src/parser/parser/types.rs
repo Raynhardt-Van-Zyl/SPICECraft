@@ -42,9 +42,14 @@ pub enum AnalysisDirective {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcSweep {
+    /// LIN specifies a total sample count.
     Linear,
+    /// DEC specifies samples per decade.
     Decade,
+    /// OCT specifies samples per octave.
     Octave,
+    /// Legacy mode-less .AC start stop points uses a total logarithmic count.
+    Logarithmic,
 }
 
 #[derive(Debug, Clone)]

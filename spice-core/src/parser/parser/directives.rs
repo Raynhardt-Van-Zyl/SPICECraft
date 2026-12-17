@@ -39,29 +39,8 @@ impl<'a> super::NetlistParser<'a> {
             "OP" => Some(AnalysisDirective::Op),
             "TF" => Some(parse_transfer_function(&parts)?),
             "DC" => Some(parse_dc_sweep(&parts, params)?),
-            "AC" if parts.len() >= 5 => {
-                let sweep = match parts[1].to_uppercase().as_str() {
-                    "LIN" => AcSweep::Linear,
-                    "OCT" => AcSweep::Octave,
-                    _ => AcSweep::Decade,
-                };
-                Some(AnalysisDirective::Ac {
-                    sweep,
-                    points: Self::parse_value(parts[2]) as usize,
-                    start: Self::eval_param_value(parts[3], params),
-                    stop: Self::eval_param_value(parts[4], params),
-                })
-            }
-            "AC" if parts.len() >= 4 => Some(AnalysisDirective::Ac {
-                sweep: AcSweep::Decade,
-                points: Self::parse_value(parts[3]) as usize,
-                start: Self::eval_param_value(parts[1], params),
-                stop: Self::eval_param_value(parts[2], params),
-            }),
-            "TRAN" | "TRANS" if parts.len() >= 3 => Some(AnalysisDirective::Tran {
-                step: Self::eval_param_value(parts[1], params),
-                stop: Self::eval_param_value(parts[2], params),
-            }),
+            "AC" => Some(parse_ac_sweep(&parts, params)?),
+            "TRAN" | "TRANS" => Some(parse_transient(&parts, params)?),
             "MEASURE" | "MEAS" => Some(AnalysisDirective::Measure(line.to_string())),
             "STEP" => Some(AnalysisDirective::Step(line.to_string())),
             "NOISE" => Some(AnalysisDirective::Noise(line.to_string())),
@@ -148,35 +127,98 @@ fn parse_dc_sweep(
         ));
     };
 
-    // Scale suffixes as decimal exponents before rounding to f64. For example,
-    // multiplying 3 by 1e-9 would make the third step exceed a 9n stop.
-    let operand = |role: &str, token: &str| {
-        let invalid = || SpicError::Parse(format!("invalid .DC {role} operand '{token}'"));
-        if let Some(value) = ParameterStep::literal_value(token) {
-            return Ok(value);
-        }
-        let expression = parse_behavioral_expr(token).ok_or_else(invalid)?;
-        // Do not allow the expression parser to round an unrepresentable
-        // decimal literal to zero or bypass the literal size limit.
-        if matches!(expression, Expr::Number(_))
-            || matches!(&expression, Expr::Neg(arg) if matches!(**arg, Expr::Number(_)))
-        {
-            // Grouping has already been checked by the expression parser.
-            let literal = token.replace(['(', ')', '{', '}'], "");
-            return ParameterStep::literal_value(&literal).ok_or_else(invalid);
-        }
-        expression
-            .evaluate(&EvalContext {
-                params: params.clone(),
-                ..EvalContext::default()
-            })
-            .filter(|value| value.is_finite())
-            .ok_or_else(invalid)
-    };
     Ok(AnalysisDirective::Dc {
         source: (*source).to_owned(),
-        start: operand("start", start)?,
-        stop: operand("stop", stop)?,
-        step: operand("step", step)?,
+        start: analysis_operand(params, ".DC", "start", start)?,
+        stop: analysis_operand(params, ".DC", "stop", stop)?,
+        step: analysis_operand(params, ".DC", "step", step)?,
     })
+}
+
+fn analysis_operand(
+    params: &HashMap<String, f64>,
+    directive: &str,
+    role: &str,
+    token: &str,
+) -> crate::Result<f64> {
+    // Scale suffixes as decimal exponents before rounding to f64. For example,
+    // multiplying 3 by 1e-9 would make the third step exceed a 9n stop.
+    let invalid = || SpicError::Parse(format!("invalid {directive} {role} operand '{token}'"));
+    if let Some(value) = ParameterStep::literal_value(token) {
+        return Ok(value);
+    }
+    let expression = parse_behavioral_expr(token).ok_or_else(invalid)?;
+    // Do not allow the expression parser to round an unrepresentable
+    // decimal literal to zero or bypass the literal size limit.
+    if matches!(expression, Expr::Number(_))
+        || matches!(&expression, Expr::Neg(arg) if matches!(**arg, Expr::Number(_)))
+    {
+        // Grouping has already been checked by the expression parser.
+        let literal = token.replace(['(', ')', '{', '}'], "");
+        return ParameterStep::literal_value(&literal).ok_or_else(invalid);
+    }
+    expression
+        .evaluate(&EvalContext {
+            params: params.clone(),
+            ..EvalContext::default()
+        })
+        .filter(|value| value.is_finite())
+        .ok_or_else(invalid)
+}
+
+fn parse_ac_sweep(
+    parts: &[&str],
+    params: &HashMap<String, f64>,
+) -> crate::Result<AnalysisDirective> {
+    let invalid =
+        || SpicError::Parse(".AC requires LIN, DEC or OCT, a point count, start and stop".into());
+    let mode = |value: &str| match value.to_ascii_uppercase().as_str() {
+        "LIN" => Some(AcSweep::Linear),
+        "DEC" => Some(AcSweep::Decade),
+        "OCT" => Some(AcSweep::Octave),
+        _ => None,
+    };
+    let (sweep, points, start, stop) = match parts {
+        [_, kind, points, start, stop] => (mode(kind).ok_or_else(invalid)?, points, start, stop),
+        [_, start, stop, points] if mode(start).is_none() => {
+            (AcSweep::Logarithmic, points, start, stop)
+        }
+        _ => return Err(invalid()),
+    };
+    let points = analysis_operand(params, ".AC", "count", points)?;
+    if points < 1.0 || points.fract() != 0.0 || points >= usize::MAX as f64 {
+        return Err(SpicError::Parse(
+            ".AC requires a positive integer point count".into(),
+        ));
+    }
+    let start = analysis_operand(params, ".AC", "start", start)?;
+    let stop = analysis_operand(params, ".AC", "stop", stop)?;
+    if start < 0.0 || stop < start || (sweep != AcSweep::Linear && start == 0.0) {
+        return Err(SpicError::Parse("invalid .AC frequency bounds".into()));
+    }
+    Ok(AnalysisDirective::Ac {
+        sweep,
+        points: points as usize,
+        start,
+        stop,
+    })
+}
+
+fn parse_transient(
+    parts: &[&str],
+    params: &HashMap<String, f64>,
+) -> crate::Result<AnalysisDirective> {
+    let [_, step, stop] = parts else {
+        return Err(SpicError::Parse(
+            ".TRAN requires exactly a time step and stop time".into(),
+        ));
+    };
+    let step = analysis_operand(params, ".TRAN", "step", step)?;
+    let stop = analysis_operand(params, ".TRAN", "stop", stop)?;
+    if step <= 0.0 || stop <= 0.0 {
+        return Err(SpicError::Parse(
+            ".TRAN step and stop time must be positive".into(),
+        ));
+    }
+    Ok(AnalysisDirective::Tran { step, stop })
 }

@@ -2,6 +2,7 @@ use super::{ac_sweep_mode, ParameterSweepKind, TransientMeasurementRequest};
 use crate::{
     analysis::{ACSweepMode, WindowType},
     netlist::AnalysisSpec,
+    parser::AcSweep,
 };
 
 #[derive(Debug, Clone)]
@@ -21,10 +22,18 @@ pub enum AnalysisRequest {
         stop: f64,
         step: f64,
     },
+    /// A fixed total number of frequencies, including both bounds for points > 1.
     Ac {
         start: f64,
         stop: f64,
         points: usize,
+        sweep_mode: ACSweepMode,
+    },
+    /// Standard .AC DEC or OCT density. Stop is an upper bound on the grid.
+    AcPerInterval {
+        start: f64,
+        stop: f64,
+        points_per_interval: usize,
         sweep_mode: ACSweepMode,
     },
     Transient {
@@ -97,6 +106,14 @@ impl AnalysisRequest {
                     start,
                     stop,
                 } => {
+                    if matches!(sweep, AcSweep::Decade | AcSweep::Octave) {
+                        return Self::AcPerInterval {
+                            start: *start,
+                            stop: *stop,
+                            points_per_interval: *points,
+                            sweep_mode: ac_sweep_mode(*sweep),
+                        };
+                    }
                     return Self::Ac {
                         start: *start,
                         stop: *stop,
