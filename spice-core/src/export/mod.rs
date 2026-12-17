@@ -8,18 +8,16 @@ pub use raw::RawFileWriter;
 use utils::chrono_lite_date;
 
 #[cfg(test)]
-use nalgebra::DVector;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use nalgebra::DVector;
 
     #[test]
-    fn test_csv_exporter_dc() {
-        let exporter = CsvExporter::new("/tmp/test_dc.csv");
+    fn csv_export_propagates_file_creation_errors() {
+        let directory = std::env::temp_dir();
+        let exporter = CsvExporter::new(directory.to_str().unwrap());
         let node_names = vec!["V1".to_string(), "V2".to_string()];
-        let voltages = DVector::from_vec(vec![1.0, 2.0, 3.0]);
-        let result = exporter.write_dc_results(&node_names, &voltages);
-        assert!(result.is_ok());
+        let voltages = DVector::from_vec(vec![1.0, 2.0]);
+        assert!(exporter.write_dc_results(&node_names, &voltages).is_err());
     }
 }

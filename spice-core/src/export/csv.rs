@@ -2,9 +2,11 @@ use super::chrono_lite_date;
 use nalgebra::DVector;
 use num_complex::Complex64;
 use std::fs::File;
-use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::io::{self, BufWriter, Write};
+use std::iter::once;
 
+/// Exports node voltages in the order supplied. All dimensions are checked
+/// before the destination is opened, including both sections of a combined file.
 pub struct CsvExporter {
     filename: String,
 }
@@ -16,58 +18,39 @@ impl CsvExporter {
         }
     }
 
+    fn writer(&self) -> io::Result<BufWriter<File>> {
+        File::create(&self.filename).map(BufWriter::new)
+    }
+
     pub fn write_dc_results(
         &self,
         node_names: &[String],
         voltages: &DVector<f64>,
-    ) -> std::io::Result<()> {
-        let file = File::create(Path::new(&self.filename))?;
-        let mut writer = BufWriter::new(file);
-
-        writeln!(writer, "{}", node_names.join(", "))?;
-        for i in 0..voltages.len() {
-            write!(writer, "{:.6}", voltages[i])?;
-            if i < voltages.len() - 1 {
-                write!(writer, ", ")?;
-            }
-        }
-        writeln!(writer)?;
-
-        writer.flush()?;
-        Ok(())
+    ) -> io::Result<()> {
+        validate("DC", 1, node_names, std::slice::from_ref(voltages))?;
+        let mut writer = self.writer()?;
+        write_header(&mut writer, None, node_names, &[""])?;
+        write_values(&mut writer, voltages.iter().copied())?;
+        writer.flush()
     }
 
+    /// Writes frequency followed by magnitude (V) and phase (degrees) for each node.
     pub fn write_ac_results(
         &self,
         frequency: &[f64],
         node_names: &[String],
         voltages: &[DVector<Complex64>],
-    ) -> std::io::Result<()> {
-        let file = File::create(Path::new(&self.filename))?;
-        let mut writer = BufWriter::new(file);
-
-        let mut header = "Frequency (Hz), ".to_string();
-        for name in node_names {
-            header.push_str(&format!("{}_mag (V), {}_phase (deg), ", name, name));
-        }
-        header.pop();
-        header.pop();
-        writeln!(writer, "{}", header)?;
-
-        for (point_idx, freq) in frequency.iter().enumerate() {
-            write!(writer, "{:.6}, ", freq)?;
-            if let Some(voltage_vec) = voltages.get(point_idx) {
-                for val in voltage_vec.iter() {
-                    let mag = val.norm();
-                    let phase = val.arg().to_degrees();
-                    write!(writer, "{:.6}, {:.6}, ", mag, phase)?;
-                }
-            }
-            writeln!(writer)?;
-        }
-
-        writer.flush()?;
-        Ok(())
+    ) -> io::Result<()> {
+        validate("AC", frequency.len(), node_names, voltages)?;
+        let mut writer = self.writer()?;
+        write_ac(
+            &mut writer,
+            frequency,
+            node_names,
+            voltages,
+            AcFormat::Polar,
+        )?;
+        writer.flush()
     }
 
     pub fn write_transient_results(
@@ -75,31 +58,14 @@ impl CsvExporter {
         time_points: &[f64],
         node_names: &[String],
         voltages: &[DVector<f64>],
-    ) -> std::io::Result<()> {
-        let file = File::create(Path::new(&self.filename))?;
-        let mut writer = BufWriter::new(file);
-
-        let mut header = "Time (s), ".to_string();
-        header.push_str(&node_names.join(", "));
-        writeln!(writer, "{}", header)?;
-
-        for (point_idx, time) in time_points.iter().enumerate() {
-            write!(writer, "{:.6}, ", time)?;
-            if let Some(voltage_vec) = voltages.get(point_idx) {
-                for (i, &val) in voltage_vec.iter().enumerate() {
-                    write!(writer, "{:.6}", val)?;
-                    if i < voltage_vec.len() - 1 {
-                        write!(writer, ", ")?;
-                    }
-                }
-            }
-            writeln!(writer)?;
-        }
-
-        writer.flush()?;
-        Ok(())
+    ) -> io::Result<()> {
+        validate("transient", time_points.len(), node_names, voltages)?;
+        let mut writer = self.writer()?;
+        write_transient(&mut writer, time_points, node_names, voltages)?;
+        writer.flush()
     }
 
+    /// Writes a sectioned report. AC values here are real and imaginary voltages.
     pub fn write_csv_combined(
         &self,
         time_points: &[f64],
@@ -107,9 +73,15 @@ impl CsvExporter {
         node_names: &[String],
         ac_voltages: &[DVector<Complex64>],
         transient_voltages: &[DVector<f64>],
-    ) -> std::io::Result<()> {
-        let file = File::create(Path::new(&self.filename))?;
-        let mut writer = BufWriter::new(file);
+    ) -> io::Result<()> {
+        validate("AC", frequency.len(), node_names, ac_voltages)?;
+        validate(
+            "transient",
+            time_points.len(),
+            node_names,
+            transient_voltages,
+        )?;
+        let mut writer = self.writer()?;
 
         writeln!(writer, "=== SPICE Simulation Data Export ===")?;
         writeln!(writer, "Generated: {}", chrono_lite_date())?;
@@ -117,47 +89,129 @@ impl CsvExporter {
 
         if !frequency.is_empty() {
             writeln!(writer, "=== AC Analysis ===")?;
-            let mut header = "Frequency (Hz), ".to_string();
-            for name in node_names {
-                header.push_str(&format!("{}_Re(V), {}_Im(V), ", name, name));
-            }
-            header.pop();
-            header.pop();
-            writeln!(writer, "{}", header)?;
-
-            for (point_idx, freq) in frequency.iter().enumerate() {
-                write!(writer, "{:.6}, ", freq)?;
-                if let Some(voltage_vec) = ac_voltages.get(point_idx) {
-                    for val in voltage_vec.iter() {
-                        write!(writer, "{:.6}, {:.6}, ", val.re, val.im)?;
-                    }
-                }
-                writeln!(writer)?;
-            }
+            write_ac(
+                &mut writer,
+                frequency,
+                node_names,
+                ac_voltages,
+                AcFormat::Cartesian,
+            )?;
             writeln!(writer)?;
         }
 
         if !time_points.is_empty() {
             writeln!(writer, "=== Transient Analysis ===")?;
-            let mut header = "Time (s), ".to_string();
-            header.push_str(&node_names.join(", "));
-            writeln!(writer, "{}", header)?;
-
-            for (point_idx, time) in time_points.iter().enumerate() {
-                write!(writer, "{:.6}, ", time)?;
-                if let Some(voltage_vec) = transient_voltages.get(point_idx) {
-                    for (i, &val) in voltage_vec.iter().enumerate() {
-                        write!(writer, "{:.6}", val)?;
-                        if i < voltage_vec.len() - 1 {
-                            write!(writer, ", ")?;
-                        }
-                    }
-                }
-                writeln!(writer)?;
-            }
+            write_transient(&mut writer, time_points, node_names, transient_voltages)?;
         }
-
-        writer.flush()?;
-        Ok(())
+        writer.flush()
     }
+}
+
+fn validate<T>(
+    analysis: &str,
+    points: usize,
+    node_names: &[String],
+    voltages: &[DVector<T>],
+) -> io::Result<()> {
+    if voltages.len() != points {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{analysis} export has {points} points but {} voltage rows",
+                voltages.len()
+            ),
+        ));
+    }
+    for (index, row) in voltages.iter().enumerate() {
+        if row.len() != node_names.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "{analysis} export row {} has {} voltages for {} nodes",
+                    index + 1,
+                    row.len(),
+                    node_names.len()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn write_header(
+    writer: &mut impl Write,
+    axis: Option<&str>,
+    node_names: &[String],
+    suffixes: &[&str],
+) -> io::Result<()> {
+    let mut separator = "";
+    if let Some(axis) = axis {
+        write!(writer, "{axis}")?;
+        separator = ",";
+    }
+    for name in node_names {
+        for suffix in suffixes {
+            if name.is_empty() || name.contains([',', '"', '\r', '\n']) || name.trim() != name {
+                write!(
+                    writer,
+                    "{separator}\"{}{suffix}\"",
+                    name.replace('"', "\"\"")
+                )?;
+            } else {
+                write!(writer, "{separator}{name}{suffix}")?;
+            }
+            separator = ",";
+        }
+    }
+    writeln!(writer)
+}
+
+fn write_values(writer: &mut impl Write, values: impl Iterator<Item = f64>) -> io::Result<()> {
+    let mut separator = "";
+    for value in values {
+        // Unspecified precision keeps enough digits for an f64 round trip.
+        write!(writer, "{separator}{value:e}")?;
+        separator = ",";
+    }
+    writeln!(writer)
+}
+
+enum AcFormat {
+    Polar,
+    Cartesian,
+}
+
+fn write_ac(
+    writer: &mut impl Write,
+    frequency: &[f64],
+    node_names: &[String],
+    voltages: &[DVector<Complex64>],
+    format: AcFormat,
+) -> io::Result<()> {
+    let suffixes = match format {
+        AcFormat::Polar => ["_mag (V)", "_phase (deg)"],
+        AcFormat::Cartesian => ["_Re(V)", "_Im(V)"],
+    };
+    write_header(writer, Some("Frequency (Hz)"), node_names, &suffixes)?;
+    for (&freq, row) in frequency.iter().zip(voltages) {
+        let values = row.iter().flat_map(|value| match format {
+            AcFormat::Polar => [value.norm(), value.arg().to_degrees()],
+            AcFormat::Cartesian => [value.re, value.im],
+        });
+        write_values(writer, once(freq).chain(values))?;
+    }
+    Ok(())
+}
+
+fn write_transient(
+    writer: &mut impl Write,
+    time_points: &[f64],
+    node_names: &[String],
+    voltages: &[DVector<f64>],
+) -> io::Result<()> {
+    write_header(writer, Some("Time (s)"), node_names, &[""])?;
+    for (&time, row) in time_points.iter().zip(voltages) {
+        write_values(writer, once(time).chain(row.iter().copied()))?;
+    }
+    Ok(())
 }
