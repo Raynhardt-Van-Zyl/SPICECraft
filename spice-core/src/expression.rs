@@ -639,7 +639,8 @@ impl ExpressionParser {
             return false;
         }
         let first = name.chars().next().unwrap();
-        first.is_alphabetic() && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        (first.is_alphabetic() || first == '_')
+            && name.chars().all(|c| c.is_alphanumeric() || c == '_')
     }
 }
 
@@ -721,6 +722,17 @@ mod tests {
         let ctx = EvalContext::new().with_time(0.0).with_param("R", 1e3);
         let expr = parse_behavioral_expr("R * 2").unwrap();
         assert!((expr.evaluate(&ctx).unwrap() - 2000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn leading_underscore_identifies_a_scalar_without_shadowing_explicit_probes() {
+        let context = EvalContext::new()
+            .with_param("_gain", 3.0)
+            .with_node_voltage("_gain", 5.0);
+        let gain = parse_behavioral_expr("_GAIN").unwrap();
+        assert_eq!(gain.evaluate_constant(&context), Ok(3.0));
+        let difference = parse_behavioral_expr("V(_gain) - _gain").unwrap();
+        assert_eq!(difference.evaluate(&context), Some(2.0));
     }
 
     #[test]
