@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 112 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,654 scalar
+The 115 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,710 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -55,6 +55,7 @@ control commands or output conventions.
 | NJF and PJF common-source amplifiers with gate-drain feedback at 27 and 85 °C | 1 ppm per gate and drain voltage component at 1 MHz |
 | NJF and PJF channel, load, output and input noise at 100 Hz, 1 kHz and 10 kHz | 1 ppm relative in V/√Hz |
 | Forward-biased NJF and PJF gate junctions | 2 µV absolute on DC bias and 5 ppm on AC voltage at 1 kHz |
+| Strong forward gate bias at −180, −150 and 27 °C, 56 voltage samples | 2 µV absolute for DC and transient, 1 ppm relative for AC |
 | NJF and PJF with `.TEMP` at −40, 85 and 125 °C | 1 µV on DC output, 1 ppm per complex gain component at 1 kHz and 10 ppm on signed gate currents |
 | MOS1 output voltage at −20, 20, 60 and 100 °C | 1 µV absolute through 60 °C and 5 µV at 100 °C |
 | MOS1 output voltage at 0, 0.5 and 1 V reverse body bias | 1 µV absolute |
@@ -483,6 +484,21 @@ series resistances.
 A separate test grounds both ends of the channel and uses `IS=2e-12`.
 The two gate junctions share 200 µA of forward bias. The test checks the
 gate voltage near ±0.459 V and the incremental voltage for a 1 mA AC drive.
+
+The [strong forward bias tests](spice-core/tests/ngspice_reference/jfet_forward.rs)
+exercise gate voltages above 80 times `N × VT`, where `VT` is the thermal
+voltage. Both channel ends are grounded. At −150 °C with `IS=1e-21 N=1.2`,
+a 1 mA drive gives a gate voltage magnitude of 1.17355 V. A 100 µA
+increment gives 1.27347 mV at 1 kHz. The PJF test reverses both drives
+and both voltages. Sweeps starting at zero cover the same cold junctions
+and a separate 27 °C case with `IS=1e-42`.
+
+At −150 °C the transient test adds `CGS=40p CGD=20p` and ramps the gate
+current magnitude from 0.2 to 4.2 mA and back. Stored charge keeps the
+gate voltage about 4.51 mV above its initial magnitude at the end of the
+ramp. With a ramp starting at zero current and the same capacitances,
+ngspice 44.2 aborted at 5 ps with a minimum timestep error. The transient
+comparison starts from the 0.2 mA operating point.
 
 The noise tests repeat all eight amplifier configurations with `NLEV=2`.
 Setting ngspice to 26.85 °C matches SPICECraft's default 300 K noise
