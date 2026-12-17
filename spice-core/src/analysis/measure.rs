@@ -1,3 +1,7 @@
+mod directive;
+
+pub(crate) use directive::voltage_probe;
+
 use crate::analysis::{ACResult, TransientResult};
 use crate::circuit::Circuit;
 use crate::{Result, SpicError};
@@ -164,6 +168,15 @@ pub(crate) fn measure_trace(
                 "transient average and RMS require a nonzero time interval".into(),
             ));
         }
+        match kind {
+            MeasureType::Integr => return integral(t, values),
+            MeasureType::FindAt { at, .. } => return interpolate(t, values, *at),
+            _ => {}
+        }
+    } else if matches!(kind, MeasureType::Integr | MeasureType::FindAt { .. }) {
+        return Err(SpicError::Analysis(
+            "INTEG and FIND AT require transient timestamps".into(),
+        ));
     }
 
     let min = values.iter().copied().fold(f64::INFINITY, f64::min);
@@ -194,6 +207,87 @@ pub(crate) fn measure_trace(
     } else {
         average(times, values, scale).clamp(min / scale, max / scale) * scale
     })
+}
+
+fn integral(times: &[f64], values: &[f64]) -> Result<f64> {
+    let last = times.len() - 1;
+    if last == 0 {
+        return Err(SpicError::Analysis(
+            "transient INTEG requires a nonzero time interval".into(),
+        ));
+    }
+
+    // In the trapezoidal rule each sample has half the duration of its
+    // adjacent intervals. Keep the contributions separate so a small sample
+    // between large opposite voltages survives the compensated sum.
+    let mut sum = 0.0;
+    let mut correction = 0.0;
+    for (i, &v) in values.iter().enumerate() {
+        let start = times[i.saturating_sub(1)];
+        let end = times[(i + 1).min(last)];
+        // Delay halving until after summation, including for subnormal
+        // durations and voltages. A span may exceed f64::MAX.
+        let duration = end - start;
+        let term = if duration.is_finite() {
+            v * duration
+        } else {
+            (v * end.midpoint(-start)) * 2.0
+        };
+        add_compensated(&mut sum, &mut correction, term);
+    }
+    let area = (sum + correction) * 0.5;
+    if area.is_finite() {
+        return Ok(area);
+    }
+
+    // Individual areas can overflow even when the signed result is finite.
+    // Retry with duration-normalized weights and headroom for the sum.
+    let half_mean = average(Some(times), values, 2.0);
+    let area = half_mean * times[last].midpoint(-times[0]) * 4.0;
+    if area.is_finite() {
+        Ok(area)
+    } else {
+        Err(SpicError::Analysis("transient INTEG overflowed".into()))
+    }
+}
+
+fn interpolate(times: &[f64], values: &[f64], at: f64) -> Result<f64> {
+    let start = times[0];
+    let end = times[times.len() - 1];
+    if !at.is_finite() || !(start..=end).contains(&at) {
+        return Err(SpicError::Analysis(format!(
+            "FIND AT={at} must be finite and within the recorded interval [{start}, {end}] s"
+        )));
+    }
+    let right = times.partition_point(|&t| t < at);
+    if times[right] == at {
+        return Ok(values[right]);
+    }
+
+    // Interpolate from the nearer sample to avoid subtracting a fraction
+    // close to one. An exact match above also covers a single recorded point.
+    let (a, b) = (times[right - 1], times[right]);
+    let (near, far, distance) = if at - a <= b - at {
+        (values[right - 1], values[right], at - a)
+    } else {
+        (values[right], values[right - 1], b - at)
+    };
+    let span = b - a;
+    let fraction = if span.is_finite() {
+        distance / span
+    } else {
+        (distance * 0.5) / b.midpoint(-a)
+    };
+    let delta = far - near;
+    if !delta.is_finite() {
+        // Opposite signs make a convex sum safe even when the difference overflows.
+        Ok(near * (1.0 - fraction) + far * fraction)
+    } else if !fraction.is_normal() {
+        let root = distance.sqrt() / root_duration(a, b);
+        Ok(near + delta * root * root)
+    } else {
+        Ok(delta.mul_add(fraction, near))
+    }
 }
 
 fn root_mean_square(times: Option<&[f64]>, values: &[f64], scale: f64) -> f64 {
@@ -299,7 +393,7 @@ pub(crate) fn node_trace(
     voltages: &[DVector<f64>],
     node: &str,
 ) -> Result<Vec<f64>> {
-    let node = Node::resolve(Some(circuit), node)?;
+    let node = VoltageProbe::parse(Some(circuit), node)?;
     voltages
         .iter()
         .enumerate()
@@ -487,7 +581,11 @@ impl MeasureEvaluator {
             if meas.analysis_type != analysis {
                 continue;
             }
-            let value = VoltageProbe::parse(circuit, &meas.expr)
+            let expr = match &meas.measure_type {
+                MeasureType::FindAt { expr, .. } => expr,
+                _ => &meas.expr,
+            };
+            let value = VoltageProbe::parse(circuit, expr)
                 .and_then(|probe| samples.measure(&probe, &meas.measure_type));
             let value = match value {
                 Ok(value) => value,

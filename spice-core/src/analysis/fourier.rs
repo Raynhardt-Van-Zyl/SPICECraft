@@ -384,21 +384,30 @@ pub fn compute_thd(harmonics: &[Harmonic], fundamental_amplitude: f64) -> f64 {
         * 100.0
 }
 
+/// Parse a single voltage report, accepting standard frequency-first SPICE
+/// syntax and the legacy SPICECraft signal-first form with optional count.
 pub fn parse_fourier_directive(line: &str) -> Option<(String, f64, usize)> {
-    let parts: Vec<&str> = line.split_whitespace().collect();
-    if parts.len() < 3 {
+    use crate::{analysis::measure::voltage_probe, decimal::literal_value};
+    let words = crate::parser::NetlistParser::split_line_before_comment(line);
+    let [keyword, first, rest @ ..] = words.as_slice() else {
+        return None;
+    };
+    if !keyword.eq_ignore_ascii_case(".FOUR") {
         return None;
     }
+    if let Some(frequency) = literal_value(first) {
+        let text = rest.join(" ");
+        let (signal, extra) = voltage_probe(&text).ok()?;
+        return (frequency > 0.0 && extra.is_empty()).then_some((signal, frequency, 10));
+    }
 
-    let signal_name = parts[1].to_string();
-    let fundamental_freq: f64 = parts[2].parse().ok()?;
-    let num_harmonics = if parts.len() > 3 {
-        parts[3].parse().ok()?
-    } else {
-        10
+    let (frequency, count) = match rest {
+        [freq] => (literal_value(freq)?, 10),
+        [freq, count] => (literal_value(freq)?, count.parse::<usize>().ok()?),
+        _ => return None,
     };
-
-    Some((signal_name, fundamental_freq, num_harmonics))
+    let (signal, extra) = voltage_probe(first).ok()?;
+    (frequency > 0.0 && count > 0 && extra.is_empty()).then_some((signal, frequency, count))
 }
 
 #[allow(non_snake_case)]
