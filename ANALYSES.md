@@ -550,6 +550,20 @@ before opening the destination. A successful export replaces its contents.
 
 ## Parser and Rust API notes
 
+[Continuation lines](spice-core/tests/parser_continuation.rs) begin with
+`+` after optional whitespace. Blank lines and full-line comments may
+intervene. A `;` comment ends at its physical newline. A missing preceding
+card or an empty continuation gives a parse error with the physical line
+number. The parser leaves control commands separate. The document retains
+the original physical lines with normalized line endings.
+
+Use braces or single quotes around expressions that contain spaces.
+The [analysis parser](spice-core/tests/parser_analysis_expressions.rs)
+keeps grouped expressions intact in `.DC`, `.AC`, `.NOISE`, `.DISTO` and
+`.TRAN` grid operands. Independent DC, AC and waveform values also allow
+nested functions such as `{max(1u, period / 8)}`. These operands must
+evaluate to finite constants using the netlist parameters.
+
 - `NetlistDocument::initial_voltages` preserves ordered `.IC` assignments.
   `Circuit::set_initial_voltages` replaces them together. An empty list clears
   them and an invalid assignment leaves the previous settings intact.

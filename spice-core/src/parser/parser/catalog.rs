@@ -53,7 +53,7 @@ impl<'a> NetlistParser<'a> {
         let mut incompatible_step_analysis = None;
         let mut malformed_analysis = None;
 
-        for line in self.lines.iter() {
+        for line in self.logical_lines()? {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('*') {
                 continue;

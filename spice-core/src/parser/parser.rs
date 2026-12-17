@@ -2,6 +2,7 @@ mod assembly_filter;
 pub(crate) mod catalog;
 mod control;
 mod directives;
+mod lines;
 mod models;
 mod prepass;
 mod sources;
@@ -17,21 +18,35 @@ use crate::netlist::{
     ComponentSpec, ControlSpec, NetlistDocument, ParameterSet, PreparedNetlist, SwitchControlSpec,
 };
 use crate::Result;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 pub struct NetlistParser<'a> {
-    lines: Vec<&'a str>,
+    input: &'a str,
+    lines: std::result::Result<Vec<Cow<'a, str>>, String>,
 }
 
 impl<'a> NetlistParser<'a> {
     pub fn new(input: &'a str) -> Self {
-        let lines: Vec<&'a str> = input.lines().collect();
-        Self { lines }
+        Self {
+            input,
+            lines: lines::logical_lines(input),
+        }
+    }
+
+    fn logical_lines(&self) -> Result<&[Cow<'a, str>]> {
+        self.lines
+            .as_deref()
+            .map_err(|message| crate::SpicError::Parse(message.clone()))
     }
 
     // Share the title decision with the legacy assembler and its source prepasses.
-    pub(crate) fn title_and_body(&self, params: &HashMap<String, f64>) -> (&'a str, &[&'a str]) {
-        for (index, line) in self.lines.iter().enumerate() {
+    pub(crate) fn title_and_body(
+        &self,
+        params: &HashMap<String, f64>,
+    ) -> Result<(&str, &[Cow<'a, str>])> {
+        let lines = self.logical_lines()?;
+        for (index, line) in lines.iter().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with(['*', ';']) {
                 continue;
@@ -41,17 +56,17 @@ impl<'a> NetlistParser<'a> {
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case(".TITLE"))
             {
                 let title = line[6..].trim();
-                return (
+                return Ok((
                     if title.is_empty() { "untitled" } else { title },
-                    &self.lines[index + 1..],
-                );
+                    &lines[index + 1..],
+                ));
             }
             if looks_like_title_line(line, params) {
-                return (line, &self.lines[index + 1..]);
+                return Ok((line, &lines[index + 1..]));
             }
             break;
         }
-        ("untitled", &self.lines)
+        Ok(("untitled", lines))
     }
 
     pub fn parse(&mut self) -> Result<Circuit> {
@@ -96,8 +111,13 @@ impl<'a> NetlistParser<'a> {
     }
 
     fn build_document(&self, catalog: catalog::NetlistCatalog) -> Result<NetlistDocument> {
-        let source_text = self.lines.join("\n");
-        let (title, body) = self.title_and_body(&catalog.params);
+        // Preserve the physical source for editing and fallback assembly.
+        // Keep the existing normalized line endings and omit the final newline.
+        let mut source_text = self.input.replace("\r\n", "\n");
+        if source_text.ends_with('\n') {
+            source_text.pop();
+        }
+        let (title, body) = self.title_and_body(&catalog.params)?;
 
         let mut in_control_block = false;
         let mut in_subcircuit = false;

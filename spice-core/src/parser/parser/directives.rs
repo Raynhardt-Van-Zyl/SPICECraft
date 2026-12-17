@@ -1,5 +1,4 @@
 use super::{AcSweep, AnalysisDirective};
-use crate::expression::{parse_behavioral_expr, EvalContext, Expr};
 use crate::netlist::{DistortionSweep, ParameterStep, VoltageNoiseSweep};
 use crate::SpicError;
 use std::collections::HashMap;
@@ -32,8 +31,22 @@ impl<'a> super::NetlistParser<'a> {
             return Ok(None);
         }
 
-        let parts = Self::split_line_before_comment(line);
-        let keyword = parts[0].trim_start_matches('.').to_uppercase();
+        let statement = line.split_once(';').map_or(line, |(text, _)| text);
+        let keyword = statement
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches('.')
+            .to_uppercase();
+        // Only the analyses that accept expression-valued grid operands
+        // should interpret grouping. Retain raw report and control text.
+        let parts = match keyword.as_str() {
+            "AC" | "DC" | "NOISE" | "DISTO" | "TRAN" | "TRANS" => {
+                super::lines::split_operands(statement, false)
+                    .map_err(|err| SpicError::Parse(format!("invalid .{keyword}: {err}")))?
+            }
+            _ => Self::split_line(statement),
+        };
 
         Ok(match keyword.as_str() {
             "OP" => Some(AnalysisDirective::Op),
@@ -150,7 +163,7 @@ fn parse_dc_sweep(
 ) -> crate::Result<AnalysisDirective> {
     let [_, source, start, stop, step] = parts else {
         return Err(SpicError::Parse(
-            ".DC requires one source, start, stop and step".into(),
+            ".DC requires one target, start, stop and step".into(),
         ));
     };
 
@@ -168,29 +181,11 @@ fn analysis_operand(
     role: &str,
     token: &str,
 ) -> crate::Result<f64> {
-    // Scale suffixes as decimal exponents before rounding to f64. For example,
-    // multiplying 3 by 1e-9 would make the third step exceed a 9n stop.
-    let invalid = || SpicError::Parse(format!("invalid {directive} {role} operand '{token}'"));
-    if let Some(value) = crate::decimal::literal_value(token) {
-        return Ok(value);
-    }
-    let expression = parse_behavioral_expr(token).ok_or_else(invalid)?;
-    // Do not allow the expression parser to round an unrepresentable
-    // decimal literal to zero or bypass the literal size limit.
-    if matches!(expression, Expr::Number(_))
-        || matches!(&expression, Expr::Neg(arg) if matches!(**arg, Expr::Number(_)))
-    {
-        // Grouping has already been checked by the expression parser.
-        let literal = token.replace(['(', ')', '{', '}'], "");
-        return crate::decimal::literal_value(&literal).ok_or_else(invalid);
-    }
-    expression
-        .evaluate(&EvalContext {
-            params: params.clone(),
-            ..EvalContext::default()
-        })
-        .filter(|value| value.is_finite())
-        .ok_or_else(invalid)
+    super::NetlistParser::scalar_value(token, params).map_err(|message| {
+        SpicError::Parse(format!(
+            "invalid {directive} {role} operand '{token}': {message}"
+        ))
+    })
 }
 
 fn parse_ac_sweep(

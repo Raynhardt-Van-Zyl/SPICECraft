@@ -1,16 +1,18 @@
-use super::types::SourceSpec;
+use super::{lines::split_operands, types::SourceSpec, NetlistParser};
 use crate::circuit::elements::SourceWaveform;
-use crate::{
-    expression::{parse_behavioral_expr, EvalContext},
-    Result, SpicError,
-};
+use crate::{Result, SpicError};
 use std::collections::HashMap;
 
-impl<'a> super::NetlistParser<'a> {
+impl<'a> NetlistParser<'a> {
     pub(crate) fn parse_independent_source(
         parts: &[&str],
         params: &HashMap<String, f64>,
     ) -> Result<SourceSpec> {
+        // Card fields arrive split on whitespace, including spaces inside
+        // expressions. Keep each waveform together until parsing its arguments.
+        let text = parts.join(" ");
+        let fields = split_operands(&text, false).map_err(SpicError::Parse)?;
+        let parts = fields.as_slice();
         let mut spec = SourceSpec {
             dc_value: 0.0,
             ac_magnitude: 0.0,
@@ -23,9 +25,8 @@ impl<'a> super::NetlistParser<'a> {
         let mut saw_dc = false;
         let mut saw_ac = false;
         while i < parts.len() {
-            let upper = parts[i].to_uppercase();
-            match upper.as_str() {
-                "DC" if !saw_dc => {
+            match parts[i] {
+                token if token.eq_ignore_ascii_case("DC") && !saw_dc => {
                     let value = parts
                         .get(i + 1)
                         .ok_or_else(|| SpicError::Parse("DC source is missing a value".into()))?;
@@ -33,7 +34,7 @@ impl<'a> super::NetlistParser<'a> {
                     saw_dc = true;
                     i += 2;
                 }
-                "AC" if !saw_ac => {
+                token if token.eq_ignore_ascii_case("AC") && !saw_ac => {
                     let magnitude = parts.get(i + 1).ok_or_else(|| {
                         SpicError::Parse("AC source is missing a magnitude".into())
                     })?;
@@ -47,7 +48,7 @@ impl<'a> super::NetlistParser<'a> {
                         }
                     }
                 }
-                "DISTOF1" => {
+                token if token.eq_ignore_ascii_case("DISTOF1") => {
                     if spec.disto_f1.is_some() {
                         return Err(SpicError::Parse("duplicate DISTOF1 excitation".into()));
                     }
@@ -65,19 +66,24 @@ impl<'a> super::NetlistParser<'a> {
                     }
                     spec.disto_f1 = Some((magnitude, phase));
                 }
-                "DISTOF2" => {
+                token if token.eq_ignore_ascii_case("DISTOF2") => {
                     return Err(SpicError::Parse(
                         "DISTOF2 is unsupported in single-tone distortion analysis".into(),
                     ));
                 }
-                _ if is_waveform(&upper) && spec.waveform.is_none() => {
-                    let end = parts[i..]
-                        .iter()
-                        .position(|part| part.ends_with(')'))
-                        .map(|n| i + n + 1)
-                        .ok_or_else(|| SpicError::Parse("unterminated source waveform".into()))?;
-                    spec.waveform = Some(Self::parse_source_waveform(&parts[i..end], params)?);
-                    i = end;
+                token if is_waveform(token) && spec.waveform.is_none() => {
+                    // Accept both SIN(...) and SIN (...).
+                    let (name, group) = if let Some(open) = token.find('(') {
+                        token.split_at(open)
+                    } else {
+                        i += 1;
+                        let group = parts.get(i).ok_or_else(|| {
+                            SpicError::Parse(format!("missing arguments for {token}"))
+                        })?;
+                        (token, *group)
+                    };
+                    spec.waveform = Some(Self::parse_source_waveform(name, group, params)?);
+                    i += 1;
                 }
                 _ if i == 0 => {
                     spec.dc_value = source_value(parts[i], params)?;
@@ -113,44 +119,29 @@ impl<'a> super::NetlistParser<'a> {
         role: &str,
         params: &HashMap<String, f64>,
     ) -> Result<f64> {
-        let start = *cursor;
-        let Some(first) = parts.get(start).filter(|part| !is_source_clause(part)) else {
+        let Some(operand) = parts.get(*cursor).filter(|part| !is_source_clause(part)) else {
             return Err(SpicError::Parse(format!("DISTOF1 is missing a {role}")));
         };
-        // A quoted or braced parameter expression can span several fields.
-        let closing = match first.chars().next() {
-            Some('{') => Some('}'),
-            Some('\'') => Some('\''),
-            _ => None,
-        };
         *cursor += 1;
-        if let Some(delimiter) = closing {
-            while !parts[*cursor - 1].ends_with(delimiter) {
-                if *cursor == parts.len() {
-                    return Err(SpicError::Parse(format!("unterminated DISTOF1 {role}")));
-                }
-                *cursor += 1;
-            }
-        }
-        let operand = parts[start..*cursor].join(" ");
-        Self::scalar_value(&operand, params).map_err(|error| {
+        Self::scalar_value(operand, params).map_err(|error| {
             SpicError::Parse(format!("invalid DISTOF1 {role} '{operand}': {error}"))
         })
     }
 
     fn parse_source_waveform(
-        parts: &[&str],
+        name: &str,
+        group: &str,
         params: &HashMap<String, f64>,
     ) -> Result<SourceWaveform> {
-        let joined = parts.join(" ");
-        let invalid = || SpicError::Parse(format!("invalid source waveform '{joined}'"));
-        let (name, args) = joined.split_once('(').ok_or_else(invalid)?;
-        let values = args
-            .strip_suffix(')')
-            .ok_or_else(invalid)?
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .filter(|v| !v.is_empty())
-            .map(|v| source_value(v, params))
+        let invalid = || SpicError::Parse(format!("invalid source waveform '{name}{group}'"));
+        let args = group
+            .strip_prefix('(')
+            .and_then(|args| args.strip_suffix(')'))
+            .ok_or_else(invalid)?;
+        let values = split_operands(args, true)
+            .map_err(SpicError::Parse)?
+            .into_iter()
+            .map(|operand| source_value(operand, params))
             .collect::<Result<Vec<_>>>()?;
         match name.trim().to_ascii_uppercase().as_str() {
             "SIN" if (3..=6).contains(&values.len()) => Ok(SourceWaveform::Sin {
@@ -208,17 +199,6 @@ fn is_waveform(value: &str) -> bool {
 }
 
 fn source_value(token: &str, params: &HashMap<String, f64>) -> Result<f64> {
-    // Avoid allocating a copy of the parameter table for every literal PWL sample.
-    if let Some(value) = crate::decimal::literal_value(token) {
-        return Ok(value);
-    }
-    parse_behavioral_expr(token)
-        .and_then(|expr| {
-            expr.evaluate(&EvalContext {
-                params: params.clone(),
-                ..EvalContext::default()
-            })
-        })
-        .filter(|v| v.is_finite())
-        .ok_or_else(|| SpicError::Parse(format!("invalid source value '{token}'")))
+    NetlistParser::scalar_value(token, params)
+        .map_err(|error| SpicError::Parse(format!("invalid source value '{token}': {error}")))
 }

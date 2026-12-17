@@ -180,6 +180,16 @@ Use `.TITLE` when a title could also be a valid component, such as `Fgain out re
 The parser accepts titleless decks and uses the first line's syntax to recognize a component.
 A numbered identifier or a braced value can help disambiguate an all-word first line.
 
+Start a continuation line with `+` to split a long model, source or directive.
+For example, the [turn-off deck](spice-core/examples/bjt_turnoff.cir) uses
+a parameter to set the end of the falling edge.
+
+```spice
+.PARAM drive=1u fall=10n
+Ib 0 base PWL(0 {drive} 100n {drive}
++             {100n + fall} 0 4u 0)
+```
+
 Real DC matrix solves check the residual of each stamped equation. If factorization produces
 a finite solution that fails this check, the kernel can retry with exact power-of-two row
 scaling. A solution must pass against the original equations. A large residual identifies

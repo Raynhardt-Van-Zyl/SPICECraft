@@ -1,11 +1,12 @@
 use super::types::VoltageSourceDefinition;
 use super::NetlistParser;
 use crate::Result;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 impl<'a> NetlistParser<'a> {
     pub(crate) fn collect_voltage_source_defs(
-        lines: &[&str],
+        lines: &[Cow<'_, str>],
         params: &HashMap<String, f64>,
     ) -> Result<HashMap<String, VoltageSourceDefinition>> {
         let mut voltage_source_defs: HashMap<String, VoltageSourceDefinition> = HashMap::new();
@@ -38,7 +39,7 @@ impl<'a> NetlistParser<'a> {
     }
 
     pub(crate) fn collect_inductor_values(
-        lines: &[&str],
+        lines: &[Cow<'_, str>],
         params: &HashMap<String, f64>,
     ) -> Result<HashMap<String, f64>> {
         let mut inductor_values: HashMap<String, f64> = HashMap::new();

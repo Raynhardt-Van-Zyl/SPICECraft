@@ -37,7 +37,7 @@ impl<'a> NetlistParser<'a> {
         flattened.get_or_create_node("0");
         let mut default_ac_applied = false;
         let mut voltage_sources: HashMap<String, SenseSourceSpec> = HashMap::new();
-        let (_, body) = self.title_and_body(&params);
+        let (_, body) = self.title_and_body(&params)?;
         let voltage_source_defs = Self::collect_voltage_source_defs(body, &params)?;
         let inductor_values = Self::collect_inductor_values(body, &params)?;
 
