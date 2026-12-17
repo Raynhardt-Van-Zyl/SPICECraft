@@ -297,21 +297,12 @@ impl SimulationSession {
                 }
 
                 let transient = TransientAnalysis::new(stop_time, time_step).run(&self.circuit)?;
-                let sample_count = largest_power_of_two(transient.time_points.len());
-                if sample_count < 2 {
-                    return Err(SpicError::Analysis(
-                        "not enough transient points for Fourier analysis".to_string(),
-                    ));
-                }
-                let start_index = transient.time_points.len() - sample_count;
-                let time = &transient.time_points[start_index..];
-                let signal =
-                    transient_node_trace(&self.circuit, &transient.voltages[start_index..], &node)?;
+                let sample_count = transient.time_points.len();
                 let result = FourierAnalysis::new(fundamental_frequency)
                     .num_harmonics(num_harmonics)
                     .window_type(window_type)
                     .signal_name(&format!("V({node})"))
-                    .run_with_signal(time, &signal);
+                    .try_run(&transient, node_index - 1)?;
                 Ok(RunOutput::Fourier {
                     node,
                     time_step,
