@@ -22,10 +22,11 @@ cargo test --locked --workspace
 The DC example simulates a resistive divider and reports `v(out): 5.000000 V`. The examples are
 under [spice-core/examples](spice-core/examples).
 
-The diode example drives a silicon diode through 1 kΩ from 5 V. It prints 0.692490 V at
-27 °C, 0.644622 V at 56 °C and 0.596147 V at 85 °C. A final nominal solve gives 0.692490 V
+The diode example drives a silicon diode through 1 kΩ from 5 V. It prints 0.692888 V at
+27 °C, 0.645052 V at 56 °C and 0.596611 V at 85 °C. A final nominal solve gives 0.692888 V
 again. See [analysis behavior and limits](ANALYSES.md) for the model assumptions, numerical
-checks and API changes.
+checks and API changes. The [ngspice reference checks](NGSPICE.md) compare selected
+circuits against an independent simulator.
 
 ## Running DC analyses from a netlist
 
@@ -63,13 +64,34 @@ shared across instances. The legacy top-level definition-first form creates scop
 its formal pins.
 
 Behavioral sources can use constants, global `.PARAM` values, and affine voltage and current
-references in DC operating points and source sweeps. For example, `BGAIN out 0 V={2*V(in)}`
+references in DC operating points, source sweeps and transient analysis. For example, `BGAIN out 0 V={2*V(in)}`
 drives `out` to twice the voltage at `in`. `V(a,b)` is the voltage at `a` minus the voltage
 at `b`. `I(source)` uses the signed branch current of an independent voltage source,
 inductor, or behavioral voltage source with live references. Subcircuits bind these references
 to their instance-local nodes and branches. Expressions with products of two circuit-dependent
-terms, such as `V(in)*V(in)`, report an error. AC and transient analyses report an error
-when a circuit uses live references.
+terms, such as `V(in)*V(in)`, report an error. In a transient analysis `TIME` is the
+trial time in seconds. A gain like `B1 out 0 V={(1+TIME)*V(in)}` uses the current
+sample of `V(in)`. AC analysis still rejects live behavioral references.
+
+## Frequency and time grids
+
+For a low-pass filter, `.AC DEC 10 10 1k` gives 21 frequencies, including 10 Hz
+and 1 kHz. `.AC OCT` uses the same convention per octave. `.AC LIN` takes a total count.
+
+```spice
+.TITLE RC low-pass filter
+V1 in 0 DC 1 AC 1
+R1 in out 1k
+C1 out 0 1u
+.AC DEC 10 10 1k
+.END
+```
+
+Replace the AC directive with `.TRAN 1u 5m` to charge the capacitor from zero
+for 5 ms. Transient analysis adapts the initial 1 µs step and returns the actual sample
+times. The default trapezoidal method starts with one backward Euler step. To use Gear
+from Rust, call `TransientAnalysis::new(5e-3, 1e-6).with_method(IntegrationMethod::Gear)`
+with `spice_core::analysis::TransientAnalysis` and `spice_core::solver::IntegrationMethod`.
 
 ## DC parameter sweeps
 

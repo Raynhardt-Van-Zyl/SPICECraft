@@ -36,12 +36,21 @@ Use `ParameterSweepKind::Temperature` with finite bounds in °C above absolute z
 The [example](spice-core/examples/diode_temperature.rs) uses three points. The sweep
 restores each element's previous temperature even if a trial fails.
 
-For a diode, let r be the ratio of operating temperature to TNOM in kelvin.
-Thermal voltage scales by r. The model scales nominal saturation current by
+Let r be the ratio of operating temperature to TNOM in kelvin. The default
+thermal voltage is kT/q using the SI defining constants. At 27 °C this gives
+25.864925786 mV. Older builds used 25.85 mV.
+
+For a diode, explicit VT overrides the default at TNOM. Thermal voltage scales by
+r. The model scales nominal saturation current by
 `r^(XTI/N) × exp(EG × (1 − 1/r) / (N × VTnom))`. Defaults are TNOM = 27 °C,
-EG = 1.11 eV, XTI = 3 and VT = 25.85 mV at 27 °C. N and RS stay fixed. VJ is a
-junction potential and does not override VT. Temperature sweeps reject built-in
-transistor models without temperature support. Passive component values remain fixed.
+EG = 1.11 eV and XTI = 3. N and RS stay fixed. VJ is a junction potential.
+
+For an NPN or PNP transistor, IS scales by
+`r^XTI × exp(EG × (1/VTnom − 1/VT))`. BF and BR scale by `r^XTB`. XTB defaults
+to zero. The [BJT tests](spice-core/tests/integration_bjt_temperature.rs) check
+both polarities, reverse operation and small-signal gain. Temperature sweeps reject
+built-in transistor models without temperature support. Passive component values
+remain fixed.
 
 [Temperature tests](spice-core/tests/integration_temperature.rs) compare a current-driven
 diode to the inverse Shockley equation within 2 µV, including series resistance and
@@ -49,8 +58,12 @@ non-default model coefficients.
 
 ## AC and noise
 
-AC requests use a **total** point count, including for logarithmic spacing. Use 1 to
-1,000,000 points and increasing finite bounds. Linear sweeps may start at zero.
+Use `.AC DEC n start stop` for n intervals per decade or `.AC OCT n start stop`
+for n intervals per octave. Both include the start and stop at the last point on
+the grid within the requested bounds. Rust callers can use `AnalysisRequest::AcPerInterval`.
+The linear directive, legacy `.AC start stop count`, `AnalysisRequest::Ac` and
+`ACAnalysis::new` use a total point count. Sweeps accept 1 to 1,000,000 points
+and increasing finite bounds. Linear sweeps may start at zero.
 Decade and octave sweeps require positive frequencies. AC returns all samples or an
 error. Real and complex matrix solutions undergo scaled per-equation residual checks
 with a relative tolerance of 1e−8. Nonlinear devices require a successful DC bias.
@@ -74,9 +87,25 @@ measurements, a controlled-source amplifier and a biased diode.
 
 A transient run must reach its requested stop time. It allows 100,000 accepted steps
 after the initial sample and up to 32 retries per step. A failed solve must make a
-strictly smaller retry possible. The integration-method selector does not yet change
-the device equations. The [RC test](spice-core/tests/integration_transient_reliability.rs)
-checks a 1 ms time constant at a requested 1 µs step.
+strictly smaller retry possible. The first sample at zero time has zero node
+voltages, capacitor voltages and inductor currents. The requested step initializes the
+adaptive controller. The output retains each accepted time.
+
+`TransientAnalysis::with_method` selects the capacitor and inductor equations,
+including mutual inductance. The first step uses backward Euler. Subsequent steps
+use trapezoidal integration by default, or the chosen backward Euler or Gear
+method. Gear uses variable-step BDF2 and restarts with backward Euler after step
+growth above 2×. The [integration tests](spice-core/tests/integration_methods.rs)
+check step-size changes, coupled windings, rejected steps and convergence order.
+
+The [nonlinear solver](spice-core/tests/integration_transient_nonlinear.rs) iterates
+diodes, basic MOSFETs, BJTs and threshold switches at each trial time, with a
+1 nV voltage update tolerance and a 200-iteration budget. The last accepted
+reactive state remains fixed during iteration and retries. This model omits
+semiconductor charge storage. [Affine behavioral sources](spice-core/tests/integration_behavioral_transient.rs)
+can reference node voltages and branch currents during a trial, including feedback
+and time-dependent gains. Voltage branches include independent sources, inductors
+and behavioral voltage sources. A scalar behavioral voltage retains its 1 µΩ series resistance.
 
 Use `FourierAnalysis::try_run` or `try_run_with_signal` for checked results.
 The legacy methods return a default result on invalid input. Fourier analysis uses the
@@ -103,6 +132,9 @@ include a pure sine and a three-tone signal with 50% THD. The separate
   destruction are iterative. Match on `&expr` when binding owned fields because `Expr`
   implements `Drop`.
 - Construct diodes with `Diode::new` or `Diode::with_params`. Update exhaustive matches
-  for `AnalysisRequest::DcSweepStep` and the new `TransferFunction` variants of
+  for `AnalysisRequest::DcSweepStep`, `AnalysisRequest::AcPerInterval`,
+  `AcSweep::Logarithmic`, `IntegrationMethod::BackwardEuler` and the `TransferFunction` variants of
   `AnalysisDirective` and `AnalysisSpec`. Source and temperature sweep voltage rows
   contain only non-ground node voltages, in node order.
+- `BJTModel` literals now include `eg`, `xti`, `xtb` and `temperature_c`. Prefer
+  `..BJTModel::default()` when using the nominal model.
