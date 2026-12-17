@@ -1,0 +1,127 @@
+use std::{
+    io::Write,
+    process::{Command, Output, Stdio},
+};
+
+fn command() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_spicecraft"))
+}
+
+fn pipe(netlist: &str) -> Output {
+    let mut process = command()
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    process
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(netlist.as_bytes())
+        .unwrap();
+    process.wait_with_output().unwrap()
+}
+
+fn csv(output: Output) -> String {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn numbers(row: &str) -> Vec<f64> {
+    row.split(',').map(|s| s.parse().unwrap()).collect()
+}
+
+#[test]
+fn file_input_streams_the_rc_frequency_response() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/rc_lowpass.cir");
+    let text = csv(command().arg(path).output().unwrap());
+    let mut rows = text.lines();
+    let header = rows.next().unwrap();
+    assert_eq!(
+        header,
+        "Frequency (Hz),in_mag (V),in_phase (deg),out_mag (V),out_phase (deg)"
+    );
+    let data = rows.map(numbers).collect::<Vec<_>>();
+    assert_eq!(data.len(), 21);
+    assert_eq!(data[10][0], 100.0);
+    let wt = std::f64::consts::TAU * 100.0 * 1e-3;
+    assert!((data[10][3] - 1.0 / wt.hypot(1.0)).abs() < 1e-8);
+    assert!((data[10][4] + wt.atan().to_degrees()).abs() < 1e-6);
+}
+
+#[test]
+fn stdin_supports_the_default_bias_signed_sweeps_and_windows() {
+    let deck = "V1 in 0 9\nR1 in out 1k\nR2 out 0 2k\n";
+    let bias = csv(pipe(deck));
+    assert_eq!(bias.lines().next(), Some("in,out"));
+    assert!((numbers(bias.lines().nth(1).unwrap())[1] - 6.0).abs() < 1e-8);
+    let sweep = csv(pipe(&format!("{deck}.DC V1 1 0 -0.3\n")));
+    let steps: Vec<f64> = sweep.lines().skip(1).map(|s| numbers(s)[0]).collect();
+    assert_eq!(steps, [1., 0.7, 0.4, 0.1]);
+    let transient = csv(pipe(&format!("{deck}.TRAN 1u 3u 2u 250n\n")));
+    let rows: Vec<_> = transient.lines().skip(1).map(numbers).collect();
+    assert_eq!(rows[0][0], 2e-6);
+    assert_eq!(rows.last().unwrap()[0], 3e-6);
+}
+
+#[test]
+fn malformed_requests_keep_stdout_clean() {
+    for (deck, message) in [
+        ("", "no components"),
+        ("V1 in 0 1\nRbad in out", "Rbad"),
+        ("V1 in 0 1\nZunknown in 0 3", "Zunknown"),
+        ("V1 in 0 1\n.AC DEC 0 1 10", "AC"),
+        ("V1 in 0 1\n.FOUR 1k V(in)", "FOUR"),
+        ("V1 in 0 1\nV2 in 0 2", "ingular"),
+    ] {
+        let output = pipe(deck);
+        assert!(!output.status.success(), "{deck}");
+        assert!(output.stdout.is_empty(), "{deck}");
+        let diagnostic = String::from_utf8(output.stderr).unwrap();
+        assert!(diagnostic.contains(message), "{diagnostic}");
+    }
+}
+
+#[test]
+fn help_and_usage_do_not_run_a_simulation() {
+    assert!(csv(command().arg("--help").output().unwrap()).contains("Usage:"));
+    let bad = command().args(["one", "two"]).output().unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(bad.stdout.is_empty());
+}
+
+#[test]
+fn transfer_and_noise_reports_share_the_library_output_format() {
+    let divider = "V1 in 0 9\nR1 in out 1k\nR2 out 0 2k\n";
+    let tf = csv(pipe(&format!("{divider}.TF V(out) V1\n")));
+    let row = tf.lines().nth(1).unwrap().split(',').collect::<Vec<_>>();
+    assert_eq!(&row[..2], &["V1", "out"]);
+    assert!((row[2].parse::<f64>().unwrap() - 2.0 / 3.0).abs() < 1e-8);
+    let noise = csv(pipe(&format!("{divider}.NOISE V(out) V1 DEC 1 10 1k\n")));
+    assert_eq!(noise.lines().count(), 4);
+    let expected = (4.0_f64 * 1.380649e-23 * 300.0 * (2000. / 3.)).sqrt();
+    for row in noise.lines().skip(1) {
+        assert!((numbers(row)[1] / expected - 1.0).abs() < 1e-8);
+    }
+}
+
+#[test]
+fn named_parameters_reach_the_csv_axis_and_all_solved_rows() {
+    let deck = ".PARAM RVAL=1k\nV1 in 0 10\nRUP in out {RVAL}\nRDOWN out 0 1k\n.STEP PARAM RVAL 1k 3.5k 1k\n";
+    let text = csv(pipe(deck));
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("Parameter (RVAL),in,out"));
+    for r in [1000.0, 2000.0, 3000.0] {
+        let row = numbers(lines.next().unwrap());
+        assert_eq!(row[0], r);
+        assert!((row[2] - 10_000.0 / (1000.0 + r)).abs() < 1e-8);
+    }
+    assert!(lines.next().is_none());
+}

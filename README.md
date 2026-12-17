@@ -7,9 +7,31 @@ analyses including DC operating point, AC frequency response, and transient simu
 clients can use `spice_core::engine::SimulationSession` to load a netlist, run an analysis, and
 read named circuit values. The API is pre-alpha and may change.
 
-## Run the examples
+## Run a netlist
 
-From the repository root with a stable Rust toolchain:
+With stable Rust, run the [RC filter](spice-core/examples/rc_lowpass.cir) from
+the repository root and save its response in CSV format.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/rc_lowpass.cir > response.csv
+```
+
+To read from standard input, use `-` as the filename.
+
+```sh
+printf 'V1 in 0 9\nR1 in out 1k\nR2 out 0 2k\n.OP\n' | cargo run --locked --quiet --bin spicecraft -- -
+```
+
+The divider gives approximately 9 V at `in` and 6 V at `out`. The command writes a
+header and numeric rows to standard output. Errors go to standard error with a
+nonzero exit status. Run `cargo build --locked --release --bin spicecraft` to build
+`target/release/spicecraft` for repeated use.
+
+The command runs the first analysis inferred by the engine. It supports `.OP`
+(the default), `.DC`, `.AC`, `.TRAN`, `.TF`, `.NOISE` and DC `.STEP PARAM`.
+Use one analysis per input file. The command does not execute `.CONTROL` blocks.
+
+## Run the Rust examples
 
 ```sh
 cargo run --locked -p spice-core --example dc_operating_point

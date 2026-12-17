@@ -76,6 +76,14 @@ no AC drive. Signed current references support independent voltage sources, indu
 and behavioral voltage sources with live references. Expressions combining time with
 live references are unsupported in AC.
 
+Use `.NOISE V(out) V1 DEC 10 10 1k` or `.NOISE V(out,ref) V1 LIN 100 1 1k` for
+a single-ended or differential output. The [directive](spice-core/tests/parser_noise.rs)
+uses the AC grid rules. Its named input must be an independent voltage or current
+source. The kernel suppresses all signal drives when computing output noise.
+Input-referred noise and the optional summary argument are unsupported.
+`AnalysisRequest::NoiseSweep` accepts a `VoltageNoiseSweep`. The older Rust
+request uses a total point count.
+
 `AnalysisRequest::Noise` measures voltage noise between the output and reference nodes.
 For each frequency a transposed AC solve gives the transfer from each noise source
 to that voltage. The contributions and total spectral density are in V/√Hz.
@@ -142,6 +150,14 @@ can reference node voltages and branch currents during a trial, including feedba
 and time-dependent gains. Voltage branches include independent sources, inductors
 and behavioral voltage sources. A scalar behavioral voltage retains its 1 µΩ series resistance.
 
+[Transient measurements](spice-core/tests/integration_measurements.rs) weight
+each segment by its duration. The average integrates the straight line between
+adjacent samples. RMS integrates the square of that line. For a linear ramp
+from zero to 1 V these yield 0.5 V and 1/√3 V, regardless of sample spacing.
+Use `compute_transient_measurement_value` for timestamped data and
+`compute_measurement_value` for equally weighted samples. For multiple nodes
+use `MeasureEvaluator::evaluate_transient_with_circuit` to resolve names.
+
 Use `FourierAnalysis::try_run` or `try_run_with_signal` for checked results.
 The legacy methods return a default result on invalid input. Fourier analysis uses the
 latest complete cycles, interpolating adaptive samples onto a uniform grid. Phase is
@@ -172,7 +188,9 @@ and derivatives.
 ## Result files
 
 `SimulationSession::export` supports operating points, AC sweeps and transient
-traces. [CSV files](spice-core/tests/export_csv.rs) retain round-trip numeric
+traces in CSV and RAW format. CSV also supports DC and parameter sweeps, transfer
+functions, total output noise and pole-zero results. Use `export::write_csv` to
+send a `RunOutput` to a Rust writer or `CsvExporter::write_output` to create a file. [CSV files](spice-core/tests/export_csv.rs) retain round-trip numeric
 precision and quote headers when needed. Standalone AC columns hold magnitudes
 and phases in degrees. The separate combined report uses real and imaginary parts.
 [ASCII raw plots](spice-core/tests/export_raw.rs) use a variable table, a single
