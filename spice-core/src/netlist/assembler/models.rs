@@ -221,12 +221,18 @@ impl<'a> ModelRegistry<'a> {
         let scale = area * multiplier;
         let beta = model.beta * scale;
         let is = model.is * scale;
+        let cgs = model.cgs * scale;
+        let cgd = model.cgd * scale;
         if area <= 0.0
             || multiplier <= 0.0
             || !beta.is_finite()
             || beta <= 0.0
             || !is.is_finite()
             || (model.is > 0.0 && is == 0.0)
+            || !cgs.is_finite()
+            || (model.cgs > 0.0 && cgs == 0.0)
+            || !cgd.is_finite()
+            || (model.cgd > 0.0 && cgd == 0.0)
         {
             return Err(SpicError::Circuit(format!(
                 "invalid JFET scaling AREA={area} M={multiplier} for '{name}'"
@@ -234,6 +240,8 @@ impl<'a> ModelRegistry<'a> {
         }
         model.beta = beta;
         model.is = is;
+        model.cgs = cgs;
+        model.cgd = cgd;
         if !model.valid_temperature_model() {
             return Err(SpicError::Circuit(format!(
                 "invalid JFET temperature parameters in model '{}' for '{name}'",
@@ -292,6 +300,9 @@ impl<'a> ModelRegistry<'a> {
                 "BETA" if value > 0.0 => model.beta = value,
                 "LAMBDA" if value >= 0.0 => model.lambda = value,
                 "PB" if value > 0.0 => model.pb = value,
+                "CGS" if value >= 0.0 => model.cgs = value,
+                "CGD" if value >= 0.0 => model.cgd = value,
+                "FC" if (0.0..1.0).contains(&value) => model.fc = value,
                 "TNOM" if value > -273.15 => model.tnom = value,
                 "N" if value > 0.0 => model.n = value,
                 "EG" if value >= 0.0 => model.eg = value,
@@ -304,8 +315,7 @@ impl<'a> ModelRegistry<'a> {
                 "BETATCE" => model.betatce = Some(value),
                 // Level-1 SPICE defaults are harmless when explicitly listed.
                 "LEVEL" | "B" | "AF" | "GDSNOI" if value == 1.0 => {}
-                "RD" | "RS" | "CGD" | "CGS" | "KF" if value == 0.0 => {}
-                "FC" if value == 0.5 => {}
+                "RD" | "RS" | "KF" if value == 0.0 => {}
                 "NLEV" if value == 2.0 => {}
                 _ => return Err(invalid()),
             }

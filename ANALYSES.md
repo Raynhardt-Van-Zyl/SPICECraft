@@ -112,13 +112,22 @@ Each gate junction uses Shockley current down to −3 times its effective therma
 voltage, then a smooth inverse-cubic continuation toward reverse saturation.
 The [transient solver](spice-core/tests/integration_jfet_bias.rs) reevaluates
 the terminal currents at each Newton trial. AC and pole-zero analysis use the
-same biased Jacobian. This quasi-static model defaults to 27 °C. Intrinsic
-storage and series resistances are unsupported. Use external components for load
-capacitance and source or drain resistance. The [model tests](spice-core/tests/parser_jfet_models.rs)
+same biased Jacobian. The model defaults to 27 °C. Use external resistors
+for nonzero source or drain resistance. The [model tests](spice-core/tests/parser_jfet_models.rs)
 cover invalid values, model selection and nested devices.
 
-For `J1 d g s JN AREA=2 M=3`, each instance multiplies the nominal BETA
-and IS by six. Both factors must be positive. The model accepts a positional
+The [JFET charge tests](spice-core/tests/integration_jfet_depletion.rs) cover
+`CGS` and `CGD`, the gate-source and gate-drain capacitances at zero bias.
+Both default to zero. Each physical junction follows the graded depletion
+law with exponent 0.5, potential `PB` (default 1 V) and forward continuation
+fraction `FC` (default 0.5). Reversing the channel preserves each junction's
+terminals. Frequency-domain analyses include the incremental capacitances.
+Transient analysis tracks both junction charges independently, and
+[distortion](spice-core/tests/integration_jfet_charge_distortion.rs) includes
+their second and third derivatives away from `FC × PB`.
+
+For `J1 d g s JN AREA=2 M=3`, each instance multiplies the nominal BETA,
+IS, CGS and CGD by six. Both factors must be positive. The model accepts a positional
 area after the model name. The [temperature tests](spice-core/tests/integration_jfet_temperature.rs)
 check the following laws. Here r is the kelvin temperature ratio to TNOM,
 Δ is the temperature difference and VT is kT/q at the operating temperature.
@@ -141,7 +150,10 @@ The linear directive, legacy `.AC start stop count`, `AnalysisRequest::Ac` and
 and increasing finite bounds. Linear sweeps may start at zero.
 Decade and octave sweeps require positive frequencies. AC returns all samples or an
 error. Real and complex matrix solutions undergo scaled per-equation residual checks
-with a relative tolerance of 1e−8. Nonlinear devices require a successful DC bias.
+with a relative tolerance of 1e−8. After a failed check, the solver can
+recover values imposed by a single matrix coefficient, such as a grounded
+voltage source. It repeats the same checks on all original equations before
+accepting a corrected solution. Nonlinear devices require a successful DC bias.
 The basic MOSFET model includes gate and body transconductance and drain output conductance.
 The basic MOSFET AC response omits parasitic capacitances. See the [AC tests](spice-core/tests/integration_ac_verification.rs).
 
@@ -456,7 +468,7 @@ before opening the destination. A successful export replaces its contents.
   `AnalysisSpec::DistortionSweep`. The session accepts `AnalysisRequest::DistortionSweep`
   and raw `AnalysisRequest::DistortionLine`.
 - `ComponentPayload::ScaledJfet` stores non-unit area and multiplicity.
-  `JFETModel` includes temperature coefficients and `polarity` with NChannel
+  `JFETModel` includes `fc`, temperature coefficients and `polarity` with NChannel
   as the default. Use `..JFETModel::default()` to retain nominal values. For a P-channel
   device select `JFETPolarity::PChannel`. Match `SubcircuitBodyKind::Jfet` for
   nested instances. The `DifferentialTransfer` variants of `AnalysisDirective`,

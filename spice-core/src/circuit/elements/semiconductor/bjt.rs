@@ -156,22 +156,17 @@ impl BJT {
     }
 
     /// Signed terminal voltages Vb - Ve and Vb - Vc apply to both polarities.
-    pub(crate) fn junction_capacitors(
-        &self,
-        id: usize,
-    ) -> impl Iterator<Item = (CapacitorKey, usize, usize, JunctionCapacitance)> {
+    pub(super) fn junction_capacitors(&self, id: usize) -> [JunctionBranch; 2] {
         let [be, bc] = self.depletion_capacitances();
         [
-            (CapacitorKey::BaseEmitter(id), self.node_b, self.node_e, be),
-            (
+            JunctionBranch::new(CapacitorKey::BaseEmitter(id), self.node_b, self.node_e, be),
+            JunctionBranch::new(
                 CapacitorKey::BaseCollector(id),
                 self.node_b,
                 self.node_c,
                 bc,
             ),
         ]
-        .into_iter()
-        .filter(|&(_, p, n, value)| p != n && value.zero_bias != 0.0)
     }
 
     pub fn new(
@@ -424,15 +419,13 @@ impl Element for BJT {
             .map(|trial| (trial.vbe, trial.vbc))
             .unwrap_or_else(|| (self.default_vbe(), 0.0));
         self.stamp_linearized(eq, vbe, vbc);
-        for (key, p, n, junction) in self.junction_capacitors(element_id) {
-            let voltage = if n == self.node_e { vbe } else { vbc };
-            let (g, history) = accepted.integration.charge_stamp(
-                key,
-                dt,
-                voltage,
-                junction.charge_and_slope(voltage),
-            );
-            eq.stamp_capacitor(p, n, g, history);
+        for branch in self
+            .junction_capacitors(element_id)
+            .into_iter()
+            .filter(JunctionBranch::active)
+        {
+            let voltage = if branch.n == self.node_e { vbe } else { vbc };
+            branch.stamp(eq, dt, accepted, voltage);
         }
     }
 
@@ -458,12 +451,12 @@ impl Element for BJT {
             .copied()
             .unwrap_or(0.0);
         self.stamp_linearized(eq, vb - ve, vb - vc);
-        // The unindexed element API has only previous terminal voltages.
-        let previous = |node| state.node_voltages.get(&node).copied().unwrap_or_default();
-        for (_, p, n, junction) in self.junction_capacitors(0) {
-            let voltage = previous(p) - previous(n);
-            let g = junction.charge_and_slope(voltage).1 / dt;
-            eq.stamp_capacitor(p, n, g, g * voltage);
+        for branch in self
+            .junction_capacitors(0)
+            .into_iter()
+            .filter(JunctionBranch::active)
+        {
+            branch.stamp_euler(eq, dt, state);
         }
     }
 

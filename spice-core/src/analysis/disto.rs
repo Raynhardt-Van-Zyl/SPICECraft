@@ -395,20 +395,26 @@ fn nonlinear_currents(circuit: &Circuit, bias: &ElementState) -> Result<Vec<Curr
         } else if let Some(j) = device.downcast_ref::<JFET>() {
             let model = &j.model;
             if !model.valid_temperature_model()
-                || [model.rd, model.rs, model.cgs, model.cgd]
-                    .into_iter()
-                    .any(|v| v != 0.0)
+                || [model.rd, model.rs].into_iter().any(|v| v != 0.0)
             {
                 return Err(invalid());
             }
             let voltage = |node| bias.node_voltages.get(&node).copied().ok_or_else(invalid);
             let vg = voltage(j.node_g)?;
-            for node in [j.node_d, j.node_s] {
-                let port = Port(j.node_g, node);
-                let derivatives = j
-                    .gate_derivatives(vg - voltage(node)?)
-                    .ok_or_else(invalid)?;
-                junction(port, port, derivatives, (0.0, 0.0));
+            for branch in j.junction_capacitors(id) {
+                if branch.p == branch.n {
+                    continue;
+                }
+                let port = Port(branch.p, branch.n);
+                let v = vg - voltage(branch.n)?;
+                let derivatives = j.gate_derivatives(v).ok_or_else(invalid)?;
+                let charge = branch.model.derivatives(v).ok_or_else(|| {
+                    SpicError::Analysis(format!(
+                        "distortion bias for '{}' is on the gate depletion boundary (FC × PB)",
+                        j.name
+                    ))
+                })?;
+                junction(port, port, derivatives, charge);
             }
             if j.node_d != j.node_s {
                 let polarity = j.polarity();

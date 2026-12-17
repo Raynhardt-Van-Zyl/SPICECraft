@@ -1,7 +1,8 @@
 use crate::analysis::{DCAnalysis, TransientResult};
 use crate::circuit::elements::{
-    uses_nonlinear_bias, Capacitor, CapacitorKey, CurrentSource, ElementState, ElementStateKey,
-    ElementStateSlot, Inductor, MosfetState, SourceWaveform, VoltageSource, BJT, BSIM3, VDMOS,
+    junction_capacitors, uses_nonlinear_bias, Capacitor, CapacitorKey, CurrentSource, ElementState,
+    ElementStateKey, ElementStateSlot, Inductor, MosfetState, SourceWaveform, VoltageSource, BSIM3,
+    VDMOS,
 };
 use crate::circuit::Circuit;
 use crate::solver::integration::BreakpointTable;
@@ -440,9 +441,7 @@ impl TransientAnalysis {
             let device = element.as_any();
             device.is::<Capacitor>()
                 || device.is::<Inductor>()
-                || device
-                    .downcast_ref::<BJT>()
-                    .is_some_and(|q| q.junction_capacitors(id).next().is_some())
+                || junction_capacitors(element.as_ref(), id).next().is_some()
         });
         for element in circuit.elements() {
             let waveform = element
@@ -577,12 +576,6 @@ impl TransientAnalysis {
                     ElementStateKey::new(element_id, ElementStateSlot::CapacitorVoltage),
                     voltage,
                 );
-            } else if let Some(q) = element.as_any().downcast_ref::<BJT>() {
-                for (key, p, n, junction) in q.junction_capacitors(element_id) {
-                    let voltage = Self::node_voltage(solution, p) - Self::node_voltage(solution, n);
-                    let (charge, _) = junction.charge_and_slope(voltage);
-                    state.integration.accept_charge(key, dt, charge);
-                }
             } else if let Some(inductor) = element.as_any().downcast_ref::<Inductor>() {
                 let current = state
                     .branch_currents
@@ -635,6 +628,10 @@ impl TransientAnalysis {
                     gds,
                 };
                 state.set_mosfet_state(element_id, mosfet_state);
+            } else {
+                for branch in junction_capacitors(element.as_ref(), element_id) {
+                    branch.accept(state, dt);
+                }
             }
         }
         if state.time > 0.0 {

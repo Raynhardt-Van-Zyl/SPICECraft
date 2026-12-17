@@ -12,6 +12,7 @@ pub use controlled_sources::{CCCS, CCVS, VCCS, VCVS};
 pub use core::{Element, ElementCapabilities, ElementType, IS, N, VT};
 pub use magnetic::{MagneticCoreModel, MutualInductor, NonlinearMagneticCore};
 pub use passive::{Capacitor, Inductor, Resistor};
+pub(crate) use semiconductor::junction_capacitors;
 pub use semiconductor::{
     BJTModel, BJTPolarity, BSIM3Model, BSIM3Params, Diode, JFETModel, JFETPolarity, Mosfet,
     MosfetModel, MosfetPolarity, VDMOSModel, BJT, BSIM3, FNOM, JFET, VDMOS,

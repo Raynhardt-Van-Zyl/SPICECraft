@@ -1,6 +1,55 @@
 //! Depletion charge of a graded p-n junction. Work in forward-positive
 //! junction coordinates and return signed terminal charge for either polarity.
 
+use super::{CapacitorKey, ElementState};
+use crate::stamping::EquationSystem;
+
+/// Physical junction terminals and their storage history. Orientation stays
+/// fixed when a channel reverses or a transistor switches operating regions.
+pub(crate) struct JunctionBranch {
+    pub key: CapacitorKey,
+    pub p: usize,
+    pub n: usize,
+    pub model: JunctionCapacitance,
+}
+
+impl JunctionBranch {
+    pub fn new(key: CapacitorKey, p: usize, n: usize, model: JunctionCapacitance) -> Self {
+        Self { key, p, n, model }
+    }
+
+    pub fn active(&self) -> bool {
+        self.p != self.n && self.model.zero_bias != 0.0
+    }
+
+    pub fn voltage(&self, state: &ElementState) -> f64 {
+        let value = |node| state.node_voltages.get(&node).copied().unwrap_or_default();
+        value(self.p) - value(self.n)
+    }
+
+    pub fn stamp(&self, eq: &mut EquationSystem, dt: f64, accepted: &ElementState, voltage: f64) {
+        let (g, history) = accepted.integration.charge_stamp(
+            self.key,
+            dt,
+            voltage,
+            self.model.charge_and_slope(voltage),
+        );
+        eq.stamp_capacitor(self.p, self.n, g, history);
+    }
+
+    // The legacy unindexed element API has only previous terminal voltages.
+    pub fn stamp_euler(&self, eq: &mut EquationSystem, dt: f64, state: &ElementState) {
+        let voltage = self.voltage(state);
+        let g = self.model.charge_and_slope(voltage).1 / dt;
+        eq.stamp_capacitor(self.p, self.n, g, g * voltage);
+    }
+
+    pub fn accept(&self, state: &mut ElementState, dt: f64) {
+        let (charge, _) = self.model.charge_and_slope(self.voltage(state));
+        state.integration.accept_charge(self.key, dt, charge);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct JunctionCapacitance {
     pub zero_bias: f64,

@@ -139,8 +139,10 @@ fn invalid_models_identify_the_scoped_device_and_parameter() {
         "PB=-1",
         "RD=1",
         "RS=1",
-        "CGD=1p",
-        "CGS=1p",
+        "CGD=-1p",
+        "CGS=-1p",
+        "FC=1",
+        "FC=-.1",
         "B=.9",
         "TNOM=-273.15",
         "TNOM=-274",
@@ -273,7 +275,7 @@ fn positional_and_named_scaling_agree_for_typed_and_legacy_instances() {
                 J3 c g 0 chip AREA=500m M=.25\n\
                 J4 d g 0 chip\n\
                 J5 e g 0 0 NJFET 2\n\
-                .param x=2\n.model chip PJF (VTO=-3 BETA=250u IS=1p LAMBDA=.02 PB=.75)\n";
+                .param x=2\n.model chip PJF (VTO=-3 BETA=250u IS=1p LAMBDA=.02 PB=.75 CGS=5p CGD=1p FC=.3)\n";
     let mut doc = parse_netlist_document(deck).unwrap();
     doc.source_text.clear();
     assert_eq!(
@@ -303,6 +305,9 @@ fn positional_and_named_scaling_agree_for_typed_and_legacy_instances() {
             assert_eq!(model.vto, -3.);
             assert_eq!(model.lambda, 0.02);
             assert_eq!(model.pb, 0.75);
+            assert_eq!(model.fc, 0.3);
+            assert_eq!(model.cgs, 5e-12 * scale);
+            assert_eq!(model.cgd, 1e-12 * scale);
         }
         let generic = &jfet(&circuit, "J5").model;
         assert_eq!(generic.polarity, NChannel);

@@ -1,3 +1,4 @@
+use super::depletion::JunctionCapacitance;
 use super::*;
 use crate::stamping::{ComplexEquationSystem, EquationSystem};
 use num_complex::Complex64;
@@ -26,13 +27,15 @@ pub struct JFETModel {
     /// Pinch-off voltage in channel coordinates. A depletion device uses
     /// a negative value for either channel polarity.
     pub vto: f64,
-    /// External series resistances and junction capacitances are reserved
-    /// for future models. Use zero for the quasi-static level-1 channel.
+    /// Series resistance remains external to the intrinsic channel.
     pub rd: f64,
     pub rs: f64,
+    /// Zero-bias gate-drain and gate-source depletion capacitances in farads.
     pub cgd: f64,
     pub cgs: f64,
+    /// Nominal gate potential in volts and forward continuation fraction.
     pub pb: f64,
+    pub fc: f64,
     /// Reference and operating temperatures in °C.
     pub tnom: f64,
     pub temperature_c: f64,
@@ -64,6 +67,7 @@ impl Default for JFETModel {
             cgd: 0.0,
             cgs: 0.0,
             pb: 1.0,
+            fc: 0.5,
             tnom: 27.0,
             temperature_c: 27.0,
             n: 1.0,
@@ -103,6 +107,23 @@ impl JFETModel {
         (self.is * scale.exp(), nvt)
     }
 
+    fn depletion_capacitances(&self) -> [JunctionCapacitance; 2] {
+        let polarity = match self.polarity {
+            JFETPolarity::NChannel => 1.0,
+            JFETPolarity::PChannel => -1.0,
+        };
+        [self.cgs, self.cgd].map(|zero_bias| {
+            JunctionCapacitance {
+                zero_bias,
+                potential: self.pb,
+                grading: 0.5,
+                fc: self.fc,
+                polarity,
+            }
+            .at_temperature(self.tnom, self.temperature_c)
+        })
+    }
+
     pub(crate) fn valid_temperature_model(&self) -> bool {
         let (beta, threshold) = self.channel_parameters();
         let (is, nvt) = self.junction_parameters();
@@ -118,6 +139,12 @@ impl JFETModel {
             && [self.vto, self.xti, self.tcv, self.bex, threshold]
                 .into_iter()
                 .all(f64::is_finite)
+            && self.pb.is_finite()
+            && self.pb > 0.0
+            && self
+                .depletion_capacitances()
+                .iter()
+                .all(JunctionCapacitance::valid)
             && self.vtotc.is_none_or(f64::is_finite)
             && self.betatce.is_none_or(f64::is_finite)
             && is.is_finite()
@@ -141,6 +168,15 @@ impl JFET {
             JFETPolarity::NChannel => 1.0,
             JFETPolarity::PChannel => -1.0,
         }
+    }
+
+    /// Gate storage follows the physical leads even when Vds changes sign.
+    pub(crate) fn junction_capacitors(&self, id: usize) -> [JunctionBranch; 2] {
+        let [gs, gd] = self.model.depletion_capacitances();
+        [
+            JunctionBranch::new(CapacitorKey::GateSource(id), self.node_g, self.node_s, gs),
+            JunctionBranch::new(CapacitorKey::GateDrain(id), self.node_g, self.node_d, gd),
+        ]
     }
 
     /// Intrinsic drain-to-source channel current and its partial derivatives
@@ -285,7 +321,12 @@ impl JFET {
         });
     }
 
-    fn stamp_small_signal(&self, eq: &mut ComplexEquationSystem, state: Option<&ElementState>) {
+    fn stamp_small_signal(
+        &self,
+        eq: &mut ComplexEquationSystem,
+        omega: f64,
+        state: Option<&ElementState>,
+    ) {
         self.linearize(state, |row, gains, _| {
             for (node, gain) in gains {
                 if node != 0 && gain != 0.0 {
@@ -293,6 +334,15 @@ impl JFET {
                 }
             }
         });
+        for branch in self
+            .junction_capacitors(0)
+            .into_iter()
+            .filter(JunctionBranch::active)
+        {
+            let voltage = state.map_or(0.0, |bias| branch.voltage(bias));
+            let (_, c) = branch.model.charge_and_slope(voltage);
+            eq.stamp_capacitor(branch.p, branch.n, omega * c);
+        }
     }
 }
 
@@ -325,22 +375,47 @@ impl Element for JFET {
         self.stamp_real(eq, Some(state));
     }
 
-    fn stamp_ac(&self, eq: &mut ComplexEquationSystem, _: f64) {
-        self.stamp_small_signal(eq, None);
+    fn stamp_ac(&self, eq: &mut ComplexEquationSystem, omega: f64) {
+        self.stamp_small_signal(eq, omega, None);
     }
 
     fn stamp_ac_operating_point(
         &self,
         eq: &mut ComplexEquationSystem,
-        _: f64,
+        omega: f64,
         state: &ElementState,
         _: usize,
     ) {
-        self.stamp_small_signal(eq, Some(state));
+        self.stamp_small_signal(eq, omega, Some(state));
     }
 
-    fn stamp_transient(&self, eq: &mut EquationSystem, _: f64, state: &ElementState) {
+    fn stamp_transient_operating_point(
+        &self,
+        eq: &mut EquationSystem,
+        dt: f64,
+        accepted: &ElementState,
+        bias: &ElementState,
+        id: usize,
+    ) {
+        self.stamp_real(eq, Some(bias));
+        for branch in self
+            .junction_capacitors(id)
+            .into_iter()
+            .filter(JunctionBranch::active)
+        {
+            branch.stamp(eq, dt, accepted, branch.voltage(bias));
+        }
+    }
+
+    fn stamp_transient(&self, eq: &mut EquationSystem, dt: f64, state: &ElementState) {
         self.stamp_real(eq, Some(state));
+        for branch in self
+            .junction_capacitors(0)
+            .into_iter()
+            .filter(JunctionBranch::active)
+        {
+            branch.stamp_euler(eq, dt, state);
+        }
     }
 
     fn set_temperature(&mut self, celsius: f64) {

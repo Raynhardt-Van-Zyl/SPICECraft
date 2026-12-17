@@ -197,6 +197,23 @@ impl ComplexEquationSystem {
         }
     }
 
+    pub(crate) fn stamp_capacitor(&mut self, p: usize, n: usize, susceptance: f64) {
+        if p == n {
+            return;
+        }
+        let y = Complex64::new(0.0, susceptance);
+        if p > 0 {
+            self.add_matrix(p - 1, p - 1, y);
+        }
+        if n > 0 {
+            self.add_matrix(n - 1, n - 1, y);
+        }
+        if p > 0 && n > 0 {
+            self.add_matrix(p - 1, n - 1, -y);
+            self.add_matrix(n - 1, p - 1, -y);
+        }
+    }
+
     pub fn add_rhs(&mut self, row: usize, val: Complex64) {
         if row < self.num_nodes {
             self.rhs[row] += val;

@@ -437,7 +437,7 @@ fn noise_sources<'a>(
             ElementType::JFET => {
                 let jfet = device.downcast_ref::<JFET>().ok_or_else(unavailable)?;
                 let model = &jfet.model;
-                if model.rd != 0.0 || model.rs != 0.0 || model.cgs != 0.0 || model.cgd != 0.0 {
+                if model.rd != 0.0 || model.rs != 0.0 || !model.valid_temperature_model() {
                     return Err(unavailable());
                 }
                 let state = bias.ok_or_else(unavailable)?;

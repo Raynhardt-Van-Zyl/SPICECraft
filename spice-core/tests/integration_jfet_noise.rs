@@ -115,3 +115,21 @@ fn unsupported_typed_access_resistance_is_not_silently_ignored() {
         "{error}"
     );
 }
+
+#[test]
+fn gate_depletion_filters_resistor_noise_without_generating_extra_noise() {
+    // Both junctions are reverse-biased by 1 V. At PB=1 their total
+    // incremental capacitance is 3 nF / sqrt(2). The channel is shorted.
+    let circuit = parse_netlist(
+        "V1 in 0 -1\nR1 in out 10k\nJ1 0 out 0 JM\n.MODEL JM NJF(IS=0 CGS=2n CGD=1n)\n",
+    )
+    .unwrap();
+    let c = 3e-9 / 2f64.sqrt();
+    for point in NoiseAnalysis::new(100., 1e6, 5).run(&circuit).unwrap() {
+        let expected =
+            (4. * KB * T / 1e4).sqrt() / (1e-4 + 1e-12_f64).hypot(TAU * point.frequency * c);
+        close(point.total_noise, expected);
+        assert_eq!(point.contributions.len(), 1);
+        assert_eq!(point.contributions[0].source_name, "R1");
+    }
+}

@@ -14,3 +14,24 @@ pub use mosfet::{Mosfet, MosfetModel, MosfetPolarity};
 pub use vdmos::{VDMOSModel, VDMOS};
 
 use super::*;
+use depletion::JunctionBranch;
+
+/// The same physical branches drive both the source-event policy and
+/// the charge history committed after a successful transient trial.
+pub(crate) fn junction_capacitors(
+    element: &dyn Element,
+    id: usize,
+) -> impl Iterator<Item = JunctionBranch> {
+    let device = element.as_any();
+    let branches = if let Some(q) = device.downcast_ref::<BJT>() {
+        Some(q.junction_capacitors(id))
+    } else {
+        device
+            .downcast_ref::<JFET>()
+            .map(|j| j.junction_capacitors(id))
+    };
+    branches
+        .into_iter()
+        .flatten()
+        .filter(JunctionBranch::active)
+}

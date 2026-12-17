@@ -132,23 +132,7 @@ impl Element for Capacitor {
     fn stamp_dc(&self, _eq: &mut crate::stamping::EquationSystem) {}
 
     fn stamp_ac(&self, eq: &mut crate::stamping::ComplexEquationSystem, omega: f64) {
-        let c = Complex64::new(0.0, omega * self.value);
-        let n = eq.num_nodes;
-
-        if self.node_p > 0 && self.node_p <= n {
-            let idx_p = self.node_p - 1;
-            eq.add_matrix(idx_p, idx_p, c);
-        }
-        if self.node_n > 0 && self.node_n <= n {
-            let idx_n = self.node_n - 1;
-            eq.add_matrix(idx_n, idx_n, c);
-        }
-        if self.node_p > 0 && self.node_n > 0 && self.node_p <= n && self.node_n <= n {
-            let idx_p = self.node_p - 1;
-            let idx_n = self.node_n - 1;
-            eq.add_matrix(idx_p, idx_n, -(c));
-            eq.add_matrix(idx_n, idx_p, -(c));
-        }
+        eq.stamp_capacitor(self.node_p, self.node_n, omega * self.value);
     }
 
     fn stamp_transient(
