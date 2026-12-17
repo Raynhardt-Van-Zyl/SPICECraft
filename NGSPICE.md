@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 33 [reference tests](spice-core/tests/ngspice_reference.rs) compare 314 scalar
+The 35 [reference tests](spice-core/tests/ngspice_reference.rs) compare 410 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -24,6 +24,7 @@ control commands or output conventions.
 | Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |
 | Diode-connected NPN at 1 mA and 20, 60 and 100 °C | 2 µV absolute and on changes from 20 °C |
 | NJF and PJF amplifier output and signed AC supply current in saturation and the linear region | 1 µV absolute on DC bias and 1 ppm per AC component at 1 kHz |
+| NJF and PJF channel, load, output and input noise at 100 Hz, 1 kHz and 10 kHz | 1 ppm relative in V/√Hz |
 | Forward-biased NJF and PJF gate junctions | 2 µV absolute on DC bias and 5 ppm on AC voltage at 1 kHz |
 | MOS1 output voltage at −20, 20, 60 and 100 °C | 1 µV absolute through 60 °C and 5 µV at 100 °C |
 | MOS1 output voltage at 0, 0.5 and 1 V reverse body bias | 1 µV absolute |
@@ -132,6 +133,14 @@ series resistances.
 A separate test grounds both ends of the channel and uses `IS=2e-12`.
 The two gate junctions share 200 µA of forward bias. The test checks the
 gate voltage near ±0.459 V and the incremental voltage for a 1 mA AC drive.
+
+The noise tests repeat all eight amplifier configurations with `NLEV=2`.
+Setting ngspice to 26.85 °C matches SPICECraft's default 300 K noise
+temperature. Each test compares the channel and load resistor contributions
+at the output with `onoise_j1_id` and `onoise_r1_thermal`, then checks the
+total output and equivalent gate input noise. At 1 kHz the channel alone
+contributes about 2.36 nV/√Hz in saturation and 0.749 nV/√Hz in the ohmic
+region. These fixtures cover white thermal noise and omit flicker noise.
 
 ## Level 1 MOSFETs
 

@@ -1,6 +1,6 @@
 //! Optional comparisons against the ngspice executable. See NGSPICE.md.
 use spice_core::analysis::{
-    noise::NoiseInputKind, ACAnalysis, ACSweepMode, DCAnalysis, NoiseAnalysis, PZResult,
+    ACAnalysis, ACSweepMode, DCAnalysis, NoiseAnalysis, NoiseInputKind, NoiseType, PZResult,
     SensResult, TransientAnalysis,
 };
 use spice_core::engine::{
@@ -1093,18 +1093,22 @@ fn pjf_common_source_bias_and_gain() {
     compare_jfet_amplifier("PJF", -1.0);
 }
 
-fn compare_jfet_amplifier(model: &str, sign: f64) {
+fn jfet_amplifier(model: &str, terminals: &str, rail: f64) -> String {
     // ngspice uses VTO=-2 for both depletion-mode polarities. Keep the
     // positive AC drive while reversing the DC supplies for the P-channel case.
+    format!(
+        "* Common-source JFET\nVdd rail 0 DC {rail}\nVg gate 0 DC {} AC 1\n\
+         R1 rail out 1k\nC1 out 0 100n\nJ1 {terminals} MOD\n\
+         .MODEL MOD {model}(LEVEL=1 BETA=200u VTO=-2 LAMBDA=0.02 IS=1e-14 NLEV=2)\n",
+        -0.5 * rail.signum()
+    )
+}
+
+fn compare_jfet_amplifier(model: &str, sign: f64) {
     for terminals in ["out gate 0", "0 gate out"] {
         for supply in [10.0, 0.5] {
             let rail = sign * supply;
-            let deck = format!(
-                "* Common-source JFET\nVdd rail 0 DC {rail}\nVg gate 0 DC {} AC 1\n\
-                 R1 rail out 1k\nC1 out 0 100n\nJ1 {terminals} MOD\n\
-                 .MODEL MOD {model}(LEVEL=1 BETA=200u VTO=-2 LAMBDA=0.02 IS=1e-14)\n",
-                -0.5 * sign
-            );
+            let deck = jfet_amplifier(model, terminals, rail);
             let session = SimulationSession::from_netlist(&deck).unwrap();
             let circuit = session.circuit();
             let out = circuit.get_node_index("out").unwrap() - 1;
@@ -1138,6 +1142,77 @@ fn compare_jfet_amplifier(model: &str, sign: f64) {
                     0.0,
                     1e-6,
                 );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn njf_channel_and_load_noise() {
+    compare_jfet_noise("NJF", 1.0);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn pjf_channel_and_load_noise() {
+    compare_jfet_noise("PJF", -1.0);
+}
+
+fn compare_jfet_noise(model: &str, sign: f64) {
+    let probes = [
+        "onoise_j1_id",
+        "onoise_r1_thermal",
+        "onoise_spectrum",
+        "inoise_spectrum",
+    ];
+    for terminals in ["out gate 0", "0 gate out"] {
+        for supply in [10.0, 0.5] {
+            let rail = sign * supply;
+            let deck = jfet_amplifier(model, terminals, rail);
+            let session = SimulationSession::from_netlist(&deck).unwrap();
+            let samples = NoiseAnalysis::new(100.0, 1e4, 1)
+                .run_sweep_with_input(session.circuit(), "Vg", ACSweepMode::Decade)
+                .unwrap();
+            // Match the default 300 K noise temperature and request individual
+            // source contributions at every frequency with ngspice's final 1.
+            let names: [String; 12] =
+                std::array::from_fn(|i| format!("{}[{}]", probes[i % 4], i / 4));
+            let reference = ngspice(
+                &deck,
+                "set temp=26.85\nnoise v(out) Vg dec 1 100 10k 1\nsetplot noise1",
+                names,
+            );
+            assert_eq!(samples.len(), 3);
+            for (point, expected) in samples.iter().zip(reference.as_chunks::<4>().0) {
+                assert_eq!(point.input_kind, NoiseInputKind::Voltage);
+                assert_eq!(point.output.contributions.len(), 2);
+                let thermal = |name: &str| {
+                    let source = point
+                        .output
+                        .contributions
+                        .iter()
+                        .find(|item| item.source_name == name)
+                        .unwrap();
+                    assert_eq!(source.noise_type, NoiseType::Thermal);
+                    source.value
+                };
+                let actual = [
+                    thermal("J1"),
+                    thermal("R1"),
+                    point.output.total_noise,
+                    point.input_noise.unwrap(),
+                ];
+                let freq = point.output.frequency;
+                for ((quantity, value), &target) in probes.into_iter().zip(actual).zip(expected) {
+                    compare(
+                        &format!("{model} ({terminals}) Vdd={rail} V {quantity} at {freq} Hz"),
+                        value,
+                        target,
+                        0.0,
+                        1e-6,
+                    );
+                }
             }
         }
     }
