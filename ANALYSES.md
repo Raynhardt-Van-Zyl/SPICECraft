@@ -108,13 +108,28 @@ overdrive u above cutoff and drain voltage x in local channel coordinates,
 the injecting terminal. The derivative with respect to external drain voltage
 then includes the local transconductance.
 
-Both gate junctions contribute Shockley current and incremental conductance.
+Each gate junction uses Shockley current down to −3 times its effective thermal
+voltage, then a smooth inverse-cubic continuation toward reverse saturation.
 The [transient solver](spice-core/tests/integration_jfet_bias.rs) reevaluates
 the terminal currents at each Newton trial. AC and pole-zero analysis use the
-same biased Jacobian. This quasi-static model runs at 27 °C. Intrinsic storage
-and series resistances are unsupported. Use external components for load
+same biased Jacobian. This quasi-static model defaults to 27 °C. Intrinsic
+storage and series resistances are unsupported. Use external components for load
 capacitance and source or drain resistance. The [model tests](spice-core/tests/parser_jfet_models.rs)
 cover invalid values, model selection and nested devices.
+
+For `J1 d g s JN AREA=2 M=3`, each instance multiplies the nominal BETA
+and IS by six. Both factors must be positive. The model accepts a positional
+area after the model name. The [temperature tests](spice-core/tests/integration_jfet_temperature.rs)
+check the following laws. Here r is the kelvin temperature ratio to TNOM,
+Δ is the temperature difference and VT is kT/q at the operating temperature.
+
+- Gate saturation current scales by `r^XTI × exp(EG × (r − 1) / (N × VT))`.
+  The default values are XTI = 0, EG = 1.11 eV and N = 1.
+- Threshold shifts by `VTOTC × Δ` when specified, otherwise by `−TCV × Δ`.
+- BETA scales by `1.01^(BETATCE × Δ)` when specified, otherwise by `r^BEX`.
+
+Both channel coefficients default to no change. Explicit zero VTOTC and
+BETATCE override the alternative coefficients.
 
 ## AC and noise
 
@@ -351,7 +366,9 @@ before opening the destination. A successful export replaces its contents.
   constraints with named branch currents. Conflicting constraints are errors.
   F and H now take positive current into the controlling source's positive
   terminal. This reverses the previous output sign for both devices.
-- `JFETModel` includes `polarity` with NChannel as the default. For a P-channel
+- `ComponentPayload::ScaledJfet` stores non-unit area and multiplicity.
+  `JFETModel` includes temperature coefficients and `polarity` with NChannel
+  as the default. Use `..JFETModel::default()` to retain nominal values. For a P-channel
   device select `JFETPolarity::PChannel`. Match `SubcircuitBodyKind::Jfet` for
   nested instances. The `DifferentialTransfer` variants of `AnalysisDirective`,
   `AnalysisSpec` and `AnalysisRequest` keep both voltage terminals.
