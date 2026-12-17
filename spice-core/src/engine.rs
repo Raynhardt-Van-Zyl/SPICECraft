@@ -195,6 +195,24 @@ impl SimulationSession {
                     result,
                 })
             }
+            AnalysisRequest::DcSweepStep {
+                source,
+                start,
+                stop,
+                step,
+            } => {
+                let result = DCSweepAnalysis::new().sweep_step(
+                    &mut self.circuit,
+                    &source,
+                    start,
+                    stop,
+                    step,
+                )?;
+                Ok(RunOutput::DcSweep {
+                    nodes: self.node_names(),
+                    result,
+                })
+            }
             AnalysisRequest::Ac {
                 start,
                 stop,

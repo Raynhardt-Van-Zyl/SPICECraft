@@ -109,7 +109,7 @@ impl<'a> NetlistParser<'a> {
                 continue;
             }
 
-            if let Some(directive) = Self::parse_analysis_directive(trimmed, &params) {
+            if let Some(directive) = Self::parse_analysis_directive(trimmed, &params)? {
                 analyses.push(directive);
                 continue;
             }

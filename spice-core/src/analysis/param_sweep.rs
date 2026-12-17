@@ -1,6 +1,6 @@
-use super::dc::solve_dc_node_voltages;
+use super::dc::{solve_dc_node_voltages, DCAnalysis};
 use crate::{
-    circuit::Circuit,
+    circuit::{elements::Diode, Circuit, ElementType},
     netlist::{ParameterStep, PreparedNetlist},
     solver::{mna::require_no_live_references, MNAMatrix},
     Result, SpicError,
@@ -90,7 +90,7 @@ impl Default for ParamSweepAnalysis {
 impl ParamSweepAnalysis {
     pub fn new() -> Self {
         Self {
-            inner: crate::solver::NewtonRaphson::default(),
+            inner: DCAnalysis::new().newton,
         }
     }
 
@@ -102,33 +102,19 @@ impl ParamSweepAnalysis {
         end: f64,
         points: usize,
     ) -> Result<StepResult> {
-        MNAMatrix::validate_dc_references(circuit)?;
-        let source_idx = circuit
-            .elements()
-            .iter()
-            .position(|e| e.get_name() == source_name)
-            .ok_or_else(|| {
-                crate::SpicError::Analysis(format!("Source '{}' not found", source_name))
-            })?;
-
-        let original_value = circuit.elements()[source_idx].get_value();
-        let step_values = StepConfig::new_source(source_name, start, end, points).step_values();
-
-        let node_voltages = step_values
-            .iter()
-            .map(|&value| {
-                circuit.elements_mut()[source_idx].set_value(value);
-                MNAMatrix::stamp_dc(circuit).solve_dc()
-            })
-            .collect::<Result<Vec<_>>>();
-        circuit.elements_mut()[source_idx].set_value(original_value);
-
+        let result = super::dc::DCSweepAnalysis { newton: self.inner }.sweep_1d(
+            circuit,
+            source_name,
+            start,
+            end,
+            points,
+        )?;
         Ok(StepResult {
-            step_values,
+            step_values: result.source_values,
             step_type: StepType::Source {
-                name: source_name.to_string(),
+                name: result.source_name,
             },
-            node_voltages: node_voltages?,
+            node_voltages: result.node_voltages,
             measurements: HashMap::new(),
         })
     }
@@ -160,27 +146,7 @@ impl ParamSweepAnalysis {
         points: usize,
     ) -> Result<StepResult> {
         prepared.validate_target(param_name)?;
-        if !start.is_finite() || !end.is_finite() {
-            return Err(SpicError::Analysis(
-                "parameter sweep bounds must be finite".into(),
-            ));
-        }
-        let count = points.max(1);
-        let mut values = sweep_buffer(count)?;
-        values.push(start);
-        if count > 1 {
-            let span = end - start;
-            for index in 1..count - 1 {
-                let fraction = index as f64 / (count - 1) as f64;
-                let value = if span.is_finite() {
-                    span.mul_add(fraction, start)
-                } else {
-                    start * (1.0 - fraction) + end * fraction
-                };
-                push_grid_value(&mut values, value, start, end)?;
-            }
-            push_grid_value(&mut values, end, start, end)?;
-        }
+        let values = fixed_sweep_grid(start, end, points)?;
         self.solve_parameter_trials(prepared, param_name, values)
     }
 
@@ -215,6 +181,9 @@ impl ParamSweepAnalysis {
         })
     }
 
+    /// DC operating points over a temperature grid in degrees Celsius.
+    /// Built-in diodes use their temperature-dependent Shockley model. Other
+    /// built-in semiconductor models are rejected until they implement it.
     pub fn sweep_temp(
         &self,
         circuit: &mut Circuit,
@@ -223,7 +192,41 @@ impl ParamSweepAnalysis {
         points: usize,
     ) -> Result<StepResult> {
         MNAMatrix::validate_dc_references(circuit)?;
-        let step_values = StepConfig::new_temp(start, end, points).step_values();
+        if !(1..=1_000_000).contains(&points) {
+            return Err(SpicError::Analysis(
+                "temperature sweep requires 1 to 1000000 samples".into(),
+            ));
+        }
+        if !start.is_finite() || !end.is_finite() || start <= -273.15 || end <= -273.15 {
+            return Err(SpicError::Analysis(
+                "temperature bounds must be finite and above absolute zero (-273.15 °C)".into(),
+            ));
+        }
+        let mut needs_bias = false;
+        for element in circuit.elements() {
+            if matches!(
+                element.element_type(),
+                ElementType::Diode
+                    | ElementType::Mosfet
+                    | ElementType::VDMOS
+                    | ElementType::BJT
+                    | ElementType::JFET
+                    | ElementType::BSIM3
+            ) && !element.capabilities().supports_temperature
+            {
+                return Err(SpicError::Analysis(format!(
+                    "temperature sweep unsupported for {:?} '{}'",
+                    element.element_type(),
+                    element.get_name()
+                )));
+            }
+            needs_bias |= element.as_any().is::<Diode>()
+                || matches!(
+                    element.element_type(),
+                    ElementType::VoltageControlledSwitch | ElementType::CurrentControlledSwitch
+                );
+        }
+        let step_values = fixed_sweep_grid(start, end, points)?;
         let original_temperatures = circuit
             .elements()
             .iter()
@@ -235,8 +238,21 @@ impl ParamSweepAnalysis {
             .map(|&temperature| {
                 for element in circuit.elements_mut() {
                     element.set_temperature(temperature);
+                    if let Some(diode) = element.as_any().downcast_ref::<Diode>() {
+                        if !diode.valid_temperature_model() {
+                            return Err(SpicError::Analysis(format!(
+                                "diode '{}' model out of range at {temperature} °C",
+                                diode.name
+                            )));
+                        }
+                    }
                 }
-                MNAMatrix::stamp_dc(circuit).solve_dc()
+                if needs_bias {
+                    DCAnalysis { newton: self.inner }.run(circuit)
+                } else {
+                    // One DC stamp suffices for linear circuits and custom probes.
+                    solve_dc_node_voltages(circuit)
+                }
             })
             .collect::<Result<Vec<_>>>();
         for (element, original_temperature) in
@@ -252,6 +268,31 @@ impl ParamSweepAnalysis {
             measurements: HashMap::new(),
         })
     }
+}
+
+pub(super) fn fixed_sweep_grid(start: f64, end: f64, points: usize) -> Result<Vec<f64>> {
+    if !start.is_finite() || !end.is_finite() {
+        return Err(SpicError::Analysis(
+            "parameter sweep bounds must be finite".into(),
+        ));
+    }
+    let count = points.max(1);
+    let mut values = sweep_buffer(count)?;
+    values.push(start);
+    if count > 1 {
+        let span = end - start;
+        for index in 1..count - 1 {
+            let fraction = index as f64 / (count - 1) as f64;
+            let value = if span.is_finite() {
+                span.mul_add(fraction, start)
+            } else {
+                start * (1.0 - fraction) + end * fraction
+            };
+            push_grid_value(&mut values, value, start, end)?;
+        }
+        push_grid_value(&mut values, end, start, end)?;
+    }
+    Ok(values)
 }
 
 const MAX_EXACT_GRID_INDEX: u64 = 1 << f64::MANTISSA_DIGITS;

@@ -1,8 +1,10 @@
 use crate::circuit::elements::{
-    BJTState, Capacitor, Diode, DiodeState, ElementType, Inductor, Mosfet, MosfetState, Resistor,
-    BJT,
+    BJTPolarity, BJTState, Capacitor, CurrentSource, Diode, DiodeState, ElementType, Inductor,
+    Mosfet, MosfetState, Resistor, VoltageSource, BJT,
 };
-use crate::circuit::{Circuit, Element, ElementState};
+use crate::circuit::{
+    Circuit, CurrentControlledSwitch, Element, ElementState, VoltageControlledSwitch,
+};
 use crate::solver::mna::first_live_source_name;
 use crate::solver::{MNAMatrix, NewtonRaphson};
 use crate::{Result, SpicError};
@@ -94,7 +96,10 @@ impl Default for DCAnalysis {
 impl DCAnalysis {
     pub fn new() -> Self {
         Self {
-            newton: NewtonRaphson::default(),
+            newton: NewtonRaphson {
+                max_iterations: 200,
+                ..Default::default()
+            },
         }
     }
 
@@ -128,14 +133,21 @@ impl DCAnalysis {
         &self,
         circuit: &Circuit,
     ) -> Result<(DVector<f64>, ElementState)> {
-        const MAX_ITERATIONS: usize = 200;
-        const VOLTAGE_TOLERANCE: f64 = 1e-6;
-
-        let has_live_references = first_live_source_name(circuit).is_some();
+        if !self.newton.vntol.is_finite() || self.newton.vntol <= 0.0 {
+            return Err(SpicError::Analysis(
+                "DC voltage tolerance must be finite and positive".into(),
+            ));
+        }
+        let has_switches = circuit.elements().iter().any(|e| {
+            matches!(
+                e.element_type(),
+                ElementType::VoltageControlledSwitch | ElementType::CurrentControlledSwitch
+            )
+        });
         let mut state = ElementState::new();
         let mut previous: Option<DVector<f64>> = None;
 
-        for iteration in 0..MAX_ITERATIONS {
+        for iteration in 0..self.newton.max_iterations {
             let mut mna = MNAMatrix::stamp_operating_point(circuit, &state);
             let solved_full = mna.solve_dc()?;
             let solved = mna.node_solution(&solved_full);
@@ -160,26 +172,49 @@ impl DCAnalysis {
                 })
                 .unwrap_or(f64::INFINITY);
 
+            // A threshold crossing changes the circuit topology even when the
+            // control signal changed by less than the voltage tolerance.
+            let mut switched = false;
+            if has_switches {
+                let mut next = ElementState::new();
+                next.node_voltages
+                    .extend(solution.iter().enumerate().map(|(i, &v)| (i + 1, v)));
+                next.branch_currents = mna.branch_current_solution(&solved_full);
+                for element in circuit.elements() {
+                    let device = element.as_any();
+                    if let Some(sw) = device.downcast_ref::<VoltageControlledSwitch>() {
+                        switched |= sw.resistance_for_control(sw.control_voltage(&state))
+                            != sw.resistance_for_control(sw.control_voltage(&next));
+                    } else if let Some(sw) = device.downcast_ref::<CurrentControlledSwitch>() {
+                        if !next
+                            .branch_currents
+                            .contains_key(&sw.voltage_source_name.to_ascii_lowercase())
+                        {
+                            return Err(SpicError::Analysis(format!(
+                                "unknown sense branch '{}' for switch '{}'",
+                                sw.voltage_source_name, sw.name
+                            )));
+                        }
+                        switched |= sw.resistance_for_state(Some(&state))
+                            != sw.resistance_for_state(Some(&next));
+                    }
+                }
+                state.node_voltages = next.node_voltages;
+                state.branch_currents = next.branch_currents;
+            }
+
             let state_delta = Self::update_device_state(circuit, &solution, &mut state);
 
-            if max_delta.max(state_delta) < VOLTAGE_TOLERANCE {
+            if !switched && max_delta.max(state_delta) < self.newton.vntol {
                 return Ok((solution, state));
             }
 
             previous = Some(solution);
         }
 
-        if has_live_references {
-            return Err(crate::SpicError::ConvergenceFailed {
-                iterations: MAX_ITERATIONS,
-            });
-        }
-
-        previous
-            .map(|solution| (solution, state))
-            .ok_or(crate::SpicError::Analysis(
-                "DC operating point did not produce a solution".to_string(),
-            ))
+        Err(SpicError::ConvergenceFailed {
+            iterations: self.newton.max_iterations,
+        })
     }
 
     fn node_voltage(solution: &DVector<f64>, node_idx: usize) -> f64 {
@@ -258,15 +293,19 @@ impl DCAnalysis {
                         let ve = Self::node_voltage(solution, bjt.node_e);
                         let raw_vbe = vb - ve;
                         let raw_vbc = vb - vc;
-                        let (vbe, vbc) =
-                            if let Some(previous) = previous_bjt_states.get(&element_id) {
-                                (
-                                    Self::limit_junction_voltage(raw_vbe, previous.vbe),
-                                    Self::limit_junction_voltage(raw_vbc, previous.vbc),
-                                )
-                            } else {
-                                (raw_vbe.clamp(-5.0, 1.0), raw_vbc.clamp(-5.0, 1.0))
-                            };
+                        // Only forward bias needs exponential limiting. A fixed reverse
+                        // clamp leaves normal high-voltage stages permanently unconverged.
+                        let polarity = match bjt.model.polarity {
+                            BJTPolarity::Npn => 1.0,
+                            BJTPolarity::Pnp => -1.0,
+                        };
+                        let previous = previous_bjt_states.get(&element_id);
+                        let limit = |raw: f64, old: Option<f64>| {
+                            let ceiling = old.map_or(1.0, |v| (polarity * v).max(0.0) + 0.2);
+                            polarity * (polarity * raw).min(ceiling.min(1.0))
+                        };
+                        let vbe = limit(raw_vbe, previous.map(|v| v.vbe));
+                        let vbc = limit(raw_vbc, previous.map(|v| v.vbc));
                         max_state_delta = max_state_delta
                             .max((raw_vbe - vbe).abs())
                             .max((raw_vbc - vbc).abs());
@@ -294,12 +333,6 @@ impl DCAnalysis {
 
         max_state_delta
     }
-
-    fn limit_junction_voltage(candidate: f64, previous: f64) -> f64 {
-        let max_step = 0.2;
-        let delta = (candidate - previous).clamp(-max_step, max_step);
-        (previous + delta).clamp(-5.0, 1.0)
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -322,17 +355,34 @@ impl Default for DCSweepAnalysis {
 impl DCSweepAnalysis {
     pub fn new() -> Self {
         Self {
-            newton: NewtonRaphson::default(),
+            newton: DCAnalysis::new().newton,
         }
     }
 
-    fn find_source_index(circuit: &Circuit, source_name: &str) -> Option<usize> {
-        circuit
+    fn find_source_index(circuit: &Circuit, source_name: &str) -> Result<usize> {
+        let mut sources = circuit
             .elements()
             .iter()
-            .position(|e| e.get_name() == source_name)
+            .enumerate()
+            .filter(|(_, e)| e.get_name().eq_ignore_ascii_case(source_name));
+        let (index, element) = sources
+            .next()
+            .ok_or_else(|| SpicError::Analysis(format!("Source '{source_name}' not found")))?;
+        if sources.next().is_some() {
+            return Err(SpicError::Analysis(format!(
+                "Ambiguous source '{source_name}'"
+            )));
+        }
+        let device = element.as_any();
+        if !device.is::<VoltageSource>() && !device.is::<CurrentSource>() {
+            return Err(SpicError::Analysis(format!(
+                "'{source_name}' must be an independent voltage or current source"
+            )));
+        }
+        Ok(index)
     }
 
+    /// Sweep a fixed number of evenly spaced samples, including both endpoints for points > 1.
     pub fn sweep_1d(
         &self,
         circuit: &mut Circuit,
@@ -341,42 +391,61 @@ impl DCSweepAnalysis {
         end: f64,
         points: usize,
     ) -> Result<DCSweepResult> {
-        let source_idx = Self::find_source_index(circuit, source_name).ok_or_else(|| {
-            crate::SpicError::Analysis(format!("Source '{}' not found", source_name))
-        })?;
-
-        let original_value = circuit.elements()[source_idx].get_value();
-
-        let step = if points > 1 {
-            (end - start) / (points - 1) as f64
-        } else {
-            0.0
-        };
-
-        let mut source_values = Vec::with_capacity(points);
-        let mut node_voltages = Vec::with_capacity(points);
-
-        for i in 0..points {
-            let value = start + step * i as f64;
-            circuit.elements_mut()[source_idx].set_value(value);
-
-            let solution = match DCAnalysis::new().run(circuit) {
-                Ok(solution) => solution,
-                Err(error) => {
-                    circuit.elements_mut()[source_idx].set_value(original_value);
-                    return Err(error);
-                }
-            };
-
-            source_values.push(value);
-            node_voltages.push(solution);
+        if !(1..=1_000_000).contains(&points) {
+            return Err(SpicError::Analysis(
+                "DC sweep requires 1 to 1000000 samples".into(),
+            ));
         }
+        let values = super::param_sweep::fixed_sweep_grid(start, end, points)?;
+        self.sweep_values(circuit, source_name, values)
+    }
 
-        circuit.elements_mut()[source_idx].set_value(original_value);
+    /// Sweep in signed increments. An off-grid stop is a bound, not an extra sample.
+    pub fn sweep_step(
+        &self,
+        circuit: &mut Circuit,
+        source_name: &str,
+        start: f64,
+        end: f64,
+        step: f64,
+    ) -> Result<DCSweepResult> {
+        let values = crate::netlist::ParameterStep::from_literals(
+            source_name,
+            &start.to_string(),
+            &end.to_string(),
+            &step.to_string(),
+        )
+        .and_then(|grid| grid.increment_grid())
+        .map_err(|error| {
+            SpicError::Analysis(format!("invalid .DC grid for '{source_name}': {error}"))
+        })?;
+        self.sweep_values(circuit, source_name, values)
+    }
+
+    fn sweep_values(
+        &self,
+        circuit: &mut Circuit,
+        source_name: &str,
+        source_values: Vec<f64>,
+    ) -> Result<DCSweepResult> {
+        let index = Self::find_source_index(circuit, source_name)?;
+        MNAMatrix::validate_dc_references(circuit)?;
+        let original = circuit.elements()[index].get_value();
+        let analysis = DCAnalysis {
+            newton: self.newton,
+        };
+        let samples = source_values
+            .iter()
+            .map(|&value| {
+                circuit.elements_mut()[index].set_value(value);
+                analysis.run(circuit)
+            })
+            .collect::<Result<Vec<_>>>();
+        circuit.elements_mut()[index].set_value(original);
 
         Ok(DCSweepResult {
             source_values,
-            node_voltages,
+            node_voltages: samples?,
             source_name: source_name.to_string(),
         })
     }
@@ -404,7 +473,7 @@ impl Default for TransferFunctionAnalysis {
 impl TransferFunctionAnalysis {
     pub fn new() -> Self {
         Self {
-            newton: NewtonRaphson::default(),
+            newton: DCAnalysis::new().newton,
         }
     }
 
@@ -414,53 +483,62 @@ impl TransferFunctionAnalysis {
         input_source: &str,
         output_node: &str,
     ) -> Result<TFResult> {
-        let num_nodes = circuit.node_count();
-        let num_unknowns = num_nodes.saturating_sub(1);
+        let output = circuit
+            .get_node_index(output_node)
+            .ok_or_else(|| SpicError::Analysis(format!("Node '{output_node}' not found")))?;
+        let source = DCSweepAnalysis::find_source_index(circuit, input_source)?;
+        let source = circuit.elements()[source].as_any();
 
-        if num_unknowns == 0 {
-            return Err(crate::SpicError::Analysis(
-                "Not enough nodes for transfer function analysis".to_string(),
-            ));
-        }
-
-        let output_node_idx = circuit.get_node_index(output_node).ok_or_else(|| {
-            crate::SpicError::Analysis(format!("Node '{}' not found", output_node))
-        })?;
-
-        let source_idx =
-            DCSweepAnalysis::find_source_index(circuit, input_source).ok_or_else(|| {
-                crate::SpicError::Analysis(format!("Source '{}' not found", input_source))
-            })?;
-
-        let source_value = circuit.elements()[source_idx].get_value();
-
-        let delta_v = 0.001;
-        circuit.elements_mut()[source_idx].set_value(source_value + delta_v);
-
-        let operating_points = DCAnalysis::new().run(circuit).and_then(|op1| {
-            circuit.elements_mut()[source_idx].set_value(source_value - delta_v);
-            DCAnalysis::new().run(circuit).map(|op2| (op1, op2))
-        });
-        circuit.elements_mut()[source_idx].set_value(source_value);
-        let (op1, op2) = operating_points?;
-
-        let output_matrix_idx = output_node_idx.saturating_sub(1);
-
-        if output_matrix_idx >= op1.len() {
-            return Err(crate::SpicError::Analysis(format!(
-                "Node index {} out of range for solution vector",
-                output_node_idx
+        // Keep the Jacobian at the nominal bias. Zeroing its RHS removes independent
+        // excitations and nonlinear device offsets without changing the linearization.
+        let dc = DCAnalysis {
+            newton: self.newton,
+        };
+        let (_, state) = dc.operating_point_state(circuit)?;
+        let mut mna = MNAMatrix::stamp_operating_point(circuit, &state);
+        mna.eq.rhs.fill(0.0);
+        let (response, input_impedance) = if let Some(v) = source.downcast_ref::<VoltageSource>() {
+            let branch = mna
+                .eq
+                .branch_current_index(&v.name)
+                .ok_or_else(|| SpicError::Analysis(format!("No branch for '{input_source}'")))?;
+            mna.eq.rhs[branch] = 1.0;
+            let response = mna.solve_dc()?;
+            // Branch current is positive into the supply, opposite to load current.
+            let impedance = -1.0 / response[branch];
+            (response, impedance)
+        } else if let Some(i) = source.downcast_ref::<CurrentSource>() {
+            // A positive source current flows from the positive pin to the negative pin.
+            if i.node_p != 0 {
+                mna.eq.add_rhs(i.node_p - 1, -1.0);
+            }
+            if i.node_n != 0 {
+                mna.eq.add_rhs(i.node_n - 1, 1.0);
+            }
+            let response = mna.solve_dc()?;
+            let impedance = DCAnalysis::node_voltage(&response, i.node_n)
+                - DCAnalysis::node_voltage(&response, i.node_p);
+            (response, impedance)
+        } else {
+            return Err(SpicError::Analysis(format!(
+                "Unsupported source '{input_source}'"
+            )));
+        };
+        if !input_impedance.is_finite() {
+            return Err(SpicError::Analysis(format!(
+                "Non-finite input impedance at '{input_source}'"
             )));
         }
+        let gain = DCAnalysis::node_voltage(&response, output);
 
-        let delta_vo = op1[output_matrix_idx] - op2[output_matrix_idx];
-        let gain = delta_vo / (2.0 * delta_v);
-
-        let delta_i = 2.0 * delta_v / 1e6;
-        let input_impedance = (2.0 * delta_v) / delta_i.max(1e-12);
-
-        let output_impedance = delta_v / delta_vo.max(1e-12) * 1e6;
-
+        // With all drives suppressed, a 1 A test injection gives the output resistance.
+        let output_impedance = if output == 0 {
+            0.0
+        } else {
+            mna.eq.rhs.fill(0.0);
+            mna.eq.rhs[output - 1] = 1.0;
+            mna.solve_dc()?[output - 1]
+        };
         Ok(TFResult {
             gain,
             input_impedance,

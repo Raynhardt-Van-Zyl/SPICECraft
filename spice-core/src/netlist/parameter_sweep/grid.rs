@@ -47,6 +47,11 @@ impl ParameterStep {
         })
     }
 
+    /// Reuse the exact suffix conversion when a .DC sweep mixes literals and expressions.
+    pub(crate) fn literal_value(input: &str) -> Option<f64> {
+        Decimal::parse(input).map(|literal| literal.value)
+    }
+
     pub fn start(&self) -> f64 {
         self.start.value
     }

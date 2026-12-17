@@ -1,4 +1,4 @@
-use super::{ac_sweep_mode, points_from_step, ParameterSweepKind, TransientMeasurementRequest};
+use super::{ac_sweep_mode, ParameterSweepKind, TransientMeasurementRequest};
 use crate::{
     analysis::{ACSweepMode, WindowType},
     netlist::AnalysisSpec,
@@ -13,6 +13,13 @@ pub enum AnalysisRequest {
         start: f64,
         stop: f64,
         points: usize,
+    },
+    /// Source sweep with a signed increment, as specified by .DC.
+    DcSweepStep {
+        source: String,
+        start: f64,
+        stop: f64,
+        step: f64,
     },
     Ac {
         start: f64,
@@ -109,11 +116,11 @@ impl AnalysisRequest {
                     stop,
                     step,
                 } => {
-                    return Self::DcSweep {
+                    return Self::DcSweepStep {
                         source: source.clone(),
                         start: *start,
                         stop: *stop,
-                        points: points_from_step(*start, *stop, *step),
+                        step: *step,
                     };
                 }
                 AnalysisSpec::OperatingPoint => return Self::OperatingPoint,

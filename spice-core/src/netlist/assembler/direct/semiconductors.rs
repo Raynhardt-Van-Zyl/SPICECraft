@@ -1,7 +1,7 @@
 use super::nodes::{get_or_create_node, two_terminal_nodes};
 use crate::{
     circuit::{
-        elements::{Diode, Mosfet, BJT, JFET},
+        elements::{Mosfet, BJT, JFET},
         Circuit,
     },
     netlist::assembler::models::ModelRegistry,
@@ -18,23 +18,7 @@ pub(super) fn add_diode(
     model_name: Option<&str>,
 ) -> Result<()> {
     let (node_p, node_n) = two_terminal_nodes(circuit, node_map, pins)?;
-    let diode = if let Some(model_name) = model_name {
-        if let Ok(model) = model_registry.diode_model(model_name) {
-            Diode::with_params(
-                name,
-                node_p,
-                node_n,
-                model.saturation_current,
-                model.thermal_voltage,
-                model.emission_coefficient,
-                model.series_resistance,
-            )
-        } else {
-            Diode::new(name, node_p, node_n)
-        }
-    } else {
-        Diode::new(name, node_p, node_n)
-    };
+    let diode = model_registry.diode(name, node_p, node_n, model_name)?;
     circuit.add_element(Box::new(diode));
     Ok(())
 }

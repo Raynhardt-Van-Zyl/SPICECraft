@@ -1,7 +1,7 @@
 use super::{behavioral, models::ModelRegistry, nodes, subcircuits, transmission};
 use crate::circuit::elements::{
-    Capacitor, CurrentSource, Diode, Inductor, LosslessTransmissionLine, Mosfet, MutualInductor,
-    Resistor, VoltageSource, BJT, CCCS, CCVS, JFET, VCCS, VCVS,
+    Capacitor, CurrentSource, Inductor, LosslessTransmissionLine, Mosfet, MutualInductor, Resistor,
+    VoltageSource, BJT, CCCS, CCVS, JFET, VCCS, VCVS,
 };
 use crate::circuit::{Circuit, CurrentControlledSwitch, VoltageControlledSwitch};
 use crate::parser::parser::catalog::NetlistCatalog;
@@ -184,22 +184,8 @@ impl<'a> NetlistParser<'a> {
                         let node_n =
                             nodes::get_or_create_node(node_n_name, &mut node_map, &mut flattened);
 
-                        let diode = if let Some(model) = model_name
-                            .as_ref()
-                            .and_then(|model_name| model_registry.diode_model(model_name).ok())
-                        {
-                            Diode::with_params(
-                                name,
-                                node_p,
-                                node_n,
-                                model.saturation_current,
-                                model.thermal_voltage,
-                                model.emission_coefficient,
-                                model.series_resistance,
-                            )
-                        } else {
-                            Diode::new(name, node_p, node_n)
-                        };
+                        let diode =
+                            model_registry.diode(name, node_p, node_n, model_name.as_deref())?;
                         flattened.add_element(Box::new(diode));
                     }
                 }
@@ -573,19 +559,16 @@ impl<'a> NetlistParser<'a> {
                         flattened.add_element(Box::new(ltra));
                     }
                 }
-                'K' => {
-                    if parts.len() >= 4 {
-                        let coupling_factor = Self::eval_param_value(parts[3], &params);
-                        let mut mutual =
-                            MutualInductor::new(parts[0], parts[1], parts[2], coupling_factor);
-                        let l1 = inductor_values.get(&parts[1].to_uppercase()).copied();
-                        let l2 = inductor_values.get(&parts[2].to_uppercase()).copied();
-                        if let (Some(l1), Some(l2)) = (l1, l2) {
-                            mutual =
-                                mutual.with_mutual_inductance(coupling_factor * (l1 * l2).sqrt());
-                        }
-                        flattened.add_element(Box::new(mutual));
+                'K' if parts.len() >= 4 => {
+                    let coupling_factor = Self::eval_param_value(parts[3], &params);
+                    let mut mutual =
+                        MutualInductor::new(parts[0], parts[1], parts[2], coupling_factor);
+                    let l1 = inductor_values.get(&parts[1].to_uppercase()).copied();
+                    let l2 = inductor_values.get(&parts[2].to_uppercase()).copied();
+                    if let (Some(l1), Some(l2)) = (l1, l2) {
+                        mutual = mutual.with_mutual_inductance(coupling_factor * (l1 * l2).sqrt());
                     }
+                    flattened.add_element(Box::new(mutual));
                 }
                 _ => {}
             }

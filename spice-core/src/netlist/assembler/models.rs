@@ -1,5 +1,5 @@
 use crate::{
-    circuit::elements::{BJTModel, BJTPolarity, JFETModel, MosfetModel, MosfetPolarity, IS, N, VT},
+    circuit::elements::{BJTModel, BJTPolarity, Diode, JFETModel, MosfetModel, MosfetPolarity, VT},
     netlist::{ModelSpec, NetlistDocument},
     Result, SpicError,
 };
@@ -32,18 +32,43 @@ impl<'a> ModelRegistry<'a> {
         })
     }
 
-    pub(super) fn diode_model(&self, model_name: &str) -> Result<DiodeModel> {
+    pub(super) fn diode(
+        &self,
+        name: &str,
+        node_p: usize,
+        node_n: usize,
+        model_name: Option<&str>,
+    ) -> Result<Diode> {
+        let mut diode = Diode::new(name, node_p, node_n);
+        let Some(model_name) =
+            model_name.filter(|name| self.contains_model_kind(name, &["D", "DIODE"]))
+        else {
+            return Ok(diode);
+        };
         let model = self.model(model_name)?;
-        require_model_kind(model, &["D", "DIODE"])?;
-        Ok(DiodeModel {
-            saturation_current: model_parameter(model, &["IS", "JS"]).unwrap_or(IS).abs(),
-            thermal_voltage: model_parameter(model, &["VT", "VJ"])
-                .unwrap_or(VT)
-                .abs()
-                .max(1e-12),
-            emission_coefficient: model_parameter(model, &["N"]).unwrap_or(N).abs().max(1e-12),
-            series_resistance: model_parameter(model, &["RS"]).unwrap_or(0.0).max(0.0),
-        })
+        diode.is = model_parameter(model, &["IS", "JS"])
+            .unwrap_or(diode.is)
+            .abs();
+        diode.n = model_parameter(model, &["N"])
+            .unwrap_or(diode.n)
+            .abs()
+            .max(1e-12);
+        diode.rs = model_parameter(model, &["RS"]).unwrap_or(0.0).max(0.0);
+        diode.tnom = model_parameter(model, &["TNOM"]).unwrap_or(diode.tnom);
+        diode.eg = model_parameter(model, &["EG"]).unwrap_or(diode.eg);
+        diode.xti = model_parameter(model, &["XTI"]).unwrap_or(diode.xti);
+        // Scale the default thermal voltage from 27 °C to TNOM. The junction
+        // potential VJ belongs to the capacitance model and cannot stand in for VT.
+        diode.vt = model_parameter(model, &["VT"])
+            .unwrap_or(VT * ((diode.tnom + 273.15) / 300.15))
+            .abs()
+            .max(1e-12);
+        if !diode.valid_temperature_model() {
+            return Err(SpicError::Circuit(format!(
+                "invalid diode temperature parameters in model '{model_name}' for '{name}'"
+            )));
+        }
+        Ok(diode)
     }
 
     pub(super) fn mosfet_model(&self, model_name: &str) -> Result<MosfetModel> {
@@ -193,14 +218,6 @@ pub(super) struct SwitchModel {
     pub(super) on_resistance: f64,
     pub(super) off_resistance: f64,
     pub(super) threshold: f64,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) struct DiodeModel {
-    pub(super) saturation_current: f64,
-    pub(super) thermal_voltage: f64,
-    pub(super) emission_coefficient: f64,
-    pub(super) series_resistance: f64,
 }
 
 fn model_parameter(model: &ModelSpec, names: &[&str]) -> Option<f64> {

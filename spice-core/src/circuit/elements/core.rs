@@ -77,15 +77,7 @@ impl ElementCapabilities {
                         | ElementType::VoltageControlledSwitch
                         | ElementType::CurrentControlledSwitch
                 ),
-                supports_temperature: matches!(
-                    element_type,
-                    ElementType::Diode
-                        | ElementType::Mosfet
-                        | ElementType::VDMOS
-                        | ElementType::BJT
-                        | ElementType::JFET
-                        | ElementType::BSIM3
-                ),
+                supports_temperature: element_type == ElementType::Diode,
                 ..Self::default()
             },
             ElementType::CurrentSource
@@ -165,6 +157,7 @@ pub trait Element: Any {
 
     fn set_value(&mut self, _value: f64) {}
 
+    /// Operating temperature in degrees Celsius.
     fn get_temperature(&self) -> f64 {
         27.0
     }

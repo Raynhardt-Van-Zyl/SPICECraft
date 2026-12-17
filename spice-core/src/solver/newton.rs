@@ -2,6 +2,7 @@ use crate::circuit::Circuit;
 use crate::Result;
 use nalgebra::{DMatrix, DVector};
 
+#[derive(Clone, Copy)]
 pub struct NewtonRaphson {
     pub max_iterations: usize,
     pub tolerance: f64,

@@ -165,7 +165,7 @@ pub fn sweep_mode_name(sweep_mode: ACSweepMode) -> &'static str {
 
 pub fn points_from_step(start: f64, stop: f64, step: f64) -> usize {
     if step.abs() > f64::EPSILON {
-        ((stop - start).abs() / step.abs()).floor() as usize + 1
+        (((stop - start).abs() / step.abs()).floor() as usize).saturating_add(1)
     } else {
         1
     }
