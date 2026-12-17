@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 115 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,710 scalar
+The 117 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,742 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -35,6 +35,7 @@ control commands or output conventions.
 | Signed divider sweeps and RC frequency response, 28 DC and 25 AC `.MEAS` results | 2 ppm relative |
 | `MAX_AT` and `MIN_AT`, 12 DC coordinates, 6 AC frequencies and 4 transient times | 2 ppm relative |
 | First AC crossing frequency and phase from raw ngspice samples | 1e−7 relative |
+| AC branch currents, 18 projections and 14 measurements including voltage crossings | 1e−7 relative for projections and 2 ppm for `meas` results |
 | DC gain, AC bandwidth and transient delay reports, 7 measurements and 10 derived `.MEAS PARAM` results | 5 ppm relative |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
 | Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |
@@ -235,6 +236,17 @@ crossings. The tests interpolate magnitude, real and imaginary parts,
 principal phase in radians and decibels separately, using frequency in Hz.
 For magnitude they compare both SPICECraft `V` and `VM` with ngspice `VM`.
 
+The [AC branch-current tests](spice-core/tests/ngspice_reference/meas_current.rs)
+check a series RLC circuit with a zero-volt sensor. At 300 Hz the sensor
+and inductor carry 0.483587 + j0.747436 mA. Current through the supply has
+the opposite sign. In ngspice 44.2, `.MEAS AC` reads `I(Vsense)` as the
+real component. SPICECraft reads both `I` and `IM` as magnitude, giving
+0.890234 mA. The tests use ngspice's `mag`, `real`, `imag`, `ph` and `db`
+on the complex current vectors to check magnitude, `IR`, `II`, `IP` in
+radians and `IDB` in dB relative to 1 A. Applying `meas` to these projected
+vectors checks interpolation at 250 Hz, extrema, a windowed average and
+crossings between current and voltage traces.
+
 `MAX_AT` and `MIN_AT` return the sweep coordinate, frequency or time of
 an extremum. On a constant DC reference, both simulators choose the last
 tied sample in sweep order. Within the −2 to 3 V window, this gives 3 V
@@ -245,7 +257,7 @@ through an equal-resistor divider places the global maximum and minimum
 at 3 and 4 ms. Restricting the interval to 0.5–2.3 ms selects the earlier
 extrema at 1 and 2 ms.
 
-Two ngspice 44.2 behaviors affect the comparisons.
+Two other ngspice 44.2 behaviors affect the comparisons.
 
 - In the first AC interval, `WHEN VM(out)=.99 FALL=1` reported 26.9451 Hz.
   Linear interpolation of the raw magnitudes gives 20.0941 Hz. The test
