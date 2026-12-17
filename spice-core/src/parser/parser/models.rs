@@ -3,16 +3,31 @@ use crate::{
     netlist::{ComponentPayload, ModelSpec},
     Result, SpicError,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-#[derive(Default)]
-pub(crate) struct MosfetOperands {
-    pub(crate) width: Option<String>,
-    pub(crate) length: Option<String>,
-    pub(crate) multiplier: Option<String>,
+fn is_junction_geometry(key: &str) -> bool {
+    matches!(key, "AD" | "AS" | "PD" | "PS")
+}
+
+fn is_mosfet_geometry(key: &str) -> bool {
+    matches!(key, "W" | "L" | "M") || is_junction_geometry(key)
 }
 
 impl<'a> super::NetlistParser<'a> {
+    /// Use the same range checks during parsing and trial replay. Only
+    /// MOSFET diffusion areas and perimeters can be explicitly zero.
+    pub(crate) fn fet_geometry_value(
+        key: &str,
+        value: Option<f64>,
+    ) -> std::result::Result<f64, &'static str> {
+        let value = value.filter(|v| v.is_finite());
+        if is_junction_geometry(key) {
+            value.filter(|v| *v >= 0.).ok_or("finite and nonnegative")
+        } else {
+            value.filter(|v| *v > 0.).ok_or("finite and positive")
+        }
+    }
+
     pub(crate) fn mosfet_instance(
         name: &str,
         operands: &[&str],
@@ -20,11 +35,13 @@ impl<'a> super::NetlistParser<'a> {
     ) -> Result<HashMap<String, f64>> {
         let mut values = HashMap::new();
         mosfet_options(name, operands, |key, operand| {
-            let value = match key {
-                "W" | "L" | "M" => positive_scalar("MOSFET", name, key, operand, params)?,
+            let value = if is_mosfet_geometry(key) {
+                fet_scalar("MOSFET", name, key, operand, params)?
+            } else if operand.is_empty() {
+                return Ok(());
+            } else {
                 // Preserve the legacy metadata for unused instance options.
-                _ if operand.is_empty() => return Ok(()),
-                _ => Self::eval_param_value(operand, params),
+                Self::eval_param_value(operand, params)
             };
             values.insert(key.to_owned(), value);
             Ok(())
@@ -33,21 +50,19 @@ impl<'a> super::NetlistParser<'a> {
     }
 
     /// Sweeps require every instance operand to have a known binding.
-    pub(crate) fn mosfet_geometry(name: &str, operands: &[&str]) -> Result<MosfetOperands> {
-        let mut geometry = MosfetOperands::default();
+    pub(crate) fn mosfet_geometry(
+        name: &str,
+        operands: &[&str],
+    ) -> Result<BTreeMap<String, String>> {
+        let mut geometry = BTreeMap::new();
         mosfet_options(name, operands, |key, operand| {
-            let slot = match key {
-                "W" => &mut geometry.width,
-                "L" => &mut geometry.length,
-                "M" => &mut geometry.multiplier,
-                _ => {
-                    return Err(SpicError::Parse(format!(
-                        "unsupported MOSFET option '{key}' for '{name}' in parameter sweep"
-                    )))
-                }
-            };
+            if !is_mosfet_geometry(key) {
+                return Err(SpicError::Parse(format!(
+                    "unsupported MOSFET option '{key}' for '{name}' in parameter sweep"
+                )));
+            }
             // Only the final assignment contributes dependencies, as in the nominal map.
-            *slot = Some(operand.to_owned());
+            geometry.insert(key.to_owned(), operand.to_owned());
             Ok(())
         })?;
         Ok(geometry)
@@ -113,7 +128,7 @@ impl<'a> super::NetlistParser<'a> {
             let Some(operand) = operand else {
                 return Ok(1.0);
             };
-            positive_scalar("JFET", name, key, &operand, params)
+            fet_scalar("JFET", name, key, &operand, params)
         };
         let area = positive("AREA", area)?;
         let multiplier = positive("M", multiplier)?;
@@ -164,24 +179,22 @@ impl<'a> super::NetlistParser<'a> {
     }
 }
 
-fn positive_scalar(
+fn fet_scalar(
     device: &str,
     name: &str,
     key: &str,
     operand: &str,
     params: &HashMap<String, f64>,
 ) -> Result<f64> {
-    super::NetlistParser::scalar_value(operand, params)
-        .ok()
-        .filter(|value| value.is_finite() && *value > 0.0)
-        .ok_or_else(|| {
-            SpicError::Parse(format!(
-                "invalid {device} {key}='{operand}' for '{name}', expected a positive scalar"
-            ))
-        })
+    let value = super::NetlistParser::scalar_value(operand, params).ok();
+    super::NetlistParser::fet_geometry_value(key, value).map_err(|range| {
+        SpicError::Parse(format!(
+            "invalid {device} {key}='{operand}' for '{name}', expected a {range} scalar"
+        ))
+    })
 }
 
-// Group W, L and M expressions across spaces, commas and continuation lines.
+// Group geometry expressions across spaces, commas and continuation lines.
 // A standalone OFF flag can precede or follow the geometry assignments.
 fn mosfet_options(
     name: &str,

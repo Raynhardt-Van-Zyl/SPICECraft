@@ -4,7 +4,7 @@ use crate::{
     netlist::{ComponentKind, ComponentPayload, ComponentSpec},
     parser::NetlistParser,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Debug)]
 pub(super) struct FetBinding {
@@ -17,9 +17,7 @@ pub(super) struct FetBinding {
 enum Instance {
     Mosfet {
         model: String,
-        width: Option<Expr>,
-        length: Option<Expr>,
-        multiplier: Option<Expr>,
+        geometry: BTreeMap<String, Expr>,
     },
     Jfet {
         model: Option<String>,
@@ -37,24 +35,24 @@ impl FetBinding {
         targets: &mut HashSet<String>,
     ) -> Result<Self, String> {
         let name = &component.name;
-        let mut compile = |key: &str, text: Option<String>| -> Result<Option<Expr>, String> {
-            text.map(|operand| {
-                let expr = NetlistParser::constant_expression(&operand)
-                    .map_err(|error| format!("parameter sweep '{name}' {key}: {error}"))?;
-                parameter_names(&expr, targets);
-                Ok(expr)
-            })
-            .transpose()
+        let mut compile = |key: &str, operand: &str| -> Result<Expr, String> {
+            let expr = NetlistParser::constant_expression(operand)
+                .map_err(|error| format!("parameter sweep '{name}' {key}: {error}"))?;
+            parameter_names(&expr, targets);
+            Ok(expr)
         };
         let instance = match (&component.kind, fields) {
             (ComponentKind::Mosfet, [_, _, _, _, _, model, options @ ..]) => {
-                let geometry = NetlistParser::mosfet_geometry(name, options)
+                let operands = NetlistParser::mosfet_geometry(name, options)
                     .map_err(|error| error.to_string())?;
+                let mut geometry = BTreeMap::new();
+                for (key, operand) in operands {
+                    let expr = compile(&key, &operand)?;
+                    geometry.insert(key, expr);
+                }
                 Instance::Mosfet {
                     model: model.to_uppercase(),
-                    width: compile("W", geometry.width)?,
-                    length: compile("L", geometry.length)?,
-                    multiplier: compile("M", geometry.multiplier)?,
+                    geometry,
                 }
             }
             (ComponentKind::Jfet, [_, _, _, _, options @ ..]) => {
@@ -64,8 +62,8 @@ impl FetBinding {
                     .map_err(|error| error.to_string())?;
                 Instance::Jfet {
                     model,
-                    area: compile("AREA", area)?,
-                    multiplier: compile("M", multiplier)?,
+                    area: area.as_deref().map(|v| compile("AREA", v)).transpose()?,
+                    multiplier: multiplier.as_deref().map(|v| compile("M", v)).transpose()?,
                 }
             }
             _ => return Err(format!("invalid FET instance '{name}' in parameter sweep")),
@@ -99,24 +97,16 @@ impl FetBinding {
     }
 
     fn payload(&self, evaluate: impl Fn(&Expr) -> Option<f64>) -> crate::Result<ComponentPayload> {
-        let positive = |key: &str, expr: &Expr| {
-            evaluate(expr).filter(|v| *v > 0.).ok_or_else(|| {
-                trial_error(&self.name, &format!("{key} must be finite and positive"))
-            })
+        let scalar = |key: &str, expr: &Expr| {
+            NetlistParser::fet_geometry_value(key, evaluate(expr))
+                .map_err(|range| trial_error(&self.name, &format!("{key} must be {range}")))
         };
         match &self.instance {
-            Instance::Mosfet {
-                model,
-                width,
-                length,
-                multiplier,
-            } => {
-                // Omitted dimensions inherit the model values. Omitted M defaults to one.
+            Instance::Mosfet { model, geometry } => {
+                // Preserve explicit zero geometry and leave model defaults to assembly.
                 let mut parameters = HashMap::new();
-                for (key, operand) in [("W", width), ("L", length), ("M", multiplier)] {
-                    if let Some(expr) = operand {
-                        parameters.insert(key.to_string(), positive(key, expr)?);
-                    }
+                for (key, expr) in geometry {
+                    parameters.insert(key.clone(), scalar(key, expr)?);
                 }
                 Ok(ComponentPayload::Mosfet {
                     model: model.clone(),
@@ -128,12 +118,10 @@ impl FetBinding {
                 area,
                 multiplier,
             } => {
-                let area = area
-                    .as_ref()
-                    .map_or(Ok(1.), |expr| positive("AREA", expr))?;
+                let area = area.as_ref().map_or(Ok(1.), |expr| scalar("AREA", expr))?;
                 let multiplier = multiplier
                     .as_ref()
-                    .map_or(Ok(1.), |expr| positive("M", expr))?;
+                    .map_or(Ok(1.), |expr| scalar("M", expr))?;
                 if area == 1. && multiplier == 1. {
                     Ok(ComponentPayload::Jfet {
                         model: model.clone(),

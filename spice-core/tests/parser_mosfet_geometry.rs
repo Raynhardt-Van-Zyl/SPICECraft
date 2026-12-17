@@ -78,6 +78,29 @@ fn grouped_dimensions_and_off_flags_keep_the_geometry_operands_intact() {
 }
 
 #[test]
+fn grouped_junction_geometry_retains_explicit_zero_and_final_assignments() {
+    let document = parse_netlist_document(
+        ".param scale=2\nM1 d g s b NM (AD=1p ad = 'scale * 3p', As={max(5p, scale * 2p)}\n\
+         + pd = 0, Ps=(scale + 2) * 1u) OFF\nM2 d g s b NM\n",
+    )
+    .unwrap();
+    let parameters = |index: usize| {
+        let ComponentPayload::Mosfet { parameters, .. } = &document.components[index].payload
+        else {
+            panic!("expected MOSFET parameters");
+        };
+        parameters
+    };
+    let geometry = parameters(0);
+    assert_eq!(geometry.len(), 4);
+    assert_eq!(geometry["AD"], 6e-12);
+    assert_eq!(geometry["AS"], 5e-12);
+    assert_eq!(geometry["PD"], 0.);
+    assert_eq!(geometry["PS"], 4e-6);
+    assert!(parameters(1).is_empty());
+}
+
+#[test]
 fn malformed_geometry_cannot_fall_back_to_model_defaults() {
     for options in [
         "W",
@@ -104,6 +127,17 @@ fn malformed_geometry_cannot_fall_back_to_model_defaults() {
         "M={V(g)}",
         "M={TIME}",
         "M={1 / 0}",
+        "AD=-1p",
+        "AS=1p (PD=-1u)",
+        "PS=-1u",
+        "AS=-1p AS=0",
+        "AD",
+        "AS=",
+        "pd={unknown}",
+        "PS={TIME}",
+        "Ad={V(d)}",
+        "as={1 / 0}",
+        "ps=1e999",
     ] {
         let card = format!("Mbad d g 0 0 NM {options}");
         let flat = format!("{card}\n.model NM NMOS(W=1u L=1u)");
@@ -132,7 +166,7 @@ fn a_control_local_model_cannot_enable_a_parameter_sweep() {
     assert!(err.contains(".MODEL") && err.contains(".CONTROL"), "{err}");
 }
 
-fn multiplier_sweep(options: &str, steps: &str) -> SimulationSession {
+fn geometry_sweep(options: &str, steps: &str) -> SimulationSession {
     let deck = format!(
         ".param copies=1\nVdd rail 0 6\nVg gate 0 2\nRload rail out 1k\n\
          M1 out gate 0 0 NM {options}\n.model NM NMOS(LEVEL=1 VTO=1 KP=400u W=1u L=1u LAMBDA=0)\n\
@@ -151,7 +185,7 @@ fn prepared_sweep_rebinds_the_final_multiplier_and_dimensions_together() {
             [9. / 4., 0.25 / 1.5, 4. / 3.],
         ),
     ] {
-        let mut session = multiplier_sweep(options, "3 0.5 2");
+        let mut session = geometry_sweep(options, "3 0.5 2");
         let out = session.circuit().get_node_index("out").unwrap() - 1;
         let RunOutput::ParameterSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
         else {
@@ -169,15 +203,41 @@ fn prepared_sweep_rebinds_the_final_multiplier_and_dimensions_together() {
 
 #[test]
 fn shadowed_or_invalid_multipliers_do_not_produce_sweep_results() {
-    let mut session = multiplier_sweep("M={copies} m=2", "1 2");
+    let mut session = geometry_sweep("M={copies} m=2", "1 2");
     check_geometry(session.circuit(), 1e-6, 1e-6, 2.);
     let error = session.run(AnalysisRequest::Infer).unwrap_err().to_string();
     assert!(error.contains("not used"), "{error}");
 
     for options in ["M={copies}", "M='1 / copies'"] {
-        let mut session = multiplier_sweep(options, "2 0");
+        let mut session = geometry_sweep(options, "2 0");
         let error = session.run(AnalysisRequest::Infer).unwrap_err().to_string();
         assert!(error.contains("M1") && error.contains("M must"), "{error}");
         check_geometry(session.circuit(), 1e-6, 1e-6, 1.);
     }
+}
+
+#[test]
+fn junction_geometry_replays_zero_and_rejects_invalid_late_samples() {
+    for (key, unit) in [("AD", "1p"), ("AS", "1p"), ("PD", "1u"), ("PS", "1u")] {
+        // The nominal value is zero, so dropping explicit zero would also
+        // lose the only dependency on the stepped parameter.
+        let option = format!("({key} = {{(copies - 1) * {unit}}})");
+        let mut valid = geometry_sweep(&option, "2 1 3");
+        let RunOutput::ParameterSweep { result, .. } = valid.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected a parameter sweep for {option}");
+        };
+        assert_eq!(result.step_values, [2., 1., 3.]);
+        for invalid in [option, format!("{key} = '{unit} / copies'")] {
+            let mut session = geometry_sweep(&invalid, "2 0");
+            let error = session.run(AnalysisRequest::Infer).unwrap_err().to_string();
+            assert!(
+                error.contains("M1") && error.contains(&format!("{key} must")),
+                "{invalid}: {error}"
+            );
+        }
+    }
+    let mut session = geometry_sweep("ad={copies * 1p} AD=0", "1 2");
+    let error = session.run(AnalysisRequest::Infer).unwrap_err().to_string();
+    assert!(error.contains("not used"), "{error}");
 }
