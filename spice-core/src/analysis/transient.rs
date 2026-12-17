@@ -125,7 +125,8 @@ impl TransientAnalysis {
             }
             // Clip once to the next event. Applying the controller twice here
             // would grow retries and could send them straight back to a failed edge.
-            let mut boundary = breakpoints.next_breakpoint(t).unwrap_or(self.stop_time);
+            let event = breakpoints.next_breakpoint(t);
+            let mut boundary = event.unwrap_or(self.stop_time);
             if t < start_time {
                 boundary = boundary.min(start_time);
             }
@@ -162,6 +163,12 @@ impl TransientAnalysis {
                         step_dt - increment
                     };
                     dt = clamp_step(controller.suggest_timestep(interval, error));
+                    // Step growth on a flat plateau says nothing about the
+                    // slope on the other side of a source corner. Resume at
+                    // most at the initial step without growing a shorter retry.
+                    if event == Some(t_next) {
+                        dt = dt.min(clamp_step(self.time_step));
+                    }
                     retries = 0;
                     t = t_next;
                     Self::update_device_state(circuit, &sol, step_dt, &mut state);

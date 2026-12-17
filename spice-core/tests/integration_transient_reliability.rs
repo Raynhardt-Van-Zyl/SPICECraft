@@ -185,3 +185,29 @@ fn rounding_at_a_boundary_preserves_distinct_source_events() {
     assert_eq!(trace.voltages[10][0], 0.0);
     assert_eq!(trace.voltages[11][0], 1.0);
 }
+
+#[test]
+fn a_flat_plateau_cannot_consume_the_next_ramp_in_one_step() {
+    let circuit =
+        parse_netlist("V1 in 0 PULSE(0 5 1m 100u 100u 1m 5m)\nR1 in out 1k\nC1 out 0 1u\n")
+            .unwrap();
+    let out = circuit.get_node_index("out").unwrap() - 1;
+    let trace = TransientAnalysis::new(1.1e-3, 1e-6).run(&circuit).unwrap();
+    let corner = trace.time_points.iter().position(|&t| t == 1e-3).unwrap();
+    assert!(trace.time_points[corner + 1] - trace.time_points[corner] <= 1.000001e-6);
+
+    // During a linear ramp with slope a, the response from zero is
+    // a * (elapsed - tau * (1 - exp(-elapsed/tau))).
+    for (&t, v) in trace.time_points[corner..]
+        .iter()
+        .zip(&trace.voltages[corner..])
+    {
+        let elapsed = t - 1e-3;
+        let expected = 5.0 / 100e-6 * (elapsed + 1e-3 * (-elapsed / 1e-3).exp_m1());
+        assert!(
+            (v[out] - expected).abs() < 1e-6,
+            "at {t}: {} vs {expected}",
+            v[out]
+        );
+    }
+}
