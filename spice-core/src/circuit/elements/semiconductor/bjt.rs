@@ -25,7 +25,16 @@ pub struct BJTModel {
     pub tr: f64,
     pub vaf: f64,
     pub var: f64,
+    /// Nominal temperature of IS, BF and BR in degrees Celsius.
     pub tnom: f64,
+    /// Activation energy in eV.
+    pub eg: f64,
+    /// Temperature exponent of IS.
+    pub xti: f64,
+    /// Temperature exponent of BF and BR.
+    pub xtb: f64,
+    /// Operating temperature in degrees Celsius, local to this instance.
+    pub temperature_c: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +59,59 @@ impl Default for BJTModel {
             vaf: 100.0,
             var: 10.0,
             tnom: 27.0,
+            eg: 1.11,
+            xti: 3.0,
+            xtb: 0.0,
+            temperature_c: 27.0,
         }
+    }
+}
+
+struct JunctionParameters {
+    vt: f64,
+    is: f64,
+    bf: f64,
+    br: f64,
+}
+
+impl BJTModel {
+    /// Scale from the nominal parameters on every evaluation. The same
+    /// temperature law drives the terminal currents and their Jacobian.
+    fn junction_parameters(&self) -> JunctionParameters {
+        let kelvin = self.temperature_c + 273.15;
+        let nominal = self.tnom + 273.15;
+        let vt = VT * (kelvin / 300.15);
+        if self.temperature_c == self.tnom {
+            return JunctionParameters {
+                vt,
+                is: self.is,
+                bf: self.bf,
+                br: self.br,
+            };
+        }
+        let vt_nom = VT * (nominal / 300.15);
+        let ratio = kelvin / nominal;
+        let is_scale = (self.xti * ratio.ln() + self.eg * (vt_nom.recip() - vt.recip())).exp();
+        let beta_scale = ratio.powf(self.xtb);
+        JunctionParameters {
+            vt,
+            is: self.is * is_scale,
+            bf: self.bf * beta_scale,
+            br: self.br * beta_scale,
+        }
+    }
+
+    pub(crate) fn valid_temperature_model(&self) -> bool {
+        let JunctionParameters { vt, is, bf, br } = self.junction_parameters();
+        self.tnom.is_finite()
+            && self.tnom > -273.15
+            && self.eg.is_finite()
+            && self.eg >= 0.0
+            && self.xti.is_finite()
+            && self.xtb.is_finite()
+            && [vt, is, bf, br, is / bf, is / br]
+                .into_iter()
+                .all(|value| value.is_finite() && value > 0.0)
     }
 }
 
@@ -73,10 +134,9 @@ impl BJT {
     }
 
     pub fn ebers_moll(&self, vbe: f64, vbc: f64) -> (f64, f64, f64, f64, f64) {
-        let vt = VT;
-        let is = self.model.is;
-        let alpha_f = self.model.bf / (self.model.bf + 1.0);
-        let alpha_r = self.model.br / (self.model.br + 1.0);
+        let JunctionParameters { vt, is, bf, br } = self.model.junction_parameters();
+        let alpha_f = bf / (bf + 1.0);
+        let alpha_r = br / (br + 1.0);
 
         let exp_bevt = if vbe > -10.0 * vt {
             (vbe / vt).exp()
@@ -99,8 +159,7 @@ impl BJT {
         (ie, ic, ib, gm, gmu)
     }
 
-    fn junction_terms(&self, voltage: f64, scale: f64) -> (f64, f64) {
-        let vt = VT;
+    fn junction_terms(voltage: f64, scale: f64, vt: f64) -> (f64, f64) {
         let exponent = (voltage.clamp(-5.0, 1.0) / vt).clamp(-80.0, 80.0);
         let exp_v = exponent.exp();
         let current = scale * (exp_v - 1.0);
@@ -123,14 +182,12 @@ impl BJT {
         let polarity = self.polarity_factor();
         let vbe = polarity * vbe;
         let vbc = polarity * vbc;
-        let is = self.model.is.abs().max(1e-30);
-        let bf = self.model.bf.abs().max(1e-12);
-        let br = self.model.br.abs().max(1e-12);
+        let JunctionParameters { vt, is, bf, br } = self.model.junction_parameters();
 
-        let (_, gbe) = self.junction_terms(vbe, is / bf);
-        let (_, gbc) = self.junction_terms(vbc, is / br);
-        let (_, gm_f) = self.junction_terms(vbe, is);
-        let (_, gm_r) = self.junction_terms(vbc, is);
+        let (_, gbe) = Self::junction_terms(vbe, is / bf, vt);
+        let (_, gbc) = Self::junction_terms(vbc, is / br, vt);
+        let (_, gm_f) = Self::junction_terms(vbe, is, vt);
+        let (_, gm_r) = Self::junction_terms(vbc, is, vt);
 
         [
             [gm_r + gbc, gm_f - gm_r - gbc, -gm_f],
@@ -143,13 +200,11 @@ impl BJT {
         let polarity = self.polarity_factor();
         let vbe = polarity * vbe;
         let vbc = polarity * vbc;
-        let is = self.model.is.abs().max(1e-30);
-        let bf = self.model.bf.abs().max(1e-12);
-        let br = self.model.br.abs().max(1e-12);
-        let (ibe, _) = self.junction_terms(vbe, is / bf);
-        let (ibc, _) = self.junction_terms(vbc, is / br);
-        let (ixf, _) = self.junction_terms(vbe, is);
-        let (ixr, _) = self.junction_terms(vbc, is);
+        let JunctionParameters { vt, is, bf, br } = self.model.junction_parameters();
+        let (ibe, _) = Self::junction_terms(vbe, is / bf, vt);
+        let (ibc, _) = Self::junction_terms(vbc, is / br, vt);
+        let (ixf, _) = Self::junction_terms(vbe, is, vt);
+        let (ixr, _) = Self::junction_terms(vbc, is, vt);
 
         let ic = polarity * (ixf - ixr - ibc);
         let ib = polarity * (ibe + ibc);
@@ -240,6 +295,14 @@ impl Element for BJT {
 
     fn get_name(&self) -> &str {
         &self.name
+    }
+
+    fn get_temperature(&self) -> f64 {
+        self.model.temperature_c
+    }
+
+    fn set_temperature(&mut self, temperature_c: f64) {
+        self.model.temperature_c = temperature_c;
     }
 
     fn stamp_dc(&self, eq: &mut crate::stamping::EquationSystem) {

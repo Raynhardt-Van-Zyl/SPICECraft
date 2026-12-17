@@ -77,7 +77,7 @@ impl ElementCapabilities {
                         | ElementType::VoltageControlledSwitch
                         | ElementType::CurrentControlledSwitch
                 ),
-                supports_temperature: element_type == ElementType::Diode,
+                supports_temperature: matches!(element_type, ElementType::Diode | ElementType::BJT),
                 ..Self::default()
             },
             ElementType::CurrentSource

@@ -75,9 +75,7 @@ pub(super) fn add_bjt(
     let node_substrate = get_or_create_node(circuit, node_map, substrate);
     let mut bjt = BJT::new(name, node_c, node_b, node_e, node_substrate);
     if let Some(model_name) = model_name {
-        if let Ok(model) = model_registry.bjt_model(model_name) {
-            bjt.model = model;
-        }
+        bjt.model = model_registry.bjt_model(model_name)?;
     }
     circuit.add_element(Box::new(bjt));
     Ok(())

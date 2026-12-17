@@ -1,6 +1,9 @@
 use super::dc::{solve_dc_node_voltages, DCAnalysis};
 use crate::{
-    circuit::{elements::Diode, Circuit, ElementType},
+    circuit::{
+        elements::{Diode, BJT},
+        Circuit, ElementType,
+    },
     netlist::{ParameterStep, PreparedNetlist},
     solver::{mna::require_no_live_references, MNAMatrix},
     Result, SpicError,
@@ -182,8 +185,8 @@ impl ParamSweepAnalysis {
     }
 
     /// DC operating points over a temperature grid in degrees Celsius.
-    /// Built-in diodes use their temperature-dependent Shockley model. Other
-    /// built-in semiconductor models are rejected until they implement it.
+    /// Diodes and BJTs use temperature-scaled junctions. Other built-in
+    /// semiconductor models are rejected until they support temperature.
     pub fn sweep_temp(
         &self,
         circuit: &mut Circuit,
@@ -221,6 +224,7 @@ impl ParamSweepAnalysis {
                 )));
             }
             needs_bias |= element.as_any().is::<Diode>()
+                || element.as_any().is::<BJT>()
                 || matches!(
                     element.element_type(),
                     ElementType::VoltageControlledSwitch | ElementType::CurrentControlledSwitch
@@ -238,13 +242,19 @@ impl ParamSweepAnalysis {
             .map(|&temperature| {
                 for element in circuit.elements_mut() {
                     element.set_temperature(temperature);
-                    if let Some(diode) = element.as_any().downcast_ref::<Diode>() {
-                        if !diode.valid_temperature_model() {
-                            return Err(SpicError::Analysis(format!(
-                                "diode '{}' model out of range at {temperature} °C",
-                                diode.name
-                            )));
-                        }
+                    let device = element.as_any();
+                    let invalid = device
+                        .downcast_ref::<Diode>()
+                        .is_some_and(|d| !d.valid_temperature_model())
+                        || device
+                            .downcast_ref::<BJT>()
+                            .is_some_and(|q| !q.model.valid_temperature_model());
+                    if invalid {
+                        return Err(SpicError::Analysis(format!(
+                            "{:?} '{}' model out of range at {temperature} °C",
+                            element.element_type(),
+                            element.get_name()
+                        )));
                     }
                 }
                 if needs_bias {

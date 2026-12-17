@@ -377,10 +377,8 @@ impl<'a> NetlistParser<'a> {
                             nodes::get_or_create_node(node_s_name, &mut node_map, &mut flattened);
 
                         let mut bjt = BJT::new(name, node_c, node_b, node_e, node_s);
-                        if let Some(model) =
-                            model_name.and_then(|name| model_registry.bjt_model(&name).ok())
-                        {
-                            bjt.model = model;
+                        if let Some(model_name) = model_name {
+                            bjt.model = model_registry.bjt_model(&model_name)?;
                         }
                         flattened.add_element(Box::new(bjt));
                     }

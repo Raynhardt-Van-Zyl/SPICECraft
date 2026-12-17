@@ -114,7 +114,11 @@ impl<'a> ModelRegistry<'a> {
     }
 
     pub(super) fn bjt_model(&self, model_name: &str) -> Result<BJTModel> {
-        let model = self.model(model_name)?;
+        // Legacy decks can name a model without defining it. Use the generic
+        // NPN only in that case. A declared but invalid model must fail.
+        let Some(&model) = self.models.get(&model_name.to_uppercase()) else {
+            return Ok(BJTModel::default());
+        };
         require_model_kind(model, &["NPN", "PNP"])?;
         let polarity = match normalized_model_kind(model).as_str() {
             "PNP" => BJTPolarity::Pnp,
@@ -126,13 +130,13 @@ impl<'a> ModelRegistry<'a> {
         };
 
         if let Some(value) = model_parameter(model, &["IS", "JS"]) {
-            bjt_model.is = value.abs();
+            bjt_model.is = value;
         }
         if let Some(value) = model_parameter(model, &["BF", "BETA"]) {
-            bjt_model.bf = value.abs().max(1e-12);
+            bjt_model.bf = value;
         }
         if let Some(value) = model_parameter(model, &["BR"]) {
-            bjt_model.br = value.abs().max(1e-12);
+            bjt_model.br = value;
         }
         if let Some(value) = model_parameter(model, &["VJE", "PE"]) {
             bjt_model.vje = value.abs().max(1e-12);
@@ -158,8 +162,14 @@ impl<'a> ModelRegistry<'a> {
         if let Some(value) = model_parameter(model, &["VAR", "VB"]) {
             bjt_model.var = value;
         }
-        if let Some(value) = model_parameter(model, &["TNOM"]) {
-            bjt_model.tnom = value;
+        bjt_model.tnom = model_parameter(model, &["TNOM"]).unwrap_or(bjt_model.tnom);
+        bjt_model.eg = model_parameter(model, &["EG"]).unwrap_or(bjt_model.eg);
+        bjt_model.xti = model_parameter(model, &["XTI"]).unwrap_or(bjt_model.xti);
+        bjt_model.xtb = model_parameter(model, &["XTB"]).unwrap_or(bjt_model.xtb);
+        if !bjt_model.valid_temperature_model() {
+            return Err(SpicError::Circuit(format!(
+                "invalid BJT junction or temperature parameters in model '{model_name}'"
+            )));
         }
 
         Ok(bjt_model)

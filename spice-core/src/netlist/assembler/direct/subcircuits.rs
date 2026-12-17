@@ -104,7 +104,7 @@ impl SubcircuitAssembler<'_, '_> {
                 );
                 signal.add_to_circuit(&name, nodes, self.params, self.circuit);
             }
-            SubcircuitBodyKind::Bjt => self.add_bjt(scope, &name, &fields),
+            SubcircuitBodyKind::Bjt => self.add_bjt(scope, &name, &fields)?,
             SubcircuitBodyKind::Mosfet => self.add_mosfet(scope, &name, &fields),
             SubcircuitBodyKind::SubcircuitInstance => {
                 unreachable!("the library expands subcircuit calls before emitting elements");
@@ -129,7 +129,7 @@ impl SubcircuitAssembler<'_, '_> {
         })
     }
 
-    fn add_bjt(&mut self, scope: &mut InstanceScope, name: &str, fields: &[&str]) {
+    fn add_bjt(&mut self, scope: &mut InstanceScope, name: &str, fields: &[&str]) -> Result<()> {
         let (substrate, model_name) = if fields.len() >= 6 {
             (fields[4], fields[5])
         } else {
@@ -138,10 +138,9 @@ impl SubcircuitAssembler<'_, '_> {
         let [collector, base, emitter, substrate] =
             self.bind_nodes(scope, [fields[1], fields[2], fields[3], substrate]);
         let mut bjt = BJT::new(name, collector, base, emitter, substrate);
-        if let Ok(model) = self.model_registry.bjt_model(model_name) {
-            bjt.model = model;
-        }
+        bjt.model = self.model_registry.bjt_model(model_name)?;
         self.circuit.add_element(Box::new(bjt));
+        Ok(())
     }
 
     fn add_mosfet(&mut self, scope: &mut InstanceScope, name: &str, fields: &[&str]) {
