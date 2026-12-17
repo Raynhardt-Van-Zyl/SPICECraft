@@ -1,3 +1,4 @@
+mod charge;
 mod voltage_paths;
 
 use super::{
@@ -36,7 +37,7 @@ impl TransientStartup {
         let mut constraints = None;
         let mut dc = DCAnalysis::new();
         dc.newton.vntol = 1e-9;
-        let (voltages, state) = dc.solve_bias(circuit, ElementState::new(), |bias| {
+        let (voltages, state) = dc.solve_bias(circuit, ElementState::new(), |bias, previous| {
             let mut matrix = MNAMatrix::stamp_real(circuit, Some(0.0), |id, element, eq| {
                 let device = element.as_any();
                 if let Some(v) = device.downcast_ref::<VoltageSource>() {
@@ -73,6 +74,7 @@ impl TransientStartup {
             for &(p, n, voltage) in &active.voltages {
                 stamp_voltage(&mut matrix.eq, p, n, voltage);
             }
+            active.charge.stamp(&mut matrix.eq, bias, previous)?;
             Ok(matrix)
         })?;
         if let Some(active) = constraints {
@@ -98,6 +100,7 @@ fn initial_drive(waveform: Option<&SourceWaveform>, dc: f64) -> f64 {
 
 #[derive(Default)]
 struct Constraints<'a> {
+    charge: charge::ChargeBalance<'a>,
     voltages: Vec<(usize, usize, f64)>,
     redundant: Vec<(&'a str, usize, usize, f64)>,
 }
@@ -183,31 +186,8 @@ fn independent_constraints<'a>(
             )));
         }
     }
-    // Junctions whose terminals are already forced by ideal voltage
-    // constraints start at that imposed voltage.
-    for (id, element) in circuit.elements().iter().enumerate() {
-        let mut junction = |p, n, series_resistance: bool| -> Result<()> {
-            let voltage = circuit.initial_difference(p, n);
-            if !voltage.is_finite() {
-                return Err(SpicError::Analysis(format!(
-                    "non-finite junction IC on '{}'",
-                    element.get_name()
-                )));
-            }
-            if !series_resistance && paths.join(p, n, &constraints.voltages)? {
-                constraints.voltages.push((p, n, voltage));
-            }
-            Ok(())
-        };
-        if let Some(d) = element.as_any().downcast_ref::<Diode>() {
-            if d.has_storage() {
-                junction(d.node_p, d.node_n, d.rs > 0.0)?;
-            }
-        }
-        for branch in junction_capacitors(element.as_ref(), id) {
-            junction(branch.p, branch.n, false)?;
-        }
-    }
+    constraints.charge =
+        charge::ChargeBalance::compile(circuit, &mut paths, &mut constraints.voltages)?;
     Ok(constraints)
 }
 

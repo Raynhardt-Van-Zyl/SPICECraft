@@ -150,7 +150,7 @@ impl DCAnalysis {
         &self,
         circuit: &Circuit,
     ) -> Result<(DVector<f64>, ElementState)> {
-        self.solve_bias(circuit, ElementState::new(), |bias| {
+        self.solve_bias(circuit, ElementState::new(), |bias, _| {
             Ok(MNAMatrix::stamp_operating_point(circuit, bias))
         })
     }
@@ -162,7 +162,7 @@ impl DCAnalysis {
         &self,
         circuit: &Circuit,
         mut state: ElementState,
-        mut stamp: impl FnMut(&ElementState) -> Result<MNAMatrix>,
+        mut stamp: impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
     ) -> Result<(DVector<f64>, ElementState)> {
         if !self.newton.vntol.is_finite() || self.newton.vntol <= 0.0 {
             return Err(SpicError::Analysis(
@@ -191,7 +191,7 @@ impl DCAnalysis {
         let mut previous: Option<DVector<f64>> = None;
 
         for iteration in 0..self.newton.max_iterations {
-            let mut mna = stamp(&state)?;
+            let mut mna = stamp(&state, previous.as_ref())?;
             let solved_full = mna.solve_dc()?;
             let mut solution = mna.node_solution(&solved_full);
             let mut max_delta = f64::INFINITY;

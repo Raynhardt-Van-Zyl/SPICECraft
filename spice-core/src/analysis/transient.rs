@@ -440,7 +440,7 @@ impl TransientAnalysis {
             // from the accepted capacitor voltages and inductor currents.
             let mut dc = DCAnalysis::new();
             dc.newton.vntol = 1e-9;
-            let (solution, bias) = dc.solve_bias(circuit, state.clone(), stamp)?;
+            let (solution, bias) = dc.solve_bias(circuit, state.clone(), |bias, _| stamp(bias))?;
             // Commit only a converged bias, including the switch controls.
             *state = bias;
             Ok(solution)

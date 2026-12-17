@@ -9,13 +9,13 @@ mod vdmos;
 
 pub use bjt::{BJTModel, BJTPolarity, BJT};
 pub use bsim3::{BSIM3Model, BSIM3Params, BSIM3, FNOM};
+pub(crate) use depletion::JunctionBranch;
 pub use diode::Diode;
 pub use jfet::{JFETModel, JFETPolarity, JFET};
 pub use mosfet::{Mosfet, MosfetModel, MosfetPolarity};
 pub use vdmos::{VDMOSModel, VDMOS};
 
 use super::*;
-use depletion::JunctionBranch;
 
 /// The same physical branches drive UIC constraints, source breakpoints
 /// and the charge history committed after a successful transient trial.

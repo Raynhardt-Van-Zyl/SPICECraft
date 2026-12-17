@@ -7,9 +7,13 @@ use crate::circuit::elements::{
 };
 
 #[derive(Clone)]
-struct Forest(Vec<usize>);
+pub(super) struct Forest(Vec<usize>);
 
 impl Forest {
+    pub(super) fn new(nodes: usize) -> Self {
+        Self((0..nodes).collect())
+    }
+
     fn root(&mut self, mut node: usize) -> usize {
         while self.0[node] != node {
             self.0[node] = self.0[self.0[node]];
@@ -18,7 +22,7 @@ impl Forest {
         node
     }
 
-    fn join(&mut self, p: usize, n: usize) -> Result<bool> {
+    pub(super) fn join(&mut self, p: usize, n: usize) -> Result<bool> {
         if p >= self.0.len() || n >= self.0.len() {
             return Err(SpicError::Analysis(
                 "invalid transient startup terminal".into(),
@@ -39,7 +43,7 @@ pub(super) struct VoltagePaths<'a> {
 
 impl<'a> VoltagePaths<'a> {
     pub(super) fn new(circuit: &Circuit, uic: bool, matrix: &'a MNAMatrix) -> Result<Self> {
-        let mut fixed = Forest((0..circuit.node_count()).collect());
+        let mut fixed = Forest::new(circuit.node_count());
         for element in circuit.elements() {
             let device = element.as_any();
             if let Some(v) = device.downcast_ref::<VoltageSource>() {
@@ -89,6 +93,53 @@ impl<'a> VoltagePaths<'a> {
         if self.driven.join(p, n)? {
             return Ok(true);
         }
+        self.can_change(p, n, clamps)
+    }
+
+    /// Terminals linked by an ideal voltage can exchange impulsive charge
+    /// at startup. A resistive drive cannot supply that impulse.
+    pub(super) fn storage_groups(
+        &mut self,
+        pins: impl Iterator<Item = usize>,
+        clamps: &[(usize, usize, f64)],
+    ) -> Result<Vec<usize>> {
+        let nodes = self.fixed.0.len();
+        if self.feedback.is_none() {
+            return Ok((0..nodes).map(|node| self.driven.root(node)).collect());
+        }
+        // Probe at actual charge terminals. A zero-volt sense source in
+        // series with a drive can make its load port resistive even when
+        // probing directly at the driver's output would show a stiff source.
+        let mut representatives = vec![Vec::new(); nodes];
+        let mut seen = vec![false; nodes];
+        for p in std::iter::once(0).chain(pins) {
+            if p >= nodes {
+                return Err(SpicError::Analysis(
+                    "invalid transient storage terminal".into(),
+                ));
+            }
+            let root = self.fixed.root(p);
+            if seen[root] {
+                continue;
+            }
+            seen[root] = true;
+            let ports = &mut representatives[self.driven.root(p)];
+            let mut joined = false;
+            for &n in ports.iter() {
+                if !self.can_change(p, n, clamps)? {
+                    self.fixed.join(p, n)?;
+                    joined = true;
+                    break;
+                }
+            }
+            if !joined {
+                ports.push(p);
+            }
+        }
+        Ok((0..nodes).map(|node| self.fixed.root(node)).collect())
+    }
+
+    fn can_change(&self, p: usize, n: usize, clamps: &[(usize, usize, f64)]) -> Result<bool> {
         let Some(matrix) = self.feedback else {
             return Ok(false);
         };

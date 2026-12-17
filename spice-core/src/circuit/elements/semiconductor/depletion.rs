@@ -49,7 +49,7 @@ impl JunctionBranch {
     /// Total charge and its two partial derivatives. Only forward BJT
     /// diffusion has a second control voltage. It shares one history with
     /// depletion, including during a rejected Newton step.
-    pub(super) fn linearize(&self, voltage: f64, control: f64) -> (f64, f64, f64) {
+    pub(crate) fn linearize(&self, voltage: f64, control: f64) -> (f64, f64, f64) {
         let (q, c) = self.model.charge_and_slope(voltage);
         if let Some(diffusion) = self.diffusion {
             let (qd, cd, cross) = diffusion.linearize(voltage, control, self.model.polarity);
@@ -68,10 +68,14 @@ impl JunctionBranch {
         value(self.p) - value(self.n)
     }
 
+    pub(crate) fn control_node(&self) -> Option<usize> {
+        self.diffusion.map(|diffusion| diffusion.collector)
+    }
+
     fn control_voltage(&self, state: &ElementState) -> f64 {
-        self.diffusion.map_or(0.0, |diffusion| {
+        self.control_node().map_or(0.0, |collector| {
             let value = |node| state.node_voltages.get(&node).copied().unwrap_or_default();
-            value(self.p) - value(diffusion.collector)
+            value(self.p) - value(collector)
         })
     }
 

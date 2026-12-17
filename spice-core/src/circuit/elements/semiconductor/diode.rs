@@ -204,6 +204,19 @@ impl Diode {
         (gj, cj + self.tt * gj)
     }
 
+    /// Stored charge and dQ/dVj at the intrinsic junction, behind Rs.
+    pub(crate) fn storage_charge(&self, vj: f64) -> (f64, f64) {
+        let (charge, capacitance) = self.depletion().charge_and_slope(vj);
+        if self.tt == 0.0 {
+            return (charge, capacitance);
+        }
+        let (current, conductance) = Self::intrinsic(vj, self.junction_parameters());
+        (
+            self.tt.mul_add(current, charge),
+            self.tt.mul_add(conductance, capacitance),
+        )
+    }
+
     /// Intrinsic current and charge derivatives for harmonic forcing.
     pub(crate) fn storage_derivatives(&self, vd: f64) -> Option<[(f64, f64); 2]> {
         let (vj, _, gj) = self.junction_solution(vd);
@@ -368,5 +381,23 @@ impl Element for Diode {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Diode;
+
+    #[test]
+    fn intrinsic_charge_includes_transit_time_without_a_second_series_drop() {
+        let mut diode = Diode::with_params("D1", 1, 0, 1e-6, 0.025, 2., 5e3);
+        diode.cjo = 8e-12;
+        diode.m = 0.;
+        diode.tt = 1e-6;
+        // Vj = nVT ln(2) gives Ij = 1 µA and gj = 40 µS for any Rs.
+        let vj = 0.05 * std::f64::consts::LN_2;
+        let (q, c) = diode.storage_charge(vj);
+        assert!((q - (8e-12 * vj + 1e-12)).abs() < 1e-25);
+        assert!((c - 48e-12).abs() < 1e-24);
     }
 }
