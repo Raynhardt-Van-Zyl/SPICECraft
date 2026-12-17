@@ -32,9 +32,19 @@ including a 3 nV step ending exactly at 9 nV.
 
 ## Temperature
 
-Use `ParameterSweepKind::Temperature` with finite bounds in °C above absolute zero.
-The [example](spice-core/examples/diode_temperature.rs) uses three points. The sweep
-restores each element's previous temperature even if a trial fails.
+One top-level `.TEMP 85` sets the operating temperature in °C for the assembled
+circuit, including devices inside subcircuits. The value must be finite and above
+−273.15 °C. A [temperature expression](spice-core/tests/parser_temperature.rs)
+such as `.TEMP {BASE + 5}` can use global parameters. Prepared `.STEP PARAM`
+sweeps require a literal temperature.
+
+Rust callers can use `Circuit::set_temperature` after adding all elements and
+`Circuit::ambient_temperature_c` to read the setting. New elements keep their own
+temperatures until the next call. Use `ParameterSweepKind::Temperature` for a
+fixed point count or `ParamSweepAnalysis::sweep_temperatures` for an ordered list.
+The [example](spice-core/examples/diode_temperature.rs) uses three points.
+Sweeps restore both the ambient setting and each element's previous temperature
+even if a trial fails.
 
 Let r be the ratio of operating temperature to TNOM in kelvin. The default
 thermal voltage is kT/q using the SI defining constants. At 27 °C this gives
@@ -75,7 +85,7 @@ and increasing finite bounds. Linear sweeps may start at zero.
 Decade and octave sweeps require positive frequencies. AC returns all samples or an
 error. Real and complex matrix solutions undergo scaled per-equation residual checks
 with a relative tolerance of 1e−8. Nonlinear devices require a successful DC bias.
-The basic MOSFET gain model includes gate, drain and body transconductance.
+The basic MOSFET model includes gate and body transconductance and drain output conductance.
 The AC response omits parasitic capacitances. See the [AC tests](spice-core/tests/integration_ac_verification.rs).
 
 [Affine behavioral sources](spice-core/tests/integration_behavioral_ac.rs) contribute
@@ -99,7 +109,9 @@ to that voltage. The contributions and total spectral density are in V/√Hz.
 `analysis::noise::total_integrated_noise` integrates power by the trapezoidal rule
 and returns volts RMS. Ideal independent sources generate no noise.
 
-The white-noise approximation uses 300 K resistor thermal noise, diode shot and series
+Thermal noise uses the selected ambient temperature in kelvin. With no ambient
+setting it defaults to 300 K. The white-noise model includes resistor thermal
+noise, diode shot and series
 resistance noise, independent BJT base and collector shot noise, and the long-channel
 MOSFET saturation approximation with γ = 2/3. It omits flicker noise and correlations.
 JFET, BSIM3, VDMOS, switches and lossy lines return an unsupported-model error.
@@ -170,6 +182,9 @@ from zero to 1 V these yield 0.5 V and 1/√3 V, regardless of sample spacing.
 Use `compute_transient_measurement_value` for timestamped data and
 `compute_measurement_value` for equally weighted samples. For multiple nodes
 use `MeasureEvaluator::evaluate_transient_with_circuit` to resolve names.
+Use `evaluate_ac_with_circuit` for named AC measurements. A differential
+`V(a,b)` retains its sign in time-domain measurements. In AC the evaluator
+subtracts the two complex phasors before taking the magnitude.
 
 Use `FourierAnalysis::try_run` or `try_run_with_signal` for checked results.
 The legacy methods return a default result on invalid input. Fourier analysis uses the
@@ -226,6 +241,8 @@ before opening the destination. A successful export replaces its contents.
   and 4,096 nodes. Call `Expr::check_limits` for constructed expressions. Cloning and
   destruction are iterative. Match on `&expr` when binding owned fields because `Expr`
   implements `Drop`.
+- `NetlistDocument` literals now include `temperature_c: Option<f64>`. Use `None`
+  for device defaults. Match `SubcircuitBodyKind::Diode` for nested diodes.
 - Construct diodes with `Diode::new` or `Diode::with_params`. Update exhaustive matches
   for `AnalysisRequest::DcSweepStep`, `AnalysisRequest::AcPerInterval`,
   `AnalysisRequest::TransientWindow`, `AnalysisDirective::TranWindow`,

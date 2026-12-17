@@ -30,6 +30,7 @@ nonzero exit status. Run `cargo build --locked --release --bin spicecraft` to bu
 The command runs the first analysis inferred by the engine. It supports `.OP`
 (the default), `.DC`, `.AC`, `.TRAN`, `.TF`, `.NOISE` and DC `.STEP PARAM`.
 Use one analysis per input file. The command does not execute `.CONTROL` blocks.
+Add `.TEMP 85` to select an operating temperature of 85 °C for bias and thermal noise.
 
 ## Run the Rust examples
 
