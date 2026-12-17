@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 117 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,742 scalar
+The 120 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,772 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -36,6 +36,7 @@ control commands or output conventions.
 | `MAX_AT` and `MIN_AT`, 12 DC coordinates, 6 AC frequencies and 4 transient times | 2 ppm relative |
 | First AC crossing frequency and phase from raw ngspice samples | 1e−7 relative |
 | AC branch currents, 18 projections and 14 measurements including voltage crossings | 1e−7 relative for projections and 2 ppm for `meas` results |
+| Signed branch currents, 20 DC and 10 transient measurements including mixed current and voltage events | 2 ppm relative |
 | DC gain, AC bandwidth and transient delay reports, 7 measurements and 10 derived `.MEAS PARAM` results | 5 ppm relative |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
 | Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |
@@ -236,7 +237,7 @@ crossings. The tests interpolate magnitude, real and imaginary parts,
 principal phase in radians and decibels separately, using frequency in Hz.
 For magnitude they compare both SPICECraft `V` and `VM` with ngspice `VM`.
 
-The [AC branch-current tests](spice-core/tests/ngspice_reference/meas_current.rs)
+The [branch-current tests](spice-core/tests/ngspice_reference/meas_current.rs)
 check a series RLC circuit with a zero-volt sensor. At 300 Hz the sensor
 and inductor carry 0.483587 + j0.747436 mA. Current through the supply has
 the opposite sign. In ngspice 44.2, `.MEAS AC` reads `I(Vsense)` as the
@@ -246,6 +247,20 @@ on the complex current vectors to check magnitude, `IR`, `II`, `IP` in
 radians and `IDB` in dB relative to 1 A. Applying `meas` to these projected
 vectors checks interpolation at 250 Hz, extrema, a windowed average and
 crossings between current and voltage traces.
+
+For DC and transient measurements, both simulators read `I` as signed
+current into the first terminal. A zero-volt sensor and a 1 H inductor
+sit between two 1 kΩ resistors. In the ascending DC sweep the sensor
+current rises through 0.68 mA at 1.36 V while the supply current falls
+through −0.68 mA. A separate descending sweep checks the branch currents
+of voltage-controlled and current-controlled voltage sources.
+
+The transient drive ramps from 0 to 4 V in 1 ms, then to −2 V and back
+to 2 V over the next two milliseconds. After one RL time constant
+(0.5 ms), the supply current is −1/e mA. The inductor current reaches
+0.6 mA about 168.75 µs after the input crosses 2 V. Reversing the
+`TRIG` and `TARG` events and using the opposite supply current gives
+the same delay with a negative sign.
 
 `MAX_AT` and `MIN_AT` return the sweep coordinate, frequency or time of
 an extremum. On a constant DC reference, both simulators choose the last
