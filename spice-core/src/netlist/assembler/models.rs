@@ -170,6 +170,7 @@ impl<'a> ModelRegistry<'a> {
             mos.gamma = model_parameter(model, &["GAMMA"]).unwrap_or(mos.gamma);
             mos.phi = model_parameter(model, &["PHI"]).unwrap_or(mos.phi);
             mos.tnom = model_parameter(model, &["TNOM"]).unwrap_or(mos.tnom);
+            mos.ld = model_parameter(model, &["LD"]).unwrap_or(mos.ld);
             mos.cgso = model_parameter(model, &["CGSO"]).unwrap_or(mos.cgso);
             mos.cgdo = model_parameter(model, &["CGDO"]).unwrap_or(mos.cgdo);
             mos.cgbo = model_parameter(model, &["CGBO"]).unwrap_or(mos.cgbo);
@@ -184,7 +185,13 @@ impl<'a> ModelRegistry<'a> {
         };
         mos.width = geometry("W").unwrap_or(mos.width);
         mos.length = geometry("L").unwrap_or(mos.length);
+        mos.multiplier = geometry("M").unwrap_or(mos.multiplier);
         mos.temperature_c = self.temperature_c.unwrap_or(mos.temperature_c);
+        if !mos.ld.is_finite() || mos.ld < 0.0 || mos.effective_length() <= 0.0 {
+            return Err(SpicError::Circuit(format!(
+                "invalid MOSFET geometry in model '{model_name}' for '{name}': LD must be nonnegative and L - 2*LD must be positive"
+            )));
+        }
         if !mos.valid_temperature_model() {
             return Err(SpicError::Circuit(format!(
                 "invalid MOSFET channel, geometry, overlap capacitance or temperature in model '{model_name}' for '{name}'"

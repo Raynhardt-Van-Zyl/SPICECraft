@@ -25,13 +25,19 @@ pub struct MosfetModel {
     pub lambda: f64,
     pub gamma: f64,
     pub phi: f64,
+    /// Width of one channel in metres.
     pub width: f64,
+    /// Drawn channel length in metres, before lateral diffusion.
     pub length: f64,
+    /// Lateral diffusion at each end of the channel in metres.
+    pub ld: f64,
+    /// Instance multiplier M, the equivalent number of parallel channels.
+    pub multiplier: f64,
     /// Gate-to-source overlap capacitance per metre of channel width.
     pub cgso: f64,
     /// Gate-to-drain overlap capacitance per metre of channel width.
     pub cgdo: f64,
-    /// Gate-to-bulk overlap capacitance per metre of channel length.
+    /// Gate-to-bulk overlap capacitance per metre of effective channel length.
     pub cgbo: f64,
     /// Reference temperature for KP, PHI and VTO, in degrees Celsius.
     pub tnom: f64,
@@ -50,6 +56,8 @@ impl Default for MosfetModel {
             phi: 0.6,
             width: 1e-5,
             length: 1e-6,
+            ld: 0.0,
+            multiplier: 1.0,
             cgso: 0.0,
             cgdo: 0.0,
             cgbo: 0.0,
@@ -66,6 +74,12 @@ struct ChannelParameters {
 }
 
 impl MosfetModel {
+    /// Conducting channel length in metres. Both source and drain diffuse
+    /// under the gate by LD. The result must be positive for a valid model.
+    pub fn effective_length(&self) -> f64 {
+        self.length - 2.0 * self.ld
+    }
+
     fn polarity_sign(&self) -> f64 {
         match self.polarity {
             MosfetPolarity::Nmos => 1.0,
@@ -77,7 +91,7 @@ impl MosfetModel {
     /// of inversion, retaining the existing enhancement-mode |VTO| convention.
     fn channel_parameters(&self) -> ChannelParameters {
         let mut parameters = ChannelParameters {
-            beta: self.kp * self.width / self.length,
+            beta: self.kp * self.width / self.effective_length() * self.multiplier,
             phi: self.phi,
             threshold: self.vt0.abs(),
         };
@@ -104,12 +118,15 @@ impl MosfetModel {
         parameters
     }
 
-    fn overlap_geometry(&self) -> [(f64, f64); 3] {
+    // Retain the coefficients to distinguish disabled branches from
+    // nonzero capacitances that underflow after geometry scaling.
+    fn overlap_capacitances(&self) -> [(f64, f64); 3] {
         [
             (self.cgso, self.width),
             (self.cgdo, self.width),
-            (self.cgbo, self.length),
+            (self.cgbo, self.effective_length()),
         ]
+        .map(|(coefficient, extent)| (coefficient, coefficient * extent * self.multiplier))
     }
 
     pub(crate) fn valid_temperature_model(&self) -> bool {
@@ -121,20 +138,21 @@ impl MosfetModel {
                 self.kp,
                 self.width,
                 self.length,
+                self.effective_length(),
+                self.multiplier,
                 self.phi,
                 parameters.beta,
                 parameters.phi,
             ]
             .into_iter()
             .all(|value| value.is_finite() && value > 0.0)
-            && [self.lambda, self.gamma]
+            && [self.lambda, self.gamma, self.ld]
                 .into_iter()
                 .all(|value| value.is_finite() && value >= 0.0)
             && self
-                .overlap_geometry()
+                .overlap_capacitances()
                 .into_iter()
-                .all(|(coefficient, extent)| {
-                    let capacitance = coefficient * extent;
+                .all(|(coefficient, capacitance)| {
                     coefficient == 0.0 || (capacitance.is_finite() && capacitance > 0.0)
                 })
             && parameters.threshold.is_finite()
@@ -266,7 +284,10 @@ impl Mosfet {
     // The overlap follows the physical diffusion pins, even if the channel
     // reverses direction during the timestep.
     pub(crate) fn overlap_capacitors(&self, id: usize) -> [JunctionBranch; 3] {
-        let [gs, gd, gb] = self.model.overlap_geometry().map(|(c, extent)| c * extent);
+        let [gs, gd, gb] = self
+            .model
+            .overlap_capacitances()
+            .map(|(_, capacitance)| capacitance);
         [
             JunctionBranch::constant(CapacitorKey::GateSource(id), self.node_g, self.node_s, gs),
             JunctionBranch::constant(CapacitorKey::GateDrain(id), self.node_g, self.node_d, gd),

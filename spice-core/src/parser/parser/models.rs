@@ -5,6 +5,13 @@ use crate::{
 };
 use std::collections::HashMap;
 
+#[derive(Default)]
+pub(crate) struct MosfetOperands {
+    pub(crate) width: Option<String>,
+    pub(crate) length: Option<String>,
+    pub(crate) multiplier: Option<String>,
+}
+
 impl<'a> super::NetlistParser<'a> {
     pub(crate) fn mosfet_instance(
         name: &str,
@@ -14,7 +21,7 @@ impl<'a> super::NetlistParser<'a> {
         let mut values = HashMap::new();
         mosfet_options(name, operands, |key, operand| {
             let value = match key {
-                "W" | "L" => positive_scalar("MOSFET", name, key, operand, params)?,
+                "W" | "L" | "M" => positive_scalar("MOSFET", name, key, operand, params)?,
                 // Preserve the legacy metadata for unused instance options.
                 _ if operand.is_empty() => return Ok(()),
                 _ => Self::eval_param_value(operand, params),
@@ -26,25 +33,24 @@ impl<'a> super::NetlistParser<'a> {
     }
 
     /// Sweeps require every instance operand to have a known binding.
-    pub(crate) fn mosfet_geometry(
-        name: &str,
-        operands: &[&str],
-    ) -> Result<(Option<String>, Option<String>)> {
-        let (mut width, mut length) = (None, None);
+    pub(crate) fn mosfet_geometry(name: &str, operands: &[&str]) -> Result<MosfetOperands> {
+        let mut geometry = MosfetOperands::default();
         mosfet_options(name, operands, |key, operand| {
             let slot = match key {
-                "W" => &mut width,
-                "L" => &mut length,
+                "W" => &mut geometry.width,
+                "L" => &mut geometry.length,
+                "M" => &mut geometry.multiplier,
                 _ => {
                     return Err(SpicError::Parse(format!(
                         "unsupported MOSFET option '{key}' for '{name}' in parameter sweep"
                     )))
                 }
             };
+            // Only the final assignment contributes dependencies, as in the nominal map.
             *slot = Some(operand.to_owned());
             Ok(())
         })?;
-        Ok((width, length))
+        Ok(geometry)
     }
 
     pub(crate) fn jfet_operands(
@@ -175,7 +181,7 @@ fn positive_scalar(
         })
 }
 
-// Group W and L expressions across spaces, commas and continuation lines.
+// Group W, L and M expressions across spaces, commas and continuation lines.
 // A standalone OFF flag can precede or follow the geometry assignments.
 fn mosfet_options(
     name: &str,

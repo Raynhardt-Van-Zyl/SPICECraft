@@ -130,7 +130,7 @@ fn active_parameter(
         ("R" | "RES" | "NJF" | "NJFET" | "JFET" | "PJF" | "PJFET", _) => true,
         ("D" | "DIODE", "IS" | "N" | "RS" | "CJO" | "VJ" | "M" | "FC" | "TT" | "TNOM" | "EG" | "XTI" | "VT") => true,
         ("NPN" | "PNP", "IS" | "BF" | "BR" | "VJE" | "VJC" | "MJE" | "MJC" | "FC" | "CJE" | "CJC" | "TF" | "TR" | "VAF" | "VA" | "VAR" | "VB" | "TNOM" | "EG" | "XTI" | "XTB") => true,
-        ("NMOS" | "PMOS", "VTO" | "KP" | "LAMBDA" | "GAMMA" | "PHI" | "TNOM" | "CGSO" | "CGDO" | "CGBO") => true,
+        ("NMOS" | "PMOS", "VTO" | "KP" | "LAMBDA" | "GAMMA" | "PHI" | "TNOM" | "LD" | "CGSO" | "CGDO" | "CGBO") => true,
         _ => return Err(format!("parameter sweep does not support .MODEL '{}' parameter '{key}'", model.name)),
     };
     Ok(supported)

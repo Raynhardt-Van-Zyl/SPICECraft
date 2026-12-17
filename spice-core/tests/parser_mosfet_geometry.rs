@@ -1,6 +1,6 @@
 use spice_core::{
     circuit::{elements::Mosfet, Circuit},
-    engine::{AnalysisRequest, SimulationSession},
+    engine::{AnalysisRequest, RunOutput, SimulationSession},
     netlist::{
         assemble_document, assemble_document_with_source_fallback, ComponentPayload,
         NetlistDocument,
@@ -8,7 +8,7 @@ use spice_core::{
     parser::{parse_netlist, parse_netlist_document, parse_prepared_netlist},
 };
 
-fn check_geometry(circuit: &Circuit, width: f64, length: f64) {
+fn check_geometry(circuit: &Circuit, width: f64, length: f64, multiplier: f64) {
     let mos = circuit
         .elements()
         .iter()
@@ -16,11 +16,13 @@ fn check_geometry(circuit: &Circuit, width: f64, length: f64) {
         .unwrap();
     assert!((mos.model.width - width).abs() < 1e-18);
     assert!((mos.model.length - length).abs() < 1e-18);
+    assert_eq!(mos.model.multiplier, multiplier);
 }
 
 #[test]
 fn geometry_expressions_match_in_typed_hierarchical_and_legacy_decks() {
-    let card = "M1 d g 0 0 NM w = {max(factor * 2u, 1u)}, ; ignore L=8u\n+ l = '6u / factor'";
+    let card = "M1 d g 0 0 NM w = {max(factor * 2u, 1u)}, ; ignore L=8u M=5\n\
+                + l = '6u / factor' m = {factor / 2}";
     let models = ".model NM NMOS(W=8u L=4u)\n.param factor=3";
     let flat = format!("{card}\n{models}\n");
     let mut typed = parse_netlist_document(&flat).unwrap();
@@ -37,15 +39,21 @@ fn geometry_expressions_match_in_typed_hierarchical_and_legacy_decks() {
             .circuit,
         &parse_netlist(&hierarchical).unwrap(),
     ] {
-        check_geometry(circuit, 6e-6, 2e-6);
+        check_geometry(circuit, 6e-6, 2e-6, 1.5);
     }
 }
 
 #[test]
 fn geometry_overrides_only_the_dimensions_given_on_the_instance() {
-    for options in ["(W=8u w=4u)", "OFF W=4u", "W=4u OFF", "AD=1p W=4u M=2"] {
+    for (options, multiplier) in [
+        ("(W=8u w=4u)", 1.),
+        ("OFF W=4u", 1.),
+        ("W=4u OFF", 1.),
+        ("AD=1p W=4u M=2", 2.),
+        ("(M=2 W=4u m=0.5) OFF", 0.5),
+    ] {
         let deck = format!("M1 d g s b NM {options}\n.model NM NMOS(W=12u L=3u)");
-        check_geometry(&parse_netlist(&deck).unwrap(), 4e-6, 3e-6);
+        check_geometry(&parse_netlist(&deck).unwrap(), 4e-6, 3e-6, multiplier);
     }
     let doc = parse_netlist_document("M1 d g s b NM AD=1p W=4u M=2").unwrap();
     let ComponentPayload::Mosfet { parameters, .. } = &doc.components[0].payload else {
@@ -65,7 +73,7 @@ fn grouped_dimensions_and_off_flags_keep_the_geometry_operands_intact() {
         "(W = max(1u, OFF) + 1u, L=(2u + 1u))",
     ] {
         let deck = format!(".param OFF=3u\nM1 d g s b NM {options}\n.model NM NMOS");
-        check_geometry(&parse_netlist(&deck).unwrap(), 4e-6, 3e-6);
+        check_geometry(&parse_netlist(&deck).unwrap(), 4e-6, 3e-6, 1.);
     }
 }
 
@@ -87,6 +95,15 @@ fn malformed_geometry_cannot_fall_back_to_model_defaults() {
         "W=2u (L=1u))",
         "W=2u,OFF,L=0",
         "W=2u L=1e999",
+        "M",
+        "M=",
+        "W=1u (M=0)",
+        "m=-0.5",
+        "M=1e999",
+        "M={unknown} M=2",
+        "M={V(g)}",
+        "M={TIME}",
+        "M={1 / 0}",
     ] {
         let card = format!("Mbad d g 0 0 NM {options}");
         let flat = format!("{card}\n.model NM NMOS(W=1u L=1u)");
@@ -110,7 +127,57 @@ fn a_control_local_model_cannot_enable_a_parameter_sweep() {
     let deck = ".param size=2\nM1 d g 0 0 NM L=1u\n.control\n\
                 .model NM NMOS(W={size * 1u})\n.endc\n.step param size 1 3 1";
     let mut session = SimulationSession::from_netlist(deck).unwrap();
-    check_geometry(session.circuit(), 2e-6, 1e-6);
+    check_geometry(session.circuit(), 2e-6, 1e-6, 1.);
     let err = session.run(AnalysisRequest::Infer).unwrap_err().to_string();
     assert!(err.contains(".MODEL") && err.contains(".CONTROL"), "{err}");
+}
+
+fn multiplier_sweep(options: &str, steps: &str) -> SimulationSession {
+    let deck = format!(
+        ".param copies=1\nVdd rail 0 6\nVg gate 0 2\nRload rail out 1k\n\
+         M1 out gate 0 0 NM {options}\n.model NM NMOS(LEVEL=1 VTO=1 KP=400u W=1u L=1u LAMBDA=0)\n\
+         .step param copies list {steps}\n"
+    );
+    let prepared = parse_prepared_netlist(&deck).unwrap().without_source_text();
+    SimulationSession::from_prepared(prepared).unwrap()
+}
+
+#[test]
+fn prepared_sweep_rebinds_the_final_multiplier_and_dimensions_together() {
+    for (options, ratios) in [
+        ("M={copies}", [3., 0.5, 2.]),
+        (
+            "(M=5 W={copies * 1u}, L='1u * (1 + copies)' m = {copies})",
+            [9. / 4., 0.25 / 1.5, 4. / 3.],
+        ),
+    ] {
+        let mut session = multiplier_sweep(options, "3 0.5 2");
+        let out = session.circuit().get_node_index("out").unwrap() - 1;
+        let RunOutput::ParameterSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected a parameter sweep");
+        };
+        assert_eq!(result.step_values, [3., 0.5, 2.]);
+        assert_eq!(result.node_voltages.len(), ratios.len());
+        for (row, ratio) in result.node_voltages.iter().zip(ratios) {
+            // Vgs - Vto = 1 V, so Id = 200 uA * M * W / L in saturation.
+            let expected = (6. - 0.2 * ratio) / (1. + 1e3 * 1e-12);
+            assert!((row[out] - expected).abs() < 1e-8, "{options}: {row:?}");
+        }
+    }
+}
+
+#[test]
+fn shadowed_or_invalid_multipliers_do_not_produce_sweep_results() {
+    let mut session = multiplier_sweep("M={copies} m=2", "1 2");
+    check_geometry(session.circuit(), 1e-6, 1e-6, 2.);
+    let error = session.run(AnalysisRequest::Infer).unwrap_err().to_string();
+    assert!(error.contains("not used"), "{error}");
+
+    for options in ["M={copies}", "M='1 / copies'"] {
+        let mut session = multiplier_sweep(options, "2 0");
+        let error = session.run(AnalysisRequest::Infer).unwrap_err().to_string();
+        assert!(error.contains("M1") && error.contains("M must"), "{error}");
+        check_geometry(session.circuit(), 1e-6, 1e-6, 1.);
+    }
 }

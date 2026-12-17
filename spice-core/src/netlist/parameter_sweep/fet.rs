@@ -19,6 +19,7 @@ enum Instance {
         model: String,
         width: Option<Expr>,
         length: Option<Expr>,
+        multiplier: Option<Expr>,
     },
     Jfet {
         model: Option<String>,
@@ -47,12 +48,13 @@ impl FetBinding {
         };
         let instance = match (&component.kind, fields) {
             (ComponentKind::Mosfet, [_, _, _, _, _, model, options @ ..]) => {
-                let (width, length) = NetlistParser::mosfet_geometry(name, options)
+                let geometry = NetlistParser::mosfet_geometry(name, options)
                     .map_err(|error| error.to_string())?;
                 Instance::Mosfet {
                     model: model.to_uppercase(),
-                    width: compile("W", width)?,
-                    length: compile("L", length)?,
+                    width: compile("W", geometry.width)?,
+                    length: compile("L", geometry.length)?,
+                    multiplier: compile("M", geometry.multiplier)?,
                 }
             }
             (ComponentKind::Jfet, [_, _, _, _, options @ ..]) => {
@@ -107,10 +109,11 @@ impl FetBinding {
                 model,
                 width,
                 length,
+                multiplier,
             } => {
-                // Missing dimensions inherit their model values at each trial.
+                // Omitted dimensions inherit the model values. Omitted M defaults to one.
                 let mut parameters = HashMap::new();
-                for (key, operand) in [("W", width), ("L", length)] {
+                for (key, operand) in [("W", width), ("L", length), ("M", multiplier)] {
                     if let Some(expr) = operand {
                         parameters.insert(key.to_string(), positive(key, expr)?);
                     }
