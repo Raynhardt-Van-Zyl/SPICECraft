@@ -37,6 +37,7 @@ impl<'a> super::NetlistParser<'a> {
 
         Ok(match keyword.as_str() {
             "OP" => Some(AnalysisDirective::Op),
+            "TF" => Some(parse_transfer_function(&parts)?),
             "DC" => Some(parse_dc_sweep(&parts, params)?),
             "AC" if parts.len() >= 5 => {
                 let sweep = match parts[1].to_uppercase().as_str() {
@@ -87,6 +88,7 @@ impl<'a> super::NetlistParser<'a> {
         matches!(
             keyword.as_str(),
             "OP" | "DC"
+                | "TF"
                 | "AC"
                 | "TRAN"
                 | "TRANS"
@@ -117,6 +119,23 @@ impl<'a> super::NetlistParser<'a> {
             .unwrap_or(0.0);
         Some((magnitude, phase))
     }
+}
+
+fn parse_transfer_function(parts: &[&str]) -> crate::Result<AnalysisDirective> {
+    let invalid = || SpicError::Parse(".TF requires V(node) and an independent source name".into());
+    let [_, output, source] = parts else {
+        return Err(invalid());
+    };
+    let node = output
+        .strip_prefix(['V', 'v'])
+        .and_then(|v| v.strip_prefix('('))
+        .and_then(|v| v.strip_suffix(')'))
+        .filter(|v| !v.is_empty() && !v.contains(['(', ')', ',']))
+        .ok_or_else(invalid)?;
+    Ok(AnalysisDirective::TransferFunction {
+        output_node: node.to_string(),
+        input_source: source.to_string(),
+    })
 }
 
 fn parse_dc_sweep(

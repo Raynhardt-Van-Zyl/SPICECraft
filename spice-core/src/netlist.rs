@@ -338,6 +338,10 @@ pub enum AnalysisSpec {
         step: f64,
         stop: f64,
     },
+    TransferFunction {
+        output_node: String,
+        input_source: String,
+    },
     Measure(String),
     Step(String),
     Noise(String),
@@ -374,6 +378,13 @@ impl From<AnalysisDirective> for AnalysisSpec {
                 stop,
             },
             AnalysisDirective::Tran { step, stop } => Self::Transient { step, stop },
+            AnalysisDirective::TransferFunction {
+                output_node,
+                input_source,
+            } => Self::TransferFunction {
+                output_node,
+                input_source,
+            },
             AnalysisDirective::Measure(line) => Self::Measure(line),
             AnalysisDirective::Step(line) => Self::Step(line),
             AnalysisDirective::Noise(line) => Self::Noise(line),
@@ -412,6 +423,13 @@ impl From<AnalysisSpec> for AnalysisDirective {
                 stop,
             },
             AnalysisSpec::Transient { step, stop } => Self::Tran { step, stop },
+            AnalysisSpec::TransferFunction {
+                output_node,
+                input_source,
+            } => Self::TransferFunction {
+                output_node,
+                input_source,
+            },
             AnalysisSpec::Measure(line) => Self::Measure(line),
             AnalysisSpec::Step(line) => Self::Step(line),
             AnalysisSpec::Noise(line) => Self::Noise(line),

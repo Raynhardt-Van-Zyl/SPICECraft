@@ -123,6 +123,15 @@ impl AnalysisRequest {
                         step: *step,
                     };
                 }
+                AnalysisSpec::TransferFunction {
+                    output_node,
+                    input_source,
+                } => {
+                    return Self::TransferFunction {
+                        output_node: output_node.clone(),
+                        input_source: input_source.clone(),
+                    };
+                }
                 AnalysisSpec::OperatingPoint => return Self::OperatingPoint,
                 _ => {}
             }

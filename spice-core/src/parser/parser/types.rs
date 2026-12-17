@@ -27,6 +27,10 @@ pub enum AnalysisDirective {
         step: f64,
         stop: f64,
     },
+    TransferFunction {
+        output_node: String,
+        input_source: String,
+    },
     Measure(String),
     Step(String),
     Noise(String),

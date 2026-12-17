@@ -185,3 +185,37 @@ fn switch_feedback_without_a_consistent_state_is_not_a_solution() {
         Err(SpicError::ConvergenceFailed { .. })
     ));
 }
+
+#[test]
+fn transfer_directive_round_trips_through_the_parser_and_engine() {
+    let deck = format!("{DIVIDER}.tf v(out) V1 ; gain\n.end\n");
+    let parsed = spice_core::parser::parse_netlist_full(&deck).unwrap();
+    for mut session in [
+        SimulationSession::from_netlist(&deck).unwrap(),
+        SimulationSession::from_parsed(parsed).unwrap(),
+    ] {
+        let RunOutput::TransferFunction { result } = session.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected transfer function")
+        };
+        close(result.gain, 2. / 3.);
+        close(result.input_impedance, 3000.);
+        close(result.output_impedance, 2000. / 3.);
+    }
+}
+
+#[test]
+fn unsupported_transfer_directives_do_not_fall_back_to_dc() {
+    for operands in [
+        "",
+        "V(out)",
+        "V() V1",
+        "V(out,in) V1",
+        "I(V1) V1",
+        "V(out) V1 extra",
+    ] {
+        let deck = format!("{DIVIDER}.TF {operands}\n");
+        assert!(matches!(SimulationSession::from_netlist(&deck),
+            Err(SpicError::Parse(message)) if message.contains(".TF")));
+    }
+}
