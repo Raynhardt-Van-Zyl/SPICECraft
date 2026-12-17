@@ -103,6 +103,19 @@ impl SourceWaveform {
         }
     }
 
+    /// Include the initial cycle, even if it starts at zero. Indexing
+    /// cycles avoids drift and non-advancing additions of tiny periods.
+    pub(crate) fn pulse_cycles_until(&self, stop_time: f64) -> usize {
+        match *self {
+            Self::Pulse { delay, .. } if delay > stop_time => 0,
+            Self::Pulse { delay, period, .. } if period.is_finite() && period > 0.0 => {
+                (((stop_time - delay.max(0.0)) / period) as usize).saturating_add(1)
+            }
+            Self::Pulse { .. } => 1,
+            _ => 0,
+        }
+    }
+
     pub fn breakpoints_until(&self, stop_time: f64) -> Vec<f64> {
         match *self {
             Self::Sin { delay, .. } => {
@@ -128,25 +141,20 @@ impl SourceWaveform {
                 ];
                 let mut breakpoints = Vec::new();
 
-                if period.is_finite() && period > 0.0 {
-                    let mut cycle_start = 0.0;
-                    while cycle_start <= stop_time {
-                        for edge in edges {
-                            let time = edge + cycle_start;
-                            if time > 0.0 && time <= stop_time {
-                                breakpoints.push(time);
-                            }
-                        }
-                        cycle_start += period;
-                    }
-                } else {
-                    for time in edges {
+                for cycle in 0..self.pulse_cycles_until(stop_time) {
+                    // Non-periodic pulses use infinity for their period.
+                    let offset = if cycle == 0 {
+                        0.0
+                    } else {
+                        cycle as f64 * period
+                    };
+                    for edge in edges {
+                        let time = edge + offset;
                         if time > 0.0 && time <= stop_time {
                             breakpoints.push(time);
                         }
                     }
                 }
-
                 breakpoints
             }
             Self::Pwl { ref points } => points

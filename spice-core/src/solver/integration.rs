@@ -9,21 +9,16 @@ pub enum IntegrationMethod {
 #[derive(Debug, Clone, Default)]
 pub struct BreakpointTable {
     times: Vec<f64>,
-    current_idx: usize,
 }
 
 impl BreakpointTable {
     pub fn new() -> Self {
-        Self {
-            times: Vec::new(),
-            current_idx: 0,
-        }
+        Self { times: Vec::new() }
     }
 
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             times: Vec::with_capacity(capacity),
-            current_idx: 0,
         }
     }
 
@@ -43,14 +38,12 @@ impl BreakpointTable {
         self.times
             .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         self.times.dedup();
-        self.current_idx = 0;
     }
 
+    /// Call `finalize` after adding breakpoints, before querying them.
     pub fn next_breakpoint(&self, current_time: f64) -> Option<f64> {
-        self.times
-            .iter()
-            .find(|&&t| t > current_time + 1e-15)
-            .copied()
+        let next = self.times.partition_point(|&t| t <= current_time);
+        self.times.get(next).copied()
     }
 
     pub fn is_breakpoint_time(&self, t: f64, tolerance: f64) -> bool {
@@ -59,7 +52,6 @@ impl BreakpointTable {
 
     pub fn clear(&mut self) {
         self.times.clear();
-        self.current_idx = 0;
     }
 
     pub fn len(&self) -> usize {
@@ -115,7 +107,7 @@ impl Default for Gear {
 impl Gear {
     pub fn new(order: usize) -> Self {
         Self {
-            order: order.min(6).max(1),
+            order: order.clamp(1, 6),
         }
     }
 
@@ -176,6 +168,37 @@ impl TimestepController {
             max_timestep: max,
             ..Default::default()
         }
+    }
+
+    pub(crate) fn validate(&self) -> crate::Result<()> {
+        if !(self.min_timestep > 0.0
+            && self.max_timestep >= self.min_timestep
+            && self.max_timestep.is_finite())
+        {
+            return Err(crate::SpicError::Analysis(
+                "transient timestep bounds must be finite, positive and ordered".into(),
+            ));
+        }
+        if !(self.shrink_factor > 0.0
+            && self.shrink_factor < 1.0
+            && self.grow_factor >= 1.0
+            && self.grow_factor.is_finite())
+        {
+            return Err(crate::SpicError::Analysis(
+                "transient shrink factor must be in (0, 1) and growth factor finite and at least 1"
+                    .into(),
+            ));
+        }
+        if !(self.reltol > 0.0
+            && self.reltol.is_finite()
+            && self.abstol >= 0.0
+            && self.abstol.is_finite())
+        {
+            return Err(crate::SpicError::Analysis(
+                "transient tolerances must be finite with reltol > 0 and abstol >= 0".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub fn compute_error(&self, y_new: &DVector<f64>, y_old: &DVector<f64>, _dt: f64) -> f64 {

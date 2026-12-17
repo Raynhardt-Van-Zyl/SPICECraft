@@ -6,8 +6,12 @@ use crate::circuit::elements::{
 use crate::circuit::Circuit;
 use crate::solver::integration::BreakpointTable;
 use crate::solver::{IntegrationMethod, MNAMatrix, TimestepController};
-use crate::Result;
+use crate::{Result, SpicError};
 use nalgebra::DVector;
+
+// The initial state at t=0 does not count as an accepted step.
+const MAX_STEPS: usize = 100_000;
+const MAX_RETRIES: usize = 32;
 
 pub struct TransientAnalysis {
     pub stop_time: f64,
@@ -29,8 +33,8 @@ impl TransientAnalysis {
             time_step,
             method: IntegrationMethod::Trapezoidal,
             timestep_controller: TimestepController {
-                min_timestep: (time_step * 1e-3).max(1e-12),
-                max_timestep: (time_step * 100.0).max(time_step),
+                min_timestep: (time_step * 1e-3).max(1e-12).min(time_step),
+                max_timestep: (time_step * 100.0).min(f64::MAX),
                 ..TimestepController::default()
             },
         }
@@ -41,14 +45,29 @@ impl TransientAnalysis {
         self
     }
 
+    /// Return a trace through the exact stop time, or an error. A run is
+    /// limited to 100,000 accepted steps and 32 retries per integration step.
     pub fn run(&self, circuit: &Circuit) -> Result<TransientResult> {
+        if !self.stop_time.is_finite() || self.stop_time <= 0.0 {
+            return Err(SpicError::Analysis(
+                "transient stop time must be finite and positive".into(),
+            ));
+        }
+        if !self.time_step.is_finite() || self.time_step <= 0.0 {
+            return Err(SpicError::Analysis(
+                "transient time step must be finite and positive".into(),
+            ));
+        }
+        let controller = &self.timestep_controller;
+        controller.validate()?;
         crate::solver::mna::require_no_live_references(circuit, "transient")?;
         let num_nodes = circuit.node_count();
         let mut time_points = Vec::new();
         let mut voltages = Vec::new();
 
         let mut t = 0.0;
-        let mut dt = self.time_step;
+        let mut dt = controller.clamp_timestep(self.time_step);
+        let mut retries = 0;
 
         let mut state = ElementState::new();
         let matrix_size = num_nodes.saturating_sub(1);
@@ -61,36 +80,27 @@ impl TransientAnalysis {
             &mut state,
         );
 
-        let breakpoints = self.compute_breakpoints(circuit);
-        let breakpoint_tolerance = self.timestep_controller.min_timestep * 10.0;
+        let breakpoints = self.compute_breakpoints(circuit)?;
 
         time_points.push(t);
         voltages.push(solution_old.clone());
 
         while t < self.stop_time {
-            let current_time = t;
-            let next_breakpoint = breakpoints.next_breakpoint(t);
-            let suggested_dt = self.timestep_controller.suggest_timestep_with_breakpoint(
-                dt,
-                0.0,
-                next_breakpoint,
-                t,
-            );
-
-            let mut t_next = t + suggested_dt;
-            if let Some(tbp) = next_breakpoint {
-                if t_next >= tbp - breakpoint_tolerance && tbp <= self.stop_time {
-                    t_next = tbp;
-                }
+            if time_points.len() > MAX_STEPS {
+                return Err(SpicError::Analysis(format!(
+                    "transient reached the {MAX_STEPS} step limit at t={t:e} s before stop time {:e} s",
+                    self.stop_time
+                )));
             }
-
-            if t_next > self.stop_time {
-                t_next = self.stop_time;
-            }
-
-            let step_dt = t_next - current_time;
+            // Clip once to the next event. Applying the controller twice here
+            // would grow retries and could send them straight back to a failed edge.
+            let boundary = breakpoints.next_breakpoint(t).unwrap_or(self.stop_time);
+            let t_next = (t + dt).min(boundary);
+            let step_dt = t_next - t;
             if step_dt <= 0.0 {
-                break;
+                return Err(SpicError::Analysis(format!(
+                    "transient step {dt:e} s cannot advance time at t={t:e} s"
+                )));
             }
 
             state.time = t_next;
@@ -106,34 +116,30 @@ impl TransientAnalysis {
                 Ok(solution) => {
                     let branch_currents = mna.branch_current_solution(&solution);
                     let sol = mna.node_solution(&solution);
-                    let mut next_dt = suggested_dt;
-                    if solution_old.norm() > 1e-12 {
-                        let error =
-                            self.timestep_controller
-                                .compute_error(&sol, &solution_old, step_dt);
-                        next_dt = self.timestep_controller.suggest_timestep(step_dt, error);
-                    }
-                    dt = self.timestep_controller.clamp_timestep(next_dt);
-
+                    let error = controller.compute_error(&sol, &solution_old, step_dt);
+                    dt = controller.clamp_timestep(controller.suggest_timestep(step_dt, error));
+                    retries = 0;
                     t = t_next;
                     Self::update_device_state(circuit, &sol, branch_currents, step_dt, &mut state);
                     solution_old = sol;
                 }
                 Err(e) => {
-                    log::warn!("Transient solve failed at t={}: {}", t_next, e);
-                    dt = self
-                        .timestep_controller
-                        .clamp_timestep(dt * self.timestep_controller.shrink_factor);
+                    // Shrink the actual attempted interval, including steps
+                    // clipped to a source breakpoint or the requested stop time.
+                    let reduced = controller.clamp_timestep(step_dt * controller.shrink_factor);
+                    if retries >= MAX_RETRIES || t + reduced >= t_next || t + reduced <= t {
+                        return Err(SpicError::Solver(format!(
+                            "transient solve failed at t={t_next:e} s (step {step_dt:e} s, {retries} retries): {e}"
+                        )));
+                    }
+                    dt = reduced;
+                    retries += 1;
                     continue;
                 }
             }
 
             time_points.push(t);
             voltages.push(solution_old.clone());
-
-            if time_points.len() > 100000 {
-                break;
-            }
         }
 
         Ok(TransientResult {
@@ -142,7 +148,7 @@ impl TransientAnalysis {
         })
     }
 
-    fn compute_breakpoints(&self, circuit: &Circuit) -> BreakpointTable {
+    fn compute_breakpoints(&self, circuit: &Circuit) -> Result<BreakpointTable> {
         let mut bp = BreakpointTable::with_capacity(16);
         for element in circuit.elements() {
             let waveform = element
@@ -157,11 +163,27 @@ impl TransientAnalysis {
                 });
 
             if let Some(waveform) = waveform {
+                // Each pulse cycle needs at least one step. Refuse excessive
+                // requests before expanding the periodic source into a vector.
+                if waveform.pulse_cycles_until(self.stop_time) > MAX_STEPS + 1 {
+                    return Err(SpicError::Analysis(format!(
+                        "transient pulse {} exceeds the {MAX_STEPS} step limit",
+                        element.get_name()
+                    )));
+                }
                 bp.add_breakpoints(&waveform.breakpoints_until(self.stop_time));
+                if bp.len() > MAX_STEPS {
+                    bp.finalize();
+                    if bp.len() > MAX_STEPS {
+                        return Err(SpicError::Analysis(format!(
+                            "transient breakpoints exceed the {MAX_STEPS} step limit"
+                        )));
+                    }
+                }
             }
         }
         bp.finalize();
-        bp
+        Ok(bp)
     }
 
     fn node_voltage(solution: &DVector<f64>, node_idx: usize) -> f64 {
