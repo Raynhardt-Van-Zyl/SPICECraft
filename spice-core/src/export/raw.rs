@@ -1,10 +1,12 @@
 use super::chrono_lite_date;
 use nalgebra::DVector;
 use num_complex::Complex64;
+use std::collections::HashSet;
 use std::fs::File;
-use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::io::{self, BufWriter, Write};
 
+/// Writes a single ngspice ASCII raw plot. Node names may be bare or already
+/// formatted as voltage vectors, for example `out` or `v(out)`.
 pub struct RawFileWriter {
     filename: String,
 }
@@ -20,33 +22,13 @@ impl RawFileWriter {
         &self,
         node_names: &[String],
         voltages: &DVector<f64>,
-    ) -> std::io::Result<()> {
-        let file = File::create(Path::new(&self.filename))?;
-        let mut writer = BufWriter::new(file);
-
-        writeln!(writer, "Title: DC Analysis Results")?;
-        writeln!(writer, "Date: {}", chrono_lite_date())?;
-        writeln!(writer, "Plotname: DC Operating Point")?;
-        writeln!(writer, "Flags: real")?;
-        writeln!(writer, "No. Variables: {}", voltages.len())?;
-        writeln!(writer, "No. Points: 1")?;
-        writeln!(writer)?;
-        writeln!(writer, "Variables:")?;
-
-        for (i, name) in node_names.iter().enumerate() {
-            writeln!(writer, "\t{} {}", i, name)?;
-        }
-
-        writeln!(writer)?;
-        writeln!(writer, "Values:")?;
-        let _ = writeln!(writer, "#1");
-
-        for i in 0..voltages.len() {
-            writeln!(writer, "\t{:e}", voltages[i])?;
-        }
-
-        writer.flush()?;
-        Ok(())
+    ) -> io::Result<()> {
+        self.write_plot(
+            "DC Operating Point",
+            None,
+            node_names,
+            std::slice::from_ref(voltages),
+        )
     }
 
     pub fn write_ac_results(
@@ -54,39 +36,13 @@ impl RawFileWriter {
         frequency: &[f64],
         node_names: &[String],
         voltages: &[DVector<Complex64>],
-    ) -> std::io::Result<()> {
-        let file = File::create(Path::new(&self.filename))?;
-        let mut writer = BufWriter::new(file);
-
-        let num_points = frequency.len();
-        let num_vars = voltages.first().map(|v| v.len()).unwrap_or(0);
-
-        writeln!(writer, "Title: AC Analysis Results")?;
-        writeln!(writer, "Date: {}", chrono_lite_date())?;
-        writeln!(writer, "Plotname: AC Analysis")?;
-        writeln!(writer, "Flags: complex")?;
-        writeln!(writer, "No. Variables: {}", num_vars)?;
-        writeln!(writer, "No. Points: {}", num_points)?;
-        writeln!(writer)?;
-        writeln!(writer, "Variables:")?;
-
-        for (i, name) in node_names.iter().enumerate() {
-            writeln!(writer, "\t{} {}", i, name)?;
-        }
-
-        writeln!(writer)?;
-
-        for (point_idx, freq) in frequency.iter().enumerate() {
-            writeln!(writer, "Values: #{} {:.6e}", point_idx + 1, freq)?;
-            if let Some(voltage_vec) = voltages.get(point_idx) {
-                for val in voltage_vec.iter() {
-                    writeln!(writer, "\t{:e}\t{:e}", val.re, val.im)?;
-                }
-            }
-        }
-
-        writer.flush()?;
-        Ok(())
+    ) -> io::Result<()> {
+        self.write_plot(
+            "AC Analysis",
+            Some(("frequency", frequency)),
+            node_names,
+            voltages,
+        )
     }
 
     pub fn write_transient_results(
@@ -94,38 +50,137 @@ impl RawFileWriter {
         time_points: &[f64],
         node_names: &[String],
         voltages: &[DVector<f64>],
-    ) -> std::io::Result<()> {
-        let file = File::create(Path::new(&self.filename))?;
-        let mut writer = BufWriter::new(file);
+    ) -> io::Result<()> {
+        self.write_plot(
+            "Transient Analysis",
+            Some(("time", time_points)),
+            node_names,
+            voltages,
+        )
+    }
 
-        let num_points = time_points.len();
-        let num_vars = voltages.first().map(|v| v.len()).unwrap_or(0);
-
-        writeln!(writer, "Title: Transient Analysis Results")?;
-        writeln!(writer, "Date: {}", chrono_lite_date())?;
-        writeln!(writer, "Plotname: Transient Analysis")?;
-        writeln!(writer, "Flags: real")?;
-        writeln!(writer, "No. Variables: {}", num_vars)?;
-        writeln!(writer, "No. Points: {}", num_points)?;
-        writeln!(writer)?;
-        writeln!(writer, "Variables:")?;
-
-        for (i, name) in node_names.iter().enumerate() {
-            writeln!(writer, "\t{} {}", i, name)?;
+    fn write_plot<T: RawValue>(
+        &self,
+        plot: &str,
+        axis: Option<(&str, &[f64])>,
+        node_names: &[String],
+        voltages: &[DVector<T>],
+    ) -> io::Result<()> {
+        // Complete all input checks before opening a possibly existing file.
+        if node_names.is_empty() || voltages.is_empty() {
+            return Err(invalid("a raw plot requires at least one node and point"));
         }
-
-        writeln!(writer)?;
-
-        for (point_idx, time) in time_points.iter().enumerate() {
-            writeln!(writer, "Values: #{} {:.6e}", point_idx + 1, time)?;
-            if let Some(voltage_vec) = voltages.get(point_idx) {
-                for &val in voltage_vec.iter() {
-                    writeln!(writer, "\t{:e}", val)?;
-                }
+        let names = voltage_names(node_names)?;
+        if let Some((kind, values)) = axis {
+            if values.len() != voltages.len() {
+                return Err(invalid(format!(
+                    "{kind} count does not match voltage row count"
+                )));
+            }
+            if values.iter().any(|value| !value.is_finite()) {
+                return Err(invalid(format!("non-finite {kind} in raw plot")));
+            }
+        }
+        for (point, row) in voltages.iter().enumerate() {
+            if row.len() != names.len() {
+                return Err(invalid(format!(
+                    "expected {} voltages at point {point}, got {}",
+                    names.len(),
+                    row.len()
+                )));
+            }
+            if let Some(column) = row.iter().position(|value| !value.finite()) {
+                return Err(invalid(format!(
+                    "non-finite {} at point {point}",
+                    names[column]
+                )));
             }
         }
 
-        writer.flush()?;
-        Ok(())
+        let mut writer = BufWriter::new(File::create(&self.filename)?);
+        let offset = usize::from(axis.is_some());
+        let title = if axis.is_some() { plot } else { "DC Analysis" };
+        writeln!(writer, "Title: {title} Results")?;
+        writeln!(writer, "Date: {}", chrono_lite_date())?;
+        writeln!(writer, "Plotname: {plot}")?;
+        writeln!(writer, "Flags: {}", T::FLAGS)?;
+        writeln!(writer, "No. Variables: {}", names.len() + offset)?;
+        writeln!(writer, "No. Points: {}", voltages.len())?;
+        writeln!(writer, "Variables:")?;
+        if let Some((kind, _)) = axis {
+            writeln!(writer, "\t0 {kind} {kind}")?;
+        }
+        for (column, name) in names.iter().enumerate() {
+            writeln!(writer, "\t{} {name} voltage", column + offset)?;
+        }
+        writeln!(writer, "Values:")?;
+        for (point, row) in voltages.iter().enumerate() {
+            write!(writer, " {point}")?;
+            if let Some((_, values)) = axis {
+                // In a complex plot even the frequency has an imaginary part.
+                T::from(values[point]).write_to(&mut writer)?;
+            }
+            for &value in row {
+                value.write_to(&mut writer)?;
+            }
+            writeln!(writer)?;
+        }
+        writer.flush()
+    }
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+fn voltage_names(names: &[String]) -> io::Result<Vec<String>> {
+    let mut seen = HashSet::new();
+    names
+        .iter()
+        .map(|name| {
+            let node = name
+                .strip_prefix("v(")
+                .or_else(|| name.strip_prefix("V("))
+                .and_then(|s| s.strip_suffix(')'))
+                .unwrap_or(name);
+            if node.is_empty() || node.contains(|c: char| c.is_control() || c.is_whitespace()) {
+                return Err(invalid("raw node names must be nonempty tokens"));
+            }
+            if !seen.insert(node.to_ascii_lowercase()) {
+                return Err(invalid(format!("duplicate raw voltage name '{name}'")));
+            }
+            Ok(format!("v({node})"))
+        })
+        .collect()
+}
+
+// Seventeen significant decimal digits round-trip every finite binary64 value.
+trait RawValue: nalgebra::Scalar + Copy + From<f64> {
+    const FLAGS: &'static str;
+    fn finite(self) -> bool;
+    fn write_to(self, writer: &mut impl Write) -> io::Result<()>;
+}
+
+impl RawValue for f64 {
+    const FLAGS: &'static str = "real";
+
+    fn finite(self) -> bool {
+        self.is_finite()
+    }
+
+    fn write_to(self, writer: &mut impl Write) -> io::Result<()> {
+        writeln!(writer, "\t{self:.16e}")
+    }
+}
+
+impl RawValue for Complex64 {
+    const FLAGS: &'static str = "complex";
+
+    fn finite(self) -> bool {
+        self.is_finite()
+    }
+
+    fn write_to(self, writer: &mut impl Write) -> io::Result<()> {
+        writeln!(writer, "\t{:.16e},{:.16e}", self.re, self.im)
     }
 }
