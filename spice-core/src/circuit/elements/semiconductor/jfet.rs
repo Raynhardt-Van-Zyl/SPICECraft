@@ -79,7 +79,7 @@ impl Default for JFETModel {
 }
 
 impl JFETModel {
-    fn channel_parameters(&self) -> (f64, f64) {
+    pub(crate) fn channel_parameters(&self) -> (f64, f64) {
         let delta = self.temperature_c - self.tnom;
         if delta == 0.0 {
             return (self.beta, self.vto);
@@ -136,7 +136,7 @@ impl JFET {
         }
     }
 
-    fn polarity(&self) -> f64 {
+    pub(crate) fn polarity(&self) -> f64 {
         match self.model.polarity {
             JFETPolarity::NChannel => 1.0,
             JFETPolarity::PChannel => -1.0,
@@ -189,6 +189,31 @@ impl JFET {
             (-sign * is * (1.0 + a), 3.0 * is * a / (x * nvt))
         };
         (current - conductance * voltage, conductance)
+    }
+
+    /// Second and third gate-junction derivatives at a smooth bias. The
+    /// reverse continuation is C1 at −3 NVT. Higher orders there depend on
+    /// which side of the join is selected.
+    pub(crate) fn gate_derivatives(&self, voltage: f64) -> Option<(f64, f64)> {
+        let parameters = self.model.junction_parameters();
+        let (is, nvt) = parameters;
+        if is == 0.0 {
+            return Some((0.0, 0.0));
+        }
+        let sign = self.polarity();
+        let local = sign * voltage;
+        if (local + 3.0 * nvt).abs() <= 1e-6 || local >= 80.0 * nvt {
+            return None;
+        }
+        let (_, g) = self.gate_junction(voltage, parameters);
+        let (second, third) = if local < -3.0 * nvt {
+            // In the reverse continuation the conductance varies as V^(-4).
+            let second = -4.0 * g / voltage;
+            (second, -5.0 * second / voltage)
+        } else {
+            (sign * g / nvt, g / nvt / nvt)
+        };
+        (second.is_finite() && third.is_finite()).then_some((second, third))
     }
 
     fn branches(&self, state: Option<&ElementState>) -> [Branch; 3] {

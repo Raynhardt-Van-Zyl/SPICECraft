@@ -1,6 +1,6 @@
 use super::ac::{ac_bias, ACAnalysis};
 use crate::circuit::elements::{
-    Diode, ElementType, Mosfet, MosfetState, NonlinearMagneticCore, BJT,
+    Diode, ElementType, Mosfet, MosfetState, NonlinearMagneticCore, BJT, JFET,
 };
 use crate::circuit::{Circuit, ElementState};
 use crate::solver::MNAMatrixComplex;
@@ -66,8 +66,7 @@ impl DistortionAnalysis {
         for element in circuit.elements() {
             if matches!(
                 element.element_type(),
-                ElementType::JFET
-                    | ElementType::VDMOS
+                ElementType::VDMOS
                     | ElementType::BSIM3
                     | ElementType::VoltageControlledSwitch
                     | ElementType::CurrentControlledSwitch
@@ -230,7 +229,7 @@ fn nonlinear_currents(circuit: &Circuit, bias: &ElementState) -> Result<Vec<Curr
         let device = element.as_any();
         if !matches!(
             element.element_type(),
-            ElementType::Diode | ElementType::BJT | ElementType::Mosfet
+            ElementType::Diode | ElementType::BJT | ElementType::Mosfet | ElementType::JFET
         ) {
             continue;
         }
@@ -280,6 +279,44 @@ fn nonlinear_currents(circuit: &Circuit, bias: &ElementState) -> Result<Vec<Curr
             junction(Port(q.node_e, q.node_c), bc, reverse);
             junction(be, be, base_emitter);
             junction(bc, bc, base_collector);
+        } else if let Some(j) = device.downcast_ref::<JFET>() {
+            let model = &j.model;
+            if !model.valid_temperature_model()
+                || [model.rd, model.rs, model.cgs, model.cgd]
+                    .into_iter()
+                    .any(|v| v != 0.0)
+            {
+                return Err(invalid());
+            }
+            let voltage = |node| bias.node_voltages.get(&node).copied().ok_or_else(invalid);
+            let vg = voltage(j.node_g)?;
+            for node in [j.node_d, j.node_s] {
+                let port = Port(j.node_g, node);
+                let derivatives = j
+                    .gate_derivatives(vg - voltage(node)?)
+                    .ok_or_else(invalid)?;
+                junction(port, port, derivatives);
+            }
+            if j.node_d != j.node_s {
+                let polarity = j.polarity();
+                let (beta, threshold) = model.channel_parameters();
+                let (mut d, mut s) = (j.node_d, j.node_s);
+                let drain = polarity * (voltage(d)? - voltage(s)?);
+                if drain < 0.0 {
+                    std::mem::swap(&mut d, &mut s);
+                }
+                // The JFET defines saturation as βu². MOS1 uses βu²/2.
+                let channel = FetChannel {
+                    gate: Port(j.node_g, s),
+                    output: Port(d, s),
+                    overdrive: polarity * (vg - voltage(s)?) - threshold,
+                    drain: drain.abs(),
+                    polarity,
+                    beta: 2.0 * beta,
+                    lambda: model.lambda,
+                };
+                channel.expand(&j.name, false, &mut terms)?;
+            }
         } else if let Some(m) = device.downcast_ref::<Mosfet>() {
             if !m.model.valid_temperature_model() {
                 return Err(invalid());
@@ -310,54 +347,83 @@ fn mosfet_currents(m: &Mosfet, state: &MosfetState, terms: &mut Vec<Current>) ->
             m.name
         )));
     }
-    let overdrive = channel.overdrive;
-    let drain = channel.drain;
-    // Within the DC voltage tolerance the active piece is ambiguous.
-    if overdrive.abs() <= 1e-6
-        || (overdrive > 0.0
-            && ((drain - overdrive).abs() <= 1e-6
-                || (drain <= 1e-6 && (model.lambda != 0.0 || model.gamma != 0.0))))
-    {
-        return Err(SpicError::Analysis(format!(
-            "distortion bias for '{}' is on a MOSFET region boundary",
-            m.name
-        )));
+    FetChannel {
+        gate: Port(m.node_g, s),
+        output: Port(d, s),
+        overdrive: channel.overdrive,
+        drain: channel.drain,
+        polarity: channel.polarity,
+        beta: channel.beta,
+        lambda: model.lambda,
     }
-    if overdrive < 0.0 {
-        return Ok(());
-    }
-    let x = Port(m.node_g, s);
-    let y = Port(d, s);
-    let beta = channel.beta;
-    let scaled = channel.polarity * beta;
-    let lambda = model.lambda;
-    let modulation = 1.0 + lambda * drain;
-    let mut add = |coefficient, product| {
-        if coefficient != 0.0 {
-            terms.push(Current {
-                output: y,
-                coefficient,
-                product,
-            });
+    .expand(&m.name, model.gamma != 0.0, terms)
+}
+
+// In local drain/source coordinates both devices have the same polynomial
+// in gate overdrive and drain voltage. beta here uses the MOS1 convention.
+struct FetChannel {
+    gate: Port,
+    output: Port,
+    overdrive: f64,
+    drain: f64,
+    polarity: f64,
+    beta: f64,
+    lambda: f64,
+}
+
+impl FetChannel {
+    fn expand(&self, name: &str, body_effect: bool, terms: &mut Vec<Current>) -> Result<()> {
+        let Self {
+            gate: x,
+            output: y,
+            overdrive,
+            drain,
+            polarity,
+            beta,
+            lambda,
+        } = *self;
+        // Within the DC voltage tolerance the active piece is ambiguous.
+        if overdrive.abs() <= 1e-6
+            || (overdrive > 0.0
+                && ((drain - overdrive).abs() <= 1e-6
+                    || (drain <= 1e-6 && (lambda != 0.0 || body_effect))))
+        {
+            return Err(SpicError::Analysis(format!(
+                "distortion bias for '{name}' is on a FET region boundary"
+            )));
         }
-    };
-    use Product::{Cubic, Quadratic};
-    if drain < overdrive {
-        // F(a,b) = a b - b²/2.
-        add(scaled * (modulation + lambda * drain), Quadratic(x, y));
-        add(
-            scaled * (lambda * (overdrive - drain) - modulation * 0.5),
-            Quadratic(y, y),
-        );
-        add(beta * lambda, Cubic(x, y, y));
-        add(-beta * lambda * 0.5, Cubic(y, y, y));
-    } else {
-        // F(a,b) = a²/2.
-        add(scaled * modulation * 0.5, Quadratic(x, x));
-        add(scaled * lambda * overdrive, Quadratic(x, y));
-        add(beta * lambda * 0.5, Cubic(x, x, y));
+        if overdrive < 0.0 {
+            return Ok(());
+        }
+        let scaled = polarity * beta;
+        let modulation = 1.0 + lambda * drain;
+        let mut add = |coefficient, product| {
+            if coefficient != 0.0 {
+                terms.push(Current {
+                    output: y,
+                    coefficient,
+                    product,
+                });
+            }
+        };
+        use Product::{Cubic, Quadratic};
+        if drain < overdrive {
+            // F(a,b) = a b - b²/2.
+            add(scaled * (modulation + lambda * drain), Quadratic(x, y));
+            add(
+                scaled * (lambda * (overdrive - drain) - modulation * 0.5),
+                Quadratic(y, y),
+            );
+            add(beta * lambda, Cubic(x, y, y));
+            add(-beta * lambda * 0.5, Cubic(y, y, y));
+        } else {
+            // F(a,b) = a²/2.
+            add(scaled * modulation * 0.5, Quadratic(x, x));
+            add(scaled * lambda * overdrive, Quadratic(x, y));
+            add(beta * lambda * 0.5, Cubic(x, x, y));
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 #[allow(non_snake_case)]
