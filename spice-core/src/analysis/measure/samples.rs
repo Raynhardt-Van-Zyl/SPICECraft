@@ -1,8 +1,9 @@
 //! Turn a recorded sweep into scalar traces on its physical coordinate axis.
 
 use super::{
-    directive, measure_ordered_trace, ACResult, Circuit, Crossing, DCSweepResult, Edge,
-    MeasureType, Measurement, Result, SpicError, TransientResult, VoltageProbe, WindowStatistic,
+    directive, measure_ordered_trace, ACResult, BranchTraces, Circuit, Crossing, DCSweepResult,
+    Edge, MeasureType, Measurement, Result, SpicError, TransientResult, VoltageProbe,
+    WindowStatistic,
 };
 use crate::parser::NetlistParser;
 use num_complex::Complex64;
@@ -62,9 +63,9 @@ pub(super) enum Probe<'a> {
     },
 }
 
-pub(super) enum Samples<'a> {
-    Transient(&'a TransientResult),
-    Dc(&'a DCSweepResult),
+pub(crate) enum Samples<'a> {
+    Transient(&'a TransientResult, &'a BranchTraces),
+    Dc(&'a DCSweepResult, &'a BranchTraces),
     Ac(&'a [ACResult], Vec<f64>),
 }
 
@@ -78,14 +79,14 @@ impl<'a> Samples<'a> {
 
     pub(super) fn axis(&self) -> &[f64] {
         match self {
-            Self::Transient(result) => &result.time_points,
-            Self::Dc(result) => &result.source_values,
+            Self::Transient(result, _) => &result.time_points,
+            Self::Dc(result, _) => &result.source_values,
             Self::Ac(_, frequencies) => frequencies,
         }
     }
 
     pub(super) fn descending(&self) -> bool {
-        matches!(self, Self::Dc(_)) && self.axis().first() > self.axis().last()
+        matches!(self, Self::Dc(..)) && self.axis().first() > self.axis().last()
     }
 
     pub(super) fn probe<'b>(&self, circuit: Option<&Circuit>, expr: &'b str) -> Result<Probe<'b>> {
@@ -93,10 +94,14 @@ impl<'a> Samples<'a> {
         let expr = expr.trim();
         if let Some((function, args)) = expr
             .split_once('(')
-            .filter(|(function, _)| ac && function.starts_with(['i', 'I']))
+            .filter(|(function, _)| function.starts_with(['i', 'I']))
         {
-            let invalid = || SpicError::Analysis(format!("invalid AC current probe '{expr}'"));
-            let projection = Projection::parse(function.trim_end()).ok_or_else(invalid)?;
+            let invalid = || SpicError::Analysis(format!("invalid current probe '{expr}'"));
+            let function = function.trim_end();
+            if !ac && !function.eq_ignore_ascii_case("I") {
+                return Err(invalid());
+            }
+            let projection = Projection::parse(function).ok_or_else(invalid)?;
             let branch = args
                 .strip_suffix(')')
                 .and_then(NetlistParser::current_argument)
@@ -111,8 +116,8 @@ impl<'a> Samples<'a> {
 
     pub(super) fn trace(&self, probe: &Probe<'_>) -> Result<Vec<f64>> {
         match (self, probe) {
-            (Self::Transient(result), Probe::Voltage(probe)) => probe.trace(&result.voltages),
-            (Self::Dc(result), Probe::Voltage(probe)) => probe.trace(&result.node_voltages),
+            (Self::Transient(result, _), Probe::Voltage(probe)) => probe.trace(&result.voltages),
+            (Self::Dc(result, _), Probe::Voltage(probe)) => probe.trace(&result.node_voltages),
             (Self::Ac(results, _), probe) => results
                 .iter()
                 .enumerate()
@@ -144,9 +149,10 @@ impl<'a> Samples<'a> {
                     }
                 })
                 .collect(),
-            (_, Probe::Current { .. }) => Err(SpicError::Analysis(
-                "no branch currents recorded for this analysis".into(),
-            )),
+            (
+                Self::Dc(_, currents) | Self::Transient(_, currents),
+                Probe::Current { branch, .. },
+            ) => currents.trace(branch),
         }
     }
 
@@ -217,7 +223,8 @@ impl<'a> Samples<'a> {
                 } else {
                     (*from, *to)
                 };
-                if matches!(self, Self::Dc(_)) && matches!((low, high), (Some(a), Some(b)) if a > b)
+                if matches!(self, Self::Dc(..))
+                    && matches!((low, high), (Some(a), Some(b)) if a > b)
                 {
                     std::mem::swap(&mut low, &mut high);
                 }

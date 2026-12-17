@@ -123,7 +123,7 @@ fn invalid_or_ambiguous_delay_endpoints_fail_to_parse() {
         "V(x) CROSS=1 TD=-1",
         "V(x) RISE=1 VAL=NaN",
         "V(x) VAL=V(y) FALL=1",
-        "I(V1) RISE=1",
+        "I(V1,V2) RISE=1",
         "V(x,) FALL=1",
         "V(x) RISE=1 trailing",
         "AT=",

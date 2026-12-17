@@ -1,3 +1,4 @@
+mod branches;
 mod crossing;
 mod directive;
 mod samples;
@@ -11,8 +12,10 @@ use crate::analysis::{ACResult, DCSweepResult, TransientResult};
 use crate::circuit::Circuit;
 use crate::expression::EvalContext;
 use crate::{Result, SpicError};
+pub(crate) use branches::BranchTraces;
 use nalgebra::DVector;
-use samples::{Projection, Samples};
+use samples::Projection;
+pub(crate) use samples::Samples;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
@@ -596,7 +599,7 @@ impl MeasureEvaluator {
     /// Evaluate an unnamed single-signal trace, skipping unsupported requests.
     /// Use [Self::evaluate_transient_with_circuit] for named or differential signals.
     pub fn evaluate_transient(&mut self, result: &TransientResult) -> Vec<MeasureResult> {
-        self.evaluate(None, Samples::Transient(result))
+        self.evaluate(None, Samples::Transient(result, &BranchTraces::default()))
             .unwrap_or_default()
     }
 
@@ -607,7 +610,10 @@ impl MeasureEvaluator {
         circuit: &Circuit,
         result: &TransientResult,
     ) -> Result<Vec<MeasureResult>> {
-        self.evaluate(Some(circuit), Samples::Transient(result))
+        self.evaluate(
+            Some(circuit),
+            Samples::Transient(result, &BranchTraces::default()),
+        )
     }
 
     /// Evaluate voltages along a single DC sweep. Crossings follow the
@@ -617,7 +623,7 @@ impl MeasureEvaluator {
         circuit: &Circuit,
         result: &DCSweepResult,
     ) -> Result<Vec<MeasureResult>> {
-        self.evaluate(Some(circuit), Samples::Dc(result))
+        self.evaluate(Some(circuit), Samples::Dc(result, &BranchTraces::default()))
     }
 
     /// Measure one unnamed AC signal.
@@ -642,18 +648,18 @@ impl MeasureEvaluator {
         self.evaluate(Some(circuit), Samples::ac(results))
     }
 
-    fn evaluate(
+    pub(crate) fn evaluate(
         &mut self,
         circuit: Option<&Circuit>,
         samples: Samples<'_>,
     ) -> Result<Vec<MeasureResult>> {
         self.results.clear();
         let (analysis, single_signal) = match samples {
-            Samples::Transient(result) => (
+            Samples::Transient(result, _) => (
                 AnalysisKind::Tran,
                 result.voltages.iter().all(|v| v.len() == 1),
             ),
-            Samples::Dc(result) => (
+            Samples::Dc(result, _) => (
                 AnalysisKind::Dc,
                 result.node_voltages.iter().all(|v| v.len() == 1),
             ),

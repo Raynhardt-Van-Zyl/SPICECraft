@@ -54,11 +54,9 @@ impl Measurement {
                 return Err(invalid("TRIG and TARG require TRAN"));
             }
             // Only search for the separator after the trigger probe. Its
-            // node name could itself be TARG, even with internal spaces.
-            let options = if tail.starts_with(['V', 'v']) {
-                NetlistParser::voltage_probe(&tail)
-                    .ok_or_else(|| invalid("TRIG requires a voltage probe or AT=time"))?
-                    .2
+            // node or branch name could itself be TARG, even with internal spaces.
+            let options = if tail.starts_with(['V', 'v', 'I', 'i']) {
+                measurement_probe(&tail, analysis_type)?.1
             } else {
                 &tail
             };
@@ -171,6 +169,15 @@ pub(crate) fn voltage_probe(text: &str) -> Result<(String, &str)> {
 
 pub(super) fn measurement_probe(text: &str, analysis: AnalysisKind) -> Result<(String, &str)> {
     if analysis != AnalysisKind::Ac {
+        if text.starts_with(['I', 'i']) {
+            let end = text
+                .find(')')
+                .ok_or_else(|| invalid("unterminated current probe"))?
+                + 1;
+            let branch = NetlistParser::current_probe(&text[..end])
+                .ok_or_else(|| invalid("expected I(branch)"))?;
+            return Ok((format!("I({branch})"), &text[end..]));
+        }
         return voltage_probe(text);
     }
     let (function, rest) = text
@@ -262,7 +269,7 @@ pub(super) fn crossing(probe: String, options: &str) -> Result<Crossing> {
     let condition = options
         .trim_start()
         .strip_prefix('=')
-        .ok_or_else(|| invalid("WHEN requires a voltage probe equal to a threshold"))?;
+        .ok_or_else(|| invalid("WHEN requires a probe equal to a threshold"))?;
     let (level, rest) = operand(condition);
     let threshold =
         literal_value(level).ok_or_else(|| invalid("WHEN requires a finite threshold literal"))?;
@@ -277,11 +284,9 @@ fn timing_event(text: &str) -> Result<TimingEvent> {
             return Ok(TimingEvent::At(at));
         }
     }
-    let (probe, options) = voltage_probe(text)?;
+    let (probe, options) = measurement_probe(text, AnalysisKind::Tran)?;
     if !options.starts_with(' ') {
-        return Err(invalid(
-            "TRIG or TARG voltage probe requires an edge selector",
-        ));
+        return Err(invalid("TRIG or TARG probe requires an edge selector"));
     }
     Ok(TimingEvent::Crossing(edge_options(probe, options, None)?))
 }
@@ -302,7 +307,7 @@ fn edge_options(probe: String, mut rest: &str, mut threshold: Option<f64>) -> Re
             "VAL" if !when && threshold.is_none() => {
                 threshold = Some(
                     literal_value(value)
-                        .ok_or_else(|| invalid("VAL requires a finite voltage literal"))?,
+                        .ok_or_else(|| invalid("VAL requires a finite threshold literal"))?,
                 );
                 continue;
             }
@@ -341,11 +346,7 @@ fn edge_options(probe: String, mut rest: &str, mut threshold: Option<f64>) -> Re
     let (edge, count) = match selector {
         Some(selector) => selector,
         None if when => (Edge::Either, Some(1)),
-        None => {
-            return Err(invalid(
-                "TRIG or TARG voltage probe requires RISE, FALL or CROSS",
-            ))
-        }
+        None => return Err(invalid("TRIG or TARG probe requires RISE, FALL or CROSS")),
     };
     Ok(Crossing {
         probe,

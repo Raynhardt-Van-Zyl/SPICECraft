@@ -16,7 +16,7 @@ impl TimingEvent {
         circuit: Option<&Circuit>,
         samples: &Samples<'_>,
     ) -> Result<f64> {
-        if !matches!(samples, Samples::Transient(_)) {
+        if !matches!(samples, Samples::Transient(..)) {
             return Err(SpicError::Analysis(
                 "TRIG and TARG require transient samples".into(),
             ));
@@ -75,7 +75,7 @@ impl Crossing {
         samples: &Samples<'_>,
         find: Option<&str>,
     ) -> Result<f64> {
-        if self.delay.is_some() && !matches!(samples, Samples::Transient(_)) {
+        if self.delay.is_some() && !matches!(samples, Samples::Transient(..)) {
             return Err(SpicError::Analysis("TD requires transient samples".into()));
         }
         if !self.threshold.is_finite()

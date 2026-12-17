@@ -53,7 +53,7 @@ fn malformed_or_ambiguous_conditions_are_parse_errors() {
         "V(a)=1e309",
         "V(a)={level}",
         "V(a,)=1",
-        "I(a)=1",
+        "I(a,b)=1",
         "V(a)=1 RISE=0",
         "V(a)=1 CROSS=-1",
         "V(a)=1 FALL=1.2",

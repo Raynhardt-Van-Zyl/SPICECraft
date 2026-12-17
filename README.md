@@ -156,6 +156,8 @@ measurement gives 1.125 V. Reversing the terminals for the sample gives −0.75 
 Use `.MEAS TRAN mean AVG V(a,b)` for a time-weighted average or
 `.MEAS AC peak MAX V(out)` for the largest recorded AC magnitude. For a
 harmonic report, pair a transient analysis with `.FOUR 1k V(out)`.
+The [current sensor example](spice-core/examples/sensor_charge.cir) uses
+`.MEAS TRAN charge_c INTEG I(Vsense)` to measure 1 µC delivered to a load.
 See the [report syntax and limits](ANALYSES.md#netlist-reports).
 
 ## Measure a sweep

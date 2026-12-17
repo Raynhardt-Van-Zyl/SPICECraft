@@ -537,6 +537,8 @@ pub struct DCSweepAnalysis {
     pub newton: NewtonRaphson,
 }
 
+type StateRecorder<'a> = dyn FnMut(&ElementState) -> Result<()> + 'a;
+
 impl Default for DCSweepAnalysis {
     fn default() -> Self {
         Self::new()
@@ -574,7 +576,7 @@ impl DCSweepAnalysis {
             ));
         }
         let values = super::param_sweep::fixed_sweep_grid(start, end, points)?;
-        self.sweep_values(circuit, source_name, end, values)
+        self.sweep_values(circuit, source_name, end, values, None)
     }
 
     /// Sweep in signed increments. An off-grid stop is a bound, not an extra sample.
@@ -587,7 +589,22 @@ impl DCSweepAnalysis {
         step: f64,
     ) -> Result<DCSweepResult> {
         let values = dc_grid(source_name, start, end, step)?;
-        self.sweep_values(circuit, source_name, end, values)
+        self.sweep_values(circuit, source_name, end, values, None)
+    }
+
+    /// Observe the converged state once per output row, before the swept
+    /// value is restored. The branch currents and voltages share one solve.
+    pub(crate) fn sweep_step_recording(
+        &self,
+        circuit: &mut Circuit,
+        source_name: &str,
+        start: f64,
+        end: f64,
+        step: f64,
+        mut record: impl FnMut(&ElementState) -> Result<()>,
+    ) -> Result<DCSweepResult> {
+        let values = dc_grid(source_name, start, end, step)?;
+        self.sweep_values(circuit, source_name, end, values, Some(&mut record))
     }
 
     fn sweep_values(
@@ -596,11 +613,13 @@ impl DCSweepAnalysis {
         source_name: &str,
         stop: f64,
         source_values: Vec<f64>,
+        mut record: Option<&mut StateRecorder<'_>>,
     ) -> Result<DCSweepResult> {
         let target = DcTarget::resolve(circuit, source_name)?;
         MNAMatrix::validate_dc_references(circuit)?;
         target.validate_bounds(circuit, source_values[0], stop)?;
-        if target == DcTarget::Temperature {
+        // Voltage-only temperature trials can use a single linear stamp.
+        if target == DcTarget::Temperature && record.is_none() {
             let result = super::ParamSweepAnalysis { inner: self.newton }
                 .solve_temperature_trials(circuit, source_values)?;
             return Ok(DCSweepResult {
@@ -614,7 +633,14 @@ impl DCSweepAnalysis {
             newton: self.newton,
         };
         target.for_each(circuit, &source_values, |trial| {
-            node_voltages.push(analysis.run(trial)?);
+            let voltages = if let Some(record) = record.as_mut() {
+                let (voltages, state) = analysis.operating_point_state(trial)?;
+                record(&state)?;
+                voltages
+            } else {
+                analysis.run(trial)?
+            };
+            node_voltages.push(voltages);
             Ok(())
         })?;
         Ok(DCSweepResult {
@@ -669,5 +695,81 @@ impl DCSweepAnalysis {
             outer_values,
             node_voltages,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{circuit::elements::VT, parser::parse_netlist};
+
+    const THERMAL: &str = "V1 x 0 2\nR1 x 0 1k TC1=.01\n.TEMP 42\n";
+
+    #[test]
+    fn descending_sweep_records_one_converged_current_per_retained_voltage() {
+        let mut circuit = parse_netlist("Vdrive d 0 0.1\nD1 d 0 DM\n.model DM D(IS=1p)").unwrap();
+        let mut currents = Vec::new();
+        let result = DCSweepAnalysis::new()
+            .sweep_step_recording(&mut circuit, "VDrive", 0.6, -0.3, -0.2, |state| {
+                currents.push(state.branch_currents["vdrive"]);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(result.source_values, [0.6, 0.4, 0.2, 0., -0.2]);
+        assert_eq!(currents.len(), result.source_values.len());
+        for ((&drive, row), current) in result
+            .source_values
+            .iter()
+            .zip(&result.node_voltages)
+            .zip(currents)
+        {
+            assert!((row[0] - drive).abs() < 1e-12);
+            // The supply carries the opposite of the junction and shunt currents.
+            let expected = -1e-12 * ((drive / VT).exp_m1() + drive);
+            assert!((current - expected).abs() < 1e-10 * expected.abs() + 1e-17);
+        }
+        assert_eq!(circuit.elements()[0].get_value(), 0.1);
+    }
+
+    #[test]
+    fn temperature_recording_uses_each_trial_and_restores_the_ambient() {
+        let mut circuit = parse_netlist(THERMAL).unwrap();
+        let mut currents = Vec::new();
+        let result = DCSweepAnalysis::new()
+            .sweep_step_recording(&mut circuit, "temp", 27., 77., 25., |state| {
+                currents.push(state.branch_currents["v1"]);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(result.source_values, [27., 52., 77.]);
+        assert_eq!(currents.len(), 3);
+        for (current, resistance) in currents.into_iter().zip([1000., 1250., 1500.]) {
+            assert!((current + 2. / resistance + 2e-12).abs() < 1e-15);
+        }
+        assert_eq!(circuit.ambient_temperature_c(), Some(42.));
+        assert_eq!(circuit.elements()[1].get_temperature(), 42.);
+    }
+
+    #[test]
+    fn recording_error_stops_and_restores_every_kind_of_dc_target() {
+        for target in ["V1", "R1", "TEMP"] {
+            let mut circuit = parse_netlist(THERMAL).unwrap();
+            let mut count = 0;
+            let error = DCSweepAnalysis::new()
+                .sweep_step_recording(&mut circuit, target, 3., 5., 1., |_| {
+                    count += 1;
+                    if count == 2 {
+                        return Err(SpicError::Analysis("recording failed".into()));
+                    }
+                    Ok(())
+                })
+                .unwrap_err();
+            assert!(matches!(error, SpicError::Analysis(reason) if reason == "recording failed"));
+            assert_eq!(count, 2);
+            assert_eq!(circuit.elements()[0].get_value(), 2.);
+            assert_eq!(circuit.elements()[1].get_value(), 1000.);
+            assert_eq!(circuit.ambient_temperature_c(), Some(42.));
+            assert_eq!(circuit.elements()[1].get_temperature(), 42.);
+        }
     }
 }

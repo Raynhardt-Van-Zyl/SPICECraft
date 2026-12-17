@@ -793,7 +793,7 @@ fall between recorded samples. On a descending DC plateau, the last point
 has the lowest coordinate. AC extrema return the frequency in hertz.
 
 Use [threshold measurements](spice-core/examples/rc_crossings.cir) to record
-a crossing time or the voltage of another signal at that instant.
+a crossing time or the value of a second signal at that instant.
 
 ```spice
 .MEAS TRAN t_rise WHEN V(out)=500m RISE=1
@@ -803,12 +803,39 @@ a crossing time or the voltage of another signal at that instant.
 
 A `WHEN` condition defaults to the first crossing in either direction.
 Choose one of `RISE`, `FALL` or `CROSS` with a positive integer or `LAST`.
-In transient reports, optional `TD=100u` starts counting strictly after 100 µs. Time and voltage
-use linear interpolation on the same segment of the retained transient.
+In transient reports, optional `TD=100u` starts counting strictly after 100 µs. Time and the
+sampled signal use linear interpolation on the same segment of the retained transient.
 Reaching a threshold counts once, even if several samples remain on it.
 Starting on the threshold or leaving a plateau does not count as an arrival.
 Missing edges fail the report. Differential probes work on both sides of
 `FIND … WHEN`. See the [measurement tests](spice-core/tests/integration_measure_when.rs).
+
+### Signed DC and transient currents
+
+Use `I(branch)` to measure amperes flowing into the first terminal of a
+named voltage source or inductor. Reverse the terminals of a 0 V sensor
+to reverse its reading. The [charge example](spice-core/examples/sensor_charge.cir)
+puts a sensor in series with a 1 kΩ load. As the drive rises from 0 to 2 V
+in 1 ms, the current reaches 1 mA at 500 µs and delivers 1 µC in total.
+
+```spice
+.MEAS TRAN half_v FIND V(in) WHEN I(Vsense)=1m RISE=1
+.MEAS TRAN charge_c INTEG I(Vsense)
+```
+
+Voltage and current probes can share a `FIND … WHEN` or transient
+`TRIG … TARG` request. A DC sweep observes each converged bias in sweep
+order, including descending and temperature sweeps. A transient records
+only retained samples, including the initial bias or UIC state when
+recording starts at zero. With UIC, an inductor starts at its specified
+`IC` or zero.
+
+The session saves each requested branch once alongside the voltages.
+Use `AnalysisRequest::Infer` for these reports. Standalone `DCSweepResult`
+and `TransientResult` contain only voltages and their coordinates. The
+[branch types listed for AC](#ac-branch-currents) work in both analyses.
+Transient reports also accept scalar and time-only behavioral voltage
+sources, which have no named current in DC or AC.
 
 ### Measuring DC and AC sweeps
 
@@ -913,7 +940,7 @@ the target time minus the trigger time in seconds.
 
 Each endpoint counts independently from the start of the saved trace or
 its own `TD`. A target can precede the trigger, giving a negative delay.
-Specify one edge selector per voltage probe. An omitted `VAL` means 0 V.
+Specify one edge selector per probe. An omitted `VAL` means 0 V or 0 A.
 Either endpoint may instead use `AT=time`, a fixed reference time that
 can lie outside the recorded interval.
 

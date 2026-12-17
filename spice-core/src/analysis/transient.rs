@@ -250,6 +250,21 @@ impl TransientAnalysis {
         max_step: Option<f64>,
         startup: TransientStartup,
     ) -> Result<TransientResult> {
+        self.run_window_recording(circuit, start_time, max_step, startup, |_| Ok(()))
+    }
+
+    /// Visit the accepted state once per retained sample, in trace order.
+    /// At t = 0 the operating point and UIC solves include named branch
+    /// currents. UIC fixes inductor currents to IC (default zero). The
+    /// synthetic zero-start sample has no solved branch currents.
+    pub(crate) fn run_window_recording(
+        &self,
+        circuit: &Circuit,
+        start_time: f64,
+        max_step: Option<f64>,
+        startup: TransientStartup,
+        mut record: impl FnMut(&ElementState) -> Result<()>,
+    ) -> Result<TransientResult> {
         if !self.stop_time.is_finite() || self.stop_time <= 0.0 {
             return Err(SpicError::Analysis(
                 "transient stop time must be finite and positive".into(),
@@ -306,6 +321,7 @@ impl TransientAnalysis {
         let mut previous_event = 0.0;
 
         if start_time == 0.0 {
+            record(&state)?;
             time_points.push(t);
             voltages.push(solution_old.clone());
         }
@@ -417,6 +433,7 @@ impl TransientAnalysis {
 
             accepted_steps += 1;
             if t >= start_time {
+                record(&state)?;
                 time_points.push(t);
                 voltages.push(solution_old.clone());
             }
@@ -681,5 +698,134 @@ impl TransientResult {
 
     pub fn num_nodes(&self) -> usize {
         self.voltages.first().map(|v| v.len()).unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::parse_netlist;
+
+    #[test]
+    fn recorded_inductor_currents_include_the_initial_operating_point_or_ic() {
+        let analysis = TransientAnalysis::new(1e-4, 2e-5);
+        let load = 0.1 + 1e-12; // 10 Ω in parallel with the node shunt
+        for (startup, ic, initial) in [
+            (TransientStartup::OperatingPoint, "IC=-30m", load),
+            (TransientStartup::UseInitialConditions, "IC=-30m", -0.03),
+            (TransientStartup::UseInitialConditions, "", 0.),
+        ] {
+            let circuit = parse_netlist(&format!(
+                "Vdrive in 0 1\nLstore in out 1m {ic}\nRload out 0 10\n"
+            ))
+            .unwrap();
+            let out = circuit.get_node_index("out").unwrap();
+            let mut currents = Vec::new();
+            let trace = analysis
+                .run_window_recording(&circuit, 0., None, startup, |state| {
+                    let current = state.branch_currents["lstore"];
+                    assert!((current + state.branch_currents["vdrive"] + 1e-12).abs() < 1e-12);
+                    currents.push((state.time, current));
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(currents[0].0, 0.);
+            assert!((currents[0].1 - initial).abs() < 1e-12);
+            assert_eq!(currents.len(), trace.time_points.len());
+            for ((time, current), (t, voltage)) in currents.into_iter().zip(trace.node_voltage(out))
+            {
+                assert_eq!(time, t);
+                assert!((current - load * voltage).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn recording_starts_at_the_exact_saved_boundary_and_does_not_change_the_trace() {
+        let circuit = parse_netlist("V1 in 0 PWL(0 0 1 1)\nR1 in 0 10\n").unwrap();
+        let analysis = TransientAnalysis::new(1., 0.25);
+        let startup = TransientStartup::OperatingPoint;
+        let start = 0.375;
+        let baseline = analysis
+            .run_window_with_startup(&circuit, start, Some(0.25), startup)
+            .unwrap();
+        let mut times = Vec::new();
+        let recorded = analysis
+            .run_window_recording(&circuit, start, Some(0.25), startup, |state| {
+                times.push(state.time);
+                let expected = -state.time * (0.1 + 1e-12);
+                assert!((state.branch_currents["v1"] - expected).abs() < 1e-12);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(times.first(), Some(&start));
+        assert_eq!(times.last(), Some(&1.));
+        assert_eq!(times, recorded.time_points);
+        assert_eq!(recorded.time_points, baseline.time_points);
+        assert_eq!(recorded.voltages, baseline.voltages);
+    }
+
+    #[test]
+    fn a_rejected_switch_step_and_newton_trials_are_never_recorded() {
+        // At h=1 the switch alternates between 0.5 V and 0.01 V.
+        // Allow the full ramp initially so only a failed solve halves h.
+        let circuit = parse_netlist(
+            "V1 in 0 PWL(0 0 1 1)\nR1 in out 1\nC1 out 0 1\nS1 out 0 out 0 SM\n\
+             .model SM SW RON=.01 ROFF=1e12 VT=.47\n",
+        )
+        .unwrap();
+        let mut analysis =
+            TransientAnalysis::new(1., 1.).with_method(IntegrationMethod::BackwardEuler);
+        analysis.timestep_controller.reltol = 1.;
+        analysis.timestep_controller.min_timestep = 0.5;
+        let mut samples = Vec::new();
+        let trace = analysis
+            .run_window_recording(
+                &circuit,
+                0.,
+                None,
+                TransientStartup::OperatingPoint,
+                |state| {
+                    samples.push((state.time, state.branch_currents["v1"]));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(trace.time_points, [0., 0.5, 1.]);
+        assert_eq!(samples.len(), 3);
+        // The two accepted steps give V(out) = 1/6 V and 4/9 V.
+        for ((time, current), (t, expected)) in
+            samples
+                .into_iter()
+                .zip([(0., 0.), (0.5, -1. / 3.), (1., -5. / 9.)])
+        {
+            assert_eq!(time, t);
+            assert!((current - expected).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn recording_errors_propagate_immediately_without_step_retries() {
+        let circuit = parse_netlist("V1 in 0 1\nR1 in 0 10\n").unwrap();
+        let analysis = TransientAnalysis::new(1., 0.25);
+        for fail_at in [0., 0.25] {
+            let mut times = Vec::new();
+            let result = analysis.run_window_recording(
+                &circuit,
+                0.,
+                None,
+                TransientStartup::OperatingPoint,
+                |state| {
+                    times.push(state.time);
+                    if state.time == fail_at {
+                        return Err(SpicError::Solver("recording failed".into()));
+                    }
+                    Ok(())
+                },
+            );
+            assert!(matches!(result, Err(SpicError::Solver(s)) if s == "recording failed"));
+            assert_eq!(times.last(), Some(&fail_at));
+            assert_eq!(times.len(), if fail_at == 0. { 1 } else { 2 });
+        }
     }
 }

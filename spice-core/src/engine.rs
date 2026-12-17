@@ -25,8 +25,8 @@ pub use values::{
 
 use crate::{
     analysis::{
-        ACAnalysis, DCAnalysis, DCSweepAnalysis, DistortionAnalysis, FourierAnalysis,
-        MonteCarloAnalysis, NoiseAnalysis, ParamSweepAnalysis, PoleZeroAnalysis,
+        measure::BranchTraces, ACAnalysis, DCAnalysis, DCSweepAnalysis, DistortionAnalysis,
+        FourierAnalysis, MonteCarloAnalysis, NoiseAnalysis, ParamSweepAnalysis, PoleZeroAnalysis,
         SensitivityAnalysis, TransferFunctionAnalysis, TransientAnalysis, TransientStartup,
         WorstCaseAnalysis,
     },
@@ -172,12 +172,14 @@ impl SimulationSession {
         start_time: f64,
         max_step: Option<f64>,
         startup: TransientStartup,
+        currents: &mut BranchTraces,
     ) -> Result<RunOutput> {
-        let result = TransientAnalysis::new(stop_time, time_step).run_window_with_startup(
+        let result = TransientAnalysis::new(stop_time, time_step).run_window_recording(
             &self.circuit,
             start_time,
             max_step,
             startup,
+            |state| currents.record(state),
         )?;
         Ok(RunOutput::Transient {
             nodes: self.node_names(),
@@ -188,6 +190,14 @@ impl SimulationSession {
     }
 
     pub fn run(&mut self, request: AnalysisRequest) -> Result<RunOutput> {
+        self.run_recording(request, &mut BranchTraces::default())
+    }
+
+    fn run_recording(
+        &mut self,
+        request: AnalysisRequest,
+        currents: &mut BranchTraces,
+    ) -> Result<RunOutput> {
         match request {
             AnalysisRequest::Infer => {
                 if let Some(output) = self.infer_parameter_sweep()? {
@@ -233,13 +243,19 @@ impl SimulationSession {
                 stop,
                 step,
             } => {
-                let result = DCSweepAnalysis::new().sweep_step(
-                    &mut self.circuit,
-                    &source,
-                    start,
-                    stop,
-                    step,
-                )?;
+                let analysis = DCSweepAnalysis::new();
+                let result = if currents.is_empty() {
+                    analysis.sweep_step(&mut self.circuit, &source, start, stop, step)?
+                } else {
+                    analysis.sweep_step_recording(
+                        &mut self.circuit,
+                        &source,
+                        start,
+                        stop,
+                        step,
+                        |state| currents.record(state),
+                    )?
+                };
                 Ok(RunOutput::DcSweep {
                     nodes: self.node_names(),
                     result,
@@ -291,7 +307,14 @@ impl SimulationSession {
             AnalysisRequest::Transient {
                 time_step,
                 stop_time,
-            } => self.run_transient(time_step, stop_time, 0.0, None, TransientStartup::Zero),
+            } => self.run_transient(
+                time_step,
+                stop_time,
+                0.0,
+                None,
+                TransientStartup::Zero,
+                currents,
+            ),
             AnalysisRequest::TransientWindow {
                 time_step,
                 stop_time,
@@ -303,6 +326,7 @@ impl SimulationSession {
                 start_time,
                 max_step,
                 TransientStartup::Zero,
+                currents,
             ),
             AnalysisRequest::TransientDeck {
                 time_step,
@@ -316,7 +340,9 @@ impl SimulationSession {
                 } else {
                     TransientStartup::OperatingPoint
                 };
-                self.run_transient(time_step, stop_time, start_time, max_step, startup)
+                self.run_transient(
+                    time_step, stop_time, start_time, max_step, startup, currents,
+                )
             }
             AnalysisRequest::Noise {
                 start,

@@ -265,7 +265,9 @@ fn rejects_malformed_or_unsupported_probes() {
         "V({in})",
         "V(in) + V(out)",
         "V(in) V(out)",
-        "I(V1)",
+        "I(V1,V2)",
+        "IM(V1)",
+        "I()",
         "VM(out)",
     ] {
         rejects(&format!(".MEASURE TRAN result AVG {probe}"));

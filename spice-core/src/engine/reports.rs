@@ -3,8 +3,8 @@
 use super::{AnalysisRequest, AnalysisSpec, RunOutput, SimulationSession};
 use crate::{
     analysis::{
-        measure::AnalysisKind, parse_fourier_directive, FourierAnalysis, MeasureEvaluator,
-        Measurement,
+        measure::{AnalysisKind, BranchTraces, Samples},
+        parse_fourier_directive, FourierAnalysis, MeasureEvaluator, Measurement,
     },
     Result, SpicError,
 };
@@ -79,9 +79,10 @@ impl SimulationSession {
             ));
         }
 
-        let results = match self.run(request)? {
+        let mut currents = BranchTraces::requested(&measurements.measurements);
+        let results = match self.run_recording(request, &mut currents)? {
             RunOutput::DcSweep { result, .. } => {
-                measurements.evaluate_dc_with_circuit(&self.circuit, &result)?
+                measurements.evaluate(Some(&self.circuit), Samples::Dc(&result, &currents))?
             }
             RunOutput::Ac { results, .. } => {
                 measurements.evaluate_ac_with_circuit(&self.circuit, &results)?
@@ -108,7 +109,8 @@ impl SimulationSession {
                         result,
                     }));
                 }
-                measurements.evaluate_transient_with_circuit(&self.circuit, &result)?
+                measurements
+                    .evaluate(Some(&self.circuit), Samples::Transient(&result, &currents))?
             }
             _ => unreachable!("the report request was validated as a DC, AC or transient plot"),
         };
