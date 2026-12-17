@@ -518,6 +518,93 @@ fn diode_operating_points_with_temp_directive() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn forward_bias_diode_connected_bjt_above_one_volt() {
+    for (kind, sign) in [("NPN", 1.0), ("PNP", -1.0)] {
+        let deck = format!(
+            "* High forward bias\nI1 0 b {sign}m\nQ1 b b 0 Qlow\n\
+             .model Qlow {kind}(IS=1e-21 BF=100)\n.DC I1 {sign}m {}m {sign}m\n",
+            5.0 * sign
+        );
+        // Tying B to C gives Vbc = 0. The source supplies both forward
+        // transport current and its 1/BF contribution to the base current.
+        check_forward_sweep(&deck, sign, VT_27C, 1e-21 * (1.0 + 1.0 / 100.0), 5e-7);
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn forward_bias_diode_above_eighty_thermal_voltages() {
+    let deck = "* Cold diode\nI1 0 b 1m\nD1 b 0 DT\n.model DT D(IS=1e-14)\n\
+        .TEMP -150\n.DC I1 1m 5m 1m\n";
+    // Use the nominal 27 °C model and default EG and XTI. At -150 °C
+    // these five samples require exponents between 89 and 92.
+    let ratio = 123.15 / 300.15;
+    let vt = VT_27C * ratio;
+    let saturation = 1e-14 * ratio.powi(3) * (1.11 * (VT_27C.recip() - vt.recip())).exp();
+    check_forward_sweep(deck, 1.0, vt, saturation, 2e-7);
+}
+
+fn check_forward_sweep(deck: &str, sign: f64, vt: f64, saturation: f64, tolerance: f64) {
+    let mut session = SimulationSession::from_netlist(deck).unwrap();
+    let RunOutput::DcSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap() else {
+        panic!("expected a current sweep")
+    };
+    let currents = [1e-3, 2e-3, 3e-3, 4e-3, 5e-3].map(|i| sign * i);
+    assert_eq!(result.source_values, currents);
+    assert_eq!(result.node_voltages.len(), currents.len());
+    let reference = ngspice(deck, "run", [0, 1, 2, 3, 4].map(|i| format!("v(b)[{i}]")));
+    for ((row, drive), sample) in result.node_voltages.iter().zip(currents).zip(reference) {
+        let actual = real_node_value(session.circuit(), row, "b").unwrap();
+        let exact = sign * vt * (drive.abs() / saturation).ln_1p();
+        let label = format!("forward bias V at I1={drive} A, VT={vt} V");
+        compare(&label, actual, sample, tolerance, 0.);
+        assert!(
+            (actual - exact).abs() <= 1e-8,
+            "{label} measured {actual:e}, analytic {exact:e}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn forward_bias_floating_diode_between_equal_resistors() {
+    let deck = "* Floating diode\nVin in 0 5\nR1 in a 100\nD1 a b D\nR2 b 0 100\n\
+        .model D D(IS=1e-14 N=1.5)\n.DC Vin 0 5 0.5\n";
+    let mut session = SimulationSession::from_netlist(deck).unwrap();
+    let RunOutput::DcSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap() else {
+        panic!("expected a voltage sweep")
+    };
+    assert_eq!(result.node_voltages.len(), 11);
+    let probes: [String; 22] =
+        std::array::from_fn(|i| format!("v({})[{}]", ["a", "b"][i % 2], i / 2));
+    let reference = ngspice(deck, "run", probes);
+    for (i, (row, &[va, vb])) in result
+        .node_voltages
+        .iter()
+        .zip(reference.as_chunks::<2>().0)
+        .enumerate()
+    {
+        let supply = i as f64 * 0.5;
+        assert_eq!(result.source_values[i], supply);
+        let [a, b] = ["a", "b"].map(|node| real_node_value(session.circuit(), row, node).unwrap());
+        compare(&format!("diode anode V at Vin={supply} V"), a, va, 3e-7, 0.);
+        compare(
+            &format!("diode cathode V at Vin={supply} V"),
+            b,
+            vb,
+            3e-7,
+            0.,
+        );
+        // Equal resistor drops give Va + Vb = Vin. The current through
+        // R2 must match Shockley evaluated at the signed junction voltage.
+        assert!((a + b - supply).abs() < 1e-8);
+        let current = 1e-14 * ((a - b) / (1.5 * VT_27C)).exp_m1();
+        assert!((current - b / 100.0).abs() < 1e-8);
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn diode_connected_bjt_temperature() {
     let deck = "* BJT\nI1 0 out 1m\nQ1 out out 0 0 QMOD\n\
         .MODEL QMOD NPN(IS=2e-14 BF=5 TNOM=20 EG=0.9 XTI=2 XTB=1.5)\n";

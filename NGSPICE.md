@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 71 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,455 scalar
+The 74 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,492 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -26,9 +26,12 @@ control commands or output conventions.
 | Nested `.DC` NPN collector curves, 12 voltage and current pairs | Exact collector voltage grid, 1e−18 A on base drive, 2 µV on base voltage, larger of 10 pA and 2 ppm on collector current |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
 | Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |
+| Diode at −150 °C, 1 to 5 mA | 0.2 µV absolute |
+| Diode between two 100 Ω resistors, 22 terminal voltages | 0.3 µV absolute |
 | Diode complex admittance at 1, 10 and 100 MHz with 0 or 22 Ω series resistance | Larger of 2 pS and 20 ppm per component |
 | Diode recovery after drive reversal at 27 and 85 °C, 11 voltage samples per circuit | 5 µV absolute |
 | Diode-connected NPN at 1 mA and 20, 60 and 100 °C | 2 µV absolute and on changes from 20 °C |
+| Diode-connected NPN and PNP with `IS=1e-21`, 1 to 5 mA in magnitude | 0.5 µV absolute |
 | NPN base-emitter and PNP base-collector depletion capacitance at 1 MHz | 1e−8 relative at each bias |
 | NPN and PNP transit times, capacitance from each terminal current at 1 MHz | Larger of 1e−21 F and 10 ppm relative |
 | NPN and PNP forward and reverse operation, nine base voltage samples per current ramp | 2 µV absolute |
@@ -112,6 +115,25 @@ SPICECraft restores the original operating point.
   voltage source in SPICECraft converts collector current to 1 V per mA for
   comparison with ngspice's `−I(Vce)`, including the negative current at
   zero collector voltage.
+
+## Forward-biased junctions
+
+Newton voltage limiting controls the steps toward a solution. These tests
+check operating points where a fixed cap on the final junction voltage or
+the exponential argument would change the result.
+
+- With `IS=1e-21 BF=100` and the base and collector tied together, 1 to 5 mA
+  drives the NPN base above 1 V. Reversing the current drives the PNP base
+  below −1 V. The current includes both the forward transport current and
+  the base current.
+- At −150 °C a diode with nominal `IS=1e-14` needs 0.952 to 0.969 V for
+  the same current range. The ratio of junction voltage to thermal voltage
+  reaches 91.3. Both current-driven tests also compare SPICECraft against
+  the inverse exponential current law within 10 nV.
+- A diode with `IS=1e-14 N=1.5` has a 100 Ω resistor on each side.
+  A supply sweep from 0 to 5 V in 0.5 V steps checks both terminal voltages.
+  Their sum must equal the supply voltage within 10 nV, and the diode
+  current must match the current in the lower resistor within 10 nA.
 
 ## DC sensitivity
 
