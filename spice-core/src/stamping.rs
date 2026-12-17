@@ -128,6 +128,7 @@ pub struct ComplexEquationSystem {
     pub matrix_entries: HashMap<(usize, usize), Complex64>,
     pub rhs: DVector<Complex64>,
     branch_currents: HashMap<String, usize>,
+    diode_anodes: HashMap<usize, usize>,
 }
 
 impl ComplexEquationSystem {
@@ -140,6 +141,7 @@ impl ComplexEquationSystem {
             matrix_entries: HashMap::new(),
             rhs: DVector::zeros(num_nodes),
             branch_currents: HashMap::new(),
+            diode_anodes: HashMap::new(),
         }
     }
 
@@ -160,6 +162,23 @@ impl ComplexEquationSystem {
         self.num_nodes += 1;
         self.rhs = resize_complex_vector(&self.rhs, self.num_nodes);
         idx
+    }
+
+    /// Append private diode voltages in element order after named branches.
+    /// They need neither a public vector name nor a ground shunt.
+    pub(crate) fn register_diode_anodes(&mut self, ids: impl Iterator<Item = usize>) {
+        for id in ids {
+            self.num_nodes += 1;
+            self.diode_anodes.insert(id, self.num_nodes);
+        }
+        if self.rhs.len() != self.num_nodes {
+            self.rhs = resize_complex_vector(&self.rhs, self.num_nodes);
+        }
+    }
+
+    /// One-based node number, compatible with circuit terminals and ports.
+    pub(crate) fn diode_anode(&self, id: usize) -> Option<usize> {
+        self.diode_anodes.get(&id).copied()
     }
 
     pub fn branch_current_index(&self, name: &str) -> Option<usize> {
@@ -198,10 +217,13 @@ impl ComplexEquationSystem {
     }
 
     pub(crate) fn stamp_capacitor(&mut self, p: usize, n: usize, susceptance: f64) {
+        self.stamp_admittance(p, n, Complex64::new(0.0, susceptance));
+    }
+
+    pub(crate) fn stamp_admittance(&mut self, p: usize, n: usize, y: Complex64) {
         if p == n {
             return;
         }
-        let y = Complex64::new(0.0, susceptance);
         if p > 0 {
             self.add_matrix(p - 1, p - 1, y);
         }

@@ -51,6 +51,11 @@ impl<'a> ModelRegistry<'a> {
         diode.is = model_parameter(model, &["IS", "JS"]).unwrap_or(diode.is);
         diode.n = model_parameter(model, &["N"]).unwrap_or(diode.n);
         diode.rs = model_parameter(model, &["RS"]).unwrap_or(0.0);
+        diode.cjo = model_parameter(model, &["CJO", "CJ0", "CJ"]).unwrap_or(diode.cjo);
+        diode.vj = model_parameter(model, &["VJ", "PB"]).unwrap_or(diode.vj);
+        diode.m = model_parameter(model, &["M", "MJ"]).unwrap_or(diode.m);
+        diode.fc = model_parameter(model, &["FC"]).unwrap_or(diode.fc);
+        diode.tt = model_parameter(model, &["TT"]).unwrap_or(diode.tt);
         diode.tnom = model_parameter(model, &["TNOM"]).unwrap_or(diode.tnom);
         diode.eg = model_parameter(model, &["EG"]).unwrap_or(diode.eg);
         diode.xti = model_parameter(model, &["XTI"]).unwrap_or(diode.xti);

@@ -396,7 +396,7 @@ impl Element for JFET {
         accepted: &ElementState,
         bias: &ElementState,
         id: usize,
-    ) {
+    ) -> crate::Result<()> {
         self.stamp_real(eq, Some(bias));
         for branch in self
             .junction_capacitors(id)
@@ -405,6 +405,7 @@ impl Element for JFET {
         {
             branch.stamp(eq, dt, accepted, branch.voltage(bias));
         }
+        Ok(())
     }
 
     fn stamp_transient(&self, eq: &mut EquationSystem, dt: f64, state: &ElementState) {

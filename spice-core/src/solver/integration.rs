@@ -43,7 +43,7 @@ impl Companion {
         self.slope.mul_add(self.previous, self.offset)
     }
 
-    fn evaluate(&self, value: f64) -> f64 {
+    pub(crate) fn evaluate(&self, value: f64) -> f64 {
         self.slope.mul_add(value - self.previous, -self.offset)
     }
 }

@@ -231,7 +231,7 @@ impl NoiseAnalysis {
     ) -> Result<Vec<R>> {
         let (output, reference, frequencies) = self.grid(circuit, mode)?;
         let bias = ac_bias(circuit)?;
-        let sources = noise_sources(circuit, bias.as_ref())?;
+        let mut sources = None;
         let mut results = Vec::with_capacity(frequencies.len());
 
         for frequency in frequencies {
@@ -239,6 +239,13 @@ impl NoiseAnalysis {
             let mut mna = match &bias {
                 Some(state) => MNAMatrixComplex::stamp_ac_operating_point(circuit, omega, state),
                 None => MNAMatrixComplex::stamp_ac(circuit, omega),
+            };
+
+            // Private junction indices are frequency-independent. Resolve
+            // them from the first actual stamp, once per sweep.
+            let sources = match &mut sources {
+                Some(sources) => sources,
+                None => sources.insert(noise_sources(circuit, bias.as_ref(), &mna.eq)?),
             };
 
             // For Ax=b and measurement c^T x, solve A^T z=c once. Each independent
@@ -268,7 +275,7 @@ impl NoiseAnalysis {
             let z = z.as_slice();
             let mut total = 0.0_f64;
             let mut contributions = Vec::new();
-            for source in &sources {
+            for source in sources.iter() {
                 let transfer = adjoint_node(z, source.p) - adjoint_node(z, source.n);
                 let value = transfer.norm() * source.amplitude;
                 if value > 0.0 {
@@ -350,6 +357,7 @@ struct NoiseSource<'a> {
 fn noise_sources<'a>(
     circuit: &'a Circuit,
     bias: Option<&ElementState>,
+    layout: &ComplexEquationSystem,
 ) -> Result<Vec<NoiseSource<'a>>> {
     let kelvin = circuit.ambient_temperature_c().map_or(T, |c| c + 273.15);
     let four_kt = 4.0 * KB * kelvin;
@@ -358,12 +366,11 @@ fn noise_sources<'a>(
         let name = element.get_name();
         let device = element.as_any();
         let unavailable = || SpicError::Analysis(format!("unsupported noise model for '{name}'"));
+        let diode = device.downcast_ref::<Diode>();
+        let anode = layout.diode_anode(id);
+        let valid_port = |node| node < circuit.node_count() || Some(node) == anode;
         let mut add = |p, n, kind, power: f64| -> Result<()> {
-            if p >= circuit.node_count()
-                || n >= circuit.node_count()
-                || !power.is_finite()
-                || power < 0.0
-            {
+            if !valid_port(p) || !valid_port(n) || !power.is_finite() || power < 0.0 {
                 return Err(SpicError::Analysis(format!(
                     "invalid noise source '{name}'"
                 )));
@@ -383,10 +390,22 @@ fn noise_sources<'a>(
                 add(r.node_p, r.node_n, NoiseType::Thermal, four_kt / r.value)?;
             }
             ElementType::Diode => {
-                let diode = device.downcast_ref::<Diode>().ok_or_else(unavailable)?;
+                let diode = diode.ok_or_else(unavailable)?;
                 let state = bias
                     .and_then(|b| b.diode_state(id))
                     .ok_or_else(unavailable)?;
+                if let Some(anode) = anode {
+                    // Only the junction sees the storage admittance in parallel.
+                    // Let the AC network transfer each physical current source.
+                    add(
+                        anode,
+                        diode.node_n,
+                        NoiseType::Shot,
+                        2.0 * Q * state.current.abs(),
+                    )?;
+                    add(diode.node_p, anode, NoiseType::Thermal, four_kt / diode.rs)?;
+                    continue;
+                }
                 // Convert junction shot noise and series resistance noise to
                 // Norton equivalents at the external diode terminals.
                 let attenuation = 1.0 - diode.rs * state.conductance;

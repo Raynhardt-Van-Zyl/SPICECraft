@@ -413,7 +413,7 @@ impl Element for BJT {
         accepted: &ElementState,
         bias: &ElementState,
         element_id: usize,
-    ) {
+    ) -> crate::Result<()> {
         let (vbe, vbc) = bias
             .bjt_state(element_id)
             .map(|trial| (trial.vbe, trial.vbc))
@@ -427,6 +427,7 @@ impl Element for BJT {
             let voltage = if branch.n == self.node_e { vbe } else { vbc };
             branch.stamp(eq, dt, accepted, voltage);
         }
+        Ok(())
     }
 
     fn stamp_transient(

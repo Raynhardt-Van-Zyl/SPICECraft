@@ -136,13 +136,18 @@ impl MNAMatrix {
         state: &ElementState,
         bias: &ElementState,
     ) -> Result<Self> {
+        let mut trial = Ok(());
         let mut matrix = Self::stamp_real(circuit, Some(state.time), |id, elem, eq| {
+            if trial.is_err() {
+                return;
+            }
             if uses_nonlinear_bias(elem) {
-                elem.stamp_transient_operating_point(eq, dt, state, bias, id);
+                trial = elem.stamp_transient_operating_point(eq, dt, state, bias, id);
             } else {
                 elem.stamp_transient_for_element(eq, dt, state, id);
             }
         });
+        trial?;
         if let Some(message) = matrix.stamp_error.take() {
             return Err(SpicError::Analysis(format!(
                 "transient at t={:e} s: {message}",
@@ -155,7 +160,7 @@ impl MNAMatrix {
     fn stamp_real(
         circuit: &Circuit,
         transient_time: Option<f64>,
-        stamp_device: impl Fn(usize, &dyn crate::circuit::Element, &mut EquationSystem),
+        mut stamp_device: impl FnMut(usize, &dyn crate::circuit::Element, &mut EquationSystem),
     ) -> Self {
         let mut matrix = Self::new_for_circuit(circuit);
         let behavioral = match prepare_real_stamps(circuit, &mut matrix.eq, transient_time) {
@@ -358,9 +363,38 @@ impl MNAMatrixComplex {
             return matrix;
         }
 
+        // An explicit anode keeps A(ω) = G + jωE for pole-zero analysis
+        // and gives noise and distortion access to the actual junction.
+        // Allocate even at ω = 0 so every frequency has the same layout.
+        use crate::circuit::elements::Diode;
+        matrix
+            .eq
+            .register_diode_anodes(circuit.elements().iter().enumerate().filter_map(
+                |(id, elem)| {
+                    let diode = elem.as_any().downcast_ref::<Diode>()?;
+                    (diode.rs > 0.0 && diode.has_storage()).then_some(id)
+                },
+            ));
         for (element_id, elem) in circuit.elements().iter().enumerate() {
             if let Some(stamp) = behavioral.get(&element_id) {
                 stamp.stamp_ac(&mut matrix.eq);
+            } else if let Some((anode, diode)) = matrix
+                .eq
+                .diode_anode(element_id)
+                .zip(elem.as_any().downcast_ref::<Diode>())
+            {
+                let vd = state
+                    .and_then(|s| s.diode_state(element_id))
+                    .map_or(0.7, |s| s.voltage);
+                let (gj, cj) = diode.small_signal_junction(vd);
+                matrix.eq.stamp_admittance(
+                    diode.node_p,
+                    anode,
+                    Complex64::new(diode.rs.recip(), 0.0),
+                );
+                matrix
+                    .eq
+                    .stamp_admittance(anode, diode.node_n, Complex64::new(gj, omega * cj));
             } else if let Some(state) = state {
                 elem.stamp_ac_operating_point(&mut matrix.eq, omega, state, element_id);
             } else {

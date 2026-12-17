@@ -140,6 +140,31 @@ check the following laws. Here r is the kelvin temperature ratio to TNOM,
 Both channel coefficients default to no change. Explicit zero VTOTC and
 BETATCE override the alternative coefficients.
 
+## Diode charge and reverse recovery
+
+The [recovery example](spice-core/examples/diode_recovery.cir) compares two
+diodes with the same series resistance and zero-bias junction capacitance.
+
+- `CJO` (also `CJ0` or `CJ`) sets the zero-bias depletion capacitance in farads.
+  The model uses the graded junction law described below with potential
+  `VJ` or `PB` (default 1 V), grading coefficient `M` or `MJ` (default 0.5)
+  and forward continuation fraction `FC` (default 0.5).
+- `TT` specifies the transit time in seconds. Diffusion charge equals
+  `TT × Ij`, where `Ij` is the intrinsic junction conduction current.
+  Both `CJO` and `TT` default to zero. Temperature changes affect junction
+  potential, capacitance and conduction. Transit time stays fixed.
+- [Transient analysis](spice-core/tests/integration_diode_storage_transient.rs)
+  integrates total charge and solves for the junction voltage behind `RS`
+  at every trial. Only a converged step updates the stored charge.
+- [AC and pole-zero analysis](spice-core/tests/integration_diode_storage_ac.rs)
+  retain a private junction voltage for dynamic diodes with series resistance.
+  Its capacitance is the sum of depletion capacitance and `TT × dIj/dVj`.
+  The private voltage stays out of the public node and branch lists.
+- [Noise](spice-core/tests/integration_diode_storage_noise.rs) propagates
+  junction shot noise and series resistance noise from their physical terminals.
+  [Distortion](spice-core/tests/integration_diode_storage_distortion.rs) uses
+  the local charge derivatives and rejects a nonlinear bias at `FC × VJ`.
+
 ## AC and noise
 
 Use `.AC DEC n start stop` for n intervals per decade or `.AC OCT n start stop`
@@ -475,6 +500,9 @@ before opening the destination. A successful export replaces its contents.
   `AnalysisSpec` and `AnalysisRequest` keep both voltage terminals.
 - `NetlistDocument` literals now include `temperature_c: Option<f64>`. Use `None`
   for device defaults. Match `SubcircuitBodyKind::Diode` for nested diodes.
+- Set the `Diode` fields `cjo`, `vj`, `m`, `fc` and `tt` for junction storage.
+  `Element::stamp_transient_operating_point` now returns `Result<()>` so a
+  failed device iteration can trigger a shorter retry.
 - Construct diodes with `Diode::new` or `Diode::with_params`. Update exhaustive matches
   for `RunOutput::Measurements`, `AnalysisRequest::PoleZeroLine`,
   `AnalysisRequest::SensitivityLine`, `AnalysisRequest::DcSweepStep`, `AnalysisRequest::AcPerInterval`,

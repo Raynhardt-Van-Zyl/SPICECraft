@@ -114,14 +114,18 @@ impl DistortionAnalysis {
             }
         }
         let bias = ac_bias(circuit)?;
-        let currents = match &bias {
-            Some(state) => nonlinear_currents(circuit, state)?,
-            None => Vec::new(),
-        };
+        let mut currents = None;
         frequencies
             .into_iter()
             .map(|frequency| {
-                self.solve_frequency(circuit, frequency, column, bias.as_ref(), &currents, drives)
+                self.solve_frequency(
+                    circuit,
+                    frequency,
+                    column,
+                    bias.as_ref(),
+                    &mut currents,
+                    drives,
+                )
             })
             .collect()
     }
@@ -132,7 +136,7 @@ impl DistortionAnalysis {
         frequency: f64,
         column: usize,
         bias: Option<&ElementState>,
-        currents: &[Current],
+        currents: &mut Option<Vec<Current>>,
         drives: Option<&[Drive<'_>]>,
     ) -> Result<DistoResult> {
         let omega = TAU * frequency;
@@ -141,6 +145,13 @@ impl DistortionAnalysis {
             None => MNAMatrixComplex::stamp_ac(circuit, w),
         };
         let mut system = stamp(omega);
+        // Use the same private junctions as the fundamental and harmonic
+        // systems. Their indices are stable throughout the sweep.
+        let currents: &[Current] = match (bias, currents) {
+            (None, _) => &[],
+            (Some(_), Some(terms)) => terms,
+            (Some(state), slot) => slot.insert(nonlinear_currents(circuit, state, &system.eq)?),
+        };
         if let Some(drives) = drives {
             system.eq.rhs.fill(Complex64::ZERO);
             for drive in drives {
@@ -321,7 +332,11 @@ impl Current {
     }
 }
 
-fn nonlinear_currents(circuit: &Circuit, bias: &ElementState) -> Result<Vec<Current>> {
+fn nonlinear_currents(
+    circuit: &Circuit,
+    bias: &ElementState,
+    layout: &ComplexEquationSystem,
+) -> Result<Vec<Current>> {
     let mut terms = Vec::new();
     for (id, element) in circuit.elements().iter().enumerate() {
         let device = element.as_any();
@@ -368,8 +383,23 @@ fn nonlinear_currents(circuit: &Circuit, bias: &ElementState) -> Result<Vec<Curr
                 return Err(invalid());
             }
             let v = bias.diode_state(id).ok_or_else(invalid)?.voltage;
-            let port = Port(d.node_p, d.node_n);
-            junction(port, port, d.current_derivatives(v), (0.0, 0.0));
+            if !d.has_storage() {
+                let port = Port(d.node_p, d.node_n);
+                junction(port, port, d.current_derivatives(v), (0.0, 0.0));
+                continue;
+            }
+            // With storage, both the drive voltage and the nonlinear
+            // current belong to the junction behind RS. Its private anode
+            // has the same index at every frequency and harmonic.
+            let anode = layout.diode_anode(id).unwrap_or(d.node_p);
+            let [current, charge] = d.storage_derivatives(v).ok_or_else(|| {
+                SpicError::Analysis(format!(
+                    "distortion bias for '{}' is on the depletion boundary (FC × VJ)",
+                    d.name
+                ))
+            })?;
+            let port = Port(anode, d.node_n);
+            junction(port, port, current, charge);
         } else if let Some(q) = device.downcast_ref::<BJT>() {
             if !q.model.valid_temperature_model() {
                 return Err(invalid());

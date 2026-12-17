@@ -1,3 +1,6 @@
+mod storage;
+
+use super::depletion::JunctionCapacitance;
 use super::*;
 use num_complex::Complex64;
 use std::any::Any;
@@ -14,6 +17,14 @@ pub struct Diode {
     pub vt: f64,
     pub n: f64,
     pub rs: f64,
+    /// Zero-bias depletion capacitance (F) and junction potential (V).
+    pub cjo: f64,
+    pub vj: f64,
+    /// Grading coefficient and forward continuation fraction.
+    pub m: f64,
+    pub fc: f64,
+    /// Diffusion transit time in seconds.
+    pub tt: f64,
     /// Model reference temperature in degrees Celsius (TNOM).
     pub tnom: f64,
     /// Activation energy in eV (EG) and saturation current exponent (XTI).
@@ -44,6 +55,11 @@ impl Diode {
             vt,
             n,
             rs: rs.max(0.0),
+            cjo: 0.0,
+            vj: 1.0,
+            m: 0.5,
+            fc: 0.5,
+            tt: 0.0,
             tnom: 27.0,
             eg: 1.11,
             xti: 3.0,
@@ -64,6 +80,21 @@ impl Diode {
         (self.is * log_scale.exp(), self.n * self.vt * ratio)
     }
 
+    pub(crate) fn has_storage(&self) -> bool {
+        self.cjo != 0.0 || self.tt != 0.0
+    }
+
+    fn depletion(&self) -> JunctionCapacitance {
+        JunctionCapacitance {
+            zero_bias: self.cjo,
+            potential: self.vj,
+            grading: self.m,
+            fc: self.fc,
+            polarity: 1.0,
+        }
+        .at_temperature(self.tnom, self.temperature_c)
+    }
+
     pub(crate) fn valid_temperature_model(&self) -> bool {
         let (is, nvt) = self.junction_parameters();
         self.tnom.is_finite()
@@ -71,6 +102,13 @@ impl Diode {
             && self.eg.is_finite()
             && self.eg >= 0.0
             && self.xti.is_finite()
+            && self.vj.is_finite()
+            && self.vj > 0.0
+            && self.cjo.is_finite()
+            && self.cjo >= 0.0
+            && self.tt.is_finite()
+            && self.tt >= 0.0
+            && self.depletion().valid()
             && nvt.is_finite()
             && nvt > 0.0
             && is.is_finite()
@@ -78,7 +116,7 @@ impl Diode {
     }
 
     pub fn shockley(&self, vd: f64) -> (f64, f64) {
-        let (id, gj) = self.junction_solution(vd);
+        let (_, id, gj) = self.junction_solution(vd);
         if self.rs <= 0.0 {
             (id, gj)
         } else {
@@ -90,21 +128,26 @@ impl Diode {
     /// implicitly with dVj/dV = a = 1/(1+Rs gj). This also covers Rs=0.
     pub(crate) fn current_derivatives(&self, vd: f64) -> (f64, f64) {
         let (_, nvt) = self.junction_parameters();
-        let (_, gj) = self.junction_solution(vd);
+        let (_, _, gj) = self.junction_solution(vd);
         let a = (1.0 + self.rs * gj).recip();
         let second = gj * a.powi(3) / nvt;
         let third = second * a * (3.0 * a - 2.0) / nvt;
         (second, third)
     }
 
-    fn junction_solution(&self, vd: f64) -> (f64, f64) {
+    fn intrinsic(vj: f64, (is, nvt): (f64, f64)) -> (f64, f64) {
+        let x = (vj / nvt).clamp(-MAX_EXPONENT, MAX_EXPONENT);
+        (is * x.exp_m1(), is * x.exp() / nvt)
+    }
+
+    /// Retain the junction voltage itself. Reconstructing it as Vd - Rs*I
+    /// loses precision when the series resistor drops most of the voltage.
+    fn junction_solution(&self, vd: f64) -> (f64, f64, f64) {
         let (is, nvt) = self.junction_parameters();
-        let junction = |voltage: f64| {
-            let exp_vdt = (voltage / nvt).clamp(-MAX_EXPONENT, MAX_EXPONENT).exp();
-            (is * (exp_vdt - 1.0), is * exp_vdt / nvt)
-        };
+        let junction = |v| Self::intrinsic(v, (is, nvt));
         if self.rs <= 0.0 {
-            return junction(vd);
+            let (id, gj) = junction(vd);
+            return (vd, id, gj);
         }
 
         // For forward bias, Vj ≤ Vd and I ≤ Vd/Rs. Inverting Shockley at
@@ -126,28 +169,48 @@ impl Diode {
             }
         }
 
-        junction(vj)
+        let (id, gj) = junction(vj);
+        (vj, id, gj)
     }
 
-    fn stamp_conductance(&self, eq: &mut crate::stamping::ComplexEquationSystem, vd: f64) {
-        let n = eq.num_nodes;
-        let (_, gd) = self.shockley(vd);
-        let yd = Complex64::new(gd, 0.0);
+    /// Parallel intrinsic conductance and differential capacitance at
+    /// terminal bias Vd. The series resistance is outside this junction.
+    pub(crate) fn small_signal_junction(&self, vd: f64) -> (f64, f64) {
+        let (vj, _, gj) = self.junction_solution(vd);
+        let (_, cj) = self.depletion().charge_and_slope(vj);
+        (gj, cj + self.tt * gj)
+    }
 
-        if self.node_p > 0 && self.node_p <= n {
-            let idx_p = self.node_p - 1;
-            eq.add_matrix(idx_p, idx_p, yd);
-        }
-        if self.node_n > 0 && self.node_n <= n {
-            let idx_n = self.node_n - 1;
-            eq.add_matrix(idx_n, idx_n, yd);
-        }
-        if self.node_p > 0 && self.node_n > 0 && self.node_p <= n && self.node_n <= n {
-            let idx_p = self.node_p - 1;
-            let idx_n = self.node_n - 1;
-            eq.add_matrix(idx_p, idx_n, -(yd));
-            eq.add_matrix(idx_n, idx_p, -(yd));
-        }
+    /// Intrinsic current and charge derivatives for harmonic forcing.
+    pub(crate) fn storage_derivatives(&self, vd: f64) -> Option<[(f64, f64); 2]> {
+        let (vj, _, gj) = self.junction_solution(vd);
+        let (_, nvt) = self.junction_parameters();
+        let (q2, q3) = self.depletion().derivatives(vj)?;
+        let i2 = gj / nvt;
+        let i3 = i2 / nvt;
+        Some([(i2, i3), (q2 + self.tt * i2, q3 + self.tt * i3)])
+    }
+
+    fn stamp_conductance(
+        &self,
+        eq: &mut crate::stamping::ComplexEquationSystem,
+        vd: f64,
+        omega: f64,
+    ) {
+        let y = if self.has_storage() {
+            let (g, c) = self.small_signal_junction(vd);
+            let junction = Complex64::new(g, omega * c);
+            // The full AC assembler keeps a separate private junction when
+            // Rs > 0. An individual element stamp has only its terminals.
+            if self.rs == 0.0 {
+                junction
+            } else {
+                junction / (1.0 + self.rs * junction)
+            }
+        } else {
+            Complex64::new(self.shockley(vd).1, 0.0)
+        };
+        eq.stamp_admittance(self.node_p, self.node_n, y);
     }
 
     fn stamp_linearized(&self, eq: &mut crate::stamping::EquationSystem, vd: f64) {
@@ -215,19 +278,19 @@ impl Element for Diode {
         self.stamp_linearized(eq, vd);
     }
 
-    fn stamp_ac(&self, eq: &mut crate::stamping::ComplexEquationSystem, _omega: f64) {
-        self.stamp_conductance(eq, 0.7);
+    fn stamp_ac(&self, eq: &mut crate::stamping::ComplexEquationSystem, omega: f64) {
+        self.stamp_conductance(eq, 0.7, omega);
     }
 
     fn stamp_ac_operating_point(
         &self,
         eq: &mut crate::stamping::ComplexEquationSystem,
-        _omega: f64,
+        omega: f64,
         state: &ElementState,
         element_id: usize,
     ) {
         let vd = state.diode_state(element_id).map_or(0.7, |s| s.voltage);
-        self.stamp_conductance(eq, vd);
+        self.stamp_conductance(eq, vd, omega);
     }
 
     fn get_temperature(&self) -> f64 {
@@ -238,14 +301,34 @@ impl Element for Diode {
         self.temperature_c = temperature_c;
     }
 
+    fn stamp_transient_operating_point(
+        &self,
+        eq: &mut crate::stamping::EquationSystem,
+        dt: f64,
+        accepted: &ElementState,
+        bias: &ElementState,
+        element_id: usize,
+    ) -> crate::Result<()> {
+        if self.has_storage() {
+            let vd = bias.diode_state(element_id).map_or(0.0, |s| s.voltage);
+            self.stamp_storage(eq, dt, accepted, element_id, vd)
+        } else {
+            self.stamp_operating_point(eq, bias, element_id);
+            Ok(())
+        }
+    }
+
     fn stamp_transient(
         &self,
         eq: &mut crate::stamping::EquationSystem,
         dt: f64,
-        _state: &ElementState,
+        state: &ElementState,
     ) {
-        self.stamp_linearized(eq, 0.7);
-        let _ = dt;
+        if !self.has_storage() {
+            return self.stamp_linearized(eq, 0.7);
+        }
+        let voltage = |node| state.node_voltages.get(&node).copied().unwrap_or_default();
+        self.stamp_euler(eq, dt, voltage(self.node_p) - voltage(self.node_n));
     }
 
     fn stamp_transient_for_element(
@@ -255,12 +338,11 @@ impl Element for Diode {
         state: &ElementState,
         element_id: usize,
     ) {
-        let vd = state
-            .diode_state(element_id)
-            .map(|s| s.voltage)
-            .unwrap_or(0.7);
-        self.stamp_linearized(eq, vd);
-        let _ = dt;
+        if !self.has_storage() {
+            return self.stamp_operating_point(eq, state, element_id);
+        }
+        let vd = state.diode_state(element_id).map_or(0.0, |s| s.voltage);
+        self.stamp_euler(eq, dt, vd);
     }
 
     fn as_any(&self) -> &dyn Any {

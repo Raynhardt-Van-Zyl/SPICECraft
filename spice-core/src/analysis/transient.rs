@@ -1,8 +1,8 @@
 use crate::analysis::{DCAnalysis, TransientResult};
 use crate::circuit::elements::{
-    junction_capacitors, uses_nonlinear_bias, Capacitor, CapacitorKey, CurrentSource, ElementState,
-    ElementStateKey, ElementStateSlot, Inductor, MosfetState, SourceWaveform, VoltageSource, BSIM3,
-    VDMOS,
+    junction_capacitors, uses_nonlinear_bias, Capacitor, CapacitorKey, CurrentSource, Diode,
+    ElementState, ElementStateKey, ElementStateSlot, Inductor, MosfetState, SourceWaveform,
+    VoltageSource, BSIM3, VDMOS,
 };
 use crate::circuit::Circuit;
 use crate::solver::integration::BreakpointTable;
@@ -290,7 +290,7 @@ impl TransientAnalysis {
         if nonlinear {
             DCAnalysis::update_device_state(circuit, &solution_old, &mut state);
         }
-        Self::update_device_state(circuit, &solution_old, dt, &mut state);
+        Self::update_device_state(circuit, &solution_old, dt, &mut state)?;
 
         let mut events = self.source_events(circuit)?;
         let mut active_limit = max_step;
@@ -373,7 +373,7 @@ impl TransientAnalysis {
                     }
                     retries = 0;
                     t = t_next;
-                    Self::update_device_state(circuit, &sol, step_dt, &mut state);
+                    Self::update_device_state(circuit, &sol, step_dt, &mut state)?;
                     if jump == Some(t) {
                         // Do not reuse an impulse as a trapezoidal derivative
                         // or a Gear history sample on the new plateau.
@@ -441,6 +441,9 @@ impl TransientAnalysis {
             let device = element.as_any();
             device.is::<Capacitor>()
                 || device.is::<Inductor>()
+                || device
+                    .downcast_ref::<Diode>()
+                    .is_some_and(Diode::has_storage)
                 || junction_capacitors(element.as_ref(), id).next().is_some()
         });
         for element in circuit.elements() {
@@ -552,7 +555,7 @@ impl TransientAnalysis {
         solution: &DVector<f64>,
         dt: f64,
         state: &mut ElementState,
-    ) {
+    ) -> Result<()> {
         state.node_voltages.clear();
         state.clear_reactive_sample();
 
@@ -576,6 +579,12 @@ impl TransientAnalysis {
                     ElementStateKey::new(element_id, ElementStateSlot::CapacitorVoltage),
                     voltage,
                 );
+            } else if let Some(diode) = element.as_any().downcast_ref::<Diode>() {
+                if diode.has_storage() {
+                    let vd = Self::node_voltage(solution, diode.node_p)
+                        - Self::node_voltage(solution, diode.node_n);
+                    diode.accept_storage(state, element_id, dt, vd)?;
+                }
             } else if let Some(inductor) = element.as_any().downcast_ref::<Inductor>() {
                 let current = state
                     .branch_currents
@@ -637,6 +646,7 @@ impl TransientAnalysis {
         if state.time > 0.0 {
             state.integration.previous_step = Some(dt);
         }
+        Ok(())
     }
 }
 

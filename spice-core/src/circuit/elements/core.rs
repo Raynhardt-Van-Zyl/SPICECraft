@@ -150,8 +150,9 @@ pub trait Element: Any {
         _accepted: &ElementState,
         bias: &ElementState,
         element_id: usize,
-    ) {
+    ) -> crate::Result<()> {
         self.stamp_operating_point(eq, bias, element_id);
+        Ok(())
     }
 
     fn stamp_transient_for_element(

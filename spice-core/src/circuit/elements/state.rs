@@ -5,6 +5,7 @@ use std::collections::HashMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum CapacitorKey {
     Discrete(usize),
+    Diode(usize),
     BaseEmitter(usize),
     BaseCollector(usize),
     GateSource(usize),
