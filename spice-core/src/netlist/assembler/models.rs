@@ -3,7 +3,7 @@ use crate::{
         BJTModel, BJTPolarity, Diode, JFETModel, JFETPolarity, MosfetModel, MosfetPolarity,
         Resistor, JFET, VT,
     },
-    netlist::{ComponentPayload, ModelSpec, NetlistDocument, ResistorSpec},
+    netlist::{ComponentPayload, ModelSpec, ResistorSpec},
     Result, SpicError,
 };
 use std::collections::HashMap;
@@ -14,10 +14,6 @@ pub(super) struct ModelRegistry<'a> {
 }
 
 impl<'a> ModelRegistry<'a> {
-    pub(super) fn from_document(document: &'a NetlistDocument) -> Self {
-        Self::from_specs(&document.models, document.temperature_c)
-    }
-
     pub(super) fn from_specs(models: &'a [ModelSpec], temperature_c: Option<f64>) -> Self {
         let models = models
             .iter()

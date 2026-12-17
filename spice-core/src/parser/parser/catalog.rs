@@ -7,6 +7,7 @@ use std::collections::HashMap;
 pub(crate) struct NetlistCatalog {
     pub(crate) params: HashMap<String, f64>,
     pub(crate) temperature_c: Option<f64>,
+    pub(super) temperature_operand: Option<String>,
     pub(crate) initial_voltages: Vec<(String, f64)>,
     pub(crate) subcircuit_defs: Vec<SubcircuitSpec>,
     pub(crate) control_block: Option<ControlBlock>,
@@ -80,20 +81,14 @@ impl<'a> NetlistParser<'a> {
                     ));
                 }
                 let statement = trimmed.split(';').next().unwrap_or_default();
-                let operand = statement[5..].trim();
-                if operand.is_empty()
-                    || (operand.contains(char::is_whitespace) && !operand.starts_with(['{', '\'']))
-                {
+                let operands = super::lines::split_operands(&statement[5..], false)
+                    .map_err(|message| SpicError::Parse(format!("invalid .TEMP: {message}")))?;
+                let [operand] = operands.as_slice() else {
                     return Err(SpicError::Parse(
                         ".TEMP requires one temperature in °C".into(),
                     ));
-                }
-                // A prepared sweep may reuse a literal temperature. Expressions
-                // dependent on the stepped parameter would need rebinding.
-                if parameter_declarations.is_ok() && Self::finite_literal(operand).is_none() {
-                    parameter_declarations = Err("parameter sweep requires a literal .TEMP".into());
-                }
-                temperature = Some(operand);
+                };
+                temperature = Some(*operand);
                 continue;
             }
             let non_dc_analysis = sweep_keyword.filter(|keyword| {
@@ -297,6 +292,7 @@ impl<'a> NetlistParser<'a> {
         Ok(NetlistCatalog {
             params,
             temperature_c,
+            temperature_operand: temperature.map(str::to_owned),
             initial_voltages,
             subcircuit_defs,
             control_block,

@@ -4,6 +4,18 @@ use crate::{Result, SpicError};
 use std::collections::HashMap;
 
 impl<'a> NetlistParser<'a> {
+    /// Extract the single DC operand for a prepared parameter sweep.
+    /// Extra source clauses are unsupported even when their nominal value is zero.
+    pub(crate) fn dc_source_operand(parts: &[&str]) -> Option<String> {
+        let text = parts.join(" ");
+        let fields = split_operands(&text, false).ok()?;
+        match fields.as_slice() {
+            [value] if !is_source_clause(value) => Some((*value).to_owned()),
+            [dc, value] if dc.eq_ignore_ascii_case("DC") => Some((*value).to_owned()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn parse_independent_source(
         parts: &[&str],
         params: &HashMap<String, f64>,

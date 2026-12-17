@@ -150,8 +150,41 @@ fn malformed_nonfinite_and_dynamic_operands_report_the_affected_source() {
 }
 
 #[test]
-fn a_parameterized_source_is_never_frozen_during_a_prepared_parameter_step() {
-    for drive in ["'load / 1k'", "DC {load / 1k}", "PWL(0 {load / 1k} 1u 0)"] {
+fn prepared_parameter_steps_rebind_dc_sources_without_changing_the_nominal_bias() {
+    // Only the source references LOAD. Each current drive feeds a fixed 1 kΩ
+    // resistor, giving the same voltages as the corresponding voltage drive.
+    for source in [
+        "Vdrive in 0 'load / 1k'",
+        "Vdrive in 0 DC {load / 1k}",
+        "Idrive 0 in {load * 1u}",
+        "Idrive 0 in dc 'load * 1u'",
+    ] {
+        let deck = format!(".param load=2k\n{source}\nR1 in 0 1k\n.step param load 1k 3k 1k\n");
+        let prepared = parse_prepared_netlist(&deck).unwrap().without_source_text();
+        let mut session = SimulationSession::from_prepared(prepared).unwrap();
+        let RunOutput::ParameterSweep { nodes, result, .. } =
+            session.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected a parameter sweep for {source}");
+        };
+        assert_eq!(nodes, ["in"]);
+        assert_eq!(result.step_values, [1000., 2000., 3000.]);
+        assert_eq!(result.node_voltages.len(), 3);
+        for (row, expected) in result.node_voltages.iter().zip([1., 2., 3.]) {
+            assert!((row[0] - expected).abs() < 1e-8, "{source}: {row:?}");
+        }
+        let RunOutput::OperatingPoint { voltages, .. } =
+            session.run(AnalysisRequest::OperatingPoint).unwrap()
+        else {
+            panic!("expected a nominal DC solution");
+        };
+        assert!((voltages[0] - 2.).abs() < 1e-8, "{source}");
+    }
+}
+
+#[test]
+fn prepared_parameter_steps_still_reject_waveforms_and_ac_clauses() {
+    for drive in ["PWL(0 {load / 1k} 1u 0)", "DC {load / 1k} AC 0"] {
         let deck = format!(
             ".param load=2k\nVdrive in 0 {drive}\nR1 in 0 {{load}}\n.step param load 1k 3k 1k\n"
         );

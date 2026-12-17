@@ -91,6 +91,8 @@ fn invalid_temperature_cards_cannot_fall_back_to_nominal() {
         ".TEMP TIME",
         ".TEMP 25 -40",
         ".TEMP 25 85",
+        ".TEMP {25} {85}",
+        ".TEMP max(25, 85",
         ".TEMP 25\n.TEMP 25",
         ".SUBCKT local x\n.TEMP 30\n.ENDS",
     ] {
@@ -103,20 +105,83 @@ fn invalid_temperature_cards_cannot_fall_back_to_nominal() {
     assert_eq!(parse_netlist(CELL).unwrap().ambient_temperature_c(), None);
 }
 
+// A 1 kΩ resistor at 27 °C with a 1%/°C coefficient and a 1 pS node shunt.
+fn resistor_voltage(celsius: f64, current: f64) -> f64 {
+    let resistance = 1e3 * (1. + 0.01 * (celsius - 27.));
+    current / (resistance.recip() + 1e-12)
+}
+
 #[test]
-fn parameter_sweeps_must_not_freeze_a_temperature_expression() {
-    let run = |temp: &str| {
-        let deck =
-            format!("V1 in 0 1\nR1 in 0 {{N}}\n.PARAM N=10\n.STEP PARAM N 10 20 5\n.TEMP {temp}\n");
-        SimulationSession::from_netlist(&deck)
-            .unwrap()
-            .run(AnalysisRequest::Infer)
-    };
-    assert!(matches!(
-        run("25").unwrap(),
-        RunOutput::ParameterSweep { .. }
-    ));
-    assert!(matches!(run("{N}"), Err(SpicError::Analysis(message)) if message.contains(".TEMP")));
+fn prepared_steps_rebind_temperature_as_the_only_use_of_a_global_parameter() {
+    for (operand, temperatures) in [
+        ("{N}", [17., 27., 37.]),
+        ("'27 + offset'", [7., 27., 47.]),
+        ("max(27,\n+ adjusted)", [27., 27., 47.]),
+    ] {
+        let deck = format!(
+            "I1 0 out 1m\nR1 out 0 1k TC=10m\n.temp {operand} ; selected temperature\n\
+             .param N=27 offset={{2 * (N - 27)}} adjusted='27 + offset'\n\
+             .step param n 17 37 10\n"
+        );
+        let prepared = parse_prepared_netlist(&deck).unwrap().without_source_text();
+        assert_eq!(prepared.document().temperature_c, Some(27.));
+        let mut session = SimulationSession::from_prepared(prepared).unwrap();
+        let RunOutput::ParameterSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected a parameter sweep for {operand}");
+        };
+        assert_eq!(result.step_values, [17., 27., 37.]);
+        assert_eq!(result.node_voltages.len(), temperatures.len());
+        for (row, celsius) in result.node_voltages.iter().zip(temperatures) {
+            let expected = resistor_voltage(celsius, 1e-3);
+            assert!(
+                (row[0] - expected).abs() < 1e-10,
+                "{operand} at {celsius} °C"
+            );
+        }
+        assert_eq!(session.circuit().ambient_temperature_c(), Some(27.));
+    }
+}
+
+#[test]
+fn supply_and_temperature_use_the_same_trial_parameter() {
+    for (temperature, rise) in [("27", 0.), ("{27 + 10 * N}", 10.)] {
+        let deck = format!(
+            ".param N=1\nI1 0 out dc {{N * 1m}}\nR1 out 0 1k TC1=10m\n\
+             .temp {temperature}\n.step param N 1 3 1\n"
+        );
+        let mut session = SimulationSession::from_netlist(&deck).unwrap();
+        let RunOutput::ParameterSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected a parameter sweep");
+        };
+        assert_eq!(result.step_values, [1., 2., 3.]);
+        for (row, n) in result.node_voltages.iter().zip(result.step_values) {
+            let expected = resistor_voltage(27. + n * rise, n * 1e-3);
+            assert!((row[0] - expected).abs() < 1e-10, "{temperature}, N={n}");
+        }
+        assert_eq!(session.circuit().ambient_temperature_c(), Some(27. + rise));
+    }
+}
+
+#[test]
+fn invalid_temperature_trial_fails_without_changing_nominal_bias() {
+    for operand in ["{27 - 320 * (N - 1)}", "{27 / (2 - N)}"] {
+        let deck = format!(
+            "I1 0 out 1m\nR1 out 0 1k TC=10m\n.param N=1\n\
+             .temp {operand}\n.step param N 1 2 1\n"
+        );
+        let prepared = parse_prepared_netlist(&deck).unwrap().without_source_text();
+        let mut session = SimulationSession::from_prepared(prepared).unwrap();
+        let error = session.run(AnalysisRequest::Infer).unwrap_err();
+        assert!(
+            matches!(error, SpicError::Analysis(ref message) if message.contains(".TEMP")),
+            "{operand}: {error}"
+        );
+        assert_eq!(session.circuit().ambient_temperature_c(), Some(27.));
+        let nominal = DCAnalysis::new().run(session.circuit()).unwrap();
+        assert!((nominal[0] - resistor_voltage(27., 1e-3)).abs() < 1e-10);
+    }
 }
 
 #[test]

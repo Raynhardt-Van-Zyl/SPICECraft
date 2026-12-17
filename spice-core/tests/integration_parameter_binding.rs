@@ -258,6 +258,158 @@ fn dc_time_zero_errors_in_behavioral_trials_are_not_silently_omitted() {
 }
 
 #[test]
+fn derived_globals_follow_the_target_in_declaration_order_without_source_text() {
+    let deck = ".PARAM Base=1k Pair={2 * BASE}\n\
+                .PARAM upper={pAiR + 500} lower={base + 500}\n\
+                V1 in 0 10\nRup in out {upper}\nRdown out 0 {lower}\n\
+                Bcheck monitor 0 V={upper / 1k}\n.STEP PARAM bASe 3k 1k -1k\n";
+    let prepared = parse_prepared_netlist(deck).unwrap().without_source_text();
+    assert!(prepared.document().source_text.is_empty());
+    let mut session = SimulationSession::from_prepared(prepared).unwrap();
+    // Neither BASE nor PAIR occurs directly in a component. Overriding PAIR
+    // must replace its formula while leaving the sibling LOWER at nominal.
+    for (sweep, grid, override_pair) in [
+        (AnalysisRequest::Infer, [3e3, 2e3, 1e3], false),
+        (request("pair", 2e3, 4e3), [2e3, 3e3, 4e3], true),
+        (AnalysisRequest::Infer, [3e3, 2e3, 1e3], false),
+    ] {
+        let RunOutput::ParameterSweep { nodes, result, .. } = session.run(sweep).unwrap() else {
+            panic!("expected parameter sweep");
+        };
+        assert_eq!(result.step_values, grid);
+        assert_eq!(result.node_voltages.len(), grid.len());
+        let out = nodes.iter().position(|name| name == "out").unwrap();
+        let monitor = nodes.iter().position(|name| name == "monitor").unwrap();
+        for (row, step) in result.node_voltages.iter().zip(grid) {
+            let base = if override_pair { 1e3 } else { step };
+            let pair = if override_pair { step } else { 2. * base };
+            let upper = pair + 500.;
+            let lower = base + 500.;
+            close(row[out], 10. * lower / (upper + lower));
+            close(row[monitor], upper / 1e3);
+        }
+        close(operating_voltage(&mut session, "out"), 3.75);
+        close(operating_voltage(&mut session, "monitor"), 2.5);
+    }
+}
+
+#[test]
+fn the_same_trial_value_drives_an_independent_source_and_its_load() {
+    let deck = ".PARAM RVAL=1k\nV1 in 0 {RVAL}\nRUP in out {RVAL}\nRDOWN out 0 1k\n";
+    let mut session = SimulationSession::from_netlist(deck).unwrap();
+    let RunOutput::ParameterSweep { nodes, result, .. } =
+        session.run(request("RVAL", 500., 1500.)).unwrap()
+    else {
+        panic!("expected parameter sweep");
+    };
+    let input = nodes.iter().position(|name| name == "in").unwrap();
+    let out = nodes.iter().position(|name| name == "out").unwrap();
+    assert_eq!(result.step_values, [500., 1000., 1500.]);
+    assert_eq!(result.node_voltages.len(), 3);
+    for (row, resistance) in result.node_voltages.iter().zip(result.step_values) {
+        close(row[input], resistance);
+        close(row[out], resistance * 1e3 / (resistance + 1e3));
+    }
+    close(operating_voltage(&mut session, "out"), 500.);
+}
+
+#[test]
+fn pure_dc_sources_can_be_the_only_consumer_of_a_derived_global() {
+    for (source, sign) in [
+        ("V1 out 0 stage", 1.),
+        ("V1 out 0 dC {max(stage, -4)} ; grouped", 1.),
+        ("I1 0 out (stage * 1m)", 1.),
+        ("I1 out 0 DC 'stage * 1m'", -1.),
+    ] {
+        let deck = format!(
+            ".PARAM drive=1 stage={{2 * drive}}\n{source}\nR1 out 0 1k\n\
+             .STEP PARAM drive -1 1 1\n"
+        );
+        let prepared = parse_prepared_netlist(&deck).unwrap().without_source_text();
+        let sweep = ParamSweepAnalysis::new();
+        let step = prepared.parameter_step().unwrap().unwrap();
+        for _ in 0..2 {
+            let result = sweep.sweep_step(&prepared, step).unwrap();
+            assert_eq!(result.step_values, [-1., 0., 1.]);
+            assert_eq!(result.node_voltages.len(), 3);
+            for (row, drive) in result.node_voltages.iter().zip(result.step_values) {
+                close(row[0], sign * 2. * drive);
+            }
+        }
+        assert_eq!(prepared.document().parameters.scalars["STAGE"], 2.);
+        let mut session = SimulationSession::from_prepared(prepared).unwrap();
+        close(operating_voltage(&mut session, "out"), sign * 2.);
+    }
+}
+
+#[test]
+fn singular_global_and_source_expressions_abort_a_later_trial_without_mutation() {
+    for (body, name) in [
+        (".PARAM ratio={1 / (2 - G)}\nV1 out 0 ratio", "ratio"),
+        ("Vdrive out 0 DC {1 / (2 - G)}", "Vdrive"),
+        ("Idrive 0 out '1m / (2 - G)'", "Idrive"),
+    ] {
+        let deck = format!(".PARAM G=0\n{body}\nR1 out 0 1k\n.STEP PARAM G 1 3 1\n");
+        let prepared = parse_prepared_netlist(&deck).unwrap().without_source_text();
+        let mut session = SimulationSession::from_prepared(prepared).unwrap();
+        for _ in 0..2 {
+            let RunOutput::ParameterSweep { result, .. } =
+                session.run(request("G", 1., 1.5)).unwrap()
+            else {
+                panic!("expected parameter sweep");
+            };
+            close(result.node_voltages[0][0], 1.);
+            close(result.node_voltages[2][0], 2.);
+            let error = session.run(AnalysisRequest::Infer).unwrap_err().to_string();
+            assert!(
+                error
+                    .to_ascii_lowercase()
+                    .contains(&name.to_ascii_lowercase()),
+                "{body}: {error}"
+            );
+            close(operating_voltage(&mut session, "out"), 0.5);
+        }
+    }
+}
+
+#[test]
+fn scalar_dependencies_must_be_declared_first_and_independent_of_time_and_circuit() {
+    for invalid in [
+        ".PARAM a={missing + 1}",
+        ".PARAM a={b + 1} b=2",
+        ".PARAM a={b + 1}\n.PARAM b=2",
+        ".PARAM a={TIME + 1}",
+        ".PARAM a={V(in)}",
+        ".PARAM a={I(V1)}",
+        "V2 x 0 {missing}",
+        "V2 x 0 DC {TIME + 1}",
+        "I2 0 x {V(in)}",
+        "V2 x 0 {I(V1)}",
+    ] {
+        let deck = format!("{DIVIDER}{invalid}\n.STEP PARAM RVAL 1k 3k 1k\n");
+        assert!(parse_prepared_netlist(&deck).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn parameter_sweeps_reject_non_dc_source_clauses_even_with_a_dc_value() {
+    for source in [
+        "Vextra x 0 DC 1 AC 0",
+        "Iextra x 0 1m AC 1m 45",
+        "Vextra x 0 {RVAL} DISTOF1 1m",
+        "Vextra x 0 DC 1 SIN(0 1 1k)",
+        "Iextra x 0 DC 1m PULSE(0 1m 1u)",
+        "Vextra x 0 PWL(0 1 1u 2)",
+    ] {
+        let deck = format!("{DIVIDER}{source}\nRx x 0 1k\n.STEP PARAM RVAL 1k 3k 1k\n");
+        let prepared = parse_prepared_netlist(&deck).unwrap().without_source_text();
+        let mut session = SimulationSession::from_prepared(prepared).unwrap();
+        assert!(session.run(AnalysisRequest::Infer).is_err(), "{source}");
+        close(operating_voltage(&mut session, "out"), 5.);
+    }
+}
+
+#[test]
 fn untracked_dependencies_refuse_the_sweep_without_changing_nominal_assembly() {
     let cases = [
         (
@@ -267,16 +419,22 @@ fn untracked_dependencies_refuse_the_sweep_without_changing_nominal_assembly() {
             ".IF",
         ),
         (
-            ".TITLE Derived global\n.PARAM BASE=1k RVAL={2*BASE}\nV1 in 0 10\nRUP in out {RVAL}\nRDOWN out 0 1k\n",
-            "BASE",
-            10.0 / 3.0,
+            ".PARAM RVAL=1k rval=2k\nV1 in 0 10\nRUP in out {RVAL}\nRDOWN out 0 1k\n",
             "RVAL",
+            10.0 / 3.0,
+            "repeated .PARAM 'RVAL'",
         ),
         (
-            ".TITLE Dependent independent source\n.PARAM RVAL=1k\nV1 in 0 {RVAL}\nRUP in out {RVAL}\nRDOWN out 0 1k\n",
+            ".PARAM RVAL=1k\n.PARAM rval=1k\nV1 in 0 10\nRUP in out {RVAL}\nRDOWN out 0 1k\n",
             "RVAL",
-            500.0,
-            "V1",
+            5.0,
+            "repeated",
+        ),
+        (
+            ".PARAM unused=1 derived={unused + 1}\nV1 out 0 10\n",
+            "unused",
+            10.0,
+            "not used",
         ),
         (
             ".TITLE Control-local parameter\n.PARAM RVAL=1k\n.CONTROL\n.PARAM RVAL=1k\n.ENDC\nV1 in 0 10\nRUP in out {RVAL}\nRDOWN out 0 1k\n",

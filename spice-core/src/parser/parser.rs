@@ -98,6 +98,7 @@ impl<'a> NetlistParser<'a> {
         // A prepared parameter deck can still solve its nominal circuit. Preserve
         // its analysis diagnostic even when the original source is discarded.
         let malformed_analysis = catalog.malformed_analysis.take();
+        let temperature_operand = catalog.temperature_operand.take();
         if catalog.params.is_empty() && matches!(step, Ok(None)) {
             if let Some(message) = malformed_analysis {
                 return Err(crate::SpicError::Parse(message));
@@ -109,6 +110,7 @@ impl<'a> NetlistParser<'a> {
             declarations,
             step,
             malformed_analysis,
+            temperature_operand,
         ))
     }
 
