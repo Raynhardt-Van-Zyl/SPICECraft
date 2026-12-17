@@ -204,10 +204,13 @@ impl<'a> ModelRegistry<'a> {
                 )))
             }
         };
+        mos.is = nonnegative("IS", parameter("IS"))?;
+        mos.js = nonnegative("JS", parameter("JS"))?;
+        mos.drain_area = nonnegative("AD", geometry("AD"))?;
+        mos.source_area = nonnegative("AS", geometry("AS"))?;
         let cj = nonnegative("CJ", parameter("CJ"))?;
         let cjsw = nonnegative("CJSW", parameter("CJSW"))?;
-        let capacitance = |key: &str, density: f64, absolute: Option<f64>| {
-            let extent = nonnegative(key, geometry(key))?;
+        let capacitance = |key: &str, density: f64, extent: f64, absolute: Option<f64>| {
             // An explicit bottom capacitance (including zero) takes precedence
             // over area density on this pin only. Sidewalls always add.
             if let Some(capacitance) = absolute {
@@ -221,10 +224,10 @@ impl<'a> ModelRegistry<'a> {
             }
             Ok(value)
         };
-        mos.cbd = capacitance("AD", cj, parameter("CBD"))?;
-        mos.cbs = capacitance("AS", cj, parameter("CBS"))?;
-        mos.cbd_sidewall = capacitance("PD", cjsw, None)?;
-        mos.cbs_sidewall = capacitance("PS", cjsw, None)?;
+        mos.cbd = capacitance("AD", cj, mos.drain_area, parameter("CBD"))?;
+        mos.cbs = capacitance("AS", cj, mos.source_area, parameter("CBS"))?;
+        mos.cbd_sidewall = capacitance("PD", cjsw, nonnegative("PD", geometry("PD"))?, None)?;
+        mos.cbs_sidewall = capacitance("PS", cjsw, nonnegative("PS", geometry("PS"))?, None)?;
 
         if !mos.ld.is_finite() || mos.ld < 0.0 || mos.effective_length() <= 0.0 {
             return Err(SpicError::Circuit(format!(

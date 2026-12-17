@@ -447,9 +447,22 @@ fn noise_sources<'a>(
             }
             ElementType::Mosfet => {
                 let mos = device.downcast_ref::<Mosfet>().ok_or_else(unavailable)?;
-                let state = bias
-                    .and_then(|b| b.mosfet_state(id))
-                    .ok_or_else(unavailable)?;
+                let bias = bias.ok_or_else(unavailable)?;
+                let state = bias.mosfet_state(id).ok_or_else(unavailable)?;
+                if let Some(diodes) = mos.body_diodes() {
+                    let voltages = bias.mosfet_body_bias(id, state);
+                    for (diode, voltage) in diodes.into_iter().zip(voltages) {
+                        if mos.node_b != diode.pin {
+                            let (current, _) = diode.current_and_slope(voltage);
+                            add(
+                                mos.node_b,
+                                diode.pin,
+                                NoiseType::Shot,
+                                2.0 * Q * current.abs(),
+                            )?;
+                        }
+                    }
+                }
                 // Long-channel saturation approximation, gamma = 2/3.
                 add(
                     mos.node_d,

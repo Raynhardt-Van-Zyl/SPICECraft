@@ -89,16 +89,21 @@ impl EquationSystem {
 
     /// Stamp a capacitor companion with current G * (Vp - Vn) - history.
     pub(crate) fn stamp_capacitor(&mut self, p: usize, n: usize, g: f64, history: f64) {
+        self.stamp_norton(p, n, g, history);
+    }
+
+    /// Parallel conductance and a current source flowing from n to p.
+    pub(crate) fn stamp_norton(&mut self, p: usize, n: usize, g: f64, injection: f64) {
         if p == n {
             return;
         }
         if p > 0 {
             self.add_matrix(p - 1, p - 1, g);
-            self.add_rhs(p - 1, history);
+            self.add_rhs(p - 1, injection);
         }
         if n > 0 {
             self.add_matrix(n - 1, n - 1, g);
-            self.add_rhs(n - 1, -history);
+            self.add_rhs(n - 1, -injection);
         }
         if p > 0 && n > 0 {
             self.add_matrix(p - 1, n - 1, -g);

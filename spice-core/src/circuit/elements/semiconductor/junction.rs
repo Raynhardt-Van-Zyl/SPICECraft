@@ -1,4 +1,4 @@
-//! Forward-positive p-n junction equations shared by diodes and BJTs.
+//! Forward-positive p-n junction equations shared by diodes, BJTs and MOSFETs.
 
 /// Evaluate the current and its derivative at the same physical voltage.
 /// At low temperatures the unscaled exponential may overflow even though

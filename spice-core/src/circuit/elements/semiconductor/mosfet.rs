@@ -1,3 +1,4 @@
+mod body;
 use super::depletion::JunctionCapacitance;
 use super::*;
 use num_complex::Complex64;
@@ -40,6 +41,14 @@ pub struct MosfetModel {
     pub cgdo: f64,
     /// Gate-to-bulk overlap capacitance per metre of effective channel length.
     pub cgbo: f64,
+    /// Saturation current per body junction of one device, in amperes.
+    pub is: f64,
+    /// Junction saturation current density, in amperes per square metre.
+    pub js: f64,
+    /// Drain diffusion area of one device, in square metres.
+    pub drain_area: f64,
+    /// Source diffusion area of one device, in square metres.
+    pub source_area: f64,
     /// Zero-bias bulk-drain bottom capacitance of one device in farads.
     pub cbd: f64,
     /// Zero-bias bulk-source bottom capacitance of one device in farads.
@@ -78,6 +87,10 @@ impl Default for MosfetModel {
             cgso: 0.0,
             cgdo: 0.0,
             cgbo: 0.0,
+            is: 0.0,
+            js: 0.0,
+            drain_area: 0.0,
+            source_area: 0.0,
             cbd: 0.0,
             cbs: 0.0,
             cbd_sidewall: 0.0,
@@ -126,13 +139,12 @@ impl MosfetModel {
 
         // Silicon bandgap in eV (Varshni relation). With fixed substrate
         // doping, phi = 2 kT/q ln(N / ni) and ni ∝ T^(3/2) exp(-Eg/2kT).
-        let bandgap = |t: f64| 1.16 - 7.02e-4 * t * t / (t + 1108.0);
         let t = self.temperature_c + 273.15;
         let t0 = self.tnom + 273.15;
         let ratio = t / t0;
         let vt = VT * (t / 300.15);
-        let eg = bandgap(t);
-        let eg0 = bandgap(t0);
+        let eg = Self::bandgap(t);
+        let eg0 = Self::bandgap(t0);
         let phi = ratio * (self.phi - eg0) + eg - 3.0 * vt * ratio.ln();
         // Mobility sets beta. The gate work-function correction changes
         // sign between polarities in this normalized voltage convention.
@@ -214,6 +226,7 @@ impl MosfetModel {
                                 && (value == 0.0 || junction.zero_bias > 0.0)
                         })
                 })
+            && self.valid_body_currents()
             && parameters.threshold.is_finite()
     }
 }
@@ -374,12 +387,11 @@ impl Mosfet {
     fn storage_at_bias(
         &self,
         id: usize,
-        vbs: f64,
-        vds: f64,
+        [vbs, vbd]: [f64; 2],
     ) -> impl Iterator<Item = (JunctionBranch, f64)> {
         // The zero-voltage tangent is exact for the three fixed overlaps.
         self.storage_branches(id)
-            .zip([0.0, 0.0, 0.0, vbs, vbs - vds])
+            .zip([0.0, 0.0, 0.0, vbs, vbd])
             .filter(|(branch, _)| branch.active())
     }
 
@@ -387,15 +399,20 @@ impl Mosfet {
         &self,
         eq: &mut crate::stamping::ComplexEquationSystem,
         omega: f64,
-        vgs: f64,
-        vds: f64,
-        vbs: f64,
+        channel: &MosfetState,
+        body: [f64; 2],
     ) {
-        for (branch, voltage) in self.storage_at_bias(0, vbs, vds) {
+        if let Some(diodes) = self.body_diodes() {
+            for (diode, voltage) in diodes.into_iter().zip(body) {
+                let (_, g) = diode.current_and_slope(voltage);
+                eq.stamp_admittance(self.node_b, diode.pin, Complex64::new(g, 0.0));
+            }
+        }
+        for (branch, voltage) in self.storage_at_bias(0, body) {
             let (_, capacitance, _) = branch.linearize(voltage, 0.0);
             eq.stamp_capacitor(branch.p, branch.n, omega * capacitance);
         }
-        let (gains, _) = self.stamp_coefficients(vgs, vds, vbs);
+        let (gains, _) = self.stamp_coefficients(channel.vgs, channel.vds, channel.vbs);
         for (row, sign) in [(self.node_d, 1.0), (self.node_s, -1.0)] {
             if row == 0 {
                 continue;
@@ -411,11 +428,16 @@ impl Mosfet {
     fn stamp_linearized(
         &self,
         eq: &mut crate::stamping::EquationSystem,
-        vgs: f64,
-        vds: f64,
-        vbs: f64,
+        channel: &MosfetState,
+        body: [f64; 2],
     ) {
-        let (gains, equivalent) = self.stamp_coefficients(vgs, vds, vbs);
+        if let Some(diodes) = self.body_diodes() {
+            for (diode, voltage) in diodes.into_iter().zip(body) {
+                let (current, g) = diode.current_and_slope(voltage);
+                eq.stamp_norton(self.node_b, diode.pin, g, g.mul_add(voltage, -current));
+            }
+        }
+        let (gains, equivalent) = self.stamp_coefficients(channel.vgs, channel.vds, channel.vbs);
         for (row, sign) in [(self.node_d, 1.0), (self.node_s, -1.0)] {
             if row == 0 || row > eq.num_nodes {
                 continue;
@@ -444,7 +466,7 @@ impl Element for Mosfet {
     }
 
     fn stamp_dc(&self, eq: &mut crate::stamping::EquationSystem) {
-        self.stamp_linearized(eq, 0.0, 0.0, 0.0);
+        self.stamp_linearized(eq, &MosfetState::zero(), [0.0; 2]);
     }
 
     fn stamp_operating_point(
@@ -453,15 +475,15 @@ impl Element for Mosfet {
         state: &ElementState,
         element_id: usize,
     ) {
-        let mos_state = state
-            .mosfet_state(element_id)
-            .cloned()
-            .unwrap_or_else(MosfetState::zero);
-        self.stamp_linearized(eq, mos_state.vgs, mos_state.vds, mos_state.vbs);
+        if let Some(bias) = state.mosfet_state(element_id) {
+            self.stamp_linearized(eq, bias, state.mosfet_body_bias(element_id, bias));
+        } else {
+            self.stamp_dc(eq);
+        }
     }
 
     fn stamp_ac(&self, eq: &mut crate::stamping::ComplexEquationSystem, omega: f64) {
-        self.stamp_small_signal(eq, omega, 0.0, 0.0, 0.0);
+        self.stamp_small_signal(eq, omega, &MosfetState::zero(), [0.0; 2]);
     }
 
     fn stamp_ac_operating_point(
@@ -472,7 +494,7 @@ impl Element for Mosfet {
         element_id: usize,
     ) {
         if let Some(bias) = state.mosfet_state(element_id) {
-            self.stamp_small_signal(eq, omega, bias.vgs, bias.vds, bias.vbs);
+            self.stamp_small_signal(eq, omega, bias, state.mosfet_body_bias(element_id, bias));
         } else {
             self.stamp_ac(eq, omega);
         }
@@ -487,10 +509,10 @@ impl Element for Mosfet {
         element_id: usize,
     ) -> crate::Result<()> {
         self.stamp_operating_point(eq, bias, element_id);
-        let (vbs, vds) = bias
+        let body = bias
             .mosfet_state(element_id)
-            .map_or((0.0, 0.0), |state| (state.vbs, state.vds));
-        for (branch, voltage) in self.storage_at_bias(element_id, vbs, vds) {
+            .map_or([0.0; 2], |state| bias.mosfet_body_bias(element_id, state));
+        for (branch, voltage) in self.storage_at_bias(element_id, body) {
             branch.stamp(eq, dt, accepted, voltage, 0.0);
         }
         Ok(())
@@ -502,7 +524,7 @@ impl Element for Mosfet {
         dt: f64,
         state: &ElementState,
     ) {
-        self.stamp_linearized(eq, 0.0, 0.0, 0.0);
+        self.stamp_linearized(eq, &MosfetState::zero(), [0.0; 2]);
         for branch in self.storage_branches(0).filter(JunctionBranch::active) {
             branch.stamp_euler(eq, dt, state);
         }

@@ -1,0 +1,11 @@
+.TITLE Forward drop of the two body junctions in parallel
+Ibody 0 bulk 10u
+M1 0 0 0 bulk NM AD=100p AS=80p M=2.5
+.MODEL NM NMOS(LEVEL=1 JS=.05 TNOM=27)
+* Combined saturation current = 2.5 x .05 A/m^2 x 180 um^2 = 22.5 pA
+.DC Ibody 10u 1m 10u
+.MEAS DC low_v FIND V(bulk) AT=10u
+.MEAS DC mid_v FIND V(bulk) AT=100u
+.MEAS DC high_v FIND V(bulk) AT=1m
+.MEAS DC mv_per_decade PARAM='1000 * (high_v - low_v) / 2'
+.END

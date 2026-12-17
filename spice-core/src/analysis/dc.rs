@@ -272,6 +272,7 @@ impl DCAnalysis {
     ) -> f64 {
         let previous_diode_states = state.diode_state_snapshot();
         let previous_mosfet_states = state.mosfet_state_snapshot();
+        let previous_body = std::mem::take(&mut state.mosfet_body_biases);
         let previous_bjt_states = state.bjt_state_snapshot();
         let mut max_state_delta = 0.0_f64;
 
@@ -307,9 +308,28 @@ impl DCAnalysis {
                         let vg = Self::node_voltage(solution, mosfet.node_g);
                         let vs = Self::node_voltage(solution, mosfet.node_s);
                         let vb = Self::node_voltage(solution, mosfet.node_b);
-                        let vgs = vg - vs;
-                        let vds = vd - vs;
-                        let vbs = vb - vs;
+                        let (mut vgs, mut vds, mut vbs) = (vg - vs, vd - vs, vb - vs);
+                        let body = mosfet.body_diodes().map(|diodes| {
+                            let old = previous_body.get(&element_id).copied().unwrap_or_default();
+                            let raw = [vbs, vb - vd];
+                            let limited = std::array::from_fn(|i| {
+                                let value = diodes[i].limit(raw[i], old[i]);
+                                max_state_delta = max_state_delta
+                                    .max((raw[i] - value).abs())
+                                    .max((value - old[i]).abs());
+                                value
+                            });
+                            // A current drive can push a cutoff diffusion many
+                            // kilovolts forward on its first linear solve.
+                            // Evaluate the channel at the same limited terminal
+                            // voltages, holding gate-to-bulk voltage fixed.
+                            if raw != limited {
+                                vbs = limited[0];
+                                vgs = (vg - vb) + vbs;
+                                vds = vbs - limited[1];
+                            }
+                            limited
+                        });
                         let (ids, gm, gds) = mosfet.ids(vgs, vds, vbs);
                         if let Some(previous) = previous_mosfet_states.get(&element_id) {
                             max_state_delta = max_state_delta
@@ -328,6 +348,9 @@ impl DCAnalysis {
                                 gds,
                             },
                         );
+                        if let Some(voltages) = body {
+                            state.mosfet_body_biases.insert(element_id, voltages);
+                        }
                     }
                 }
                 ElementType::BJT => {

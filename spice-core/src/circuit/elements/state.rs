@@ -48,6 +48,8 @@ pub struct ElementState {
     inductor_currents: HashMap<usize, f64>,
     diode_states: HashMap<usize, DiodeState>,
     mosfet_states: HashMap<usize, MosfetState>,
+    // Newton-limited BS and BD biases are independent of the channel state.
+    pub(crate) mosfet_body_biases: HashMap<usize, [f64; 2]>,
     bjt_states: HashMap<usize, BJTState>,
 }
 
@@ -114,6 +116,7 @@ impl ElementState {
             inductor_currents: HashMap::new(),
             diode_states: HashMap::new(),
             mosfet_states: HashMap::new(),
+            mosfet_body_biases: HashMap::new(),
             bjt_states: HashMap::new(),
         }
     }
@@ -151,6 +154,7 @@ impl ElementState {
     pub fn clear_semiconductor_states(&mut self) {
         self.diode_states.clear();
         self.mosfet_states.clear();
+        self.mosfet_body_biases.clear();
         self.bjt_states.clear();
     }
 
@@ -162,6 +166,13 @@ impl ElementState {
         self.mosfet_states.get(&element_id)
     }
 
+    pub(crate) fn mosfet_body_bias(&self, id: usize, channel: &MosfetState) -> [f64; 2] {
+        self.mosfet_body_biases
+            .get(&id)
+            .copied()
+            .unwrap_or([channel.vbs, channel.vbs - channel.vds])
+    }
+
     pub fn bjt_state(&self, element_id: usize) -> Option<&BJTState> {
         self.bjt_states.get(&element_id)
     }
@@ -171,6 +182,7 @@ impl ElementState {
     }
 
     pub fn set_mosfet_state(&mut self, element_id: usize, state: MosfetState) {
+        self.mosfet_body_biases.remove(&element_id);
         self.mosfet_states.insert(element_id, state);
     }
 

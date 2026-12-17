@@ -145,8 +145,9 @@ The [Level 1 MOSFET model](spice-core/tests/integration_mosfet_temperature.rs)
 scales KP by `r^(-3/2)` and adjusts the surface potential and threshold using
 the temperature-dependent silicon bandgap. The model handles NMOS and PMOS
 in both terminal orientations with an enhancement-mode |VTO| convention.
-It omits substrate diode leakage, intrinsic channel charge, process-derived
-parameters and instance TEMP overrides. A declared level other than 1
+Explicit `IS` or `JS` enables [body diode current](#body-diode-current).
+The model omits intrinsic channel charge, process-derived parameters and
+instance TEMP overrides. A declared level other than 1
 returns an error.
 
 [Temperature tests](spice-core/tests/integration_temperature.rs) compare a current-driven
@@ -248,6 +249,37 @@ The junction begins at 1 pF and loses capacitance under reverse bias, reaching
 1.3125 V. [Distortion analysis](spice-core/tests/integration_mosfet_depletion_disto.rs)
 includes both charge derivatives and rejects a bias on a nonlinear continuation
 boundary.
+
+### Body diode current
+
+In the Level 1 model, `IS` is the saturation current of each body junction
+in amperes. `JS` is the saturation current density in A/m². Both are finite,
+nonnegative and default to zero for compatibility with channel-only decks.
+Specify `IS=1e-14` to match the default absolute current in ngspice MOS1.
+
+| Instance geometry and model | Source saturation current | Drain saturation current |
+| --- | --- | --- |
+| `JS`, `AS` and `AD` all positive | `M × JS × AS` | `M × JS × AD` |
+| Any of the three absent or zero | `M × IS` | `M × IS` |
+
+These are nominal values. At absolute temperature `T` each value is scaled
+by `exp(Eg(Tnom)/VTnom − Eg(T)/VT)`, with thermal voltage `VT = kT/q` and
+silicon bandgap `Eg(T) = 1.16 − 7.02e−4 × T²/(T + 1108)` in eV.
+For polarity `p` of +1 for NMOS and −1 for PMOS, current from the bulk to
+each diffusion is `p × Isat × expm1(p × V(bulk,pin)/VT)`. The exponential
+remains continuous in reverse bias. See the [ngspice comparisons](NGSPICE.md#level-1-mosfets)
+for the difference near three thermal voltages of reverse bias.
+
+In the [body diode sweep](spice-core/examples/mosfet_body_diode.cir) the
+drain and source are grounded. Their saturation currents sum to 22.5 pA.
+Increasing the injected current from 10 µA to 1 mA raises the bulk voltage
+from 336.36 to 455.47 mV, or 59.56 mV per decade at 27 °C.
+
+[Current and charge tests](spice-core/tests/integration_mosfet_body_current.rs)
+compare both polarities with explicit diodes. The [spectrum tests](spice-core/tests/integration_mosfet_body_spectrum.rs)
+check independent junction shot noise and the combined harmonic currents
+from conduction and depletion. The Rust method `Mosfet::ids` continues to
+report only the drain-to-source channel contribution.
 
 ## Junction field-effect transistors
 
@@ -367,8 +399,10 @@ and returns volts RMS. Ideal independent sources generate no noise.
 
 Thermal noise uses the selected ambient temperature in kelvin. With no ambient
 setting it defaults to 300 K. The white-noise model includes resistor thermal
-noise, diode shot and series resistance noise, independent BJT base and collector shot noise, and the long-channel
-MOSFET saturation approximation with γ = 2/3. It omits flicker noise and correlations.
+noise, diode shot and series resistance noise, independent BJT base and
+collector shot noise, and the long-channel MOSFET saturation approximation
+with γ = 2/3. Each enabled MOSFET body junction also contributes shot noise
+of `2q × |I|` in A²/Hz. It omits flicker noise and correlations.
 [JFET channel noise](spice-core/tests/integration_jfet_noise.rs) uses
 `4kT × (2/3) × |gm|` in A²/Hz at the DC bias, matching the level 1 NLEV=2
 approximation without a separate gate shot-noise term.
@@ -905,7 +939,11 @@ evaluate to finite constants using the netlist parameters.
   `AnalysisSpec::TransientWindow`, `AcSweep::Logarithmic`, `IntegrationMethod::BackwardEuler` and the `TransferFunction` variants of
   `AnalysisDirective` and `AnalysisSpec`. Source and temperature sweep voltage rows
   contain only non-ground node voltages, in node order.
-- `MosfetModel` literals now include `tnom` and `temperature_c` in °C. Both default to 27.
+- `MosfetModel` literals include `tnom` and `temperature_c` in °C, both defaulting
+  to 27. Use `..MosfetModel::default()` for omitted fields. The `is`, `js`,
+  `source_area` and `drain_area` fields control body currents. The assembler
+  resolves `cbd`, `cbs`, `cbd_sidewall` and `cbs_sidewall` in farads per device.
+  Set `mj` and `mjsw` independently for the two grading coefficients.
 - Unspecified `CJE` and `CJC` now default to zero. Set
   `CJE=0.5p CJC=0.5p MJE=0 MJC=0` to retain the previous AC capacitances. Negative capacitances and nonzero
   legacy leakage factors `C2` and `C4` are rejected.
