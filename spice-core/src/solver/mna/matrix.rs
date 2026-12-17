@@ -3,7 +3,7 @@ use super::{
     real_equilibration::{equilibrate, validate_system},
     real_residual, SolverConfig,
 };
-use crate::circuit::elements::{uses_nonlinear_bias, Inductor, VoltageSource};
+use crate::circuit::elements::{uses_nonlinear_bias, Inductor, VoltageSource, CCCS, CCVS, VCVS};
 use crate::circuit::{Circuit, ElementState};
 use crate::solver::SparseSolver;
 use crate::stamping::{ComplexEquationSystem, EquationSystem};
@@ -11,6 +11,61 @@ use crate::{Result, SpicError};
 use nalgebra::DVector;
 use num_complex::Complex64;
 use std::collections::HashMap;
+
+// Allocate every named branch before resolving controls, independent of the
+// netlist order. Unnamed CCVS sensing uses the resistive companion instead.
+fn register_branch_devices(
+    circuit: &Circuit,
+    mut register: impl FnMut(&str) -> usize,
+) -> Option<String> {
+    let mut next = circuit.node_count().saturating_sub(1);
+    for element in circuit.elements() {
+        let device = element.as_any();
+        if device.is::<VoltageSource>()
+            || device.is::<Inductor>()
+            || device.is::<VCVS>()
+            || device
+                .downcast_ref::<CCVS>()
+                .is_some_and(|h| h.sense_source_name.is_some())
+        {
+            let name = element.get_name();
+            // A new branch extends the voltage block by one unknown. The
+            // registry returns an earlier index for a case-insensitive alias.
+            if register(name) != next {
+                return Some(format!(
+                    "ambiguous branch current for duplicate device '{name}'"
+                ));
+            }
+            next += 1;
+        }
+    }
+    None
+}
+
+// Behavioral voltage branches are registered after ordinary branches.
+// Check the complete table so a missing named control never falls back to
+// the unrelated programmatic resistance model.
+fn missing_control(circuit: &Circuit, branch: impl Fn(&str) -> Option<usize>) -> Option<String> {
+    for element in circuit.elements() {
+        let device = element.as_any();
+        let control = if let Some(f) = device.downcast_ref::<CCCS>() {
+            f.sense_source_name.as_deref()
+        } else if let Some(h) = device.downcast_ref::<CCVS>() {
+            h.sense_source_name.as_deref()
+        } else {
+            None
+        };
+        if let Some(name) = control {
+            if branch(name).is_none() {
+                return Some(format!(
+                    "controlled source '{}' references unknown branch '{name}'",
+                    element.get_name()
+                ));
+            }
+        }
+    }
+    None
+}
 
 #[derive(Clone)]
 pub struct MNAMatrix {
@@ -50,18 +105,9 @@ impl MNAMatrix {
         let num_nodes = circuit.node_count();
         let matrix_size = num_nodes.saturating_sub(1);
         let mut matrix = Self::new(matrix_size);
-        matrix.register_branch_devices(circuit);
+        matrix.stamp_error =
+            register_branch_devices(circuit, |name| matrix.eq.register_branch_current(name));
         matrix
-    }
-
-    fn register_branch_devices(&mut self, circuit: &Circuit) {
-        for elem in circuit.elements() {
-            if let Some(source) = elem.as_any().downcast_ref::<VoltageSource>() {
-                self.eq.register_branch_current(&source.name);
-            } else if let Some(inductor) = elem.as_any().downcast_ref::<Inductor>() {
-                self.eq.register_branch_current(&inductor.name);
-            }
-        }
     }
 
     pub fn node_solution(&self, solution: &DVector<f64>) -> DVector<f64> {
@@ -119,6 +165,15 @@ impl MNAMatrix {
                 return matrix;
             }
         };
+
+        if matrix.stamp_error.is_some() {
+            return matrix;
+        }
+        if let Some(message) = missing_control(circuit, |name| matrix.eq.branch_current_index(name))
+        {
+            matrix.stamp_error = Some(message);
+            return matrix;
+        }
 
         for (element_id, elem) in circuit.elements().iter().enumerate() {
             if let Some(stamp) = behavioral.get(&element_id) {
@@ -276,16 +331,6 @@ impl MNAMatrixComplex {
         Self::stamp_complex(circuit, omega, None)
     }
 
-    fn register_branch_devices(&mut self, circuit: &Circuit) {
-        for elem in circuit.elements() {
-            if let Some(source) = elem.as_any().downcast_ref::<VoltageSource>() {
-                self.eq.register_branch_current(&source.name);
-            } else if let Some(inductor) = elem.as_any().downcast_ref::<Inductor>() {
-                self.eq.register_branch_current(&inductor.name);
-            }
-        }
-    }
-
     pub fn stamp_ac_operating_point(circuit: &Circuit, omega: f64, state: &ElementState) -> Self {
         Self::stamp_complex(circuit, omega, Some(state))
     }
@@ -294,7 +339,8 @@ impl MNAMatrixComplex {
         let num_nodes = circuit.node_count();
         let matrix_size = num_nodes.saturating_sub(1);
         let mut matrix = Self::new(matrix_size);
-        matrix.register_branch_devices(circuit);
+        matrix.stamp_error =
+            register_branch_devices(circuit, |name| matrix.eq.register_branch_current(name));
         let behavioral = match prepare_ac_stamps(circuit, &mut matrix.eq) {
             Ok(stamps) => stamps,
             Err(message) => {
@@ -302,6 +348,15 @@ impl MNAMatrixComplex {
                 return matrix;
             }
         };
+
+        if matrix.stamp_error.is_some() {
+            return matrix;
+        }
+        if let Some(message) = missing_control(circuit, |name| matrix.eq.branch_current_index(name))
+        {
+            matrix.stamp_error = Some(message);
+            return matrix;
+        }
 
         for (element_id, elem) in circuit.elements().iter().enumerate() {
             if let Some(stamp) = behavioral.get(&element_id) {

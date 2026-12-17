@@ -1,6 +1,7 @@
 //! Optional comparisons against the ngspice executable. See NGSPICE.md.
 use spice_core::analysis::{
-    noise::NoiseInputKind, ACSweepMode, NoiseAnalysis, PZResult, TransientAnalysis,
+    noise::NoiseInputKind, ACAnalysis, ACSweepMode, DCAnalysis, NoiseAnalysis, PZResult,
+    TransientAnalysis,
 };
 use spice_core::engine::{
     real_node_value, AnalysisRequest, ParameterSweepKind, RunOutput, SimulationSession,
@@ -613,6 +614,53 @@ fn controlled_sources_transient() {
                 );
             }
         }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn ideal_voltage_gain_under_heavy_load() {
+    // The 1 µΩ load exposes any unintended output impedance.
+    // Scale the input to keep the load current in amperes.
+    let deck = "* Heavily loaded voltage amplifier\n\
+        Vctrl in 0 DC 1u AC 1u 45 PWL(0 0 1u 2u 2u -1u)\n\
+        Edriver out 0 in 0 2\nRload out 0 1u\n";
+    let reference = ngspice(
+        deck,
+        "op\nac lin 1 1k 1k\ntran 1u 2u\nlinearize v(out)",
+        [
+            "op1.out",
+            "real(ac1.out)",
+            "imag(ac1.out)",
+            "real(ac1.edriver#branch)",
+            "imag(ac1.edriver#branch)",
+            "v(out)[1]",
+            "v(out)[2]",
+        ],
+    );
+    let session = SimulationSession::from_netlist(deck).unwrap();
+    let circuit = session.circuit();
+    let out = circuit.get_node_index("out").unwrap() - 1;
+    let dc = DCAnalysis::new().run(circuit).unwrap();
+    let ac = ACAnalysis::new(1e3, 1e3, 1).run(circuit).unwrap();
+    let volts = ac[0].voltages[out];
+    let amps = ac[0].branch_currents["edriver"];
+    let mut analysis = TransientAnalysis::new(2e-6, 1e-6);
+    analysis.timestep_controller.min_timestep = 1e-6;
+    analysis.timestep_controller.max_timestep = 1e-6;
+    let trace = analysis.run(circuit).unwrap();
+    assert_eq!(trace.time_points, [0.0, 1e-6, 2e-6]);
+    let measurements = [
+        ("DC V", dc[out]),
+        ("AC real V", volts.re),
+        ("AC imaginary V", volts.im),
+        ("AC real A", amps.re),
+        ("AC imaginary A", amps.im),
+        ("V at 1 µs", trace.voltages[1][out]),
+        ("V at 2 µs", trace.voltages[2][out]),
+    ];
+    for ((name, actual), expected) in measurements.into_iter().zip(reference) {
+        compare(&format!("Edriver {name}"), actual, expected, 0.0, 1e-8);
     }
 }
 

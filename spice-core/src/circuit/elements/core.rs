@@ -47,6 +47,7 @@ impl ElementCapabilities {
         match element_type {
             ElementType::Inductor
             | ElementType::VoltageSource
+            | ElementType::VCVS
             | ElementType::CCVS
             | ElementType::LosslessTransmissionLine
             | ElementType::LossyTransmissionLine
@@ -91,12 +92,10 @@ impl ElementCapabilities {
                 supports_scalar_value_mutation: matches!(element_type, ElementType::CurrentSource),
                 ..Self::default()
             },
-            ElementType::Resistor | ElementType::VCVS | ElementType::VCCS | ElementType::CCCS => {
-                Self {
-                    supports_scalar_value_mutation: true,
-                    ..Self::default()
-                }
-            }
+            ElementType::Resistor | ElementType::VCCS | ElementType::CCCS => Self {
+                supports_scalar_value_mutation: true,
+                ..Self::default()
+            },
         }
     }
 }

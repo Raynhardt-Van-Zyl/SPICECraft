@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 23 [reference tests](spice-core/tests/ngspice_reference.rs) compare 224 scalar
+The 24 [reference tests](spice-core/tests/ngspice_reference.rs) compare 231 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -30,6 +30,7 @@ control commands or output conventions.
 | RC ladder output and equivalent input noise from 10 Hz to 100 kHz | 1 ppm relative in V/√Hz or A/√Hz |
 | RC ladder transfer for voltage and current inputs over the same frequencies | 1e−8 relative per complex component in V/V or V/A |
 | Flat and nested E, G, F and H sources in DC, AC at 1 kHz and transient analysis | 20 nV per output component and 2 pA per AC sense current component |
+| E source with a 1 µΩ load, including its signed AC branch current | 1e−8 relative per DC, AC and transient component |
 | Affine voltage source with current feedback at 200 Hz | 2 nV on output voltage and 2 pA on sense current, per component |
 | RLC conjugate poles, RC ladder poles and finite zero | Larger of 1e−6 rad/s and 1e−7 relative per component |
 | Biased diode RC pole | Larger of 1e−6 rad/s and 100 ppm relative per component |
@@ -59,6 +60,12 @@ phase shift. The tests check both components of the resulting voltages
 and sense current. A piecewise linear drive then rises from 0 V to 3 V
 and falls to −1 V. Four samples at 0.5 ms intervals through 2 ms check
 both ramps, the peak and the current reversal.
+
+The heavily loaded E source has a voltage gain of two. A 1 µΩ load makes
+even a small output resistance measurable. A 1 µV DC input must produce
+2 µV across the load. At 1 kHz the same input amplitude has a 45° phase
+shift and the source supplies 2 A peak. The transient input changes from
+2 µV to −1 µV between 1 µs and 2 µs.
 
 ## Explicit temperature
 
