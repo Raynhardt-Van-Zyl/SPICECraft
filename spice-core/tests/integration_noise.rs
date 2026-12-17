@@ -33,6 +33,76 @@ fn resistor_noise_is_filtered_at_the_requested_output() {
 }
 
 #[test]
+fn resistor_noise_defaults_to_300_kelvin_and_tracks_selected_celsius() {
+    let mut circuit = parse_netlist("R1 out 0 1k\n").unwrap();
+    let noise = NoiseAnalysis::new(1., 1., 1);
+    let expected = |kelvin: f64| (4. * KB * kelvin * 1000.).sqrt();
+    close(noise.run(&circuit).unwrap()[0].total_noise, expected(300.));
+    for celsius in [-40., 27., 85.] {
+        circuit.set_temperature(celsius).unwrap();
+        close(
+            noise.run(&circuit).unwrap()[0].total_noise,
+            expected(celsius + 273.15),
+        );
+    }
+    assert!(circuit.set_temperature(-273.15).is_err());
+    close(
+        noise.run(&circuit).unwrap()[0].total_noise,
+        expected(358.15),
+    );
+}
+
+#[test]
+fn diode_series_noise_tracks_temperature_and_shot_noise_follows_junction_current() {
+    let mut circuit =
+        parse_netlist("I1 0 out 1m\nD1 out 0 DM\n.MODEL DM D(IS=1e-14 N=1 RS=10 EG=0 XTI=0)\n")
+            .unwrap();
+    for celsius in [10., 80.] {
+        circuit.set_temperature(celsius).unwrap();
+        let point = NoiseAnalysis::new(1., 1., 1)
+            .run(&circuit)
+            .unwrap()
+            .remove(0);
+        // EG=XTI=0 fixes Is. The junction resistance converts the 2qI
+        // current spectrum to voltage. The series resistor contributes 4kTR.
+        let kelvin = celsius + 273.15;
+        let junction_resistance = (KB * kelvin / Q) / (1e-3 + 1e-14);
+        let shot = (2. * Q * 1e-3).sqrt() * junction_resistance;
+        let thermal = (4. * KB * kelvin * 10.).sqrt();
+        assert_eq!(point.contributions.len(), 2);
+        assert_eq!(point.contributions[0].noise_type, NoiseType::Shot);
+        assert_eq!(point.contributions[1].noise_type, NoiseType::Thermal);
+        close(point.contributions[0].value, shot);
+        close(point.contributions[1].value, thermal);
+        close(point.total_noise, shot.hypot(thermal));
+    }
+}
+
+#[test]
+fn mosfet_channel_and_drain_resistor_use_the_same_noise_temperature() {
+    let mut circuit = parse_netlist(
+        "Vdd supply 0 5\nVg gate 0 2\nRd supply out 1k\n\
+         M1 out gate 0 0 NM W=10u L=1u\n.MODEL NM NMOS(VTO=1 KP=100u LAMBDA=0 TNOM=85)\n",
+    )
+    .unwrap();
+    circuit.set_temperature(85.).unwrap();
+    let point = NoiseAnalysis::new(1., 1., 1)
+        .run(&circuit)
+        .unwrap()
+        .remove(0);
+    // At TNOM the saturated channel has gm = KP (W/L) (Vgs - VTO) = 1 mS.
+    let thermal = 4. * KB * 358.15;
+    let load = (thermal * 1000.).sqrt();
+    let channel = (thermal * (2. / 3.) * 1e-3).sqrt() * 1000.;
+    assert_eq!(point.contributions.len(), 2);
+    assert_eq!(point.contributions[0].source_name, "Rd");
+    assert_eq!(point.contributions[1].source_name, "M1");
+    close(point.contributions[0].value, load);
+    close(point.contributions[1].value, channel);
+    close(point.total_noise, load.hypot(channel));
+}
+
+#[test]
 fn independent_sources_add_in_power_and_integrate_over_bandwidth() {
     let circuit =
         parse_netlist("* Independent nodes\nR1 out 0 100\nR2 ref 0 200\nR3 unused 0 3k\n").unwrap();

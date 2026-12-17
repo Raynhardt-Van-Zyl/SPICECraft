@@ -59,6 +59,22 @@ fn voltage_noise_is_output_referred_and_uses_ac_grids() {
 }
 
 #[test]
+fn inferred_noise_keeps_the_selected_circuit_temperature_after_a_transient() {
+    let mut session =
+        SimulationSession::from_netlist(&format!("{RC}.NOISE V(out) V1 LIN 1 100 100\n")).unwrap();
+    session.circuit_mut().set_temperature(-40.).unwrap();
+    session
+        .run(AnalysisRequest::Transient {
+            time_step: 1e-6,
+            stop_time: 1e-5,
+        })
+        .unwrap();
+    let results = noise(session.run(AnalysisRequest::Infer).unwrap(), ("out", "0"));
+    let expected = (4. * KB * 233.15 * 1000.).sqrt() / (TAU * 100. * 1e-3).hypot(1.);
+    assert!((results[0].total_noise / expected - 1.).abs() < 1e-7);
+}
+
+#[test]
 fn named_branch_noise_passes_through_an_ideal_behavioral_current_source() {
     let circuit = ".PARAM gain=2\nVdrive in 0 DC 1 AC 100 90\n\
                    Bcopy out 0 I={gain*I(Vsense)+3m*V(out)+7m}\n\

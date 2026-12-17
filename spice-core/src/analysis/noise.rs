@@ -7,6 +7,7 @@ use crate::{Result, SpicError};
 use num_complex::Complex64;
 
 pub use crate::constants::{KB, Q};
+/// Default noise temperature in kelvin when no circuit temperature is selected.
 pub const T: f64 = 300.0;
 
 pub struct NoiseAnalysis {
@@ -224,11 +225,13 @@ struct NoiseSource<'a> {
 }
 
 // Equivalent parallel current sources (A/√Hz) at the DC operating point.
-// Thermal sources use 300 K. No 1/f noise, device correlations or gate noise.
+// No 1/f noise, device correlations or gate noise.
 fn noise_sources<'a>(
     circuit: &'a Circuit,
     bias: Option<&ElementState>,
 ) -> Result<Vec<NoiseSource<'a>>> {
+    let kelvin = circuit.ambient_temperature_c().map_or(T, |c| c + 273.15);
+    let four_kt = 4.0 * KB * kelvin;
     let mut sources = Vec::new();
     for (id, element) in circuit.elements().iter().enumerate() {
         let name = element.get_name();
@@ -256,12 +259,7 @@ fn noise_sources<'a>(
         match element.element_type() {
             ElementType::Resistor => {
                 let r = device.downcast_ref::<Resistor>().ok_or_else(unavailable)?;
-                add(
-                    r.node_p,
-                    r.node_n,
-                    NoiseType::Thermal,
-                    4.0 * KB * T / r.value,
-                )?;
+                add(r.node_p, r.node_n, NoiseType::Thermal, four_kt / r.value)?;
             }
             ElementType::Diode => {
                 let diode = device.downcast_ref::<Diode>().ok_or_else(unavailable)?;
@@ -282,7 +280,7 @@ fn noise_sources<'a>(
                         diode.node_p,
                         diode.node_n,
                         NoiseType::Thermal,
-                        4.0 * KB * T * diode.rs * state.conductance.powi(2),
+                        four_kt * diode.rs * state.conductance.powi(2),
                     )?;
                 }
             }
@@ -312,7 +310,7 @@ fn noise_sources<'a>(
                     mos.node_d,
                     mos.node_s,
                     NoiseType::Thermal,
-                    4.0 * KB * T * (2.0 / 3.0) * state.gm.abs(),
+                    four_kt * (2.0 / 3.0) * state.gm.abs(),
                 )?;
             }
             ElementType::BSIM3
