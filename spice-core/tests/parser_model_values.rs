@@ -115,3 +115,17 @@ fn malformed_model_headers_and_parameter_lists_are_rejected() {
         );
     }
 }
+
+#[test]
+fn bare_model_diagnostics_are_deferred_only_for_prepared_parameter_decks() {
+    for card in [".MODEL", ".MODEL; empty", ".MODEL ; no name"] {
+        let deck = format!("V1 x 0 1\n{card}\n");
+        assert!(parse_netlist_document(&deck).is_err());
+        assert!(SimulationSession::from_netlist(&deck).is_err());
+        let with_step = format!(".PARAM N=1\n.STEP PARAM N 1 2 1\n{deck}");
+        assert!(parse_netlist_document(&with_step).is_err());
+        assert!(SimulationSession::from_netlist(&with_step).is_ok());
+    }
+    let named = ".PARAM N=1\n.STEP PARAM N 1 2 1\nV1 x 0 1\n.MODEL named\n";
+    assert!(SimulationSession::from_netlist(named).is_err());
+}

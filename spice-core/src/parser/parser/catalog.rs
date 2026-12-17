@@ -19,7 +19,7 @@ pub(crate) struct NetlistCatalog {
 
 impl<'a> NetlistParser<'a> {
     pub(crate) fn collect_catalog(&self) -> Result<NetlistCatalog> {
-        let catalog = self.collect_prepared_catalog()?;
+        let catalog = self.collect_catalog_impl(false)?;
         if let Some(message) = catalog.malformed_analysis {
             return Err(SpicError::Parse(message));
         }
@@ -27,6 +27,10 @@ impl<'a> NetlistParser<'a> {
     }
 
     pub(super) fn collect_prepared_catalog(&self) -> Result<NetlistCatalog> {
+        self.collect_catalog_impl(true)
+    }
+
+    fn collect_catalog_impl(&self, prepared: bool) -> Result<NetlistCatalog> {
         let mut params: HashMap<String, f64> = HashMap::new();
         let mut subcircuit_defs = Vec::new();
         let mut subcircuit_lines: Vec<String> = Vec::new();
@@ -103,7 +107,7 @@ impl<'a> NetlistParser<'a> {
                 step_directives.push(directive_operands(trimmed));
             }
 
-            if keyword == Some(".MODEL") {
+            if keyword == Some(".MODEL") || sweep_keyword == Some(".MODEL") {
                 model_lines.push(trimmed);
                 continue;
             }
@@ -185,6 +189,12 @@ impl<'a> NetlistParser<'a> {
             }
         }
 
+        // A bare .MODEL in a prepared parameter deck has no model to
+        // assemble. Keep the recorded sweep rejection, while allowing the
+        // nominal operating point. Never discard a named or malformed model.
+        if prepared && (!params.is_empty() || !step_directives.is_empty()) {
+            model_lines.retain(|line| !directive_operands(line).is_empty());
+        }
         // Model values can reference globals declared later in the deck.
         // Resolve once for both the typed and source assembly paths.
         let models = Self::parse_models(&model_lines, &params)?;
