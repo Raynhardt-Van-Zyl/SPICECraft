@@ -431,7 +431,7 @@ fn collect_voltage_sources(
         .collect()
 }
 
-fn supports_direct_assembly(kind: &ComponentKind, payload: &ComponentPayload) -> bool {
+pub(super) fn supports_direct_assembly(kind: &ComponentKind, payload: &ComponentPayload) -> bool {
     matches!(
         (kind, payload),
         (

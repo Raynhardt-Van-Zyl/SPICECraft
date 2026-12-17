@@ -29,13 +29,22 @@ pub(super) fn assemble_with_trial(
     document: &NetlistDocument,
     trial: Option<&TrialValues>,
 ) -> Result<AssemblyResult> {
-    direct::assemble_typed_document(document, trial).unwrap_or_else(|| Err(unsupported_document()))
+    direct::assemble_typed_document(document, trial)
+        .unwrap_or_else(|| Err(unsupported_document(document)))
 }
 
-fn unsupported_document() -> SpicError {
-    SpicError::Circuit(
-        "typed document contains component kinds that are not directly assembled yet".to_string(),
-    )
+fn unsupported_document(document: &NetlistDocument) -> SpicError {
+    let Some(component) = document
+        .components
+        .iter()
+        .find(|component| !direct::supports_direct_assembly(&component.kind, &component.payload))
+    else {
+        return SpicError::Circuit("netlist contains no components".into());
+    };
+    SpicError::Circuit(format!(
+        "typed document contains component kinds or incomplete cards that cannot be assembled, starting with '{}'",
+        component.name
+    ))
 }
 
 /// Try the original source only if the typed assembler declines the document.
@@ -47,7 +56,7 @@ pub fn assemble_document_with_source_fallback(
         return result;
     }
 
-    let typed_error = unsupported_document();
+    let typed_error = unsupported_document(document);
     if document.source_text.trim().is_empty() {
         return Err(typed_error);
     }
