@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 46 [reference tests](spice-core/tests/ngspice_reference.rs) compare 600 scalar
+The 49 [reference tests](spice-core/tests/ngspice_reference.rs) compare 672 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -25,6 +25,8 @@ control commands or output conventions.
 | Diode-connected NPN at 1 mA and 20, 60 and 100 °C | 2 µV absolute and on changes from 20 °C |
 | NPN base-emitter and PNP base-collector depletion capacitance at 1 MHz | 1e−8 relative at each bias |
 | NJF and PJF amplifier output and signed AC supply current in saturation and the linear region | 1 µV absolute on DC bias and 1 ppm per AC component at 1 kHz |
+| NJF and PJF gate-source and gate-drain capacitances at −40, 27 and 85 °C | 1e−7 relative at 1 MHz |
+| NJF and PJF common-source amplifiers with gate-drain feedback at 27 and 85 °C | 1 ppm per gate and drain voltage component at 1 MHz |
 | NJF and PJF channel, load, output and input noise at 100 Hz, 1 kHz and 10 kHz | 1 ppm relative in V/√Hz |
 | Forward-biased NJF and PJF gate junctions | 2 µV absolute on DC bias and 5 ppm on AC voltage at 1 kHz |
 | NJF and PJF with `.TEMP` at −40, 85 and 125 °C | 1 µV on DC output, 1 ppm per complex gain component at 1 kHz and 10 ppm on signed gate currents |
@@ -48,6 +50,7 @@ control commands or output conventions.
 | RC voltage after charging for 1 ms | 0.1 mV absolute |
 | NPN and PNP base voltage during and after a 100 ns ramp, six samples per circuit | 2 µV absolute |
 | Graded BJT junctions crossing the forward-bias boundary, 17 transient samples | 2 µV absolute |
+| NJF and PJF charge redistribution at 27 and 85 °C, eight gate samples per circuit | 5 µV absolute |
 | Diode-clamped RC pulse, 7 samples during charging, clamping and discharge | 10 µV absolute |
 | Antiparallel diode clipper, 12 samples with ±10 V drive | 10 µV absolute |
 | Two coupled 1 mH windings with 10 Ω resistors, 6 samples | 5 µV absolute |
@@ -169,6 +172,28 @@ total output and equivalent gate input noise. At 1 kHz the channel alone
 contributes about 2.36 nV/√Hz in saturation and 0.749 nV/√Hz in the ohmic
 region. These fixtures cover white thermal noise and omit flicker noise.
 
+### JFET depletion capacitance and feedback
+
+The ngspice level 1 defaults are `CGS=0 CGD=0 PB=1 FC=0.5`. With a nonzero
+capacitance, each junction follows the square-root law
+`C(V) = C0 / sqrt(1 − V/PB)` up to `FC × PB`, then continues along its
+tangent. Forward bias is positive for either polarity. At 1 MHz a 1 V gate
+drive and clamped drain and source voltages let the tests recover each
+capacitance from the corresponding branch current's imaginary part.
+
+The tests use `CGS=10p CGD=5p` with the default potential and boundary,
+then `PB=0.8 FC=0.4`. They exercise `AREA=1.5` and `M=2` separately and
+together. At 85 °C the clamped test sets `TNOM=40`. A second circuit drives
+the gate through 4.7 kΩ and loads the drain with 1 kΩ. Its complex gate
+and drain voltages measure feedback through the intrinsic capacitances.
+
+The transient tests apply one half cycle of a 500 kHz sine to the drain.
+At 27 °C a 10 GΩ gate return allows very little charge to escape. When the
+drain reaches ±2 V, the gate reaches about ±0.468 V and crosses the 0.32 V
+boundary. Integrating both capacitance laws at this bias must give a net gate
+charge below 0.5 fC. At 85 °C a 100 kΩ return discharges the gate during the
+pulse, leaving about 60 mV of opposite polarity when the drain returns to zero.
+
 ### JFET temperature
 
 Each simulator reads the same `.TEMP` and model cards. A 5 V supply,
@@ -254,8 +279,8 @@ amplifier in the ohmic region with drain and source reversed.
 
 ## Transient comparisons
 
-The adaptive transient tests start with 1 ns steps for the BJT ramps and
-clipper, 50 ns for the RC pulse and 100 ns for the coupled windings.
+The adaptive transient tests start with 1 ns steps for the BJT ramps, JFET
+sine drives and clipper, 50 ns for the RC pulse and 100 ns for the coupled windings.
 SPICECraft chooses subsequent steps. Each test starts
 from zero and compares linearly interpolated values at the same physical times.
 For a finer reference grid, ngspice's maximum internal step is one tenth of the

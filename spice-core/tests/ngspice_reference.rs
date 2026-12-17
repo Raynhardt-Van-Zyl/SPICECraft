@@ -47,8 +47,13 @@ fn ngspice<const N: usize>(deck: &str, analysis: &str, probes: [impl AsRef<str>;
     let output = child.wait_with_output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
+    // A failed transient may still return status zero and let linearize
+    // pad a partial trace, so never use samples after an aborted analysis.
+    let diagnostics = stderr.to_ascii_lowercase();
     assert!(
-        output.status.success() && !stderr.to_ascii_lowercase().contains("error:"),
+        output.status.success()
+            && !diagnostics.contains("error:")
+            && !diagnostics.contains("simulation(s) aborted"),
         "ngspice failed for {analysis}\n{stdout}\n{stderr}"
     );
     std::array::from_fn(|i| {
@@ -793,6 +798,10 @@ fn transient_samples<const N: usize>(
     );
     std::array::from_fn(|i| {
         let t = ticks[i] as f64 * step;
+        // For a sample at the stop time, 1000 × 1 ns can round one
+        // representable value past 1 µs.
+        assert!(t > 0.0 && t <= stop.next_up());
+        let t = t.min(stop);
         let right = result.time_points.partition_point(|&time| time < t);
         let t0 = result.time_points[right - 1];
         let t1 = result.time_points[right];
@@ -1397,6 +1406,124 @@ fn compare_jfet_amplifier(model: &str, sign: f64) {
                     0.0,
                     1e-6,
                 );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn jfet_depletion_capacitances() {
+    for (model, sign) in [("NJF", 1.), ("PJF", -1.)] {
+        for (temp, gate, instance, parameters) in [
+            (27, 0.0, "", ""),
+            (27, 0.60, "AREA=1.5", ""),
+            (27, 0.32, "M=2", "PB=0.8 FC=0.4"),
+            (27, 0.54, "AREA=1.5 M=2", "PB=0.8 FC=0.4"),
+            (-40, -0.6, "AREA=1.5 M=2", "PB=0.8 FC=0.4"),
+            (85, 0.54, "AREA=1.5 M=2", "PB=0.8 FC=0.4 TNOM=40"),
+        ] {
+            let deck = format!(
+                "* JFET junctions\n.TEMP {temp}\nVg g 0 DC {} AC 1\nVd d 0 {}\nVs s 0 0\n\
+                 J1 d g s JM {instance}\n.MODEL JM {model}(CGS=10p CGD=5p {parameters})\n",
+                sign * gate,
+                sign * 0.2,
+            );
+            let session = SimulationSession::from_netlist(&deck).unwrap();
+            let ac = ACAnalysis::new(1e6, 1e6, 1).run(session.circuit()).unwrap();
+            // Clamping both ends of the channel keeps its AC current real.
+            // The imaginary branch currents measure the two junctions separately.
+            let [gs, gd] = ngspice(
+                &deck,
+                "ac lin 1 1meg 1meg",
+                ["imag(i(Vs))/(2*pi*1meg)", "imag(i(Vd))/(2*pi*1meg)"],
+            );
+            for (source, reference) in [("vs", gs), ("vd", gd)] {
+                compare(
+                    &format!(
+                        "{model} gate to {source} (F) at Vg={} V, {temp} °C",
+                        sign * gate
+                    ),
+                    ac[0].branch_currents[source].im / ac[0].omega,
+                    reference,
+                    0.0,
+                    1e-7,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn jfet_depletion_feedback_in_common_source_amplifier() {
+    for (model, sign) in [("NJF", 1.), ("PJF", -1.)] {
+        for temp in [27, 85] {
+            let deck = format!(
+                "* Gate-drain feedback\n.TEMP {temp}\nVdd rail 0 {}\nVin in 0 DC {} AC 1\n\
+                 Rg in gate 4.7k\nRd rail out 1k\nJ1 out gate 0 JM AREA=1.5 M=2\n\
+                 .MODEL JM {model}(BETA=200u LAMBDA=0.02 CGS=10p CGD=5p PB=0.8 FC=0.4)\n",
+                sign * 5.0,
+                -sign * 0.5,
+            );
+            let session = SimulationSession::from_netlist(&deck).unwrap();
+            let circuit = session.circuit();
+            let ac = ACAnalysis::new(1e6, 1e6, 1).run(circuit).unwrap();
+            let [gr, gi, dr, di] = ngspice(
+                &deck,
+                "ac lin 1 1meg 1meg",
+                [
+                    "real(v(gate))",
+                    "imag(v(gate))",
+                    "real(v(out))",
+                    "imag(v(out))",
+                ],
+            );
+            for (node, re, im) in [("gate", gr, gi), ("out", dr, di)] {
+                let v = ac[0].voltages[circuit.get_node_index(node).unwrap() - 1];
+                let label = format!("{model} feedback V({node}) at {temp} °C");
+                compare(&format!("{label} real"), v.re, re, 0., 1e-6);
+                compare(&format!("{label} imaginary"), v.im, im, 0., 1e-6);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn jfet_depletion_charge_redistribution() {
+    for (model, sign) in [("NJF", 1.), ("PJF", -1.)] {
+        for (temp, resistance) in [(27, "10g"), (85, "100k")] {
+            // Drive the drain through a half sine. With the gate almost
+            // floating, the two nonlinear junctions share the induced charge.
+            let deck = format!(
+                "* JFET gate charge\n.TEMP {temp}\nVd d 0 SIN(0 {} 500k)\nRg out 0 {resistance}\n\
+                 J1 d out 0 JM AREA=1.5 M=2\n\
+                 .MODEL JM {model}(IS=1e-19 CGS=10p CGD=5p PB=0.8 FC=0.4)\n",
+                sign * 2.0,
+            );
+            let v = transient_samples(
+                &deck,
+                1e-9,
+                1e-6,
+                [50, 100, 250, 500, 750, 900, 950, 1000],
+                5e-6,
+            )
+            .map(|v| sign * v);
+            assert!(v[1] < 0.32 && v[3] > 0.32);
+            if temp == 27 {
+                // At 2 V drain bias the gate-source junction is above the
+                // knee. Integrate its tangent, and the square-root law on
+                // the reverse-biased gate-drain junction. Qgs + Qgd ≈ 0.
+                let excess = v[3] - 0.32;
+                let gs =
+                    1.6 * (1.0 - 0.6_f64.sqrt()) + excess * (1.0 + excess / 1.92) / 0.6_f64.sqrt();
+                let gd = 1.6 * (1.0 - (1.0 - (v[3] - 2.0) / 0.8).sqrt());
+                assert!((30e-12 * gs + 15e-12 * gd).abs() < 0.5e-15);
+                assert!(v[7].abs() < 5e-6);
+            } else {
+                // The 100 kΩ return drains charge throughout the cycle.
+                assert!(v[4] < v[2] && v[7] < -0.05);
             }
         }
     }
