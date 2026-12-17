@@ -1,0 +1,9 @@
+.TITLE RC response to a rising and falling ramp
+V1 in 0 PWL(0 0 100u 1 2m 1 2.1m 0 3m 0)
+R1 in out 1k
+C1 out 0 100n
+.TRAN 1u 3m 0 1u
+.MEAS TRAN t_rise WHEN V(out)=500m RISE=1
+.MEAS TRAN t_fall WHEN V(out)=500m FALL=LAST
+.MEAS TRAN sampled FIND V(out) WHEN V(in)=500m RISE=1
+.END

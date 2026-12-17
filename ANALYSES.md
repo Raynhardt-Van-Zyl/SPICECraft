@@ -370,6 +370,24 @@ AC supports `MAX` and `MIN` of voltage magnitude. Use `V(out)` for a single
 node or `V(a,b)` for a differential probe. The session returns
 `RunOutput::Measurements` after every request succeeds.
 
+Use [threshold measurements](spice-core/examples/rc_crossings.cir) to record
+a crossing time or the voltage of another signal at that instant.
+
+```spice
+.MEAS TRAN t_rise WHEN V(out)=500m RISE=1
+.MEAS TRAN t_fall WHEN V(out)=500m FALL=LAST
+.MEAS TRAN sampled FIND V(out) WHEN V(in)=500m RISE=1
+```
+
+A `WHEN` condition defaults to the first crossing in either direction.
+Choose one of `RISE`, `FALL` or `CROSS` with a positive integer or `LAST`.
+An optional `TD=100u` starts counting strictly after 100 µs. Time and voltage
+use linear interpolation on the same segment of the retained transient.
+Reaching a threshold counts once, even if several samples remain on it.
+Starting on the threshold or leaving a plateau does not count as an arrival.
+Missing edges fail the report. Differential probes work on both sides of
+`FIND … WHEN`. See the [measurement tests](spice-core/tests/integration_measure_when.rs).
+
 Use one `.FOUR 1k V(out)` with a `.TRAN` analysis for a Fourier report
 instead of measurements. It reports up to ten harmonics below Nyquist.
 The CSV includes peak amplitude, cosine phase in degrees, DC component,
@@ -394,6 +412,8 @@ before opening the destination. A successful export replaces its contents.
 
 ## Parser and Rust API notes
 
+- `MeasureType::When` holds an `analysis::measure::Crossing` and an optional
+  voltage expression. The `Rise` and `Fall` variants return crossing times.
 - Explicit DC and AC drives can coexist with SIN, PULSE or PWL waveforms. An explicit
   DC value takes precedence over the waveform's implicit bias. Malformed independent
   sources now propagate errors through top-level and subcircuit assembly.

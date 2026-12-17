@@ -1,5 +1,7 @@
+mod crossing;
 mod directive;
 
+pub use crossing::Crossing;
 pub(crate) use directive::voltage_probe;
 
 use crate::analysis::{ACResult, TransientResult};
@@ -22,6 +24,11 @@ pub enum MeasureType {
         expr: String,
         condition: String,
         edge: Edge,
+    },
+    /// The crossing time itself, or a second voltage sampled at that crossing.
+    When {
+        condition: Crossing,
+        find: Option<String>,
     },
     FindAt {
         expr: String,
@@ -142,13 +149,7 @@ impl Measurement {
     }
 }
 
-// Evaluate a single trace. With timestamps, the samples define a piecewise
-// linear function. Without them each sample has equal statistical weight.
-pub(crate) fn measure_trace(
-    kind: &MeasureType,
-    times: Option<&[f64]>,
-    values: &[f64],
-) -> Result<f64> {
+fn validate_trace(times: Option<&[f64]>, values: &[f64]) -> Result<()> {
     if values.is_empty() || !values.iter().all(|v| v.is_finite()) {
         return Err(SpicError::Analysis(
             "measurement trace requires nonempty, finite samples".into(),
@@ -163,6 +164,19 @@ pub(crate) fn measure_trace(
                 "measurement requires one strictly increasing, finite timestamp per sample".into(),
             ));
         }
+    }
+    Ok(())
+}
+
+// Evaluate a single trace. With timestamps, the samples define a piecewise
+// linear function. Without them each sample has equal statistical weight.
+pub(crate) fn measure_trace(
+    kind: &MeasureType,
+    times: Option<&[f64]>,
+    values: &[f64],
+) -> Result<f64> {
+    validate_trace(times, values)?;
+    if let Some(t) = times {
         if t.len() < 2 && matches!(kind, MeasureType::Avg | MeasureType::Rms) {
             return Err(SpicError::Analysis(
                 "transient average and RMS require a nonzero time interval".into(),
@@ -264,13 +278,23 @@ fn interpolate(times: &[f64], values: &[f64], at: f64) -> Result<f64> {
         return Ok(values[right]);
     }
 
-    // Interpolate from the nearer sample to avoid subtracting a fraction
-    // close to one. An exact match above also covers a single recorded point.
-    let (a, b) = (times[right - 1], times[right]);
+    Ok(interpolate_segment(times, values, right - 1, right, at))
+}
+
+// The independent coordinate may be time (FIND AT) or voltage (WHEN).
+// Interpolate from the nearer endpoint to retain tiny fractions.
+fn interpolate_segment(axis: &[f64], values: &[f64], low: usize, high: usize, at: f64) -> f64 {
+    let (a, b) = (axis[low], axis[high]);
+    if at == a {
+        return values[low];
+    }
+    if at == b {
+        return values[high];
+    }
     let (near, far, distance) = if at - a <= b - at {
-        (values[right - 1], values[right], at - a)
+        (values[low], values[high], at - a)
     } else {
-        (values[right], values[right - 1], b - at)
+        (values[high], values[low], b - at)
     };
     let span = b - a;
     let fraction = if span.is_finite() {
@@ -281,12 +305,12 @@ fn interpolate(times: &[f64], values: &[f64], at: f64) -> Result<f64> {
     let delta = far - near;
     if !delta.is_finite() {
         // Opposite signs make a convex sum safe even when the difference overflows.
-        Ok(near * (1.0 - fraction) + far * fraction)
+        near * (1.0 - fraction) + far * fraction
     } else if !fraction.is_normal() {
         let root = distance.sqrt() / root_duration(a, b);
-        Ok(near + delta * root * root)
+        near + delta * root * root
     } else {
-        Ok(delta.mul_add(fraction, near))
+        delta.mul_add(fraction, near)
     }
 }
 
@@ -448,6 +472,15 @@ impl<'a> VoltageProbe<'a> {
     {
         Ok(self.positive.read(row, sample)? - self.negative.read(row, sample)?)
     }
+
+    fn trace(&self, result: &TransientResult) -> Result<Vec<f64>> {
+        result
+            .voltages
+            .iter()
+            .enumerate()
+            .map(|(i, row)| self.read(row.as_slice(), i))
+            .collect()
+    }
 }
 
 enum Samples<'a> {
@@ -456,15 +489,47 @@ enum Samples<'a> {
 }
 
 impl Samples<'_> {
+    fn evaluate(&self, circuit: Option<&Circuit>, measurement: &Measurement) -> Result<f64> {
+        let kind = &measurement.measure_type;
+        let expr = match kind {
+            MeasureType::When { condition, find } => {
+                return condition.evaluate(circuit, self, find.as_deref());
+            }
+            MeasureType::FindWhen {
+                expr,
+                condition,
+                edge,
+            } => {
+                let (probe, options) = voltage_probe(condition.trim())?;
+                let mut crossing = directive::crossing(probe, options)?;
+                crossing.edge = *edge;
+                return crossing.evaluate(circuit, self, Some(expr));
+            }
+            MeasureType::Rise { count, threshold } | MeasureType::Fall { count, threshold } => {
+                let edge = if matches!(kind, MeasureType::Rise { .. }) {
+                    Edge::Rising
+                } else {
+                    Edge::Falling
+                };
+                return Crossing {
+                    probe: measurement.expr.clone(),
+                    threshold: *threshold,
+                    edge,
+                    count: Some(*count),
+                    delay: None,
+                }
+                .evaluate(circuit, self, None);
+            }
+            MeasureType::FindAt { expr, .. } => expr,
+            _ => &measurement.expr,
+        };
+        self.measure(&VoltageProbe::parse(circuit, expr)?, kind)
+    }
+
     fn measure(&self, probe: &VoltageProbe<'_>, kind: &MeasureType) -> Result<f64> {
         match self {
             Self::Transient(result) => {
-                let values = result
-                    .voltages
-                    .iter()
-                    .enumerate()
-                    .map(|(i, row)| probe.read(row.as_slice(), i))
-                    .collect::<Result<Vec<_>>>()?;
+                let values = probe.trace(result)?;
                 measure_trace(kind, Some(&result.time_points), &values)
             }
             Self::Ac(results) => {
@@ -581,13 +646,7 @@ impl MeasureEvaluator {
             if meas.analysis_type != analysis {
                 continue;
             }
-            let expr = match &meas.measure_type {
-                MeasureType::FindAt { expr, .. } => expr,
-                _ => &meas.expr,
-            };
-            let value = VoltageProbe::parse(circuit, expr)
-                .and_then(|probe| samples.measure(&probe, &meas.measure_type));
-            let value = match value {
+            let value = match samples.evaluate(circuit, meas) {
                 Ok(value) => value,
                 Err(_) if circuit.is_none() => continue,
                 Err(error) => return Err(error),

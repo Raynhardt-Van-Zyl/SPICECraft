@@ -1,4 +1,4 @@
-use super::{AnalysisKind, MeasureType, Measurement};
+use super::{AnalysisKind, Crossing, Edge, MeasureType, Measurement};
 use crate::{decimal::literal_value, parser::NetlistParser, Result, SpicError};
 
 impl Measurement {
@@ -36,17 +36,35 @@ impl Measurement {
             (AnalysisKind::Tran, "RMS") => MeasureType::Rms,
             (AnalysisKind::Tran, "AVG") => MeasureType::Avg,
             (AnalysisKind::Tran, "INTEG") => MeasureType::Integr,
-            (AnalysisKind::Tran, "FIND") => MeasureType::FindAt {
-                expr: expr.clone(),
-                at: find_time(options)?,
+            (AnalysisKind::Tran, "WHEN") => MeasureType::When {
+                condition: crossing(expr.clone(), options)?,
+                find: None,
             },
+            (AnalysisKind::Tran, "FIND") => {
+                let when = options
+                    .strip_prefix(' ')
+                    .and_then(|s| s.split_once(' '))
+                    .filter(|(keyword, _)| keyword.eq_ignore_ascii_case("WHEN"));
+                if let Some((_, tail)) = when {
+                    let (probe, options) = voltage_probe(tail)?;
+                    MeasureType::When {
+                        condition: crossing(probe, options)?,
+                        find: Some(expr.clone()),
+                    }
+                } else {
+                    MeasureType::FindAt {
+                        expr: expr.clone(),
+                        at: find_time(options)?,
+                    }
+                }
+            }
             _ => {
                 return Err(invalid(&format!(
                     "unsupported {analysis} operation '{operation}'"
                 )))
             }
         };
-        if operation != "FIND" && !options.is_empty() {
+        if !matches!(operation.as_str(), "FIND" | "WHEN") && !options.is_empty() {
             return Err(invalid("unexpected options after voltage probe"));
         }
         Ok(Self {
@@ -85,5 +103,69 @@ fn find_time(options: &str) -> Result<f64> {
         .filter(|(key, _)| key.trim().eq_ignore_ascii_case("AT"))
         .and_then(|(_, value)| literal_value(value.trim()))
         .filter(|at| *at >= 0.0)
-        .ok_or_else(|| invalid("TRAN FIND requires AT=<nonnegative time literal>"))
+        .ok_or_else(|| invalid("TRAN FIND requires AT=<nonnegative time literal> or WHEN"))
+}
+
+fn operand(input: &str) -> (&str, &str) {
+    let input = input.trim_start();
+    input.split_once(char::is_whitespace).unwrap_or((input, ""))
+}
+
+pub(super) fn crossing(probe: String, options: &str) -> Result<Crossing> {
+    let condition = options
+        .trim_start()
+        .strip_prefix('=')
+        .ok_or_else(|| invalid("WHEN requires a voltage probe equal to a threshold"))?;
+    let (level, mut rest) = operand(condition);
+    let threshold = literal_value(level)
+        .ok_or_else(|| invalid("WHEN requires a finite voltage threshold literal"))?;
+    let mut delay = None;
+    let mut selector = None;
+    while !rest.trim_start().is_empty() {
+        let (key, tail) = rest
+            .split_once('=')
+            .ok_or_else(|| invalid("expected WHEN option=value"))?;
+        let (value, next) = operand(tail);
+        rest = next;
+        let edge = match key.trim().to_ascii_uppercase().as_str() {
+            "TD" => {
+                if delay.is_some() {
+                    return Err(invalid("duplicate WHEN delay TD"));
+                }
+                delay = Some(
+                    literal_value(value)
+                        .filter(|v| *v >= 0.0)
+                        .ok_or_else(|| invalid("TD requires a nonnegative time literal"))?,
+                );
+                continue;
+            }
+            "RISE" => Edge::Rising,
+            "FALL" => Edge::Falling,
+            "CROSS" => Edge::Either,
+            _ => return Err(invalid("expected RISE, FALL, CROSS or TD after WHEN")),
+        };
+        if selector.is_some() {
+            return Err(invalid("specify only one RISE, FALL or CROSS selector"));
+        }
+        let count = if value.eq_ignore_ascii_case("LAST") {
+            None
+        } else {
+            Some(
+                value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| *n > 0 && value.bytes().all(|c| c.is_ascii_digit()))
+                    .ok_or_else(|| invalid("crossing count must be a positive integer or LAST"))?,
+            )
+        };
+        selector = Some((edge, count));
+    }
+    let (edge, count) = selector.unwrap_or((Edge::Either, Some(1)));
+    Ok(Crossing {
+        probe,
+        threshold,
+        edge,
+        count,
+        delay,
+    })
 }

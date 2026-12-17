@@ -137,7 +137,7 @@ fn rejects_nonliteral_invalid_or_extra_find_options() {
         "AT={tstop}",
         "AT=2ns AT=4ns",
         "AT=1 RISE=1",
-        "WHEN V(a)=1",
+        "WHEN V(a)=",
     ] {
         rejects(&format!(".MEAS TRAN value FIND V(out) {options}"));
     }

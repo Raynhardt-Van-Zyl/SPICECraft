@@ -247,3 +247,29 @@ fn distortion_reports_peak_harmonics_and_rejects_missing_or_two_tone_drives() {
         assert!(output.stdout.is_empty());
     }
 }
+
+#[test]
+fn crossing_reports_interpolate_two_signals_and_abort_on_missing_edges() {
+    let deck = include_str!("../examples/rc_crossings.cir");
+    let text = csv(pipe(deck));
+    let mut rows = text.lines();
+    assert_eq!(rows.next(), Some("Name,Value"));
+    // Ramp time equals RC. At its end Vout=1/e, then the remaining
+    // error decays exponentially from 1-1/e with time constant RC.
+    let tau = 1e-4;
+    let crossing = tau * (1. + (2. * (1. - (-1f64).exp())).ln());
+    for (name, expected, tolerance) in [
+        ("t_rise", crossing, 5e-9),
+        ("t_fall", 2e-3 + crossing, 5e-9),
+        ("sampled", (-0.5f64).exp() - 0.5, 4e-5),
+    ] {
+        let (label, value) = rows.next().unwrap().split_once(',').unwrap();
+        assert_eq!(label, name);
+        assert!((value.parse::<f64>().unwrap() - expected).abs() < tolerance);
+    }
+    assert_eq!(rows.next(), None);
+    let failed = pipe(&deck.replace("FALL=LAST", "FALL=2"));
+    assert!(!failed.status.success());
+    assert!(failed.stdout.is_empty());
+    assert!(!failed.stderr.is_empty());
+}

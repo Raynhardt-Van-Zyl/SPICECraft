@@ -85,6 +85,16 @@ about 9.465 V.
 cargo run --locked --quiet --bin spicecraft -- spice-core/examples/jfet_amplifier.cir
 ```
 
+## Find threshold crossings
+
+In the [RC threshold example](spice-core/examples/rc_crossings.cir), a 100 µs
+input ramp drives a filter with a 100 µs time constant. The output first reaches
+0.5 V at about 123.45 µs. It reads about 107 mV when the input reaches 0.5 V.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/rc_crossings.cir
+```
+
 ## Measure a waveform
 
 The [ramp example](spice-core/examples/ramp_measurements.cir) keeps the last
