@@ -86,6 +86,70 @@ fn normal_assembly_does_not_fallback_to_source_text() {
 }
 
 #[test]
+fn source_fallback_preserves_missing_nested_definition_error() {
+    for extra in ["", "Rbad out 0", "Z1 out 0 1", "D1 in 0"] {
+        let source = format!(
+            ".TITLE Missing child\nV1 in 0 1\nX1 in Wrapper\n.SUBCKT Wrapper pin\n\
+             R1 pin 0 1k\nXchild pin Missing\n.ENDS\n{extra}\n.END\n",
+        );
+        let parsed = parse_netlist_document(&source).unwrap();
+        for document in [parsed, NetlistDocument::new(source)] {
+            let Err(spice_core::SpicError::Circuit(message)) =
+                assemble_document_with_source_fallback(&document)
+            else {
+                panic!("an undefined child must not produce a partial circuit");
+            };
+            assert!(message.contains("X1.Xchild"), "{message}");
+            assert!(message.contains("'Missing'"), "{message}");
+            assert!(message.contains("not defined"), "{message}");
+        }
+    }
+}
+
+#[test]
+fn source_fallback_retains_legacy_devices_but_rejects_dropped_cards() {
+    let source = ".TITLE Legacy diode\nV1 in 0 1\nD1 in 0\n";
+    let document = parse_netlist_document(source).unwrap();
+    assert!(assemble_document(&document).is_err());
+    let result = assemble_document_with_source_fallback(&document).unwrap();
+    assert_eq!(result.circuit.elements().len(), 2);
+    assert!(result.circuit.elements()[1].as_any().is::<Diode>());
+    let hierarchical = NetlistDocument::new(format!(
+        "{source}X1 in Load\n.SUBCKT Load pin\nR1 pin 0 1k\n.ENDS\n"
+    ));
+    let result = assemble_document_with_source_fallback(&hierarchical).unwrap();
+    assert_eq!(result.circuit.elements().len(), 3);
+    assert_eq!(result.circuit.elements()[2].get_name(), "X1.R1");
+    for invalid in ["Rbad out 0", "Z1 out 0 1"] {
+        let document = NetlistDocument::new(format!("{source}{invalid}\n"));
+        assert!(assemble_document_with_source_fallback(&document).is_err());
+    }
+}
+
+#[test]
+fn source_fallback_validates_raw_switch_pins() {
+    let mut document = parse_netlist_document(
+        ".TITLE Switch\nS1 in out SWMOD\n.MODEL SWMOD SW RON=10 ROFF=1Meg VT=2.5\n",
+    )
+    .unwrap();
+    document.components[0].pins.pop();
+    assert!(assemble_document_with_source_fallback(&document).is_err());
+}
+
+#[test]
+fn source_fallback_does_not_replace_an_invalid_edit_with_the_original_deck() {
+    let mut document = parse_netlist_document(".TITLE Edited\nR1 in 0 1k\n.END\n").unwrap();
+    document.components[0].pins.pop();
+
+    let Err(spice_core::SpicError::Circuit(message)) =
+        assemble_document_with_source_fallback(&document)
+    else {
+        panic!("the missing pin must be reported even if the source is valid");
+    };
+    assert!(message.contains("requires two pins"), "{message}");
+}
+
+#[test]
 fn assembler_lowers_native_document_to_executable_circuit() {
     let document =
         parse_netlist_document("Native Assembly\nV1 in 0 DC 10\nR1 in out 1k\nR2 out 0 1k\n.OP\n")

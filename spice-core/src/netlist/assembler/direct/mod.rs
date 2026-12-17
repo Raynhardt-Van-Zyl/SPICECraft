@@ -38,14 +38,6 @@ pub(super) fn assemble_typed_document(
     if document.components.is_empty() {
         return None;
     }
-    if !document
-        .components
-        .iter()
-        .all(|component| supports_direct_assembly(&component.kind, &component.payload))
-    {
-        return None;
-    }
-
     let mut circuit = Circuit::new(if document.title.is_empty() {
         "flattened"
     } else {
@@ -140,8 +132,7 @@ pub(super) fn assemble_typed_document(
             ) => add_voltage_controlled_source(
                 &mut circuit,
                 &mut node_map,
-                &component.name,
-                &component.pins,
+                component,
                 positive,
                 negative,
                 *gain,
@@ -156,8 +147,7 @@ pub(super) fn assemble_typed_document(
             ) => add_voltage_controlled_source(
                 &mut circuit,
                 &mut node_map,
-                &component.name,
-                &component.pins,
+                component,
                 positive,
                 negative,
                 *gain,
@@ -172,8 +162,7 @@ pub(super) fn assemble_typed_document(
             ) => add_current_controlled_source(
                 &mut circuit,
                 &mut node_map,
-                &component.name,
-                &component.pins,
+                component,
                 source,
                 *gain,
                 voltage_sources.get(&source.to_uppercase()).cloned(),
@@ -188,8 +177,7 @@ pub(super) fn assemble_typed_document(
             ) => add_current_controlled_source(
                 &mut circuit,
                 &mut node_map,
-                &component.name,
-                &component.pins,
+                component,
                 source,
                 *gain,
                 voltage_sources.get(&source.to_uppercase()).cloned(),
@@ -205,8 +193,7 @@ pub(super) fn assemble_typed_document(
                 &mut circuit,
                 &mut node_map,
                 &model_registry,
-                &component.name,
-                &component.pins,
+                component,
                 positive,
                 negative,
                 model,
@@ -353,22 +340,30 @@ pub(super) fn assemble_typed_document(
             (ComponentKind::VoltageControlledSwitch, ComponentPayload::Raw)
                 if component.raw_fields.len() >= 4 =>
             {
-                let model_name = component.raw_fields[3].to_uppercase();
-                if let Ok(model) = model_registry.switch_model(&model_name) {
-                    let node_p =
-                        nodes::get_or_create_node(&mut circuit, &mut node_map, &component.pins[0]);
-                    let node_n =
-                        nodes::get_or_create_node(&mut circuit, &mut node_map, &component.pins[1]);
-                    circuit.add_element(Box::new(Resistor::new(
-                        &component.name,
-                        node_p,
-                        node_n,
-                        model.on_resistance,
-                    )));
-                }
-                Ok(())
+                model_registry
+                    .switch_model(&component.raw_fields[3])
+                    .and_then(|model| {
+                        let (node_p, node_n) = nodes::two_terminal_nodes(
+                            &mut circuit,
+                            &mut node_map,
+                            &component.pins,
+                        )?;
+                        circuit.add_element(Box::new(Resistor::new(
+                            &component.name,
+                            node_p,
+                            node_n,
+                            model.on_resistance,
+                        )));
+                        Ok(())
+                    })
             }
-            (ComponentKind::CurrentControlledSwitch, ComponentPayload::Raw) => Ok(()),
+            (
+                ComponentKind::VoltageControlledSwitch | ComponentKind::CurrentControlledSwitch,
+                ComponentPayload::Raw,
+            ) => Err(SpicError::Circuit(format!(
+                "incomplete switch '{}'",
+                component.name
+            ))),
             _ => Ok(()),
         };
         if let Err(err) = result {
@@ -388,6 +383,15 @@ pub(super) fn assemble_typed_document(
     // separate set of names requested by native top-level devices, in either source order.
     if let Err(err) = scope_names.check_native_nodes(node_map.keys()) {
         return Some(Err(err));
+    }
+
+    // A legacy-only card must not hide an invalid typed device or hierarchy.
+    if !document
+        .components
+        .iter()
+        .all(|component| supports_direct_assembly(&component.kind, &component.payload))
+    {
+        return None;
     }
 
     Some(Ok(AssemblyResult {

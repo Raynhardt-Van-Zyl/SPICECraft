@@ -6,7 +6,9 @@ mod nodes;
 mod subcircuits;
 pub(crate) mod transmission;
 
-use super::{parameter_sweep::TrialValues, AnalysisSpec, NetlistDocument};
+use super::{
+    parameter_sweep::TrialValues, AnalysisSpec, ComponentKind, ComponentPayload, NetlistDocument,
+};
 use crate::{
     circuit::Circuit,
     parser::{AnalysisDirective, ControlBlock, NetlistParser},
@@ -27,52 +29,82 @@ pub(super) fn assemble_with_trial(
     document: &NetlistDocument,
     trial: Option<&TrialValues>,
 ) -> Result<AssemblyResult> {
-    if let Some(assembly_result) = direct::assemble_typed_document(document, trial) {
-        return assembly_result;
-    }
-
-    Err(SpicError::Circuit(
-        "typed document contains component kinds that are not directly assembled yet".to_string(),
-    ))
+    direct::assemble_typed_document(document, trial).unwrap_or_else(|| Err(unsupported_document()))
 }
 
+fn unsupported_document() -> SpicError {
+    SpicError::Circuit(
+        "typed document contains component kinds that are not directly assembled yet".to_string(),
+    )
+}
+
+/// Try the original source only if the typed assembler declines the document.
+/// Once typed assembly starts, its validation errors are authoritative.
 pub fn assemble_document_with_source_fallback(
     document: &NetlistDocument,
 ) -> Result<AssemblyResult> {
-    match assemble_document(document) {
-        Ok(assembly_result) => Ok(assembly_result),
-        Err(typed_error) if !document.source_text.trim().is_empty() => {
-            assemble_source_text(document).map_err(|source_error| {
-                SpicError::Circuit(format!(
-                    "typed assembly failed ({typed_error}); source-text fallback failed ({source_error})"
-                ))
-            })
-        }
-        Err(error) => Err(error),
+    if let Some(result) = direct::assemble_typed_document(document, None) {
+        return result;
     }
+
+    let typed_error = unsupported_document();
+    if document.source_text.trim().is_empty() {
+        return Err(typed_error);
+    }
+    assemble_source_text(document).map_err(|source_error| {
+        SpicError::Circuit(format!(
+            "typed assembly failed ({typed_error}); source-text fallback failed ({source_error})"
+        ))
+    })
 }
 
 fn assemble_source_text(document: &NetlistDocument) -> Result<AssemblyResult> {
     let mut parser = NetlistParser::new(&document.source_text);
-    let parsed_netlist = parser.parse_executable()?;
-    let analyses = if document.analyses.is_empty() {
-        parsed_netlist
-            .analyses
-            .into_iter()
-            .map(AnalysisSpec::from)
-            .collect()
+    // A source-only caller may have supplied no typed components at all.
+    // Prefer native assembly so nested definitions and scoping are checked.
+    let mut source = parser.parse_document()?;
+    if !source.subcircuits.is_empty() {
+        // Keep hierarchical expansion native even alongside a legacy model-less diode.
+        for component in &mut source.components {
+            if component.kind == ComponentKind::Diode && component.raw_fields.len() == 3 {
+                component.payload = ComponentPayload::Diode { model: None };
+            }
+        }
+    }
+    let mut result = if let Some(assembly) = direct::assemble_typed_document(&source, None) {
+        assembly?
     } else {
-        document.analyses.clone()
+        let parsed = parser.parse_executable()?;
+        // Legacy-only flat cards (e.g. a model-less diode) are valid, but the
+        // legacy parser can also silently omit a malformed or unknown card.
+        if !parsed
+            .circuit
+            .elements()
+            .iter()
+            .map(|e| e.get_name())
+            .eq(source.components.iter().map(|c| c.name.as_str()))
+        {
+            return Err(SpicError::Circuit(
+                "source fallback cannot assemble all components".into(),
+            ));
+        }
+        AssemblyResult {
+            circuit: parsed.circuit,
+            analyses: parsed
+                .analyses
+                .into_iter()
+                .map(AnalysisSpec::from)
+                .collect(),
+            control_block: parsed.control_block,
+        }
     };
-
-    Ok(AssemblyResult {
-        circuit: parsed_netlist.circuit,
-        analyses,
-        control_block: document
-            .control_block
-            .clone()
-            .or(parsed_netlist.control_block),
-    })
+    if !document.analyses.is_empty() {
+        result.analyses.clone_from(&document.analyses);
+    }
+    if document.control_block.is_some() {
+        result.control_block.clone_from(&document.control_block);
+    }
+    Ok(result)
 }
 
 pub(crate) fn analysis_specs_to_directives(
