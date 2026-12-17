@@ -6,4 +6,5 @@ C1 out 0 100n
 .MEAS TRAN t_rise WHEN V(out)=500m RISE=1
 .MEAS TRAN t_fall WHEN V(out)=500m FALL=LAST
 .MEAS TRAN sampled FIND V(out) WHEN V(in)=500m RISE=1
+.MEAS TRAN propagation TRIG V(in) VAL=500m RISE=1 TARG V(out) VAL=500m RISE=1
 .END

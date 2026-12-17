@@ -388,6 +388,20 @@ Starting on the threshold or leaving a plateau does not count as an arrival.
 Missing edges fail the report. Differential probes work on both sides of
 `FIND … WHEN`. See the [measurement tests](spice-core/tests/integration_measure_when.rs).
 
+A [delay measurement](spice-core/tests/integration_measure_delay.rs) reports
+the target time minus the trigger time in seconds.
+
+```spice
+.MEAS TRAN propagation TRIG V(in) VAL=500m RISE=1 TARG V(out) VAL=500m RISE=1
+.MEAS TRAN width TRIG V(out) VAL=500m RISE=1 TARG V(out) VAL=500m FALL=1
+```
+
+Each endpoint counts independently from the start of the saved trace or
+its own `TD`. A target can precede the trigger, giving a negative delay.
+Specify one edge selector per voltage probe. An omitted `VAL` means 0 V.
+Either endpoint may instead use `AT=time`, a fixed reference time that
+can lie outside the recorded interval.
+
 Use one `.FOUR 1k V(out)` with a `.TRAN` analysis for a Fourier report
 instead of measurements. It reports up to ten harmonics below Nyquist.
 The CSV includes peak amplitude, cosine phase in degrees, DC component,
@@ -414,6 +428,7 @@ before opening the destination. A successful export replaces its contents.
 
 - `MeasureType::When` holds an `analysis::measure::Crossing` and an optional
   voltage expression. The `Rise` and `Fall` variants return crossing times.
+  `MeasureType::Delay` accepts two `analysis::measure::TimingEvent` values.
 - Explicit DC and AC drives can coexist with SIN, PULSE or PWL waveforms. An explicit
   DC value takes precedence over the waveform's implicit bias. Malformed independent
   sources now propagate errors through top-level and subcircuit assembly.

@@ -89,7 +89,8 @@ cargo run --locked --quiet --bin spicecraft -- spice-core/examples/jfet_amplifie
 
 In the [RC threshold example](spice-core/examples/rc_crossings.cir), a 100 µs
 input ramp drives a filter with a 100 µs time constant. The output first reaches
-0.5 V at about 123.45 µs. It reads about 107 mV when the input reaches 0.5 V.
+0.5 V at about 123.45 µs. The input reaches that threshold at 50 µs, when
+the output reads about 107 mV. The measured propagation delay is 73.45 µs.
 
 ```sh
 cargo run --locked --quiet --bin spicecraft -- spice-core/examples/rc_crossings.cir

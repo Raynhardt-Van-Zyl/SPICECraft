@@ -262,6 +262,7 @@ fn crossing_reports_interpolate_two_signals_and_abort_on_missing_edges() {
         ("t_rise", crossing, 5e-9),
         ("t_fall", 2e-3 + crossing, 5e-9),
         ("sampled", (-0.5f64).exp() - 0.5, 4e-5),
+        ("propagation", crossing - 0.5 * tau, 5e-9),
     ] {
         let (label, value) = rows.next().unwrap().split_once(',').unwrap();
         assert_eq!(label, name);

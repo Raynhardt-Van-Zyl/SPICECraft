@@ -1,4 +1,4 @@
-use super::{AnalysisKind, Crossing, Edge, MeasureType, Measurement};
+use super::{AnalysisKind, Crossing, Edge, MeasureType, Measurement, TimingEvent};
 use crate::{decimal::literal_value, parser::NetlistParser, Result, SpicError};
 
 impl Measurement {
@@ -27,6 +27,30 @@ impl Measurement {
             return Err(invalid("invalid measurement name"));
         }
         let tail = tail.join(" ");
+        if analysis_type == AnalysisKind::Tran && operation.eq_ignore_ascii_case("TRIG") {
+            // Only search for the separator after the trigger probe. Its
+            // node name could itself be TARG, even with internal spaces.
+            let options = if tail.starts_with(['V', 'v']) {
+                NetlistParser::voltage_probe(&tail)
+                    .ok_or_else(|| invalid("TRIG requires a voltage probe or AT=time"))?
+                    .2
+            } else {
+                &tail
+            };
+            let offset = options
+                .to_ascii_uppercase()
+                .find(" TARG ")
+                .ok_or_else(|| invalid("TRIG requires a TARG event"))?;
+            let split = tail.len() - options.len() + offset;
+            let trigger = timing_event(&tail[..split])?;
+            let target = timing_event(&tail[split + " TARG ".len()..])?;
+            return Ok(Self {
+                name: (*name).to_string(),
+                measure_type: MeasureType::Delay { trigger, target },
+                expr: tail,
+                analysis_type,
+            });
+        }
         let (expr, options) = super::voltage_probe(&tail)?;
         let operation = operation.to_ascii_uppercase();
         let measure_type = match (analysis_type, operation.as_str()) {
@@ -116,21 +140,52 @@ pub(super) fn crossing(probe: String, options: &str) -> Result<Crossing> {
         .trim_start()
         .strip_prefix('=')
         .ok_or_else(|| invalid("WHEN requires a voltage probe equal to a threshold"))?;
-    let (level, mut rest) = operand(condition);
+    let (level, rest) = operand(condition);
     let threshold = literal_value(level)
         .ok_or_else(|| invalid("WHEN requires a finite voltage threshold literal"))?;
+    edge_options(probe, rest, Some(threshold))
+}
+
+fn timing_event(text: &str) -> Result<TimingEvent> {
+    if let Some((key, value)) = text.split_once('=') {
+        if key.trim().eq_ignore_ascii_case("AT") {
+            let at = literal_value(value.trim())
+                .ok_or_else(|| invalid("TRIG or TARG AT requires a single finite time literal"))?;
+            return Ok(TimingEvent::At(at));
+        }
+    }
+    let (probe, options) = voltage_probe(text)?;
+    if !options.starts_with(' ') {
+        return Err(invalid(
+            "TRIG or TARG voltage probe requires an edge selector",
+        ));
+    }
+    Ok(TimingEvent::Crossing(edge_options(probe, options, None)?))
+}
+
+// WHEN supplies the threshold directly. TRIG and TARG use an optional VAL
+// parameter and require an explicit edge selector.
+fn edge_options(probe: String, mut rest: &str, mut threshold: Option<f64>) -> Result<Crossing> {
+    let when = threshold.is_some();
     let mut delay = None;
     let mut selector = None;
     while !rest.trim_start().is_empty() {
         let (key, tail) = rest
             .split_once('=')
-            .ok_or_else(|| invalid("expected WHEN option=value"))?;
+            .ok_or_else(|| invalid("expected crossing option=value"))?;
         let (value, next) = operand(tail);
         rest = next;
         let edge = match key.trim().to_ascii_uppercase().as_str() {
+            "VAL" if !when && threshold.is_none() => {
+                threshold = Some(
+                    literal_value(value)
+                        .ok_or_else(|| invalid("VAL requires a finite voltage literal"))?,
+                );
+                continue;
+            }
             "TD" => {
                 if delay.is_some() {
-                    return Err(invalid("duplicate WHEN delay TD"));
+                    return Err(invalid("duplicate crossing delay TD"));
                 }
                 delay = Some(
                     literal_value(value)
@@ -142,7 +197,7 @@ pub(super) fn crossing(probe: String, options: &str) -> Result<Crossing> {
             "RISE" => Edge::Rising,
             "FALL" => Edge::Falling,
             "CROSS" => Edge::Either,
-            _ => return Err(invalid("expected RISE, FALL, CROSS or TD after WHEN")),
+            _ => return Err(invalid("invalid or repeated crossing option")),
         };
         if selector.is_some() {
             return Err(invalid("specify only one RISE, FALL or CROSS selector"));
@@ -160,10 +215,18 @@ pub(super) fn crossing(probe: String, options: &str) -> Result<Crossing> {
         };
         selector = Some((edge, count));
     }
-    let (edge, count) = selector.unwrap_or((Edge::Either, Some(1)));
+    let (edge, count) = match selector {
+        Some(selector) => selector,
+        None if when => (Edge::Either, Some(1)),
+        None => {
+            return Err(invalid(
+                "TRIG or TARG voltage probe requires RISE, FALL or CROSS",
+            ))
+        }
+    };
     Ok(Crossing {
         probe,
-        threshold,
+        threshold: threshold.unwrap_or(0.0),
         edge,
         count,
         delay,

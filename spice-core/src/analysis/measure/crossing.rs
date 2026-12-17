@@ -1,6 +1,60 @@
 use super::{interpolate_segment, validate_trace, Edge, Samples, VoltageProbe};
 use crate::{circuit::Circuit, Result, SpicError};
 
+/// An independent time reference for a TRIG or TARG event.
+#[derive(Debug, Clone)]
+pub enum TimingEvent {
+    /// Absolute time in seconds, independent of the recorded interval.
+    At(f64),
+    Crossing(Crossing),
+}
+
+impl TimingEvent {
+    pub(super) fn delay_to(
+        &self,
+        target: &Self,
+        circuit: Option<&Circuit>,
+        samples: &Samples<'_>,
+    ) -> Result<f64> {
+        if !matches!(samples, Samples::Transient(_)) {
+            return Err(SpicError::Analysis(
+                "TRIG and TARG require transient samples".into(),
+            ));
+        }
+        if let (None, Self::Crossing(a), Self::Crossing(b)) = (circuit, self, target) {
+            if !same_signal(
+                &VoltageProbe::parse(None, &a.probe)?,
+                &VoltageProbe::parse(None, &b.probe)?,
+            ) {
+                return Err(SpicError::Analysis(
+                    "TRIG and TARG with two signals require a circuit".into(),
+                ));
+            }
+        }
+        let time = |event: &Self, name: &str| match event {
+            Self::At(at) => Ok(*at),
+            Self::Crossing(condition) => {
+                condition
+                    .evaluate(circuit, samples, None)
+                    .map_err(|error| match error {
+                        SpicError::Analysis(message) => {
+                            SpicError::Analysis(format!("{name} {message}"))
+                        }
+                        other => other,
+                    })
+            }
+        };
+        // Each selector counts from its own TD, including targets occurring
+        // before the selected trigger. Both events use the same saved trace.
+        let start = time(self, "TRIG")?;
+        let delay = time(target, "TARG")? - start;
+        if !delay.is_finite() {
+            return Err(SpicError::Analysis("non-finite TRIG to TARG delay".into()));
+        }
+        Ok(delay)
+    }
+}
+
 /// A transient voltage threshold. Count matching arrivals after TD.
 /// Remaining at the threshold for several samples counts as one arrival.
 #[derive(Debug, Clone)]

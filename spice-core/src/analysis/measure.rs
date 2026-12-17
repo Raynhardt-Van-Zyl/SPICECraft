@@ -1,7 +1,7 @@
 mod crossing;
 mod directive;
 
-pub use crossing::Crossing;
+pub use crossing::{Crossing, TimingEvent};
 pub(crate) use directive::voltage_probe;
 
 use crate::analysis::{ACResult, TransientResult};
@@ -24,6 +24,11 @@ pub enum MeasureType {
         expr: String,
         condition: String,
         edge: Edge,
+    },
+    /// Signed delay in seconds, measured as target time minus trigger time.
+    Delay {
+        trigger: TimingEvent,
+        target: TimingEvent,
     },
     /// The crossing time itself, or a second voltage sampled at that crossing.
     When {
@@ -492,6 +497,9 @@ impl Samples<'_> {
     fn evaluate(&self, circuit: Option<&Circuit>, measurement: &Measurement) -> Result<f64> {
         let kind = &measurement.measure_type;
         let expr = match kind {
+            MeasureType::Delay { trigger, target } => {
+                return trigger.delay_to(target, circuit, self);
+            }
             MeasureType::When { condition, find } => {
                 return condition.evaluate(circuit, self, find.as_deref());
             }
