@@ -27,6 +27,7 @@
 
 pub mod analysis;
 pub mod circuit;
+mod constants;
 pub mod engine;
 pub mod export;
 pub mod expression;

@@ -1,3 +1,4 @@
+use spice_core::circuit::elements::VT;
 use spice_core::{
     analysis::{DCAnalysis, ParamSweepAnalysis},
     circuit::{elements::BJT, Element},
@@ -44,8 +45,8 @@ fn opposite_polarities_follow_the_current_biased_temperature_law() {
     assert_eq!(result.node_voltages.len(), 6);
     for (&temperature, sample) in result.step_values.iter().zip(&result.node_voltages) {
         let ratio = (temperature + 273.15) / 300.15;
-        let is = 1e-15 * ratio.powi(3) * (1.11 * (1.0 - ratio.recip()) / 0.02585).exp();
-        let expected = junction_voltage(0.02585 * ratio, is, 100.0);
+        let is = 1e-15 * ratio.powi(3) * (1.11 * (1.0 - ratio.recip()) / VT).exp();
+        let expected = junction_voltage(VT * ratio, is, 100.0);
         assert!(
             (sample[npn] - expected).abs() < 2e-6,
             "at {temperature} °C: {} vs {expected}",
@@ -78,7 +79,7 @@ fn nondefault_reference_and_gain_exponent_scale_both_junctions() {
         .unwrap();
     for (&temperature, sample) in result.step_values.iter().zip(&result.node_voltages) {
         let ratio = (temperature + 273.15) / 293.15;
-        let vt_nom = 0.02585 * 293.15 / 300.15;
+        let vt_nom = VT * 293.15 / 300.15;
         let is = 2e-14 * ratio.powi(2) * (0.9 * (1.0 - ratio.recip()) / vt_nom).exp();
         for (index, gain) in [(f, 5.0), (r, 2.0)] {
             let expected = junction_voltage(vt_nom * ratio, is, gain * ratio.powf(1.5));
@@ -100,7 +101,7 @@ fn small_signal_transconductance_tracks_the_same_temperature_as_dc_current() {
     bjt.stamp_ac(&mut equations, 0.0);
     let gm = -equations.matrix_entries[&(0, 2)].re;
     let (ic, ib, ie) = bjt.terminal_currents(0.7, 0.0);
-    let vt = 0.02585 * 343.15 / 300.15;
+    let vt = VT * 343.15 / 300.15;
     // dIc/dVbe = (Ic + IS)/VT. At VBE=0.7 V and VBC=0, the reverse
     // saturation correction is exp(-VBE/VT) times the forward current.
     let expected = ic / (vt * (1.0 - (-0.7_f64 / vt).exp()));
@@ -157,8 +158,8 @@ fn malformed_transistor_models_cannot_fall_back_to_generic_npn() {
         "IS=0",
         "BF=0",
         "BR=-1",
-        "XTI=1e500",
-        "XTB=1e500",
+        "TNOM=20 XTI=1e99",
+        "TNOM=20 XTB=1e99",
     ] {
         for body in [
             "Q1 x x 0 0 QBAD",

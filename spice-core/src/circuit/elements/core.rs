@@ -2,7 +2,8 @@ use std::any::Any;
 
 use super::state::ElementState;
 
-pub const VT: f64 = 0.02585;
+/// Thermal voltage in volts at the default model temperature of 27 °C.
+pub const VT: f64 = crate::constants::KB * 300.15 / crate::constants::Q;
 pub const IS: f64 = 1e-14;
 pub const N: f64 = 1.0;
 

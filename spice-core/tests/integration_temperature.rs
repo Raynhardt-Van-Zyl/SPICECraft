@@ -6,6 +6,8 @@ use spice_core::{
     SpicError,
 };
 
+const VT: f64 = 1.380_649e-23 * 300.15 / 1.602_176_634e-19;
+
 const DIODE: &str =
     "* Forward-biased silicon junction\nI1 0 out 1m\nD1 out 0 DREF\n.MODEL DREF D\n";
 
@@ -32,8 +34,8 @@ fn diode_sweep_matches_the_inverse_shockley_equation_and_restores_bias() {
     for (&temperature, voltages) in result.step_values.iter().zip(&result.node_voltages) {
         // At fixed current I, V = VT ln(1 + I/IS). Use the reciprocal
         // thermal-voltage form of the silicon saturation-current scaling.
-        let vt = 0.02585 * (temperature + 273.15) / 300.15;
-        let is = 1e-14 * (vt / 0.02585).powi(3) * (1.11 * (1.0 / 0.02585 - 1.0 / vt)).exp();
+        let vt = VT * (temperature + 273.15) / 300.15;
+        let is = 1e-14 * (vt / VT).powi(3) * (1.11 * (1.0 / VT - 1.0 / vt)).exp();
         let expected = vt * (1e-3 / is).ln_1p();
         assert!(
             (voltages[out] - expected).abs() < 2e-6,
@@ -142,7 +144,7 @@ fn non_nominal_temperature_is_restored_after_success_or_failure() {
         .unwrap();
     assert_eq!(diode.get_temperature(), 60.0);
     assert_eq!(diode.is, 1e-14);
-    assert_eq!(diode.vt, 0.02585);
+    assert_eq!(diode.vt, VT);
     assert_eq!(DCAnalysis::new().run(&circuit).unwrap(), original);
 }
 
@@ -153,7 +155,7 @@ fn high_ideality_diode_bias_can_exceed_one_point_two_volts() {
             "* High-ideality diode\nI1 0 out 1m\nD1 out 0 DREF\n.MODEL DREF D(N=2 RS={rs})\n"
         ))
         .unwrap();
-        let expected = 2.0 * 0.02585 * (1e-3_f64 / 1e-14).ln_1p() + 1e-3 * rs;
+        let expected = 2.0 * VT * (1e-3_f64 / 1e-14).ln_1p() + 1e-3 * rs;
         let voltage = DCAnalysis::new().run(&circuit).unwrap()[0];
         assert!(
             (voltage - expected).abs() < 2e-6,
@@ -167,7 +169,7 @@ fn junction_potential_is_distinct_from_thermal_voltage() {
     let circuit =
         parse_netlist("* Junction potential\nI1 0 out 1m\nD1 out 0 DREF\n.MODEL DREF D(VJ=0.7)\n")
             .unwrap();
-    let expected = 0.02585 * (1e-3_f64 / 1e-14).ln_1p();
+    let expected = VT * (1e-3_f64 / 1e-14).ln_1p();
     let voltage = DCAnalysis::new().run(&circuit).unwrap()[0];
     assert!((voltage - expected).abs() < 2e-6, "{voltage} vs {expected}");
 }

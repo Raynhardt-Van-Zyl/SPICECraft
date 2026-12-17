@@ -1,3 +1,4 @@
+use spice_core::circuit::elements::VT;
 use spice_core::{
     analysis::{DCAnalysis, DCSweepAnalysis, ParamSweepAnalysis, TransferFunctionAnalysis},
     engine::{AnalysisRequest, RunOutput, SimulationSession},
@@ -54,7 +55,7 @@ fn transfer_uses_the_operating_point_diode_conductance() {
     .unwrap();
     let v = DCAnalysis::new().run(&circuit).unwrap()[circuit.get_node_index("out").unwrap() - 1];
     // KCL gives Id and the Shockley derivative gives rd = VT/(Id + Is).
-    let rd = 0.02585 / ((5. - v) / 1000. + 1e-14);
+    let rd = VT / ((5. - v) / 1000. + 1e-14);
     let tf = TransferFunctionAnalysis::new()
         .run(&mut circuit, "V1", "out")
         .unwrap();
@@ -139,7 +140,7 @@ fn both_source_sweep_apis_solve_each_diode_bias_and_only_return_nodes() {
     assert_eq!(a.node_voltages, b.node_voltages);
     for (row, vin) in b.node_voltages.iter().zip(b.step_values) {
         assert_eq!(row.len(), circuit.node_count() - 1);
-        let current = 1e-14 * (row[out] / 0.02585).exp_m1();
+        let current = 1e-14 * (row[out] / VT).exp_m1();
         assert!(((vin - row[out]) / 1000. - current).abs() < 2e-7);
     }
 }
@@ -225,7 +226,7 @@ fn statistical_and_sensitivity_trials_recompute_the_diode_operating_point() {
     use spice_core::analysis::{MonteCarloAnalysis, SensitivityAnalysis, WorstCaseAnalysis};
     let mut circuit =
         parse_netlist("* Diode\nI1 0 out 1m\nD1 out 0 DM\n.MODEL DM D IS=1e-14 N=1\n").unwrap();
-    let expected = 0.02585 * (1e-3_f64 / 1e-14).ln_1p();
+    let expected = VT * (1e-3_f64 / 1e-14).ln_1p();
     let mc = MonteCarloAnalysis::new().with_runs(2).with_tolerance(0.);
     let samples = mc.run(&mut circuit, "out", None).unwrap();
     let corners = WorstCaseAnalysis::new()

@@ -5,9 +5,8 @@ use crate::solver::MNAMatrixComplex;
 use crate::{Result, SpicError};
 use num_complex::Complex64;
 
-pub const KB: f64 = 1.380_649e-23;
+pub use crate::constants::{KB, Q};
 pub const T: f64 = 300.0;
-pub const Q: f64 = 1.602_176_634e-19;
 
 pub struct NoiseAnalysis {
     pub start_freq: f64,

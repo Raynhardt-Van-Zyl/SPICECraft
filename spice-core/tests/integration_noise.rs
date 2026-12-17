@@ -1,3 +1,4 @@
+use spice_core::circuit::elements::VT;
 use spice_core::{
     analysis::{
         noise::{total_integrated_noise, KB, Q, T},
@@ -66,7 +67,7 @@ fn diode_noise_uses_dc_bias_and_differential_resistance() {
         .run(&circuit)
         .unwrap()
         .remove(0);
-    let expected = (2. * Q * 1e-3).sqrt() * 0.02585 / (1e-3 + 1e-14);
+    let expected = (2. * Q * 1e-3).sqrt() * VT / (1e-3 + 1e-14);
     assert_eq!(point.contributions[0].noise_type, NoiseType::Shot);
     assert!((point.total_noise / expected - 1.).abs() < 5e-5);
 }
