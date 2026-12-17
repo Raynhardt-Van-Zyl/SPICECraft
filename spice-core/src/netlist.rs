@@ -272,6 +272,10 @@ impl SubcircuitBodySpec {
             'L' => SubcircuitBodyKind::Passive(SubcircuitPassiveKind::Inductor),
             'V' => SubcircuitBodyKind::VoltageSource,
             'I' => SubcircuitBodyKind::CurrentSource,
+            'E' => SubcircuitBodyKind::VoltageControlledVoltageSource,
+            'G' => SubcircuitBodyKind::VoltageControlledCurrentSource,
+            'F' => SubcircuitBodyKind::CurrentControlledCurrentSource,
+            'H' => SubcircuitBodyKind::CurrentControlledVoltageSource,
             'B' => SubcircuitBodyKind::BehavioralSource,
             'D' => SubcircuitBodyKind::Diode,
             'Q' => SubcircuitBodyKind::Bjt,
@@ -294,6 +298,10 @@ pub enum SubcircuitBodyKind {
     Passive(SubcircuitPassiveKind),
     VoltageSource,
     CurrentSource,
+    VoltageControlledVoltageSource,
+    VoltageControlledCurrentSource,
+    CurrentControlledCurrentSource,
+    CurrentControlledVoltageSource,
     BehavioralSource,
     Diode,
     Bjt,
@@ -310,8 +318,12 @@ impl SubcircuitBodyKind {
             | Self::CurrentSource
             | Self::BehavioralSource => 4,
             Self::Diode => 3,
-            Self::Bjt => 5,
-            Self::Mosfet => 6,
+            Self::Bjt
+            | Self::CurrentControlledCurrentSource
+            | Self::CurrentControlledVoltageSource => 5,
+            Self::Mosfet
+            | Self::VoltageControlledVoltageSource
+            | Self::VoltageControlledCurrentSource => 6,
             Self::SubcircuitInstance => 2,
             Self::Unsupported { .. } => 1,
         }

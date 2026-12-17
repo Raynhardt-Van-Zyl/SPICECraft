@@ -213,12 +213,12 @@ struct SubcircuitCall<'a> {
 
 struct ExpansionFrame<'a> {
     definition: &'a SubcircuitSpec,
-    scope: InstanceScope,
+    scope: InstanceScope<'a>,
     body: slice::Iter<'a, SubcircuitBodySpec>,
 }
 
 impl<'a> ExpansionFrame<'a> {
-    fn new(definition: &'a SubcircuitSpec, scope: InstanceScope) -> Self {
+    fn new(definition: &'a SubcircuitSpec, scope: InstanceScope<'a>) -> Self {
         Self {
             definition,
             scope,
@@ -227,7 +227,8 @@ impl<'a> ExpansionFrame<'a> {
     }
 }
 
-pub(crate) struct InstanceScope {
+pub(crate) struct InstanceScope<'a> {
+    voltage_sources: HashMap<String, &'a SubcircuitBodySpec>,
     path: String,
     nodes: HashMap<String, ScopedNode>,
 }
@@ -237,14 +238,24 @@ enum ScopedNode {
     Private { name: String, used: bool },
 }
 
-impl InstanceScope {
+impl<'a> InstanceScope<'a> {
     fn new(
         path: String,
-        call: &SubcircuitCall<'_>,
+        call: &SubcircuitCall<'a>,
         mut parent_node_name: impl FnMut(&str) -> String,
     ) -> Result<Self> {
+        // F and H may precede their controlling voltage source. Resolve only
+        // against this definition, even when an outer scope has the same name.
+        let voltage_sources = call
+            .definition
+            .body
+            .iter()
+            .filter(|element| element.kind == SubcircuitBodyKind::VoltageSource)
+            .map(|element| (element.name.to_ascii_lowercase(), element))
+            .collect();
         let mut scope = Self {
             path,
+            voltage_sources,
             nodes: HashMap::from([("0".to_string(), ScopedNode::Bound("0".to_string()))]),
         };
         for (index, formal_pin) in call.definition.external_nodes.iter().enumerate() {
@@ -271,6 +282,21 @@ impl InstanceScope {
 
     pub(crate) fn element_name(&self, name: &str) -> String {
         format!("{}.{name}", self.path)
+    }
+
+    pub(crate) fn voltage_source(&self, name: &str, owner: &str) -> Result<&'a SubcircuitBodySpec> {
+        let source = self
+            .voltage_sources
+            .get(&name.to_ascii_lowercase())
+            .copied()
+            .ok_or_else(|| {
+                SpicError::Circuit(format!(
+                    "subcircuit element '{owner}' requires a local independent voltage source '{}'",
+                    self.element_name(name)
+                ))
+            })?;
+        validate_fields(source, &self.element_name(&source.name))?;
+        Ok(source)
     }
 
     pub(crate) fn node_name(&mut self, name: &str) -> String {

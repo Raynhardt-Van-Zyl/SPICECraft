@@ -1,7 +1,10 @@
 use super::super::{behavioral::BehavioralSignal, models::ModelRegistry};
 use crate::{
     circuit::{
-        elements::{Capacitor, CurrentSource, Inductor, Mosfet, Resistor, VoltageSource, BJT},
+        elements::{
+            Capacitor, CurrentSource, Inductor, Mosfet, Resistor, VoltageSource, BJT, CCCS, CCVS,
+            VCCS, VCVS,
+        },
         Circuit,
     },
     netlist::{
@@ -71,16 +74,57 @@ impl SubcircuitAssembler<'_, '_> {
                 self.circuit.add_element(passive);
             }
             SubcircuitBodyKind::VoltageSource => {
-                let [node_p, node_n] = self.bind_nodes(scope, [fields[1], fields[2]]);
-                let source = NetlistParser::parse_independent_source(&fields[3..], self.params)
-                    .map_err(|err| {
-                        SpicError::Circuit(format!("subcircuit element '{name}': {err}"))
-                    })?;
-                let mut voltage_source = VoltageSource::dc(&name, node_p, node_n, source.dc_value);
-                voltage_source.ac_magnitude = source.ac_magnitude;
-                voltage_source.ac_phase = source.ac_phase;
-                voltage_source.waveform = source.waveform;
-                self.circuit.add_element(Box::new(voltage_source));
+                let source = self.voltage_source(scope, element)?;
+                self.circuit.add_element(Box::new(source));
+            }
+            SubcircuitBodyKind::VoltageControlledVoltageSource
+            | SubcircuitBodyKind::VoltageControlledCurrentSource => {
+                let gain = NetlistParser::parse_controlled_gain(&fields, 5, self.params).map_err(
+                    |err| SpicError::Circuit(format!("subcircuit element '{name}': {err}")),
+                )?;
+                let [p, n, cp, cn] =
+                    self.bind_nodes(scope, [fields[1], fields[2], fields[3], fields[4]]);
+                if element.kind == SubcircuitBodyKind::VoltageControlledVoltageSource {
+                    self.circuit
+                        .add_element(Box::new(VCVS::new(name, p, n, cp, cn, gain)));
+                } else {
+                    self.circuit
+                        .add_element(Box::new(VCCS::new(name, p, n, cp, cn, gain)));
+                }
+            }
+            SubcircuitBodyKind::CurrentControlledCurrentSource
+            | SubcircuitBodyKind::CurrentControlledVoltageSource => {
+                let gain = NetlistParser::parse_controlled_gain(&fields, 4, self.params).map_err(
+                    |err| SpicError::Circuit(format!("subcircuit element '{name}': {err}")),
+                )?;
+                let [p, n] = self.bind_nodes(scope, [fields[1], fields[2]]);
+                let sense = scope.voltage_source(fields[3], &name)?;
+                let source = self.voltage_source(scope, sense)?;
+                // The solver pre-registers the exact named branch for every V
+                // card. Retain the same sense metadata as a top-level F or H.
+                if element.kind == SubcircuitBodyKind::CurrentControlledCurrentSource {
+                    let controlled = CCCS::new(name, p, n, 0, gain)
+                        .with_sense_source_name(source.name)
+                        .with_sense_source(
+                            source.node_p,
+                            source.node_n,
+                            source.value,
+                            source.waveform,
+                            1e-6,
+                        );
+                    self.circuit.add_element(Box::new(controlled));
+                } else {
+                    let controlled = CCVS::new(name, p, n, 0, gain)
+                        .with_sense_source_name(source.name)
+                        .with_sense_source(
+                            source.node_p,
+                            source.node_n,
+                            source.value,
+                            source.waveform,
+                            1e-6,
+                        );
+                    self.circuit.add_element(Box::new(controlled));
+                }
             }
             SubcircuitBodyKind::CurrentSource => {
                 let [node_p, node_n] = self.bind_nodes(scope, [fields[1], fields[2]]);
@@ -125,6 +169,26 @@ impl SubcircuitAssembler<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    fn voltage_source(
+        &mut self,
+        scope: &mut InstanceScope,
+        element: &SubcircuitBodySpec,
+    ) -> Result<VoltageSource> {
+        let name = scope.element_name(&element.name);
+        let [p, n] = self.bind_nodes(scope, [&element.fields[1], &element.fields[2]]);
+        let operands = element.fields[3..]
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let source = NetlistParser::parse_independent_source(&operands, self.params)
+            .map_err(|err| SpicError::Circuit(format!("subcircuit element '{name}': {err}")))?;
+        let mut voltage_source = VoltageSource::dc(name, p, n, source.dc_value);
+        voltage_source.ac_magnitude = source.ac_magnitude;
+        voltage_source.ac_phase = source.ac_phase;
+        voltage_source.waveform = source.waveform;
+        Ok(voltage_source)
     }
 
     fn bind_nodes<const N: usize>(
