@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 43 [reference tests](spice-core/tests/ngspice_reference.rs) compare 563 scalar
+The 46 [reference tests](spice-core/tests/ngspice_reference.rs) compare 600 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -23,6 +23,7 @@ control commands or output conventions.
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
 | Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |
 | Diode-connected NPN at 1 mA and 20, 60 and 100 °C | 2 µV absolute and on changes from 20 °C |
+| NPN base-emitter and PNP base-collector depletion capacitance at 1 MHz | 1e−8 relative at each bias |
 | NJF and PJF amplifier output and signed AC supply current in saturation and the linear region | 1 µV absolute on DC bias and 1 ppm per AC component at 1 kHz |
 | NJF and PJF channel, load, output and input noise at 100 Hz, 1 kHz and 10 kHz | 1 ppm relative in V/√Hz |
 | Forward-biased NJF and PJF gate junctions | 2 µV absolute on DC bias and 5 ppm on AC voltage at 1 kHz |
@@ -46,6 +47,7 @@ control commands or output conventions.
 | NJF and PJF `.DISTO` in saturation and the ohmic region | 1e−12 relative on frequency and 1 ppm on each harmonic peak amplitude |
 | RC voltage after charging for 1 ms | 0.1 mV absolute |
 | NPN and PNP base voltage during and after a 100 ns ramp, six samples per circuit | 2 µV absolute |
+| Graded BJT junctions crossing the forward-bias boundary, 17 transient samples | 2 µV absolute |
 | Diode-clamped RC pulse, 7 samples during charging, clamping and discharge | 10 µV absolute |
 | Antiparallel diode clipper, 12 samples with ±10 V drive | 10 µV absolute |
 | Two coupled 1 mH windings with 10 Ω resistors, 6 samples | 5 µV absolute |
@@ -120,6 +122,27 @@ sink in parallel with 1 kΩ. The two circuits have the same output noise, but th
 sink reverses the transfer polarity. At 10 Hz the gains are about 0.5 V/V
 and −500 V/A. Dividing the output noise by the transfer magnitude gives
 approximately 9.97 nV/√Hz and 9.97 pA/√Hz at the respective inputs.
+
+## BJT depletion capacitance
+
+At 27 °C the AC tests isolate one 10 pF junction at a time and disable
+transit-time charge with `TF=0 TR=0`. A 1 V base drive at 1 MHz makes
+`−Im(I(Vb)) / (2πf)` the incremental capacitance in farads. The tests use
+forward-positive bias values of −0.6 V, 0 V, 0.1 V, the boundary `FC × VJ`
+and 0.48 V. The PNP test reverses the base voltage.
+
+| Junction | Potential VJ | Grading exponent M | FC | Boundary |
+|---|---:|---:|---:|---:|
+| ngspice defaults for either junction | 0.75 V | 0.33 | 0.5 | 0.375 V |
+| NPN base-emitter override | 0.65 V | 0.45 | 0.4 | 0.26 V |
+| PNP base-collector override | 0.85 V | 0.27 | 0.3 | 0.255 V |
+
+Below the boundary the capacitance is `C0 × (1 − V/VJ)^(−M)`. Above it,
+the capacitance follows the tangent at the boundary. Two transient ramps
+exercise those overrides with a 1 kΩ resistor, 1 nF zero-bias capacitance
+and negligible junction conduction. After the input settles at 0.45 V,
+integrating `R C(V) / (0.45 − V)` between two forward biases must recover
+their 2 µs separation within 1 ns.
 
 ## Level 1 JFETs
 
@@ -240,7 +263,8 @@ initial SPICECraft step. The tolerances allow for both integration and interpola
 
 Each circuit also has a check independent of ngspice.
 
-- The BJT tests apply a 100 mV ramp over 100 ns. Each base sees 100 kΩ and
+- The constant-capacitance BJT tests apply a 100 mV ramp over 100 ns.
+  Each base sees 100 kΩ and
   a total junction capacitance of 10 pF, giving a 1 µs time constant. Setting
   `MJE=0 MJC=0 TF=0 TR=0` keeps the ngspice capacitances constant and
   disables transit-time charge. The two NPN tests isolate the low-pass

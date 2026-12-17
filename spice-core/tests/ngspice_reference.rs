@@ -875,6 +875,106 @@ fn check_bjt_ramp(
     }
 }
 
+#[test]
+#[ignore = "requires ngspice"]
+fn bjt_depletion_capacitance_at_nominal_temperature() {
+    // Only one junction has capacitance. Give the other terminal a different
+    // DC bias so using the wrong junction voltage would change the result.
+    for (kind, sign, terminals, caps, grading, boundary) in [
+        ("NPN", 1.0, "idle b 0", "CJE=10p CJC=0", "", 0.375),
+        ("PNP", -1.0, "0 b idle", "CJE=0 CJC=10p", "", 0.375),
+        (
+            "NPN",
+            1.0,
+            "idle b 0",
+            "CJE=10p CJC=0",
+            "VJE=0.65 MJE=0.45 FC=0.4",
+            0.26,
+        ),
+        (
+            "PNP",
+            -1.0,
+            "0 b idle",
+            "CJE=0 CJC=10p",
+            "VJC=0.85 MJC=0.27 FC=0.3",
+            0.255,
+        ),
+    ] {
+        for v in [-0.6, 0.0, 0.1, boundary, 0.48] {
+            let bias = sign * v;
+            let deck = format!(
+                "* Junction capacitance at 27 C\nVb b 0 DC {bias} AC 1\nVidle idle 0 DC {}\n\
+                 Q1 {terminals} QT\n.MODEL QT {kind}(IS=1e-15 BF=100 BR=1 {caps} {grading} TF=0 TR=0)\n",
+                sign * 0.1
+            );
+            let session = SimulationSession::from_netlist(&deck).unwrap();
+            let ac = ACAnalysis::new(1e6, 1e6, 1).run(session.circuit()).unwrap();
+            // With a 1 V drive and zero transit times, the imaginary input
+            // admittance is ωC. Vb reports current into the source.
+            let actual = -ac[0].branch_currents["vb"].im / ac[0].omega;
+            let [reference] = ngspice(&deck, "ac lin 1 1meg 1meg", ["-imag(i(Vb))/(2*pi*1meg)"]);
+            compare(
+                &format!("{kind} junction capacitance (F) at Vb={bias} V, {caps} {grading}"),
+                actual,
+                reference,
+                0.0,
+                1e-8,
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn bjt_base_ramp_crosses_depletion_boundary() {
+    let deck = "* NPN base-emitter depletion\n\
+        V1 in 0 PWL(0 0 500n -0.6 1.5u -0.6 2.5u 0.45 7u 0.45)\n\
+        R1 in out 1k\nQ1 0 out 0 QT\n\
+        .MODEL QT NPN(IS=1e-18 BF=100 BR=1 CJE=1n CJC=0 VJE=0.65 MJE=0.45 FC=0.4 TF=0 TR=0)\n";
+    let samples = transient_samples(
+        deck,
+        1e-9,
+        7e-6,
+        [250, 500, 1000, 1500, 2000, 2500, 3500, 4500, 6500],
+        2e-6,
+    );
+    assert!(samples[3] < 0.0 && samples[6] < 0.26);
+    check_depletion_tail(samples[7], samples[8], 0.65, 0.45, 0.4);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn bjt_collector_ramp_crosses_depletion_boundary() {
+    let deck = "* PNP base-collector depletion\n\
+        V1 c 0 PWL(0 0 500n 0.45 7u 0.45)\nR1 out 0 1k\nQ1 c out 0 QT\n\
+        .MODEL QT PNP(IS=1e-18 BF=100 BR=1 CJE=0 CJC=1n VJC=0.85 MJC=0.27 FC=0.3 TF=0 TR=0)\n";
+    let samples = transient_samples(
+        deck,
+        1e-9,
+        7e-6,
+        [100, 250, 500, 1000, 1250, 1500, 3500, 6500],
+        2e-6,
+    );
+    // PNP forward bias is Vc - Vb. The collector stays at 0.45 V after the ramp.
+    assert!(0.45 - samples[3] < 0.255);
+    check_depletion_tail(0.45 - samples[5], 0.45 - samples[6], 0.85, 0.27, 0.3);
+}
+
+fn check_depletion_tail(start: f64, stop: f64, vj: f64, m: f64, fc: f64) {
+    // Both sources hold 0.45 V and R*C0 = 1 µs. Above the boundary C is
+    // linear in forward bias, so integrating R*C(V)/(0.45-V) gives the
+    // elapsed time in closed form when the junction current is negligible.
+    assert!(fc * vj < start && start < stop && stop < 0.45);
+    let at_boundary = (1.0 - fc).powf(-m);
+    let slope = m * at_boundary / (vj * (1.0 - fc));
+    let at_final = at_boundary + slope * (0.45 - fc * vj);
+    let elapsed_us = at_final * ((0.45 - start) / (0.45 - stop)).ln() - slope * (stop - start);
+    assert!(
+        (elapsed_us - 2.0).abs() < 1e-3,
+        "expected 2 µs, got {elapsed_us} µs"
+    );
+}
+
 // At a settled plateau the resistor current flows through the conducting
 // diode. Reverse leakage from an antiparallel diode is at most 10 fA.
 fn check_clamp(drive: f64, resistance: f64, output: f64) {
