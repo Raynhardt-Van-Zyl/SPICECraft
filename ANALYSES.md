@@ -70,6 +70,12 @@ with a relative tolerance of 1e−8. Nonlinear devices require a successful DC b
 The basic MOSFET gain model uses gm and gds and omits body transconductance and
 parasitic capacitances. See the [AC tests](spice-core/tests/integration_ac_verification.rs).
 
+[Affine behavioral sources](spice-core/tests/integration_behavioral_ac.rs) contribute
+their linear coefficients to the AC matrix. DC offsets affect the bias but contribute
+no AC drive. Signed current references support independent voltage sources, inductors
+and behavioral voltage sources with live references. Expressions combining time with
+live references are unsupported in AC.
+
 `AnalysisRequest::Noise` measures voltage noise between the output and reference nodes.
 For each frequency a transposed AC solve gives the transfer from each noise source
 to that voltage. The contributions and total spectral density are in V/√Hz.
@@ -89,7 +95,15 @@ A transient run must reach its requested stop time. It allows 100,000 accepted s
 after the initial sample and up to 32 retries per step. A failed solve must make a
 strictly smaller retry possible. The first sample at zero time has zero node
 voltages, capacitor voltages and inductor currents. The requested step initializes the
-adaptive controller. The output retains each accepted time.
+adaptive controller. A source corner limits the next step to at most the initial
+step, subject to the controller bounds.
+
+`.TRAN step stop [start [max_step]]` and `.TRANS` integrate from zero. A nonzero
+start keeps only the requested [output window](spice-core/tests/integration_transient_window.rs)
+with the original absolute times, including both ends. A maximum step applies before
+and during the window. Use `AnalysisRequest::TransientWindow` or
+`TransientAnalysis::run_window` for the equivalent Rust requests. The UIC flag
+is unsupported.
 
 `TransientAnalysis::with_method` selects the capacitor and inductor equations,
 including mutual inductance. The first step uses backward Euler. Subsequent steps
@@ -125,6 +139,8 @@ include a pure sine and a three-tone signal with 50% THD. The separate
 - Explicit DC and AC drives can coexist with SIN, PULSE or PWL waveforms. An explicit
   DC value takes precedence over the waveform's implicit bias. Malformed independent
   sources now propagate errors through top-level and subcircuit assembly.
+- Single-line numeric `.MODEL` assignments may refer to global parameters. Invalid,
+  non-finite or runtime-dependent values report the model and parameter name.
 - The explicit source fallback preserves typed validation errors. Use typed assembly
   directly for native decks. The legacy fallback supports only a subset of syntax.
 - Behavioral expressions allow 64 tree levels including leaves, 64 nested syntax levels
@@ -133,7 +149,8 @@ include a pure sine and a three-tone signal with 50% THD. The separate
   implements `Drop`.
 - Construct diodes with `Diode::new` or `Diode::with_params`. Update exhaustive matches
   for `AnalysisRequest::DcSweepStep`, `AnalysisRequest::AcPerInterval`,
-  `AcSweep::Logarithmic`, `IntegrationMethod::BackwardEuler` and the `TransferFunction` variants of
+  `AnalysisRequest::TransientWindow`, `AnalysisDirective::TranWindow`,
+  `AnalysisSpec::TransientWindow`, `AcSweep::Logarithmic`, `IntegrationMethod::BackwardEuler` and the `TransferFunction` variants of
   `AnalysisDirective` and `AnalysisSpec`. Source and temperature sweep voltage rows
   contain only non-ground node voltages, in node order.
 - `BJTModel` literals now include `eg`, `xti`, `xtb` and `temperature_c`. Prefer

@@ -71,7 +71,9 @@ inductor, or behavioral voltage source with live references. Subcircuits bind th
 to their instance-local nodes and branches. Expressions with products of two circuit-dependent
 terms, such as `V(in)*V(in)`, report an error. In a transient analysis `TIME` is the
 trial time in seconds. A gain like `B1 out 0 V={(1+TIME)*V(in)}` uses the current
-sample of `V(in)`. AC analysis still rejects live behavioral references.
+sample of `V(in)`. In AC analysis, a time-independent affine expression contributes its gains to
+the complex equations. The DC offset affects bias only. A gain that changes with
+`TIME` has no stationary AC response and raises an error.
 
 ## Frequency and time grids
 
@@ -89,7 +91,8 @@ C1 out 0 1u
 
 Replace the AC directive with `.TRAN 1u 5m` to charge the capacitor from zero
 for 5 ms. Transient analysis adapts the initial 1 µs step and returns the actual sample
-times. The default trapezoidal method starts with one backward Euler step. To use Gear
+times. Use `.TRAN 1u 5m 2m 10u` to retain only 2–5 ms and cap steps at 10 µs
+throughout the simulation. The default trapezoidal method starts with one backward Euler step. To use Gear
 from Rust, call `TransientAnalysis::new(5e-3, 1e-6).with_method(IntegrationMethod::Gear)`
 with `spice_core::analysis::TransientAnalysis` and `spice_core::solver::IntegrationMethod`.
 
