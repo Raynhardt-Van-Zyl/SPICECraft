@@ -2,12 +2,12 @@ use std::collections::HashMap;
 
 use spice_core::{
     analysis::{
-        ACAnalysis, DCAnalysis, DCSweepAnalysis, MonteCarloAnalysis, NoiseAnalysis,
-        ParamSweepAnalysis, PoleZeroAnalysis, TransferFunctionAnalysis, WorstCaseAnalysis,
+        DCAnalysis, DCSweepAnalysis, MonteCarloAnalysis, NoiseAnalysis, ParamSweepAnalysis,
+        PoleZeroAnalysis, TransferFunctionAnalysis, WorstCaseAnalysis,
     },
     engine::{AnalysisRequest, RunOutput, SimulationSession},
     parser::parse_netlist,
-    solver::{MNAMatrix, MNAMatrixComplex},
+    solver::MNAMatrix,
     SpicError,
 };
 
@@ -174,7 +174,6 @@ fn unsupported_analysis_reports_live_behavioral_source() {
     )
     .unwrap();
     let cases = [
-        (ACAnalysis::new(1.0, 2.0, 2).run(&circuit).map(|_| ()), "AC"),
         (
             NoiseAnalysis::new(1.0, 2.0, 2).run(&circuit).map(|_| ()),
             "noise",
@@ -182,18 +181,6 @@ fn unsupported_analysis_reports_live_behavioral_source() {
         (
             PoleZeroAnalysis::new().run(&circuit).map(|_| ()),
             "pole-zero",
-        ),
-        (
-            MNAMatrixComplex::stamp_ac(&circuit, 1.0)
-                .solve_ac()
-                .map(|_| ()),
-            "AC",
-        ),
-        (
-            MNAMatrixComplex::stamp_ac(&circuit, 1.0)
-                .solve_ac_sparse()
-                .map(|_| ()),
-            "AC",
         ),
     ];
     for (result, mode) in cases {

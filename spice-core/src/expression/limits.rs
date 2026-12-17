@@ -32,7 +32,7 @@ impl Expr {
         Ok(())
     }
 
-    fn children(&self) -> impl Iterator<Item = &Expr> {
+    pub(super) fn children(&self) -> impl Iterator<Item = &Expr> {
         let children: [Option<&Expr>; 3] = match self {
             Self::Neg(a) | Self::Func(_, a) => [Some(a), None, None],
             Self::Add(a, b)

@@ -128,24 +128,18 @@ fn scale_coefficient(value: f64, factor: f64) -> Result<f64, String> {
 pub(crate) fn uses_circuit_references(expression: &Expr) -> bool {
     match expression {
         Expr::VoltageAt(_) | Expr::CurrentAt(_) => true,
-        Expr::Func(name, operand) => {
-            is_reference_function(name) || uses_circuit_references(operand)
-        }
-        Expr::Neg(operand) => uses_circuit_references(operand),
-        Expr::Add(left, right)
-        | Expr::Sub(left, right)
-        | Expr::Mul(left, right)
-        | Expr::Div(left, right)
-        | Expr::Pow(left, right)
-        | Expr::Func2(_, left, right) => {
-            uses_circuit_references(left) || uses_circuit_references(right)
-        }
-        Expr::Func3(_, first, second, third) => {
-            uses_circuit_references(first)
-                || uses_circuit_references(second)
-                || uses_circuit_references(third)
-        }
-        Expr::Number(_) | Expr::Parameter(_) | Expr::Var(_) => false,
+        Expr::Func(name, _) if is_reference_function(name) => true,
+        _ => expression.children().any(uses_circuit_references),
+    }
+}
+
+pub(crate) fn uses_time(expression: &Expr) -> bool {
+    match expression {
+        Expr::Parameter(name) | Expr::Var(name) => name.eq_ignore_ascii_case("TIME"),
+        Expr::Func(name, _) if name.eq_ignore_ascii_case("TIME") => true,
+        // Legacy V(TIME) and I(TIME) denote named nodes and branches.
+        Expr::Func(name, _) if is_reference_function(name) => false,
+        _ => expression.children().any(uses_time),
     }
 }
 

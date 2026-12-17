@@ -381,7 +381,7 @@ impl Element for BehavioralVoltageSource {
 
     fn stamp_ac(&self, eq: &mut crate::stamping::ComplexEquationSystem, _omega: f64) {
         // The constant voltage has no AC excitation. Retain the same series
-        // resistance as DC. Live references are rejected before AC stamping.
+        // resistance as DC. Live sources are stamped by MNA.
         self.stamp_conductance(eq.num_nodes, |row, col, g| {
             eq.add_matrix(row, col, Complex64::new(g, 0.0));
         });

@@ -1,6 +1,5 @@
 use crate::analysis::{ACResult, DCAnalysis};
 use crate::circuit::{Circuit, ElementType};
-use crate::solver::mna::require_no_live_references;
 use crate::solver::MNAMatrixComplex;
 use crate::{Result, SpicError};
 use std::f64::consts::TAU;
@@ -150,12 +149,10 @@ impl ACAnalysis {
 
     /// Returns one result per requested frequency or an error for the entire sweep.
     pub fn run(&self, circuit: &Circuit) -> Result<Vec<ACResult>> {
-        require_no_live_references(circuit, "AC")?;
         Self::solve_frequencies(circuit, self.frequencies()?)
     }
 
     pub(crate) fn run_per_interval(&self, circuit: &Circuit) -> Result<Vec<ACResult>> {
-        require_no_live_references(circuit, "AC")?;
         Self::solve_frequencies(circuit, self.interval_frequencies()?)
     }
 
@@ -169,8 +166,11 @@ impl ACAnalysis {
             } else {
                 MNAMatrixComplex::stamp_ac(circuit, omega)
             };
-            let solution = mna.solve_ac().map_err(|error| {
-                SpicError::Solver(format!("AC solve failed at {frequency} Hz: {error}"))
+            let solution = mna.solve_ac().map_err(|error| match error {
+                SpicError::Analysis(reason) => {
+                    SpicError::Analysis(format!("AC at {frequency} Hz: {reason}"))
+                }
+                other => SpicError::Solver(format!("AC solve failed at {frequency} Hz: {other}")),
             })?;
             results.push(ACResult {
                 frequency,

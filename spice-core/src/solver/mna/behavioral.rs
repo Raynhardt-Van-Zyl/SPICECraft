@@ -4,24 +4,70 @@ use crate::{
         Circuit, Element,
     },
     expression::{
-        affine::{lower, uses_circuit_references, CircuitReference},
+        affine::{lower, uses_circuit_references, uses_time, CircuitReference},
         Expr,
     },
-    stamping::EquationSystem,
+    stamping::{ComplexEquationSystem, EquationSystem},
 };
 use std::collections::{BTreeMap, HashMap};
+
+// The real and complex systems have separate branch indices. Bind names
+// against the actual system so forward references see exactly the right columns.
+enum StampSystem<'a> {
+    Real(&'a mut EquationSystem, Option<f64>),
+    Ac(&'a mut ComplexEquationSystem),
+}
+
+impl StampSystem<'_> {
+    fn register_branch(&mut self, name: &str) -> usize {
+        match self {
+            Self::Real(eq, _) => eq.register_branch_current(name),
+            Self::Ac(eq) => eq.register_branch_current(name),
+        }
+    }
+
+    fn branch_index(&self, name: &str) -> Option<usize> {
+        match self {
+            Self::Real(eq, _) => eq.branch_current_index(name),
+            Self::Ac(eq) => eq.branch_current_index(name),
+        }
+    }
+
+    fn analysis(&self) -> &'static str {
+        match self {
+            Self::Real(_, None) => "DC",
+            Self::Real(_, Some(_)) => "transient",
+            Self::Ac(_) => "AC",
+        }
+    }
+}
 
 pub(super) fn prepare_real_stamps(
     circuit: &Circuit,
     equations: &mut EquationSystem,
     transient_time: Option<f64>,
 ) -> Result<HashMap<usize, BehavioralStamp>, String> {
+    prepare_stamps(circuit, StampSystem::Real(equations, transient_time))
+}
+
+pub(super) fn prepare_ac_stamps(
+    circuit: &Circuit,
+    equations: &mut ComplexEquationSystem,
+) -> Result<HashMap<usize, BehavioralStamp>, String> {
+    prepare_stamps(circuit, StampSystem::Ac(equations))
+}
+
+fn prepare_stamps(
+    circuit: &Circuit,
+    mut system: StampSystem<'_>,
+) -> Result<HashMap<usize, BehavioralStamp>, String> {
+    let include_scalar = matches!(system, StampSystem::Real(_, Some(_)));
     let sources = circuit
         .elements()
         .iter()
         .enumerate()
         .filter_map(|(index, element)| {
-            BehavioralSource::from_element(element.as_ref(), transient_time.is_some())
+            BehavioralSource::from_element(element.as_ref(), include_scalar)
                 .map(|source| (index, source))
         })
         .collect::<Vec<_>>();
@@ -40,10 +86,7 @@ pub(super) fn prepare_real_stamps(
                 if names.element_count(source.name) > 1 {
                     return Err(source.error("the voltage source's branch name is ambiguous"));
                 }
-                Some((
-                    equations.register_branch_current(source.name),
-                    series_resistance,
-                ))
+                Some((system.register_branch(source.name), series_resistance))
             }
             SourceKind::Current => None,
         };
@@ -53,8 +96,7 @@ pub(super) fn prepare_real_stamps(
     registered
         .into_iter()
         .map(|(index, source, branch)| {
-            BehavioralStamp::new(source, branch, &names, equations, transient_time)
-                .map(|stamp| (index, stamp))
+            BehavioralStamp::new(source, branch, &names, &system).map(|stamp| (index, stamp))
         })
         .collect()
 }
@@ -70,7 +112,7 @@ pub(crate) fn first_live_source_name(circuit: &Circuit) -> Option<&str> {
     first_live_source(circuit).map(|source| source.name)
 }
 
-pub(super) fn unsupported_live_references(circuit: &Circuit, analysis: &str) -> Option<String> {
+fn unsupported_live_references(circuit: &Circuit, analysis: &str) -> Option<String> {
     first_live_source(circuit).map(|source| {
         if let Err(limit) = source.expression.check_limits() {
             return source.error(limit);
@@ -191,15 +233,11 @@ impl<'a> CircuitNames<'a> {
         Ok(node.checked_sub(1))
     }
 
-    fn branch_column(
-        &self,
-        name: &str,
-        equations: &EquationSystem,
-        analysis: &str,
-    ) -> Result<usize, String> {
+    fn branch_column(&self, name: &str, system: &StampSystem<'_>) -> Result<usize, String> {
         match self.element_count(name) {
             0 => Err(format!("current reference I({name}) names an unknown device")),
-            1 => equations.branch_current_index(name).ok_or_else(|| {
+            1 => system.branch_index(name).ok_or_else(|| {
+                let analysis = system.analysis();
                 format!("current reference I({name}) requires a device with a supported {analysis} branch current")
             }),
             _ => Err(format!("current reference I({name}) is ambiguous")),
@@ -226,35 +264,39 @@ impl BehavioralStamp {
         source: BehavioralSource<'_>,
         branch: Option<(usize, f64)>,
         names: &CircuitNames<'_>,
-        equations: &EquationSystem,
-        transient_time: Option<f64>,
+        system: &StampSystem<'_>,
     ) -> Result<Self, String> {
         if source
             .terminals
             .iter()
-            .any(|&node| node > equations.node_unknowns)
+            .any(|&node| node >= names.circuit.node_count())
         {
             return Err(source.error("a terminal refers to a node outside the circuit"));
         }
 
-        let analysis = if transient_time.is_some() {
-            "transient"
-        } else {
-            "DC"
+        let time = match system {
+            StampSystem::Real(_, time) => time.unwrap_or(0.0),
+            StampSystem::Ac(_) => {
+                // A time-varying coefficient cannot be represented by a single
+                // frequency-domain gain. Reject it before evaluating at t=0.
+                source
+                    .expression
+                    .check_limits()
+                    .map_err(|e| source.error(e))?;
+                if uses_time(source.expression) {
+                    return Err(source
+                        .error("TIME-dependent live expressions are unsupported in AC analysis"));
+                }
+                0.0
+            }
         };
-        let affine = lower(
-            source.expression,
-            source.params,
-            transient_time.unwrap_or(0.0),
-        )
-        .map_err(|error| source.error(error))?;
+        let affine =
+            lower(source.expression, source.params, time).map_err(|error| source.error(error))?;
         let mut coefficients = BTreeMap::new();
         for reference in affine.references {
             let column = match reference {
                 CircuitReference::Voltage(name) => names.node_column(name),
-                CircuitReference::Current(name) => {
-                    names.branch_column(name, equations, analysis).map(Some)
-                }
+                CircuitReference::Current(name) => names.branch_column(name, system).map(Some),
             }
             .map_err(|error| source.error(error))?;
             if let (Some(column), Some(&value)) = (column, affine.coefficients.get(&reference)) {
@@ -275,31 +317,47 @@ impl BehavioralStamp {
     }
 
     pub(super) fn stamp(&self, equations: &mut EquationSystem) {
+        self.stamp_coefficients(|row, col, value| equations.add_matrix(row, col, value));
+        if let Some((branch, _)) = self.branch {
+            equations.add_rhs(branch, self.constant);
+        } else {
+            for (node, sign) in self.terminals.into_iter().zip([1.0, -1.0]) {
+                if let Some(row) = node {
+                    equations.add_rhs(row, -sign * self.constant);
+                }
+            }
+        }
+    }
+
+    pub(super) fn stamp_ac(&self, equations: &mut ComplexEquationSystem) {
+        // An affine source's small-signal derivative is its real coefficient
+        // matrix. Offsets affect the DC bias and supply no phasor excitation.
+        self.stamp_coefficients(|row, col, value| equations.add_matrix(row, col, value.into()));
+    }
+
+    fn stamp_coefficients(&self, mut add: impl FnMut(usize, usize, f64)) {
         let terminals = self.terminals.into_iter().zip([1.0, -1.0]);
 
         if let Some((branch, series_resistance)) = self.branch {
             // The branch equation is V(+) - V(-) - R*I - sum(a_k * x_k) = constant.
             for (node, sign) in terminals {
                 if let Some(row) = node {
-                    equations.add_matrix(row, branch, sign);
-                    equations.add_matrix(branch, row, sign);
+                    add(row, branch, sign);
+                    add(branch, row, sign);
                 }
             }
             if series_resistance != 0.0 {
-                equations.add_matrix(branch, branch, -series_resistance);
+                add(branch, branch, -series_resistance);
             }
-            equations.add_rhs(branch, self.constant);
             for (&column, &coefficient) in &self.coefficients {
-                equations.add_matrix(branch, column, -coefficient);
+                add(branch, column, -coefficient);
             }
         } else {
-            // Positive source current leaves the positive node. Dependent terms stay on
-            // the left of KCL, and the constant is a signed injection on its right.
+            // Positive source current leaves the positive node.
             for (node, sign) in terminals {
                 if let Some(row) = node {
-                    equations.add_rhs(row, -sign * self.constant);
                     for (&column, &coefficient) in &self.coefficients {
-                        equations.add_matrix(row, column, sign * coefficient);
+                        add(row, column, sign * coefficient);
                     }
                 }
             }

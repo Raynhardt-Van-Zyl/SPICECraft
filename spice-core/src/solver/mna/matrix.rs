@@ -1,5 +1,5 @@
 use super::{
-    behavioral::{first_live_source_name, prepare_real_stamps, unsupported_live_references},
+    behavioral::{first_live_source_name, prepare_ac_stamps, prepare_real_stamps},
     real_equilibration::{equilibrate, validate_system},
     real_residual, SolverConfig,
 };
@@ -294,14 +294,19 @@ impl MNAMatrixComplex {
         let num_nodes = circuit.node_count();
         let matrix_size = num_nodes.saturating_sub(1);
         let mut matrix = Self::new(matrix_size);
-        if let Some(message) = unsupported_live_references(circuit, "AC") {
-            matrix.stamp_error = Some(message);
-            return matrix;
-        }
         matrix.register_branch_devices(circuit);
+        let behavioral = match prepare_ac_stamps(circuit, &mut matrix.eq) {
+            Ok(stamps) => stamps,
+            Err(message) => {
+                matrix.stamp_error = Some(message);
+                return matrix;
+            }
+        };
 
         for (element_id, elem) in circuit.elements().iter().enumerate() {
-            if let Some(state) = state {
+            if let Some(stamp) = behavioral.get(&element_id) {
+                stamp.stamp_ac(&mut matrix.eq);
+            } else if let Some(state) = state {
                 elem.stamp_ac_operating_point(&mut matrix.eq, omega, state, element_id);
             } else {
                 elem.stamp_ac(&mut matrix.eq, omega);
