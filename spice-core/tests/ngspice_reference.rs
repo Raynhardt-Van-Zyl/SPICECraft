@@ -1,7 +1,7 @@
 //! Optional comparisons against the ngspice executable. See NGSPICE.md.
 use spice_core::analysis::{
     noise::NoiseInputKind, ACAnalysis, ACSweepMode, DCAnalysis, NoiseAnalysis, PZResult,
-    TransientAnalysis,
+    SensResult, TransientAnalysis,
 };
 use spice_core::engine::{
     real_node_value, AnalysisRequest, ParameterSweepKind, RunOutput, SimulationSession,
@@ -119,6 +119,104 @@ fn divider_operating_point_and_transfer() {
     compare("gain", result.gain, gain, 0.0, 1e-8);
     compare("input Ω", result.input_impedance, rin, 0.0, 1e-8);
     compare("output Ω", result.output_impedance, rout, 0.0, 1e-8);
+}
+
+fn inferred_sensitivity(deck: &str) -> SensResult {
+    let mut session = SimulationSession::from_netlist(deck).unwrap();
+    let RunOutput::Sensitivity { result } = session.run(AnalysisRequest::Infer).unwrap() else {
+        panic!("expected sensitivity output from {deck}")
+    };
+    assert_eq!(result.output_node, "out");
+    result
+}
+
+fn compare_sensitivity(
+    result: &SensResult,
+    bias: f64,
+    name: &str,
+    parameter: f64,
+    derivative: f64,
+    relative: f64,
+) {
+    let entry = result
+        .sensitivities
+        .iter()
+        .find(|s| s.element_name == name)
+        .unwrap();
+    assert_eq!(entry.parameter, "VALUE");
+    compare(
+        &format!("dV(out)/d{name}"),
+        entry.sensitivity,
+        derivative,
+        0.0,
+        relative,
+    );
+    if bias == 0.0 {
+        // Normalization is undefined at zero output. Check SPICECraft's convention locally.
+        assert_eq!(entry.normalized_sensitivity, 0.0);
+    } else {
+        compare(
+            &format!("normalized sensitivity to {name}"),
+            entry.normalized_sensitivity,
+            parameter * derivative / bias,
+            0.0,
+            relative,
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn sensitivity_of_loaded_and_unpowered_dividers() {
+    for (voltage, current) in [(9.0, 1.5e-3), (0.0, 0.0)] {
+        // Izero injects into the output while I1 draws from it.
+        let deck = format!(
+            "* DC sensitivities\nV1 in 0 DC {voltage}\nI1 out 0 DC {current}\n\
+             Vzero ref 0 DC 0\nIzero 0 out DC 0\nR1 in out 1k\nR2 out ref 2k\n.SENS V(out)\n"
+        );
+        let result = inferred_sensitivity(&deck);
+        let [bias, dv, di, dv0, di0, dr1, dr2] = ngspice(
+            &deck,
+            "op\nrun",
+            ["op1.out", "v1", "i1", "vzero", "izero", "r1", "r2"],
+        );
+        assert_eq!(result.sensitivities.len(), 6);
+        compare("divider bias V", result.output_voltage, bias, 0.0, 1e-8);
+        for (name, parameter, derivative, tolerance) in [
+            ("V1", voltage, dv, 1e-8),
+            ("I1", current, di, 1e-8),
+            ("Vzero", 0.0, dv0, 1e-8),
+            ("Izero", 0.0, di0, 1e-8),
+            ("R1", 1000.0, dr1, 2e-6),
+            ("R2", 2000.0, dr2, 2e-6),
+        ] {
+            compare_sensitivity(&result, bias, name, parameter, derivative, tolerance);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn biased_diode_sensitivity_against_centered_dc_sweeps() {
+    let deck = "* Loaded diode\nV1 in 0 DC 0.9\nI1 out 0 DC 20u\nR1 in out 1k\n\
+        D1 out 0 DM\n.MODEL DM D(IS=1e-14 N=1 TNOM=27 EG=1.11 XTI=3)\n";
+    let result = inferred_sensitivity(&format!("{deck}.SENS V(out)\n"));
+    // Obtain each slope by perturbing one value around the nominal bias.
+    let [bias, dv, di, dr] = ngspice(
+        deck,
+        "op\ndc V1 0.89999 0.90001 0.00001\ndc I1 19.99u 20.01u 10n\ndc R1 999.99 1000.01 0.01",
+        [
+            "op1.out",
+            "(dc1.out[2]-dc1.out[0])/20u",
+            "(dc2.out[2]-dc2.out[0])/20n",
+            "(dc3.out[2]-dc3.out[0])/0.02",
+        ],
+    );
+    assert_eq!(result.sensitivities.len(), 3);
+    compare("diode bias V", result.output_voltage, bias, 2e-6, 0.0);
+    for (name, parameter, derivative) in [("V1", 0.9, dv), ("I1", 20e-6, di), ("R1", 1000.0, dr)] {
+        compare_sensitivity(&result, bias, name, parameter, derivative, 5e-6);
+    }
 }
 
 #[test]

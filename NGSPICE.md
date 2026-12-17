@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 28 [reference tests](spice-core/tests/ngspice_reference.rs) compare 243 scalar
+The 30 [reference tests](spice-core/tests/ngspice_reference.rs) compare 270 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -17,6 +17,8 @@ control commands or output conventions.
 | Circuit and measurement | Allowed difference |
 |---|---|
 | 9 V divider operating point, transfer gain and port resistances | 1e−8 relative |
+| Loaded and unpowered divider `.SENS V(out)` | 1e−8 relative on bias and source sensitivities, 2 ppm on resistor sensitivities |
+| Loaded diode `.SENS V(out)` against centered ngspice DC sweeps | 2 µV absolute on bias and 5 ppm relative on sensitivities |
 | 0 to 1 V source sweep with 0.3 V steps | Larger of 1 pV and 1e−8 relative |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
 | Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |
@@ -47,6 +49,26 @@ constants used for thermal voltage. The RC noise test sets ngspice to 26.85 °C 
 match SPICECraft's 300 K default. The charging test starts with a discharged
 1 µF capacitor, uses ngspice's `uic` option and compares the endpoint despite the
 two integrators choosing different time grids.
+
+## DC sensitivity
+
+The divider has a 9 V supply, a 1.5 mA current sink and a 5 V output. A
+second voltage source and an oppositely directed current source both have
+zero bias. Their derivatives remain nonzero at 1/3 V/V and 666.67 V/A.
+The test repeats with all sources at zero. It reads the named voltage,
+current and resistor derivatives from ngspice's `.SENS` plot. The resistor
+tolerance allows for the roughly 1 ppm difference between those derivatives
+and the exact divider slopes in ngspice 44.2.
+
+For a biased diode, ngspice 44.2 reports errors while querying geometry
+parameters during `.SENS`. The test instead takes centered differences of
+ngspice DC sweeps with steps of 10 µV, 10 nA and 0.01 Ω. These checks cover
+the independent sources and series resistor only.
+
+For nonzero output voltage, each test also compares normalized sensitivities
+against `(p / Vout) × dVout/dp` using the ngspice bias and slope. At zero
+output this ratio is undefined. The test checks SPICECraft's convention of
+reporting zero separately.
 
 ## Controlled sources
 
