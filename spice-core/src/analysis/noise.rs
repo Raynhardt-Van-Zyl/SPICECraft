@@ -1,7 +1,7 @@
 use super::ac::{ac_bias, ACAnalysis, ACSweepMode};
 use super::dc::DCSweepAnalysis;
 use crate::circuit::elements::{
-    CurrentSource, Diode, ElementType, Mosfet, Resistor, VoltageSource, BJT,
+    CurrentSource, Diode, ElementType, Mosfet, Resistor, VoltageSource, BJT, JFET,
 };
 use crate::circuit::{Circuit, ElementState};
 use crate::solver::MNAMatrixComplex;
@@ -434,9 +434,36 @@ fn noise_sources<'a>(
                     four_kt * (2.0 / 3.0) * state.gm.abs(),
                 )?;
             }
+            ElementType::JFET => {
+                let jfet = device.downcast_ref::<JFET>().ok_or_else(unavailable)?;
+                let model = &jfet.model;
+                if model.rd != 0.0 || model.rs != 0.0 || model.cgs != 0.0 || model.cgd != 0.0 {
+                    return Err(unavailable());
+                }
+                let state = bias.ok_or_else(unavailable)?;
+                let voltage = |node| {
+                    state
+                        .node_voltages
+                        .get(&node)
+                        .copied()
+                        .ok_or_else(unavailable)
+                };
+                let vd = voltage(jfet.node_d)?;
+                let vg = voltage(jfet.node_g)?;
+                let vs = voltage(jfet.node_s)?;
+                // LEVEL=1, NLEV=2 uses the local channel gm for both lead
+                // orientations. The gate junctions affect bias and gain but
+                // have no independent shot-noise source in this model.
+                let (_, gm, _) = jfet.ids(vg - vs, vd - vs);
+                add(
+                    jfet.node_d,
+                    jfet.node_s,
+                    NoiseType::Thermal,
+                    four_kt * (2.0 / 3.0) * gm.abs(),
+                )?;
+            }
             ElementType::BSIM3
             | ElementType::VDMOS
-            | ElementType::JFET
             | ElementType::VoltageControlledSwitch
             | ElementType::CurrentControlledSwitch
             | ElementType::LossyTransmissionLine => return Err(unavailable()),
