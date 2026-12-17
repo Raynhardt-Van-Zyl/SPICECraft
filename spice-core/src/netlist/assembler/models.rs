@@ -1,7 +1,7 @@
 use crate::{
     circuit::elements::{
-        BJTModel, BJTPolarity, Diode, JFETModel, JFETPolarity, MosfetModel, MosfetPolarity,
-        Resistor, JFET, VT,
+        BJTModel, BJTPolarity, Diode, Element, JFETModel, JFETPolarity, MosfetModel,
+        MosfetPolarity, Resistor, JFET, VT,
     },
     netlist::{ComponentPayload, ModelSpec, ResistorSpec},
     Result, SpicError,
@@ -10,6 +10,8 @@ use std::collections::HashMap;
 
 pub(super) struct ModelRegistry<'a> {
     models: HashMap<String, &'a ModelSpec>,
+    // Validate each device at the requested ambient. A model can be valid
+    // there even if its temperature law cannot extrapolate to 27 °C.
     temperature_c: Option<f64>,
 }
 
@@ -105,6 +107,9 @@ impl<'a> ModelRegistry<'a> {
         model_name: Option<&str>,
     ) -> Result<Diode> {
         let mut diode = Diode::new(name, node_p, node_n);
+        if let Some(celsius) = self.temperature_c {
+            diode.set_temperature(celsius);
+        }
         let Some(&model) = model_name.and_then(|name| self.models.get(&name.to_uppercase())) else {
             // A card without a model declaration uses the generic diode.
             return Ok(diode);
@@ -176,6 +181,7 @@ impl<'a> ModelRegistry<'a> {
         };
         mos.width = geometry("W").unwrap_or(mos.width);
         mos.length = geometry("L").unwrap_or(mos.length);
+        mos.temperature_c = self.temperature_c.unwrap_or(mos.temperature_c);
         if !mos.valid_temperature_model() {
             return Err(SpicError::Circuit(format!(
                 "invalid MOSFET channel, geometry or temperature in model '{model_name}' for '{name}'"
@@ -187,17 +193,15 @@ impl<'a> ModelRegistry<'a> {
     pub(super) fn bjt_model(&self, model_name: &str) -> Result<BJTModel> {
         // Legacy decks can name a model without defining it. Use the generic
         // NPN only in that case. A declared but invalid model must fail.
+        let mut bjt_model = BJTModel::default();
+        bjt_model.temperature_c = self.temperature_c.unwrap_or(bjt_model.temperature_c);
         let Some(&model) = self.models.get(&model_name.to_uppercase()) else {
-            return Ok(BJTModel::default());
+            return Ok(bjt_model);
         };
         require_model_kind(model, &["NPN", "PNP"])?;
-        let polarity = match normalized_model_kind(model).as_str() {
+        bjt_model.polarity = match normalized_model_kind(model).as_str() {
             "PNP" => BJTPolarity::Pnp,
             _ => BJTPolarity::Npn,
-        };
-        let mut bjt_model = BJTModel {
-            polarity,
-            ..BJTModel::default()
         };
 
         if let Some(value) = model_parameter(model, &["IS", "JS"]) {
@@ -312,6 +316,7 @@ impl<'a> ModelRegistry<'a> {
         model.is = is;
         model.cgs = cgs;
         model.cgd = cgd;
+        model.temperature_c = self.temperature_c.unwrap_or(model.temperature_c);
         if !model.valid_temperature_model() {
             return Err(SpicError::Circuit(format!(
                 "invalid JFET temperature parameters in model '{}' for '{name}'",
