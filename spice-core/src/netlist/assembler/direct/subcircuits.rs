@@ -1,10 +1,7 @@
 use super::super::{behavioral::BehavioralSignal, models::ModelRegistry};
 use crate::{
     circuit::{
-        elements::{
-            Capacitor, CurrentSource, Inductor, Mosfet, Resistor, VoltageSource, BJT, CCCS, CCVS,
-            VCCS, VCVS,
-        },
+        elements::{Capacitor, Inductor, Mosfet, Resistor, BJT, CCCS, CCVS, VCCS, VCVS},
         Circuit,
     },
     netlist::{
@@ -76,10 +73,7 @@ impl SubcircuitAssembler<'_, '_> {
             SubcircuitBodyKind::VoltageSource => {
                 let [p, n] = self.bind_nodes(scope, [fields[1], fields[2]]);
                 let signal = self.independent_signal(&name, &fields[3..])?;
-                let mut source = VoltageSource::dc(name, p, n, signal.dc_value);
-                source.ac_magnitude = signal.ac_magnitude;
-                source.ac_phase = signal.ac_phase;
-                source.waveform = signal.waveform;
+                let source = signal.into_voltage_source(&name, p, n)?;
                 self.circuit.add_element(Box::new(source));
             }
             SubcircuitBodyKind::VoltageControlledVoltageSource
@@ -140,10 +134,7 @@ impl SubcircuitAssembler<'_, '_> {
             SubcircuitBodyKind::CurrentSource => {
                 let [node_p, node_n] = self.bind_nodes(scope, [fields[1], fields[2]]);
                 let source = self.independent_signal(&name, &fields[3..])?;
-                let mut current_source = CurrentSource::new(&name, node_p, node_n, source.dc_value);
-                current_source.ac_magnitude = source.ac_magnitude;
-                current_source.ac_phase = source.ac_phase;
-                current_source.waveform = source.waveform;
+                let current_source = source.into_current_source(&name, node_p, node_n)?;
                 self.circuit.add_element(Box::new(current_source));
             }
             SubcircuitBodyKind::BehavioralSource => {

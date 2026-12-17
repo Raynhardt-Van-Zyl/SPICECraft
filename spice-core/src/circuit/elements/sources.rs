@@ -11,6 +11,8 @@ pub struct VoltageSource {
     pub value: f64,
     pub ac_magnitude: f64,
     pub ac_phase: f64,
+    /// Independent DISTOF1 excitation as (peak amplitude, phase in degrees).
+    pub disto_f1: Option<(f64, f64)>,
     pub waveform: Option<SourceWaveform>,
 }
 
@@ -23,6 +25,7 @@ impl VoltageSource {
             value,
             ac_magnitude: 0.0,
             ac_phase: 0.0,
+            disto_f1: None,
             waveform: None,
         }
     }
@@ -45,6 +48,7 @@ impl VoltageSource {
             value: 0.0,
             ac_magnitude: magnitude,
             ac_phase: phase,
+            disto_f1: None,
             waveform: None,
         }
     }
@@ -207,6 +211,8 @@ pub struct CurrentSource {
     pub value: f64,
     pub ac_magnitude: f64,
     pub ac_phase: f64,
+    /// Independent DISTOF1 excitation as (peak amplitude, phase in degrees).
+    pub disto_f1: Option<(f64, f64)>,
     pub waveform: Option<SourceWaveform>,
 }
 
@@ -219,6 +225,7 @@ impl CurrentSource {
             value,
             ac_magnitude: 0.0,
             ac_phase: 0.0,
+            disto_f1: None,
             waveform: None,
         }
     }

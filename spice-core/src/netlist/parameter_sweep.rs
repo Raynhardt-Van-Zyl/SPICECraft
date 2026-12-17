@@ -218,6 +218,7 @@ impl Bindings {
                         || signal.waveform.is_some()
                         || signal.ac_magnitude != 0.0
                         || signal.ac_phase != 0.0
+                        || signal.disto_f1.is_some()
                     {
                         return Err(format!(
                             "parameter sweep requires a literal DC value for source '{}'",

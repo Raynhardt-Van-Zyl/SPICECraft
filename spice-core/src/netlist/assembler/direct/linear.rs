@@ -1,7 +1,7 @@
 use super::nodes::two_terminal_nodes;
 use crate::{
     circuit::{
-        elements::{Capacitor, CurrentSource, Inductor, Resistor, VoltageSource},
+        elements::{Capacitor, Inductor, Resistor},
         Circuit,
     },
     netlist::SourceSignal,
@@ -46,10 +46,7 @@ pub(super) fn add_voltage_source(
     signal: &SourceSignal,
 ) -> Result<()> {
     let (node_p, node_n) = two_terminal_nodes(circuit, node_map, pins)?;
-    let mut source = VoltageSource::dc(name, node_p, node_n, signal.dc_value);
-    source.ac_magnitude = signal.ac_magnitude;
-    source.ac_phase = signal.ac_phase;
-    source.waveform = signal.waveform.clone();
+    let source = signal.clone().into_voltage_source(name, node_p, node_n)?;
     circuit.add_element(Box::new(source));
     Ok(())
 }
@@ -62,10 +59,7 @@ pub(super) fn add_current_source(
     signal: &SourceSignal,
 ) -> Result<()> {
     let (node_p, node_n) = two_terminal_nodes(circuit, node_map, pins)?;
-    let mut source = CurrentSource::new(name, node_p, node_n, signal.dc_value);
-    source.ac_magnitude = signal.ac_magnitude;
-    source.ac_phase = signal.ac_phase;
-    source.waveform = signal.waveform.clone();
+    let source = signal.clone().into_current_source(name, node_p, node_n)?;
     circuit.add_element(Box::new(source));
     Ok(())
 }

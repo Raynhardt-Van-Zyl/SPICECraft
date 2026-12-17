@@ -15,6 +15,7 @@ impl<'a> super::NetlistParser<'a> {
             dc_value: 0.0,
             ac_magnitude: 0.0,
             ac_phase: 0.0,
+            disto_f1: None,
             waveform: None,
         };
 
@@ -40,11 +41,34 @@ impl<'a> super::NetlistParser<'a> {
                     saw_ac = true;
                     i += 2;
                     if let Some(phase) = parts.get(i) {
-                        if !phase.eq_ignore_ascii_case("DC") && !is_waveform(phase) {
+                        if !is_source_clause(phase) {
                             spec.ac_phase = source_value(phase, params)?;
                             i += 1;
                         }
                     }
+                }
+                "DISTOF1" => {
+                    if spec.disto_f1.is_some() {
+                        return Err(SpicError::Parse("duplicate DISTOF1 excitation".into()));
+                    }
+                    i += 1;
+                    let magnitude = Self::disto_operand(parts, &mut i, "magnitude", params)?;
+                    let phase = if parts.get(i).is_some_and(|part| !is_source_clause(part)) {
+                        Self::disto_operand(parts, &mut i, "phase", params)?
+                    } else {
+                        0.0
+                    };
+                    if parts.get(i).is_some_and(|part| !is_source_clause(part)) {
+                        return Err(SpicError::Parse(
+                            "DISTOF1 accepts only a magnitude and optional phase".into(),
+                        ));
+                    }
+                    spec.disto_f1 = Some((magnitude, phase));
+                }
+                "DISTOF2" => {
+                    return Err(SpicError::Parse(
+                        "DISTOF2 is unsupported in single-tone distortion analysis".into(),
+                    ));
                 }
                 _ if is_waveform(&upper) && spec.waveform.is_none() => {
                     let end = parts[i..]
@@ -78,6 +102,37 @@ impl<'a> super::NetlistParser<'a> {
         }
 
         Ok(spec)
+    }
+
+    fn disto_operand(
+        parts: &[&str],
+        cursor: &mut usize,
+        role: &str,
+        params: &HashMap<String, f64>,
+    ) -> Result<f64> {
+        let start = *cursor;
+        let Some(first) = parts.get(start).filter(|part| !is_source_clause(part)) else {
+            return Err(SpicError::Parse(format!("DISTOF1 is missing a {role}")));
+        };
+        // A quoted or braced parameter expression can span several fields.
+        let closing = match first.chars().next() {
+            Some('{') => Some('}'),
+            Some('\'') => Some('\''),
+            _ => None,
+        };
+        *cursor += 1;
+        if let Some(delimiter) = closing {
+            while !parts[*cursor - 1].ends_with(delimiter) {
+                if *cursor == parts.len() {
+                    return Err(SpicError::Parse(format!("unterminated DISTOF1 {role}")));
+                }
+                *cursor += 1;
+            }
+        }
+        let operand = parts[start..*cursor].join(" ");
+        Self::scalar_value(&operand, params).map_err(|error| {
+            SpicError::Parse(format!("invalid DISTOF1 {role} '{operand}': {error}"))
+        })
     }
 
     fn parse_source_waveform(
@@ -128,6 +183,13 @@ impl<'a> super::NetlistParser<'a> {
             _ => Err(invalid()),
         }
     }
+}
+
+fn is_source_clause(value: &str) -> bool {
+    ["DC", "AC", "DISTOF1", "DISTOF2"]
+        .iter()
+        .any(|key| value.eq_ignore_ascii_case(key))
+        || is_waveform(value)
 }
 
 fn is_waveform(value: &str) -> bool {

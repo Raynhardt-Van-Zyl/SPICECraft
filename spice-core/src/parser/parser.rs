@@ -14,8 +14,7 @@ pub use types::{AcSweep, AnalysisDirective, ParsedNetlist};
 use crate::circuit::Circuit;
 use crate::netlist::{
     analysis_specs_to_directives, assemble_document, AnalysisSpec, ComponentKind, ComponentPayload,
-    ComponentSpec, ControlSpec, NetlistDocument, ParameterSet, PreparedNetlist, SourceSignal,
-    SwitchControlSpec,
+    ComponentSpec, ControlSpec, NetlistDocument, ParameterSet, PreparedNetlist, SwitchControlSpec,
 };
 use crate::Result;
 use std::collections::HashMap;
@@ -233,7 +232,9 @@ fn looks_like_title_line(line: &str, params: &HashMap<String, f64>) -> bool {
     }
     let keywords: &[&str] = match kind {
         BehavioralSource => &["DC", "V", "I"],
-        VoltageSource | CurrentSource => &["DC", "AC", "SIN", "PULSE", "PWL", "EXP"],
+        VoltageSource | CurrentSource => &[
+            "DC", "AC", "DISTOF1", "DISTOF2", "SIN", "PULSE", "PWL", "EXP",
+        ],
         _ => &[],
     };
     if keywords
@@ -307,14 +308,8 @@ fn component_payload(
             }
         }
         ComponentKind::VoltageSource | ComponentKind::CurrentSource if fields.len() >= 4 => {
-            let source = NetlistParser::parse_independent_source(&fields[3..], parameters)
+            let signal = NetlistParser::parse_independent_source(&fields[3..], parameters)
                 .map_err(|err| crate::SpicError::Parse(format!("source '{}': {err}", fields[0])))?;
-            let signal = SourceSignal {
-                dc_value: source.dc_value,
-                ac_magnitude: source.ac_magnitude,
-                ac_phase: source.ac_phase,
-                waveform: source.waveform,
-            };
             ComponentPayload::IndependentSource { signal }
         }
         ComponentKind::Diode if fields.len() >= 4 => ComponentPayload::Diode {

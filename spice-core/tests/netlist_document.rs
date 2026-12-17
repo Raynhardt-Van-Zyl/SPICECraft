@@ -180,6 +180,7 @@ fn assembler_lowers_typed_document_without_source_text_for_passives_and_sources(
                     dc_value: 10.0,
                     ac_magnitude: 0.0,
                     ac_phase: 0.0,
+                    disto_f1: None,
                     waveform: None,
                 },
             },

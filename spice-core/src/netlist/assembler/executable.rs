@@ -1,7 +1,7 @@
 use super::{behavioral, models::ModelRegistry, nodes, subcircuits, transmission};
 use crate::circuit::elements::{
-    Capacitor, CurrentSource, Inductor, LosslessTransmissionLine, Mosfet, MutualInductor, Resistor,
-    VoltageSource, BJT, CCCS, CCVS, VCCS, VCVS,
+    Capacitor, Inductor, LosslessTransmissionLine, Mosfet, MutualInductor, Resistor, BJT, CCCS,
+    CCVS, VCCS, VCVS,
 };
 use crate::circuit::{Circuit, CurrentControlledSwitch, VoltageControlledSwitch};
 use crate::parser::parser::catalog::NetlistCatalog;
@@ -111,66 +111,34 @@ impl<'a> NetlistParser<'a> {
                         flattened.add_element(Box::new(inductor));
                     }
                 }
-                'V' => {
-                    if parts.len() >= 4 {
-                        let name = parts[0];
-                        let node_p_name = parts[1];
-                        let node_n_name = parts[2];
-                        let source = Self::parse_independent_source(&parts[3..], &params)?;
-
-                        let node_p =
-                            nodes::get_or_create_node(node_p_name, &mut node_map, &mut flattened);
-                        let node_n =
-                            nodes::get_or_create_node(node_n_name, &mut node_map, &mut flattened);
-
-                        let (ac_magnitude, ac_phase) =
-                            if source.ac_magnitude == 0.0 && !default_ac_applied {
-                                default_ac_applied = default_ac_source.is_some();
-                                default_ac_source.unwrap_or((source.ac_magnitude, source.ac_phase))
-                            } else {
-                                (source.ac_magnitude, source.ac_phase)
-                            };
-                        let mut vs = VoltageSource::dc(name, node_p, node_n, source.dc_value);
-                        vs.ac_magnitude = ac_magnitude;
-                        vs.ac_phase = ac_phase;
-                        vs.waveform = source.waveform;
+                'V' | 'I' if parts.len() >= 4 => {
+                    let name = parts[0];
+                    let mut signal = Self::parse_independent_source(&parts[3..], &params)?;
+                    let node_p = nodes::get_or_create_node(parts[1], &mut node_map, &mut flattened);
+                    let node_n = nodes::get_or_create_node(parts[2], &mut node_map, &mut flattened);
+                    if signal.ac_magnitude == 0.0 && !default_ac_applied {
+                        if let Some((magnitude, phase)) = default_ac_source {
+                            signal.ac_magnitude = magnitude;
+                            signal.ac_phase = phase;
+                            default_ac_applied = true;
+                        }
+                    }
+                    if first_char == 'V' {
+                        let source = signal.into_voltage_source(name, node_p, node_n)?;
                         voltage_sources.insert(
                             name.to_uppercase(),
                             SenseSourceSpec {
                                 node_p,
                                 node_n,
-                                dc_value: source.dc_value,
-                                waveform: vs.waveform.clone(),
+                                dc_value: source.value,
+                                waveform: source.waveform.clone(),
                                 resistance: 1e-6,
                             },
                         );
-                        flattened.add_element(Box::new(vs));
-                    }
-                }
-                'I' => {
-                    if parts.len() >= 4 {
-                        let name = parts[0];
-                        let node_p_name = parts[1];
-                        let node_n_name = parts[2];
-                        let source = Self::parse_independent_source(&parts[3..], &params)?;
-
-                        let node_p =
-                            nodes::get_or_create_node(node_p_name, &mut node_map, &mut flattened);
-                        let node_n =
-                            nodes::get_or_create_node(node_n_name, &mut node_map, &mut flattened);
-
-                        let (ac_magnitude, ac_phase) =
-                            if source.ac_magnitude == 0.0 && !default_ac_applied {
-                                default_ac_applied = default_ac_source.is_some();
-                                default_ac_source.unwrap_or((source.ac_magnitude, source.ac_phase))
-                            } else {
-                                (source.ac_magnitude, source.ac_phase)
-                            };
-                        let mut is = CurrentSource::new(name, node_p, node_n, source.dc_value);
-                        is.ac_magnitude = ac_magnitude;
-                        is.ac_phase = ac_phase;
-                        is.waveform = source.waveform;
-                        flattened.add_element(Box::new(is));
+                        flattened.add_element(Box::new(source));
+                    } else {
+                        let source = signal.into_current_source(name, node_p, node_n)?;
+                        flattened.add_element(Box::new(source));
                     }
                 }
                 'D' => {

@@ -18,6 +18,7 @@ pub fn dc_voltage_source<const N: usize>(
                 dc_value,
                 ac_magnitude: 0.0,
                 ac_phase: 0.0,
+                disto_f1: None,
                 waveform: None,
             },
         },
@@ -39,6 +40,7 @@ pub fn pulse_voltage_source<const N: usize>(
                 dc_value: low,
                 ac_magnitude: 0.0,
                 ac_phase: 0.0,
+                disto_f1: None,
                 waveform: Some(SourceWaveform::Pulse {
                     initial: low,
                     pulsed: high,

@@ -66,13 +66,7 @@ pub enum AcSweep {
     Logarithmic,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct SourceSpec {
-    pub(crate) dc_value: f64,
-    pub(crate) ac_magnitude: f64,
-    pub(crate) ac_phase: f64,
-    pub(crate) waveform: Option<SourceWaveform>,
-}
+pub(crate) type SourceSpec = crate::netlist::SourceSignal;
 
 #[derive(Debug, Clone)]
 pub(crate) struct SenseSourceSpec {

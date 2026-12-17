@@ -213,6 +213,8 @@ pub struct SourceSignal {
     pub dc_value: f64,
     pub ac_magnitude: f64,
     pub ac_phase: f64,
+    /// Independent DISTOF1 excitation as (peak amplitude, phase in degrees).
+    pub disto_f1: Option<(f64, f64)>,
     pub waveform: Option<SourceWaveform>,
 }
 

@@ -3,6 +3,7 @@ mod direct;
 mod executable;
 mod models;
 mod nodes;
+mod sources;
 mod subcircuits;
 pub(crate) mod transmission;
 
