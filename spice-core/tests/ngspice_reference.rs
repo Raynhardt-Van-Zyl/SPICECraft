@@ -3522,9 +3522,21 @@ fn check_mos_overlap_ramp(geometry: &str, ld: &str, drive: f64, tau_ns: f64) {
     }
 }
 
+const MOS_BODY_GEOMETRY: &str = "AD=100p AS=80p PD=50u PS=30u";
+
 #[test]
 #[ignore = "requires ngspice"]
 fn mos_body_depletion_terminal_currents() {
+    check_mos_body_currents("", "CBD=9p CBS=4p", 22.5e-12, 10e-12);
+    check_mos_body_currents(
+        MOS_BODY_GEOMETRY,
+        "CJ=.1 CJSW=100n MJSW=.75",
+        37.5e-12,
+        27.5e-12,
+    );
+}
+
+fn check_mos_body_currents(geometry: &str, params: &str, drain: f64, source: f64) {
     for (kind, sign) in [("NMOS", 1.0), ("PMOS", -1.0)] {
         for temp in [-40, 35, 100] {
             // Both junctions at zero bias, two reverse biases in either
@@ -3540,8 +3552,8 @@ fn mos_body_depletion_terminal_currents() {
                 let vs = sign * s;
                 let deck = format!(
                     "* MOS1 body junctions\n.TEMP {temp}\nVd d 0 {vd}\nVs s 0 {vs}\nVb b 0 DC 0 AC 1\n\
-                     M1 d 0 s b MOD W=12u L=2u M=2.5\n.MODEL MOD {kind}(LEVEL=1 VTO={sign} \
-                     KP=100u CBD=9p CBS=4p PB=.8 MJ=.37 FC=.25 TNOM=35)\n"
+                     M1 d 0 s b MOD W=12u L=2u M=2.5 {geometry}\n.MODEL MOD {kind}(LEVEL=1 VTO={sign} \
+                     KP=100u {params} PB=.8 MJ=.37 FC=.25 TNOM=35)\n"
                 );
                 let session = SimulationSession::from_netlist(&deck).unwrap();
                 let ac = ACAnalysis::new(1e6, 1e6, 1).run(session.circuit()).unwrap();
@@ -3552,9 +3564,10 @@ fn mos_body_depletion_terminal_currents() {
                     "ac lin 1 1meg 1meg",
                     ["imag(i(Vd))", "imag(i(Vs))", "imag(i(Vb))"],
                 );
-                let probes = [("vd", 22.5e-12), ("vs", 10e-12), ("vb", -32.5e-12)];
+                let probes = [("vd", drain), ("vs", source), ("vb", -(drain + source))];
                 for ((branch, c0), sample) in probes.into_iter().zip(reference) {
-                    let label = format!("{kind} Vd={vd} Vs={vs} at {temp} °C Im I({branch})");
+                    let label =
+                        format!("{kind} {params} Vd={vd} Vs={vs} at {temp} °C Im I({branch})");
                     let actual = ac[0].branch_currents[branch].im;
                     compare(&label, actual, sample, 0.0, 1e-7);
                     if temp == 35 && d == 0.0 && s == 0.0 {
@@ -3568,7 +3581,61 @@ fn mos_body_depletion_terminal_currents() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn mos_body_geometry_and_override_precedence() {
+    use std::f64::consts::SQRT_2;
+
+    // At zero bias CJ contributes 10 and 8 pF. CJSW independently
+    // contributes 5 and 3 pF. M multiplies both terms, even with CBD/CBS.
+    for (kind, sign) in [("NMOS", 1.0), ("PMOS", -1.0)] {
+        for (params, bias, drain, source) in [
+            ("", 0.0, 37.5, 27.5),
+            ("CBD=0", 0.0, 12.5, 27.5),
+            ("CBS=0", 0.0, 37.5, 7.5),
+            ("CBD=20p CBS=6p", 0.0, 62.5, 22.5),
+            // At one PB of reverse bias, default grading divides each
+            // contribution by sqrt(2). Overriding MJ leaves MJSW at .5.
+            ("", 0.8, 37.5 / SQRT_2, 27.5 / SQRT_2),
+            ("MJ=0", 0.8, 25.0 + 12.5 / SQRT_2, 20.0 + 7.5 / SQRT_2),
+        ] {
+            let v = sign * bias;
+            let deck = format!(
+                "* MOS1 diffusion dimensions\nVd d 0 {v}\nVs s 0 {v}\nVb b 0 DC 0 AC 1\n\
+                 M1 d 0 s b MOD W=12u L=2u M=2.5 {MOS_BODY_GEOMETRY}\n\
+                 .MODEL MOD {kind}(LEVEL=1 VTO={sign} KP=100u CJ=.1 CJSW=100n {params})\n"
+            );
+            let session = SimulationSession::from_netlist(&deck).unwrap();
+            let ac = ACAnalysis::new(1e6, 1e6, 1).run(session.circuit()).unwrap();
+            let reference = ngspice(
+                &deck,
+                "ac lin 1 1meg 1meg",
+                ["imag(i(Vd))/(2*pi*1meg)", "imag(i(Vs))/(2*pi*1meg)"],
+            );
+            for ((branch, pf), sample) in [("vd", drain), ("vs", source)].into_iter().zip(reference)
+            {
+                let label = format!("{kind} {params} V={v} junction capacitance at {branch} (F)");
+                let actual = ac[0].branch_currents[branch].im / ac[0].omega;
+                compare(&label, actual, sample, 0.0, 1e-7);
+                assert!((actual - pf * 1e-12).abs() < 1e-20, "{label}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn mos_body_depletion_charge_and_discharge() {
+    check_mos_body_charge("", "CBD=8p CBS=4p PB=.8 MJ=.5", |x| x + x * x / 3.2);
+    // Equal bottom and sidewall capacitances at zero bias. Only the
+    // sidewall is graded. Solving for u = sqrt(1 + |V|/PB) gives
+    // (u + 1)² = 4 + 2x/PB where x is charge divided by their sum.
+    check_mos_body_charge(
+        "AD=80p AS=40p PD=40u PS=20u",
+        "CJ=.05 CJSW=100n PB=.8 MJ=0 MJSW=.5",
+        |x| 0.8 * (((4.0 + 2.0 * x / 0.8).sqrt() - 1.0).powi(2) - 1.0),
+    );
+}
+
+fn check_mos_body_charge(geometry: &str, params: &str, voltage: impl Fn(f64) -> f64) {
     // Integrated PWL current at 100 ns intervals in units of Ipeak × 100 ns.
     const AREAS: [f64; 7] = [0.5, 1.5, 2.5, 3.0, 2.5, 1.5, 1.0];
     for (kind, sign) in [("NMOS", 1.0), ("PMOS", -1.0)] {
@@ -3579,8 +3646,8 @@ fn mos_body_depletion_charge_and_discharge() {
             )
         };
         let deck = format!(
-            "* MOS1 body charge\nId 0 d {}\nIs 0 s {}\nM1 d 0 s 0 MOD W=12u L=2u M=2.5\n\
-             .MODEL MOD {kind}(LEVEL=1 VTO={sign} KP=100u CBD=8p CBS=4p PB=.8 MJ=.5)\n\
+            "* MOS1 body charge\nId 0 d {}\nIs 0 s {}\nM1 d 0 s 0 MOD W=12u L=2u M=2.5 {geometry}\n\
+             .MODEL MOD {kind}(LEVEL=1 VTO={sign} KP=100u {params})\n\
              .TRAN 1n 700n 0 100p UIC\n",
             drive(sign * 50.0),
             drive(sign * 15.0)
@@ -3602,13 +3669,12 @@ fn mos_body_depletion_charge_and_discharge() {
             let ns = 100 * (i + 1);
             for ((terminal, scale), &sample) in [("d", 0.25), ("s", 0.15)].into_iter().zip(samples)
             {
-                // Both junctions stay reverse biased. For MJ=1/2 the charge
-                // law inverts to |V| = x + x²/(4 PB), x = |Q| / (M × C0).
-                let x = area * scale;
-                let exact = sign * (x + x * x / 3.2);
+                // Both junctions stay reverse biased. Each circuit has
+                // C0 = 20 pF at the drain and 10 pF at the source after M.
+                let exact = sign * voltage(area * scale);
                 let out = session.circuit().get_node_index(terminal).unwrap() - 1;
                 let actual = transient_voltage(&result, out, ns as f64 / 1e9);
-                let label = format!("{kind} V({terminal}) at {ns} ns");
+                let label = format!("{kind} {params} V({terminal}) at {ns} ns");
                 compare_startup(&label, actual, sample, exact, 5e-7);
             }
         }

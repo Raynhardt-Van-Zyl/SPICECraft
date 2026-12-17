@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 98 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,064 scalar
+The 99 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,206 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -59,6 +59,7 @@ control commands or output conventions.
 | MOS1 overlap capacitances, imaginary currents at all four terminals from 1 kHz to 1 MHz | 1e−8 relative |
 | MOS1 gate voltage during and after a drain ramp, eight samples per geometry and polarity | 100 nV absolute |
 | MOS1 body junctions at −40, 35 and 100 °C, imaginary drain, source and body currents at 1 MHz | 1e−7 relative |
+| MOS1 area and sidewall capacitances with default grading and explicit overrides, 24 samples | 1e−7 relative |
 | MOS1 drain and source voltages during body junction charging and discharging | 0.5 µV absolute |
 | RC output voltage at 10, 100 and 1000 Hz | 1e−8 relative on each real and imaginary component |
 | RC output noise inferred from `.NOISE V(out) V1 DEC 1 10 1k` at 300 K | 20 ppm relative in V/√Hz |
@@ -513,12 +514,27 @@ temperature cover both channel orientations in cutoff and take each
 junction past the forward continuation point `FC × PB`. The model uses
 `MJ=.37 FC=.25 PB=.8`.
 
+Repeating these tests with `CJ=.1 CJSW=100n MJSW=.75` checks the
+temperature and bias dependence of the bottom and sidewall capacitances
+separately. At zero bias, `AD=100p AS=80p` give 10 and 8 pF from area.
+The perimeters `PD=50u PS=30u` add 5 and 3 pF. The instance multiplier
+of 2.5 brings the totals to 37.5 and 27.5 pF. Explicit `CBD` and `CBS`
+values, including zero, replace only the corresponding area contribution.
+With the default `PB=.8`, a reverse bias of 0.8 V divides both contributions
+by √2. Setting `MJ=0` leaves the sidewall grading at its default `MJSW=.5`.
+
 For the transient check, `UIC` starts the drain and source at zero charge.
 Separate current ramps charge and partially discharge the reverse-biased
 junctions with the gate and body grounded. With `MJ=.5`, integration gives
 `|V| = x + x²/(4 × PB)`, where `x` is the absolute injected charge divided by
 the effective zero-bias capacitance. Both simulators must match this law
 at seven times per junction for NMOS and PMOS.
+
+A second transient circuit splits the same zero-bias capacitance equally
+between a constant area term and a graded sidewall with `MJSW=.5`. Adding
+the two charges gives `|V| = PB × ((sqrt(4 + 2x/PB) − 1)² − 1)`. Both
+circuits use the same current ramps, so their voltage difference tests
+the effect of grading.
 
 ## Poles, zeros and harmonic distortion
 
