@@ -71,46 +71,49 @@ impl<'a> ModelRegistry<'a> {
         Ok(diode)
     }
 
-    pub(super) fn mosfet_model(&self, model_name: &str) -> Result<MosfetModel> {
-        let model = self.model(model_name)?;
-        require_model_kind(model, &["NMOS", "PMOS"])?;
-        let polarity = match normalized_model_kind(model).as_str() {
-            "PMOS" => MosfetPolarity::Pmos,
-            _ => MosfetPolarity::Nmos,
+    pub(super) fn mosfet_model(
+        &self,
+        name: &str,
+        model_name: &str,
+        instance: &HashMap<String, f64>,
+    ) -> Result<MosfetModel> {
+        // Keep the generic NMOS for legacy decks with no declaration.
+        // Never replace a declared but invalid model with that default.
+        let mut mos = MosfetModel::default();
+        if let Some(&model) = self.models.get(&model_name.to_uppercase()) {
+            require_model_kind(model, &["NMOS", "PMOS"])?;
+            if model_parameter(model, &["LEVEL"]).is_some_and(|level| level != 1.0) {
+                return Err(SpicError::Circuit(format!(
+                    "unsupported MOSFET model '{model_name}' for '{name}': only LEVEL=1 is available"
+                )));
+            }
+            if normalized_model_kind(model) == "PMOS" {
+                mos.polarity = MosfetPolarity::Pmos;
+                mos.vt0 = -mos.vt0;
+            }
+            mos.vt0 = model_parameter(model, &["VTO", "VT0"]).unwrap_or(mos.vt0);
+            mos.kp = model_parameter(model, &["KP"]).unwrap_or(mos.kp);
+            mos.lambda = model_parameter(model, &["LAMBDA"]).unwrap_or(mos.lambda);
+            mos.gamma = model_parameter(model, &["GAMMA"]).unwrap_or(mos.gamma);
+            mos.phi = model_parameter(model, &["PHI"]).unwrap_or(mos.phi);
+            mos.tnom = model_parameter(model, &["TNOM"]).unwrap_or(mos.tnom);
+            mos.width = model_parameter(model, &["W"]).unwrap_or(mos.width);
+            mos.length = model_parameter(model, &["L"]).unwrap_or(mos.length);
+        }
+        let geometry = |key: &str| {
+            instance
+                .get(key)
+                .or_else(|| instance.get(&key.to_ascii_lowercase()))
+                .copied()
         };
-        let mut mosfet_model = MosfetModel {
-            polarity,
-            vt0: if polarity == MosfetPolarity::Pmos {
-                -0.7
-            } else {
-                0.7
-            },
-            ..MosfetModel::default()
-        };
-
-        if let Some(value) = model_parameter(model, &["VTO", "VT0"]) {
-            mosfet_model.vt0 = value;
+        mos.width = geometry("W").unwrap_or(mos.width);
+        mos.length = geometry("L").unwrap_or(mos.length);
+        if !mos.valid_temperature_model() {
+            return Err(SpicError::Circuit(format!(
+                "invalid MOSFET channel, geometry or temperature in model '{model_name}' for '{name}'"
+            )));
         }
-        if let Some(value) = model_parameter(model, &["KP"]) {
-            mosfet_model.kp = value;
-        }
-        if let Some(value) = model_parameter(model, &["LAMBDA"]) {
-            mosfet_model.lambda = value;
-        }
-        if let Some(value) = model_parameter(model, &["GAMMA"]) {
-            mosfet_model.gamma = value;
-        }
-        if let Some(value) = model_parameter(model, &["PHI"]) {
-            mosfet_model.phi = value;
-        }
-        if let Some(value) = model_parameter(model, &["W"]) {
-            mosfet_model.width = value;
-        }
-        if let Some(value) = model_parameter(model, &["L"]) {
-            mosfet_model.length = value;
-        }
-
-        Ok(mosfet_model)
+        Ok(mos)
     }
 
     pub(super) fn bjt_model(&self, model_name: &str) -> Result<BJTModel> {

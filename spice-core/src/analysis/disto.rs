@@ -1,6 +1,6 @@
 use super::ac::{ac_bias, ACAnalysis};
 use crate::circuit::elements::{
-    Diode, ElementType, Mosfet, MosfetPolarity, MosfetState, NonlinearMagneticCore, BJT,
+    Diode, ElementType, Mosfet, MosfetState, NonlinearMagneticCore, BJT,
 };
 use crate::circuit::{Circuit, ElementState};
 use crate::solver::MNAMatrixComplex;
@@ -281,6 +281,9 @@ fn nonlinear_currents(circuit: &Circuit, bias: &ElementState) -> Result<Vec<Curr
             junction(be, be, base_emitter);
             junction(bc, bc, base_collector);
         } else if let Some(m) = device.downcast_ref::<Mosfet>() {
+            if !m.model.valid_temperature_model() {
+                return Err(invalid());
+            }
             let state = bias.mosfet_state(id).ok_or_else(invalid)?;
             mosfet_currents(m, state, &mut terms)?;
         } else {
@@ -295,21 +298,26 @@ fn nonlinear_currents(circuit: &Circuit, bias: &ElementState) -> Result<Vec<Curr
 // while the third-order terms pick up one additional polarity factor.
 fn mosfet_currents(m: &Mosfet, state: &MosfetState, terms: &mut Vec<Current>) -> Result<()> {
     let model = &m.model;
-    if model.gamma != 0.0 && m.node_b != m.node_s {
+    let channel = m.channel_bias(state.vgs, state.vds, state.vbs);
+    let (d, s) = if channel.reverse {
+        (m.node_s, m.node_d)
+    } else {
+        (m.node_d, m.node_s)
+    };
+    if model.gamma != 0.0 && m.node_b != s {
         return Err(SpicError::Analysis(format!(
             "distortion does not support varying body effect for '{}'",
             m.name
         )));
     }
-    let polarity = match model.polarity {
-        MosfetPolarity::Nmos => 1.0,
-        MosfetPolarity::Pmos => -1.0,
-    };
-    let vt = model.vt0.abs() + model.gamma * (state.vbs.abs().sqrt() - model.phi.sqrt());
-    let overdrive = polarity * state.vgs - vt;
-    let drain = polarity * state.vds;
+    let overdrive = channel.overdrive;
+    let drain = channel.drain;
     // Within the DC voltage tolerance the active piece is ambiguous.
-    if overdrive.abs() <= 1e-6 || (overdrive > 0.0 && (drain - overdrive).abs() <= 1e-6) {
+    if overdrive.abs() <= 1e-6
+        || (overdrive > 0.0
+            && ((drain - overdrive).abs() <= 1e-6
+                || (drain <= 1e-6 && (model.lambda != 0.0 || model.gamma != 0.0))))
+    {
         return Err(SpicError::Analysis(format!(
             "distortion bias for '{}' is on a MOSFET region boundary",
             m.name
@@ -318,10 +326,10 @@ fn mosfet_currents(m: &Mosfet, state: &MosfetState, terms: &mut Vec<Current>) ->
     if overdrive < 0.0 {
         return Ok(());
     }
-    let x = Port(m.node_g, m.node_s);
-    let y = Port(m.node_d, m.node_s);
-    let beta = model.kp * model.width / model.length;
-    let scaled = polarity * beta;
+    let x = Port(m.node_g, s);
+    let y = Port(d, s);
+    let beta = channel.beta;
+    let scaled = channel.polarity * beta;
     let lambda = model.lambda;
     let modulation = 1.0 + lambda * drain;
     let mut add = |coefficient, product| {

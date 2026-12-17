@@ -42,15 +42,7 @@ pub(super) fn add_mosfet(
     let node_s = get_or_create_node(circuit, node_map, &pins[2]);
     let node_b = get_or_create_node(circuit, node_map, &pins[3]);
     let mut mosfet = Mosfet::new(name, node_d, node_g, node_s, node_b);
-    if let Ok(model) = model_registry.mosfet_model(model_name) {
-        mosfet.model = model;
-    }
-    if let Some(width) = model_parameter(parameters, "W") {
-        mosfet.model.width = width;
-    }
-    if let Some(length) = model_parameter(parameters, "L") {
-        mosfet.model.length = length;
-    }
+    mosfet.model = model_registry.mosfet_model(name, model_name, parameters)?;
     circuit.add_element(Box::new(mosfet));
     Ok(())
 }
@@ -105,11 +97,4 @@ pub(super) fn add_jfet(
     }
     circuit.add_element(Box::new(jfet));
     Ok(())
-}
-
-fn model_parameter(parameters: &HashMap<String, f64>, name: &str) -> Option<f64> {
-    parameters
-        .get(name)
-        .or_else(|| parameters.get(&name.to_ascii_lowercase()))
-        .copied()
 }

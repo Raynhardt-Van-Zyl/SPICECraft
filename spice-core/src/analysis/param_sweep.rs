@@ -1,7 +1,7 @@
 use super::dc::{solve_dc_node_voltages, DCAnalysis};
 use crate::{
     circuit::{
-        elements::{Diode, BJT},
+        elements::{uses_nonlinear_bias, Diode, Mosfet, BJT},
         Circuit, ElementType,
     },
     netlist::{ParameterStep, PreparedNetlist},
@@ -185,8 +185,8 @@ impl ParamSweepAnalysis {
     }
 
     /// DC operating points over a temperature grid in degrees Celsius.
-    /// Diodes and BJTs use temperature-scaled junctions. Other built-in
-    /// semiconductor models are rejected until they support temperature.
+    /// Diodes and BJTs use temperature-scaled junctions. Basic MOSFETs
+    /// scale the channel mobility, surface potential and threshold.
     pub fn sweep_temp(
         &self,
         circuit: &mut Circuit,
@@ -223,12 +223,7 @@ impl ParamSweepAnalysis {
                     element.get_name()
                 )));
             }
-            needs_bias |= element.as_any().is::<Diode>()
-                || element.as_any().is::<BJT>()
-                || matches!(
-                    element.element_type(),
-                    ElementType::VoltageControlledSwitch | ElementType::CurrentControlledSwitch
-                );
+            needs_bias |= uses_nonlinear_bias(element.as_ref());
         }
         let step_values = fixed_sweep_grid(start, end, points)?;
         let original_temperatures = circuit
@@ -248,7 +243,10 @@ impl ParamSweepAnalysis {
                         .is_some_and(|d| !d.valid_temperature_model())
                         || device
                             .downcast_ref::<BJT>()
-                            .is_some_and(|q| !q.model.valid_temperature_model());
+                            .is_some_and(|q| !q.model.valid_temperature_model())
+                        || device
+                            .downcast_ref::<Mosfet>()
+                            .is_some_and(|m| !m.model.valid_temperature_model());
                     if invalid {
                         return Err(SpicError::Analysis(format!(
                             "{:?} '{}' model out of range at {temperature} °C",

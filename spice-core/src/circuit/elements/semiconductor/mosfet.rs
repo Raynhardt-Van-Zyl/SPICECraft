@@ -27,6 +27,10 @@ pub struct MosfetModel {
     pub phi: f64,
     pub width: f64,
     pub length: f64,
+    /// Reference temperature for KP, PHI and VTO, in degrees Celsius.
+    pub tnom: f64,
+    /// Operating temperature of this instance, in degrees Celsius.
+    pub temperature_c: f64,
 }
 
 impl Default for MosfetModel {
@@ -40,8 +44,95 @@ impl Default for MosfetModel {
             phi: 0.6,
             width: 1e-5,
             length: 1e-6,
+            tnom: 27.0,
+            temperature_c: 27.0,
         }
     }
+}
+
+struct ChannelParameters {
+    beta: f64,
+    phi: f64,
+    threshold: f64,
+}
+
+impl MosfetModel {
+    fn polarity_sign(&self) -> f64 {
+        match self.polarity {
+            MosfetPolarity::Nmos => 1.0,
+            MosfetPolarity::Pmos => -1.0,
+        }
+    }
+
+    /// Long-channel silicon model. Express the threshold in the direction
+    /// of inversion, retaining the existing enhancement-mode |VTO| convention.
+    fn channel_parameters(&self) -> ChannelParameters {
+        let mut parameters = ChannelParameters {
+            beta: self.kp * self.width / self.length,
+            phi: self.phi,
+            threshold: self.vt0.abs(),
+        };
+        if self.temperature_c == self.tnom {
+            return parameters;
+        }
+
+        // Silicon bandgap in eV (Varshni relation). With fixed substrate
+        // doping, phi = 2 kT/q ln(N / ni) and ni ∝ T^(3/2) exp(-Eg/2kT).
+        let bandgap = |t: f64| 1.16 - 7.02e-4 * t * t / (t + 1108.0);
+        let t = self.temperature_c + 273.15;
+        let t0 = self.tnom + 273.15;
+        let ratio = t / t0;
+        let vt = VT * (t / 300.15);
+        let eg = bandgap(t);
+        let eg0 = bandgap(t0);
+        let phi = ratio * (self.phi - eg0) + eg - 3.0 * vt * ratio.ln();
+        // Mobility sets beta. The gate work-function correction changes
+        // sign between polarities in this normalized voltage convention.
+        parameters.beta /= ratio * ratio.sqrt();
+        parameters.phi = phi;
+        parameters.threshold += 0.5 * (phi - self.phi + self.polarity_sign() * (eg0 - eg))
+            + self.gamma * (phi.sqrt() - self.phi.sqrt());
+        parameters
+    }
+
+    pub(crate) fn valid_temperature_model(&self) -> bool {
+        let parameters = self.channel_parameters();
+        [self.temperature_c, self.tnom]
+            .into_iter()
+            .all(|t| t.is_finite() && t > -273.15)
+            && [
+                self.kp,
+                self.width,
+                self.length,
+                self.phi,
+                parameters.beta,
+                parameters.phi,
+            ]
+            .into_iter()
+            .all(|value| value.is_finite() && value > 0.0)
+            && [self.lambda, self.gamma]
+                .into_iter()
+                .all(|value| value.is_finite() && value >= 0.0)
+            && parameters.threshold.is_finite()
+    }
+}
+
+/// Channel coordinates are measured from the injecting terminal, which
+/// becomes the drain pin when the device is operated in reverse.
+pub(crate) struct ChannelBias {
+    pub(crate) reverse: bool,
+    pub(crate) polarity: f64,
+    pub(crate) overdrive: f64,
+    pub(crate) drain: f64,
+    pub(crate) beta: f64,
+    body_factor: f64,
+}
+
+struct Linearization {
+    ids: f64,
+    gm: f64,
+    gds: f64,
+    gmb: f64,
 }
 
 impl Mosfet {
@@ -62,68 +153,105 @@ impl Mosfet {
         }
     }
 
-    pub fn ids(&self, vgs: f64, vds: f64, vbs: f64) -> (f64, f64, f64) {
-        let polarity = match self.model.polarity {
-            MosfetPolarity::Nmos => 1.0,
-            MosfetPolarity::Pmos => -1.0,
-        };
-        let vgs_eff = polarity * vgs;
-        let vds_eff = polarity * vds;
-        let vbs_eff = polarity * vbs;
-        let vt = self.model.vt0.abs()
-            + self.model.gamma * (vbs_eff.abs().sqrt() - self.model.phi.sqrt());
-        let beta = self.model.kp * self.model.width / self.model.length;
-
-        let (ids, gm, gds) = if vgs_eff < vt {
-            (0.0, 0.0, 0.0)
-        } else if vds_eff < vgs_eff - vt {
-            let ids = beta
-                * (vgs_eff - vt - vds_eff / 2.0)
-                * vds_eff
-                * (1.0 + self.model.lambda * vds_eff);
-            let gm = beta * vds_eff * (1.0 + self.model.lambda * vds_eff);
-            let gds = beta * (vgs_eff - vt - vds_eff) * (1.0 + self.model.lambda * vds_eff)
-                + beta * self.model.lambda * (vgs_eff - vt - vds_eff / 2.0) * vds_eff;
-            (ids, gm, gds)
+    pub(crate) fn channel_bias(&self, vgs: f64, vds: f64, vbs: f64) -> ChannelBias {
+        let polarity = self.model.polarity_sign();
+        let drain = polarity * vds;
+        let reference = drain.min(0.0);
+        let body = polarity * vbs - reference;
+        let ChannelParameters {
+            beta,
+            phi,
+            threshold,
+        } = self.model.channel_parameters();
+        let root = phi.sqrt();
+        // For forward substrate bias continue the square root along its
+        // tangent at zero. This models channel charge only, not junctions.
+        let (depletion, slope) = if body <= 0.0 {
+            let value = (phi - body).sqrt();
+            (value, 0.5 / value)
         } else {
-            let ids = beta / 2.0 * (vgs_eff - vt).powi(2) * (1.0 + self.model.lambda * vds_eff);
-            let gm = beta * (vgs_eff - vt) * (1.0 + self.model.lambda * vds_eff);
-            let gds = beta / 2.0 * self.model.lambda * (vgs_eff - vt).powi(2);
-            (ids, gm, gds)
+            let value = root - body * 0.5 / root;
+            if value > 0.0 {
+                (value, 0.5 / root)
+            } else {
+                (0.0, 0.0)
+            }
         };
-
-        (polarity * ids, gm, gds)
+        let threshold = threshold + self.model.gamma * (depletion - root);
+        ChannelBias {
+            reverse: drain < 0.0,
+            polarity,
+            overdrive: polarity * vgs - reference - threshold,
+            drain: drain.abs(),
+            beta,
+            body_factor: self.model.gamma * slope,
+        }
     }
 
-    fn finite_conductance(gds: f64) -> f64 {
-        if gds.is_finite() {
-            gds.max(1e-12)
-        } else {
-            1e-12
+    fn linearization(&self, vgs: f64, vds: f64, vbs: f64) -> Linearization {
+        let bias = self.channel_bias(vgs, vds, vbs);
+        let ChannelBias {
+            overdrive,
+            drain,
+            beta,
+            ..
+        } = bias;
+        // Integrating channel charge up to pinch-off gives the same
+        // expression for cutoff, linear and saturation regions.
+        let conducting = if overdrive <= 0.0 { 0.0 } else { overdrive };
+        let drop = drain.min(conducting);
+        let current = beta * drop * (conducting - 0.5 * drop);
+        let modulation = 1.0 + self.model.lambda * drain;
+        let gm = beta * drop * modulation;
+        let gmb = gm * bias.body_factor;
+        let gds = beta * (conducting - drop) * modulation + self.model.lambda * current;
+        // In reverse, the local Vgd and Vbd both vary with external Vds.
+        let direction = if bias.reverse { -1.0 } else { 1.0 };
+        Linearization {
+            ids: bias.polarity * direction * current * modulation,
+            gm: direction * gm,
+            gds: if bias.reverse { gds + gm + gmb } else { gds },
+            gmb: direction * gmb,
         }
+    }
+
+    /// Drain current and its derivatives with respect to the external
+    /// gate-source and drain-source voltages, holding body-source bias fixed.
+    pub fn ids(&self, vgs: f64, vds: f64, vbs: f64) -> (f64, f64, f64) {
+        let point = self.linearization(vgs, vds, vbs);
+        (point.ids, point.gm, point.gds)
+    }
+
+    fn stamp_coefficients(&self, vgs: f64, vds: f64, vbs: f64) -> ([(usize, f64); 4], f64) {
+        let Linearization { ids, gm, gds, gmb } = self.linearization(vgs, vds, vbs);
+        // Apply the conductance floor to the local channel in either
+        // direction, retaining the current at the point of linearization.
+        let gds = gds.max(1e-12 + (-gm - gmb).max(0.0));
+        let equivalent = ids - (gds * vds + gm * vgs + gmb * vbs);
+        (
+            [
+                (self.node_d, gds),
+                (self.node_g, gm),
+                (self.node_s, -(gds + gm + gmb)),
+                (self.node_b, gmb),
+            ],
+            equivalent,
+        )
     }
 
     fn stamp_small_signal(
         &self,
         eq: &mut crate::stamping::ComplexEquationSystem,
-        gm: f64,
-        gds: f64,
+        vgs: f64,
+        vds: f64,
+        vbs: f64,
     ) {
-        // Match the DC model's linearization: dId = gm * dVgs + gds * dVds.
-        let gds = if gds.is_finite() {
-            Self::finite_conductance(gds)
-        } else {
-            gds
-        };
+        let (gains, _) = self.stamp_coefficients(vgs, vds, vbs);
         for (row, sign) in [(self.node_d, 1.0), (self.node_s, -1.0)] {
             if row == 0 {
                 continue;
             }
-            for (col, gain) in [
-                (self.node_d, gds),
-                (self.node_g, gm),
-                (self.node_s, -(gds + gm)),
-            ] {
+            for (col, gain) in gains {
                 if col > 0 {
                     eq.add_matrix(row - 1, col - 1, Complex64::new(sign * gain, 0.0));
                 }
@@ -138,36 +266,17 @@ impl Mosfet {
         vds: f64,
         vbs: f64,
     ) {
-        let n = eq.num_nodes;
-        let (ids, gm_raw, gds_raw) = self.ids(vgs, vds, vbs);
-        let gm = if gm_raw.is_finite() { gm_raw } else { 0.0 };
-        let gds = Self::finite_conductance(gds_raw);
-        let i_eq = ids - gds * vds - gm * vgs;
-
-        let idx_d = self.node_d.saturating_sub(1);
-        let idx_g = self.node_g.saturating_sub(1);
-        let idx_s = self.node_s.saturating_sub(1);
-
-        if self.node_d > 0 && self.node_d <= n {
-            eq.add_matrix(idx_d, idx_d, gds);
-            if self.node_g > 0 && self.node_g <= n {
-                eq.add_matrix(idx_d, idx_g, gm);
+        let (gains, equivalent) = self.stamp_coefficients(vgs, vds, vbs);
+        for (row, sign) in [(self.node_d, 1.0), (self.node_s, -1.0)] {
+            if row == 0 || row > eq.num_nodes {
+                continue;
             }
-            if self.node_s > 0 && self.node_s <= n {
-                eq.add_matrix(idx_d, idx_s, -(gds + gm));
+            for (col, gain) in gains {
+                if col > 0 && col <= eq.num_nodes {
+                    eq.add_matrix(row - 1, col - 1, sign * gain);
+                }
             }
-            eq.add_rhs(idx_d, -i_eq);
-        }
-
-        if self.node_s > 0 && self.node_s <= n {
-            eq.add_matrix(idx_s, idx_s, gds + gm);
-            if self.node_d > 0 && self.node_d <= n {
-                eq.add_matrix(idx_s, idx_d, -gds);
-            }
-            if self.node_g > 0 && self.node_g <= n {
-                eq.add_matrix(idx_s, idx_g, -gm);
-            }
-            eq.add_rhs(idx_s, i_eq);
+            eq.add_rhs(row - 1, -sign * equivalent);
         }
     }
 }
@@ -203,8 +312,7 @@ impl Element for Mosfet {
     }
 
     fn stamp_ac(&self, eq: &mut crate::stamping::ComplexEquationSystem, _omega: f64) {
-        let (_, gm, gds) = self.ids(0.0, 0.0, 0.0);
-        self.stamp_small_signal(eq, gm, gds);
+        self.stamp_small_signal(eq, 0.0, 0.0, 0.0);
     }
 
     fn stamp_ac_operating_point(
@@ -215,7 +323,7 @@ impl Element for Mosfet {
         element_id: usize,
     ) {
         if let Some(bias) = state.mosfet_state(element_id) {
-            self.stamp_small_signal(eq, bias.gm, bias.gds);
+            self.stamp_small_signal(eq, bias.vgs, bias.vds, bias.vbs);
         } else {
             self.stamp_ac(eq, omega);
         }
@@ -245,6 +353,14 @@ impl Element for Mosfet {
             .unwrap_or_else(MosfetState::zero);
         self.stamp_linearized(eq, mos_state.vgs, mos_state.vds, mos_state.vbs);
         let _ = dt;
+    }
+
+    fn set_temperature(&mut self, temperature_c: f64) {
+        self.model.temperature_c = temperature_c;
+    }
+
+    fn get_temperature(&self) -> f64 {
+        self.model.temperature_c
     }
 
     fn as_any(&self) -> &dyn Any {

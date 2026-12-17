@@ -345,16 +345,11 @@ impl<'a> NetlistParser<'a> {
                             nodes::get_or_create_node(node_b_name, &mut node_map, &mut flattened);
 
                         let mut mosfet = Mosfet::new(name, node_d, node_g, node_s, node_b);
-                        if let Ok(model) = model_registry.mosfet_model(&model_name) {
-                            mosfet.model = model;
-                        }
-                        for (key, value) in Self::parse_assignments(&parts[6..], &params) {
-                            match key.as_str() {
-                                "W" => mosfet.model.width = value,
-                                "L" => mosfet.model.length = value,
-                                _ => {}
-                            }
-                        }
+                        let parameters = Self::parse_assignments(&parts[6..], &params)
+                            .into_iter()
+                            .collect();
+                        mosfet.model =
+                            model_registry.mosfet_model(name, &model_name, &parameters)?;
                         flattened.add_element(Box::new(mosfet));
                     }
                 }

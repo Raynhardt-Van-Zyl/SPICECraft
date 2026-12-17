@@ -105,7 +105,7 @@ impl SubcircuitAssembler<'_, '_> {
                 signal.add_to_circuit(&name, nodes, self.params, self.circuit);
             }
             SubcircuitBodyKind::Bjt => self.add_bjt(scope, &name, &fields)?,
-            SubcircuitBodyKind::Mosfet => self.add_mosfet(scope, &name, &fields),
+            SubcircuitBodyKind::Mosfet => self.add_mosfet(scope, &name, &fields)?,
             SubcircuitBodyKind::SubcircuitInstance => {
                 unreachable!("the library expands subcircuit calls before emitting elements");
             }
@@ -143,20 +143,17 @@ impl SubcircuitAssembler<'_, '_> {
         Ok(())
     }
 
-    fn add_mosfet(&mut self, scope: &mut InstanceScope, name: &str, fields: &[&str]) {
+    fn add_mosfet(&mut self, scope: &mut InstanceScope, name: &str, fields: &[&str]) -> Result<()> {
         let [drain, gate, source, body] =
             self.bind_nodes(scope, [fields[1], fields[2], fields[3], fields[4]]);
         let mut mosfet = Mosfet::new(name, drain, gate, source, body);
-        if let Ok(model) = self.model_registry.mosfet_model(fields[5]) {
-            mosfet.model = model;
-        }
-        for (parameter, value) in NetlistParser::parse_assignments(&fields[6..], self.params) {
-            match parameter.as_str() {
-                "W" => mosfet.model.width = value,
-                "L" => mosfet.model.length = value,
-                _ => {}
-            }
-        }
+        let parameters = NetlistParser::parse_assignments(&fields[6..], self.params)
+            .into_iter()
+            .collect();
+        mosfet.model = self
+            .model_registry
+            .mosfet_model(name, fields[5], &parameters)?;
         self.circuit.add_element(Box::new(mosfet));
+        Ok(())
     }
 }
