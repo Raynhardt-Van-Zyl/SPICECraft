@@ -483,7 +483,8 @@ fn assembler_lowers_typed_current_controlled_sources_without_source_text() {
         .run(&cccs_assembly.circuit)
         .expect("CCCS circuit should simulate");
     let cccs_out = cccs_assembly.circuit.get_node_index("out").unwrap() - 1;
-    assert!((cccs_result[cccs_out] + 3.0).abs() < 1e-3);
+    // I(VS) = -1 mA, so the F load voltage is -1k * 3 * I(VS).
+    assert!((cccs_result[cccs_out] - 3.0).abs() < 1e-3);
 
     let mut ccvs_document = NetlistDocument::new("");
     ccvs_document.components = vec![
@@ -518,7 +519,8 @@ fn assembler_lowers_typed_current_controlled_sources_without_source_text() {
         .run(&ccvs_assembly.circuit)
         .expect("CCVS circuit should simulate");
     let ccvs_out = ccvs_assembly.circuit.get_node_index("out").unwrap() - 1;
-    assert!((ccvs_result[ccvs_out] - 2.0).abs() < 1e-3);
+    // H sets its own voltage to 2k * I(VS).
+    assert!((ccvs_result[ccvs_out] + 2.0).abs() < 1e-3);
 }
 
 #[test]

@@ -77,7 +77,12 @@ mod tests {
         let solution = mna.solve_dc().unwrap();
         let node_solution = mna.node_solution(&solution);
 
-        assert!((node_solution[out - 1] - 1.0).abs() < 1e-5);
+        // V1 supplies 1 mA, so its signed current is -1 mA. H1 imposes
+        // -1 V and draws +1 A from the grounded 1 ohm load.
+        let branches = mna.branch_current_solution(&solution);
+        assert!((branches["v1"] + 1e-3).abs() < 1e-10);
+        assert!((node_solution[out - 1] + 1.0).abs() < 1e-5);
+        assert!((branches["h1"] - 1.0).abs() < 1e-5);
     }
 
     #[test]

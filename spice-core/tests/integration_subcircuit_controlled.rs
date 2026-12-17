@@ -79,10 +79,11 @@ fn repeated_nested_stages_resolve_forward_branches_and_differential_nodes() {
         assert_eq!((h.sense_node_p, h.sense_node_n), (probe, pin));
 
         // Vsense drives the 1k input resistance, with signed branch current
-        // -(Vin - Vref)/1k. F and H use the engine's source-current convention.
+        // -(Vin - Vref)/1k. The F load sees -Rf * gain * I(Vsense),
+        // while H sets the voltage directly to Rm * I(Vsense).
         let current = ac.branch_currents[&branch.to_ascii_lowercase()];
         assert!((current + (signal - ac_ref) / 1000.).norm() < 1e-10);
-        for (output, gain) in [('e', 2.), ('g', -1.), ('f', -3.), ('h', 1.)] {
+        for (output, gain) in [('e', 2.), ('g', -1.), ('f', 3.), ('h', -1.)] {
             let index = node(&circuit, &format!("{output}{stage}"));
             let expected = reference + gain * (input - reference);
             let expected_ac = ac_ref + gain * (signal - ac_ref);
@@ -118,8 +119,8 @@ fn local_pwl_control_changes_the_sensed_current_during_transient_analysis() {
     assert!(trace.time_points.contains(&1.));
     for (&time, row) in trace.time_points.iter().zip(&trace.voltages) {
         let drive = 4. * time.min(2. - time);
-        assert!((row[f] + 2. * drive).abs() < 1e-7);
-        assert!((row[h] + 0.5 * drive).abs() < 1e-7);
+        assert!((row[f] - 2. * drive).abs() < 1e-7);
+        assert!((row[h] - 0.5 * drive).abs() < 1e-7);
     }
 }
 
