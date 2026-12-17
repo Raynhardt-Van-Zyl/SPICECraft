@@ -35,3 +35,60 @@ fn parser_reads_current_source_dc_value() {
         .unwrap();
     assert_eq!(source.value, 1e-3);
 }
+
+#[test]
+fn invalid_supply_specs_keep_the_source_name_and_error() {
+    for source in [
+        "V1 in 0 DC",
+        "I1 in 0 AC",
+        "V1 in 0 DC 5 AC",
+        "I1 in 0 DC {missing}",
+        "V1 in 0 AC 1e999",
+        "I1 in 0 1m bogus",
+        "V1 in 0 SIN(0 1)",
+        "V1 in 0 PWL(0 3 1m)",
+        "I1 in 0 PULSE(0 1",
+    ] {
+        let deck = format!("* bad source\n{source}\nR1 in 0 1k\n");
+        let error = parse_netlist(&deck).err().expect(source);
+        assert!(error.to_string().contains(&source[..2]), "{error}");
+
+        let nested = format!("* bad source\n.SUBCKT src in\n{source}\n.ENDS\nX1 in src\n");
+        let error = parse_netlist(&nested).err().expect(source);
+        assert!(
+            error.to_string().contains(&format!("X1.{}", &source[..2])),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn dc_ac_and_waveform_are_independent_regardless_of_order() {
+    for args in [
+        "DC 4 AC 2 45 SIN(0 1 1k)",
+        "SIN(0 1 1k) AC 2 45 DC 4",
+        "4 SIN(0 1 1k) AC 2 45",
+    ] {
+        let circuit = parse_netlist(&format!("V1 out 0 {args} ; comment")).unwrap();
+        let source = circuit.elements()[0]
+            .as_any()
+            .downcast_ref::<VoltageSource>()
+            .unwrap();
+        assert_eq!(
+            (source.value, source.ac_magnitude, source.ac_phase),
+            (4., 2., 45.)
+        );
+        assert_eq!(source.waveform.as_ref().unwrap().value_at(0.00025), 1.);
+    }
+}
+
+#[test]
+fn implicit_pwl_bias_uses_the_first_voltage_instead_of_the_timestamp() {
+    let circuit = parse_netlist("V1 out 0 AC 2 PWL(0 4 1m 5)").unwrap();
+    let source = circuit.elements()[0]
+        .as_any()
+        .downcast_ref::<VoltageSource>()
+        .unwrap();
+    assert_eq!(source.value, 4.);
+    assert_eq!(source.ac_magnitude, 2.);
+}

@@ -15,7 +15,7 @@ impl<'a> NetlistParser<'a> {
             if trimmed.is_empty() || trimmed.starts_with('*') || trimmed.starts_with('.') {
                 continue;
             }
-            let parts: Vec<&str> = Self::split_line(trimmed);
+            let parts: Vec<&str> = Self::split_line_before_comment(trimmed);
             if parts.len() < 4 {
                 continue;
             }
@@ -48,7 +48,7 @@ impl<'a> NetlistParser<'a> {
             if trimmed.is_empty() || trimmed.starts_with('*') || trimmed.starts_with('.') {
                 continue;
             }
-            let parts: Vec<&str> = Self::split_line(trimmed);
+            let parts: Vec<&str> = Self::split_line_before_comment(trimmed);
             if parts.len() < 4 {
                 continue;
             }

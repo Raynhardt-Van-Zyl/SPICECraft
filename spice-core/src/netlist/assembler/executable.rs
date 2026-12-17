@@ -53,7 +53,7 @@ impl<'a> NetlistParser<'a> {
                 continue;
             }
 
-            let parts: Vec<&str> = Self::split_line(trimmed);
+            let parts: Vec<&str> = Self::split_line_before_comment(trimmed);
             if parts.is_empty() {
                 continue;
             }

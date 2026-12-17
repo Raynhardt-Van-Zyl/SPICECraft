@@ -1,6 +1,9 @@
 use super::types::SourceSpec;
 use crate::circuit::elements::SourceWaveform;
-use crate::Result;
+use crate::{
+    expression::{parse_behavioral_expr, EvalContext},
+    Result, SpicError,
+};
 use std::collections::HashMap;
 
 impl<'a> super::NetlistParser<'a> {
@@ -15,63 +18,58 @@ impl<'a> super::NetlistParser<'a> {
             waveform: None,
         };
 
-        if parts.is_empty() {
-            return Ok(spec);
-        }
-
         let mut i = 0;
         let mut saw_dc = false;
+        let mut saw_ac = false;
         while i < parts.len() {
             let upper = parts[i].to_uppercase();
             match upper.as_str() {
-                "DC" => {
-                    let value = parts.get(i + 1).ok_or_else(|| {
-                        crate::SpicError::Parse("DC source is missing a value".into())
-                    })?;
-                    spec.dc_value = Self::eval_param_value(value, params);
+                "DC" if !saw_dc => {
+                    let value = parts
+                        .get(i + 1)
+                        .ok_or_else(|| SpicError::Parse("DC source is missing a value".into()))?;
+                    spec.dc_value = source_value(value, params)?;
                     saw_dc = true;
                     i += 2;
                 }
-                "AC" => {
+                "AC" if !saw_ac => {
                     let magnitude = parts.get(i + 1).ok_or_else(|| {
-                        crate::SpicError::Parse("AC source is missing a magnitude".into())
+                        SpicError::Parse("AC source is missing a magnitude".into())
                     })?;
-                    spec.ac_magnitude = Self::eval_param_value(magnitude, params);
-                    spec.ac_phase = parts
-                        .get(i + 2)
-                        .map(|value| Self::eval_param_value(value, params))
-                        .unwrap_or(0.0);
-                    i += if parts.get(i + 2).is_some() { 3 } else { 2 };
+                    spec.ac_magnitude = source_value(magnitude, params)?;
+                    saw_ac = true;
+                    i += 2;
+                    if let Some(phase) = parts.get(i) {
+                        if !phase.eq_ignore_ascii_case("DC") && !is_waveform(phase) {
+                            spec.ac_phase = source_value(phase, params)?;
+                            i += 1;
+                        }
+                    }
                 }
-                _ if upper.starts_with("SIN") => {
-                    spec.waveform = Self::parse_source_waveform(parts, i, params);
-                    spec.dc_value =
-                        Self::parse_function_first_value(parts, i, params).unwrap_or(0.0);
-                    i = parts.len();
+                _ if is_waveform(&upper) && spec.waveform.is_none() => {
+                    let end = parts[i..]
+                        .iter()
+                        .position(|part| part.ends_with(')'))
+                        .map(|n| i + n + 1)
+                        .ok_or_else(|| SpicError::Parse("unterminated source waveform".into()))?;
+                    let wave = Self::parse_source_waveform(&parts[i..end], params)?;
+                    if !saw_dc {
+                        spec.dc_value = match &wave {
+                            SourceWaveform::Sin { offset, .. } => *offset,
+                            SourceWaveform::Pulse { initial, .. } => *initial,
+                            SourceWaveform::Pwl { .. } => wave.value_at(0.0),
+                        };
+                    }
+                    spec.waveform = Some(wave);
+                    i = end;
                 }
-                _ if upper.starts_with("PULSE") => {
-                    spec.waveform = Self::parse_source_waveform(parts, i, params);
-                    spec.dc_value =
-                        Self::parse_function_first_value(parts, i, params).unwrap_or(0.0);
-                    i = parts.len();
-                }
-                _ if upper.starts_with("PWL") => {
-                    spec.waveform = Self::parse_source_waveform(parts, i, params);
-                    spec.dc_value =
-                        Self::parse_function_first_value(parts, i, params).unwrap_or(0.0);
-                    i = parts.len();
-                }
-                _ if upper.starts_with("EXP") => {
-                    spec.dc_value =
-                        Self::parse_function_first_value(parts, i, params).unwrap_or(0.0);
-                    i = parts.len();
-                }
-                _ if !saw_dc && i == 0 => {
-                    spec.dc_value = Self::eval_param_value(parts[i], params);
+                _ if i == 0 => {
+                    spec.dc_value = source_value(parts[i], params)?;
+                    saw_dc = true;
                     i += 1;
                 }
                 _ => {
-                    return Err(crate::SpicError::Parse(format!(
+                    return Err(SpicError::Parse(format!(
                         "unsupported independent source token '{}'",
                         parts[i]
                     )));
@@ -97,20 +95,22 @@ impl<'a> super::NetlistParser<'a> {
         }
     }
 
-    pub(crate) fn parse_source_waveform(
+    fn parse_source_waveform(
         parts: &[&str],
-        start: usize,
         params: &HashMap<String, f64>,
-    ) -> Option<SourceWaveform> {
-        let function_name = parts[start]
-            .split_once('(')
-            .map(|(name, _)| name)
-            .unwrap_or(parts[start])
-            .to_uppercase();
-        let values = Self::parse_function_values(parts, start, params);
-
-        match function_name.as_str() {
-            "SIN" if values.len() >= 3 => Some(SourceWaveform::Sin {
+    ) -> Result<SourceWaveform> {
+        let joined = parts.join(" ");
+        let invalid = || SpicError::Parse(format!("invalid source waveform '{joined}'"));
+        let (name, args) = joined.split_once('(').ok_or_else(invalid)?;
+        let values = args
+            .strip_suffix(')')
+            .ok_or_else(invalid)?
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|v| !v.is_empty())
+            .map(|v| source_value(v, params))
+            .collect::<Result<Vec<_>>>()?;
+        match name.trim().to_ascii_uppercase().as_str() {
+            "SIN" if (3..=6).contains(&values.len()) => Ok(SourceWaveform::Sin {
                 offset: values[0],
                 amplitude: values[1],
                 frequency: values[2],
@@ -118,9 +118,9 @@ impl<'a> super::NetlistParser<'a> {
                 damping: values.get(4).copied().unwrap_or(0.0),
                 phase_deg: values.get(5).copied().unwrap_or(0.0),
             }),
-            "PULSE" if values.len() >= 2 => {
+            "PULSE" if (2..=7).contains(&values.len()) => {
                 let rise = values.get(3).copied().unwrap_or(0.0);
-                Some(SourceWaveform::Pulse {
+                Ok(SourceWaveform::Pulse {
                     initial: values[0],
                     pulsed: values[1],
                     delay: values.get(2).copied().unwrap_or(0.0),
@@ -130,7 +130,7 @@ impl<'a> super::NetlistParser<'a> {
                     period: values.get(6).copied().unwrap_or(f64::INFINITY),
                 })
             }
-            "PWL" if values.len() >= 2 => {
+            "PWL" if !values.is_empty() && values.len().is_multiple_of(2) => {
                 let mut points: Vec<(f64, f64)> = values
                     .as_chunks::<2>()
                     .0
@@ -138,37 +138,37 @@ impl<'a> super::NetlistParser<'a> {
                     .map(|&[time, value]| (time, value))
                     .collect();
                 points.sort_by(|a, b| a.0.total_cmp(&b.0));
-                Some(SourceWaveform::Pwl { points })
+                Ok(SourceWaveform::Pwl { points })
             }
-            _ => None,
+            _ => Err(invalid()),
         }
     }
+}
 
-    pub(crate) fn parse_function_first_value(
-        parts: &[&str],
-        start: usize,
-        params: &HashMap<String, f64>,
-    ) -> Option<f64> {
-        Self::parse_function_values(parts, start, params)
-            .first()
-            .copied()
-    }
+fn is_waveform(value: &str) -> bool {
+    matches!(
+        value
+            .split('(')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase()
+            .as_str(),
+        "PULSE" | "SIN" | "PWL"
+    )
+}
 
-    pub(crate) fn parse_function_values(
-        parts: &[&str],
-        start: usize,
-        params: &HashMap<String, f64>,
-    ) -> Vec<f64> {
-        let joined = parts[start..].join(" ");
-        let Some(open) = joined.find('(') else {
-            return Vec::new();
-        };
-        let close = joined.rfind(')').unwrap_or(joined.len());
-        let inner = &joined[open + 1..close];
-        inner
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .filter(|value| !value.is_empty())
-            .map(|value| Self::eval_param_value(value, params))
-            .collect()
+fn source_value(token: &str, params: &HashMap<String, f64>) -> Result<f64> {
+    // Avoid allocating a copy of the parameter table for every literal PWL sample.
+    if let Some(value) = crate::netlist::ParameterStep::literal_value(token) {
+        return Ok(value);
     }
+    parse_behavioral_expr(token)
+        .and_then(|expr| {
+            expr.evaluate(&EvalContext {
+                params: params.clone(),
+                ..EvalContext::default()
+            })
+        })
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| SpicError::Parse(format!("invalid source value '{token}'")))
 }

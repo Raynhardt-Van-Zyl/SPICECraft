@@ -25,7 +25,7 @@ use crate::{
         parameter_sweep::TrialValues,
         subcircuit::{ComponentOrigin, ScopeNames, SubcircuitLibrary},
         ComponentKind, ComponentPayload, ControlSpec, LossyLineParams, NetlistDocument,
-        SourceSignal, SwitchControlSpec,
+        SwitchControlSpec,
     },
     Result, SpicError,
 };
@@ -492,20 +492,4 @@ fn supports_direct_assembly(kind: &ComponentKind, payload: &ComponentPayload) ->
                 ComponentPayload::Raw
             )
     )
-}
-
-fn source_signal_from_fields(fields: &[&str], params: &HashMap<String, f64>) -> SourceSignal {
-    crate::parser::NetlistParser::parse_independent_source(fields, params)
-        .map(|source| SourceSignal {
-            dc_value: source.dc_value,
-            ac_magnitude: source.ac_magnitude,
-            ac_phase: source.ac_phase,
-            waveform: source.waveform,
-        })
-        .unwrap_or(SourceSignal {
-            dc_value: 0.0,
-            ac_magnitude: 0.0,
-            ac_phase: 0.0,
-            waveform: None,
-        })
 }

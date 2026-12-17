@@ -1,5 +1,4 @@
 use super::super::{behavioral::BehavioralSignal, models::ModelRegistry};
-use super::source_signal_from_fields;
 use crate::{
     circuit::{
         elements::{Capacitor, CurrentSource, Inductor, Mosfet, Resistor, VoltageSource, BJT},
@@ -70,7 +69,10 @@ impl SubcircuitAssembler<'_, '_> {
             }
             SubcircuitBodyKind::VoltageSource => {
                 let [node_p, node_n] = self.bind_nodes(scope, [fields[1], fields[2]]);
-                let source = source_signal_from_fields(&fields[3..], self.params);
+                let source = NetlistParser::parse_independent_source(&fields[3..], self.params)
+                    .map_err(|err| {
+                        SpicError::Circuit(format!("subcircuit element '{name}': {err}"))
+                    })?;
                 let mut voltage_source = VoltageSource::dc(&name, node_p, node_n, source.dc_value);
                 voltage_source.ac_magnitude = source.ac_magnitude;
                 voltage_source.ac_phase = source.ac_phase;
@@ -79,7 +81,10 @@ impl SubcircuitAssembler<'_, '_> {
             }
             SubcircuitBodyKind::CurrentSource => {
                 let [node_p, node_n] = self.bind_nodes(scope, [fields[1], fields[2]]);
-                let source = source_signal_from_fields(&fields[3..], self.params);
+                let source = NetlistParser::parse_independent_source(&fields[3..], self.params)
+                    .map_err(|err| {
+                        SpicError::Circuit(format!("subcircuit element '{name}': {err}"))
+                    })?;
                 let mut current_source = CurrentSource::new(&name, node_p, node_n, source.dc_value);
                 current_source.ac_magnitude = source.ac_magnitude;
                 current_source.ac_phase = source.ac_phase;

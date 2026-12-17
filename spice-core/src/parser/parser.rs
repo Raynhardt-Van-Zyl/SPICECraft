@@ -65,7 +65,7 @@ impl<'a> NetlistParser<'a> {
     }
 
     pub fn parse_document(&mut self) -> Result<NetlistDocument> {
-        Ok(self.build_document(self.collect_catalog()?))
+        self.build_document(self.collect_catalog()?)
     }
 
     pub fn parse_prepared_document(&mut self) -> Result<PreparedNetlist> {
@@ -79,64 +79,62 @@ impl<'a> NetlistParser<'a> {
                 _ => Ok(step),
             }
         });
-        let document = self.build_document(catalog);
+        let document = self.build_document(catalog)?;
         Ok(PreparedNetlist::from_parsed(document, declarations, step))
     }
 
-    fn build_document(&self, catalog: catalog::NetlistCatalog) -> NetlistDocument {
+    fn build_document(&self, catalog: catalog::NetlistCatalog) -> Result<NetlistDocument> {
         let source_text = self.lines.join("\n");
         let (title, body) = self.title_and_body(&catalog.params);
 
         let mut in_control_block = false;
         let mut in_subcircuit = false;
-        let mut components: Vec<ComponentSpec> = body
-            .iter()
-            .filter_map(|line| {
-                let trimmed = line.trim();
-                let upper = trimmed.to_uppercase();
-                if upper.starts_with(".CONTROL") {
-                    in_control_block = true;
-                    return None;
-                }
-                if upper.starts_with(".ENDC") {
-                    in_control_block = false;
-                    return None;
-                }
-                if upper.starts_with(".SUBCKT") {
-                    in_subcircuit = true;
-                    return None;
-                }
-                if upper.starts_with(".ENDS") || upper.starts_with(".ENDE") {
-                    in_subcircuit = false;
-                    return None;
-                }
-                if in_control_block {
-                    return None;
-                }
-                if in_subcircuit {
-                    return None;
-                }
-                if Self::should_skip_assembly_line(trimmed, &catalog.params) {
-                    return None;
-                }
-                let mut fields = Self::split_line(trimmed);
-                let kind = ComponentKind::from_designator(fields.first()?);
-                if kind == ComponentKind::SubcircuitInstance {
-                    fields = Self::split_line_before_comment(trimmed);
-                }
-                let name = fields.first()?.to_string();
-                let pins = component_pins(&kind, &fields);
-                let payload = component_payload(&kind, &fields, &catalog.params);
-                Some(ComponentSpec {
-                    name,
-                    kind,
-                    pins,
-                    payload,
-                    raw_fields: fields.iter().map(|field| field.to_string()).collect(),
-                    source_line: trimmed.to_string(),
-                })
-            })
-            .collect();
+        let mut components = Vec::new();
+        for line in body {
+            let trimmed = line.trim();
+            let upper = trimmed.to_uppercase();
+            if upper.starts_with(".CONTROL") {
+                in_control_block = true;
+                continue;
+            }
+            if upper.starts_with(".ENDC") {
+                in_control_block = false;
+                continue;
+            }
+            if upper.starts_with(".SUBCKT") {
+                in_subcircuit = true;
+                continue;
+            }
+            if upper.starts_with(".ENDS") || upper.starts_with(".ENDE") {
+                in_subcircuit = false;
+                continue;
+            }
+            if in_control_block {
+                continue;
+            }
+            if in_subcircuit {
+                continue;
+            }
+            if Self::should_skip_assembly_line(trimmed, &catalog.params) {
+                continue;
+            }
+            let fields = Self::split_line_before_comment(trimmed);
+            let Some(&name) = fields.first() else {
+                continue;
+            };
+            let kind = ComponentKind::from_designator(name);
+            let pins = component_pins(&kind, &fields);
+            let payload = component_payload(&kind, &fields, &catalog.params)
+                .map_err(|err| crate::SpicError::Parse(format!("source '{name}': {err}")))?;
+            components.push(ComponentSpec {
+                name: name.to_string(),
+                kind,
+                pins,
+                payload,
+                raw_fields: fields.iter().map(|field| field.to_string()).collect(),
+                source_line: trimmed.to_string(),
+            });
+        }
         if let Some((ac_magnitude, ac_phase)) = catalog.default_ac_source {
             if let Some(ComponentPayload::IndependentSource { signal }) =
                 components.iter_mut().find_map(|component| {
@@ -160,7 +158,7 @@ impl<'a> NetlistParser<'a> {
             .filter_map(|line| parse_model_spec(line.trim(), &catalog.params))
             .collect();
 
-        NetlistDocument {
+        Ok(NetlistDocument {
             title: title.to_string(),
             components,
             models,
@@ -175,7 +173,7 @@ impl<'a> NetlistParser<'a> {
                 scalars: catalog.params,
             },
             source_text,
-        }
+        })
     }
 
     pub fn parse_full(&mut self) -> Result<ParsedNetlist> {
@@ -302,8 +300,8 @@ fn component_payload(
     kind: &ComponentKind,
     fields: &[&str],
     parameters: &HashMap<String, f64>,
-) -> ComponentPayload {
-    match kind {
+) -> Result<ComponentPayload> {
+    Ok(match kind {
         ComponentKind::Resistor | ComponentKind::Capacitor | ComponentKind::Inductor
             if fields.len() >= 4 =>
         {
@@ -312,19 +310,13 @@ fn component_payload(
             }
         }
         ComponentKind::VoltageSource | ComponentKind::CurrentSource if fields.len() >= 4 => {
-            let signal = NetlistParser::parse_independent_source(&fields[3..], parameters)
-                .map(|source| SourceSignal {
-                    dc_value: source.dc_value,
-                    ac_magnitude: source.ac_magnitude,
-                    ac_phase: source.ac_phase,
-                    waveform: source.waveform,
-                })
-                .unwrap_or(SourceSignal {
-                    dc_value: 0.0,
-                    ac_magnitude: 0.0,
-                    ac_phase: 0.0,
-                    waveform: None,
-                });
+            let source = NetlistParser::parse_independent_source(&fields[3..], parameters)?;
+            let signal = SourceSignal {
+                dc_value: source.dc_value,
+                ac_magnitude: source.ac_magnitude,
+                ac_phase: source.ac_phase,
+                waveform: source.waveform,
+            };
             ComponentPayload::IndependentSource { signal }
         }
         ComponentKind::Diode if fields.len() >= 4 => ComponentPayload::Diode {
@@ -412,7 +404,7 @@ fn component_payload(
             coupling: NetlistParser::eval_param_value(fields[3], parameters),
         },
         _ => ComponentPayload::Raw,
-    }
+    })
 }
 
 #[cfg(test)]
