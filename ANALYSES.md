@@ -131,8 +131,22 @@ bins. Sampling density still limits accuracy.
 `dc_component` is signed. `total_rms` covers the reported AC harmonics and
 `signal_rms` includes DC. THD is the root sum of squared higher harmonic amplitudes
 divided by the fundamental amplitude. The [tests](spice-core/tests/integration_fourier.rs)
-include a pure sine and a three-tone signal with 50% THD. The separate
-`DistortionAnalysis` still estimates device harmonics heuristically.
+include a pure sine and a three-tone signal with 50% THD.
+
+`DistortionAnalysis` computes the leading second and third harmonics of a weak
+single-tone AC input about the DC operating point. It uses peak phasors and solves
+the circuit again at twice and three times the drive frequency. The third harmonic
+includes mixing between the fundamental and second harmonic. Levels in dB are relative
+to the reference node's fundamental. Zero distortion gives −∞ dB. The combined
+percentage includes only these two harmonics.
+
+The [distortion tests](spice-core/tests/integration_distortion.rs) cover diodes with
+series resistance, BJTs and basic MOSFETs. Use a drive small enough to stay within
+the local device region. For clipping, use transient and Fourier analysis. Switches,
+nonlinear magnetic cores, JFETs, BSIM3, VDMOS, varying MOS body effect and MOS
+region boundaries are unsupported. The legacy analysis `temperature` field must
+remain at its default. Set operating temperatures on the devices for consistent bias
+and derivatives.
 
 ## Parser and Rust API notes
 
