@@ -29,6 +29,8 @@ pub enum RunOutput {
         stop_time: f64,
         result: TransientResult,
     },
+    /// Output-referred voltage amplitude density in V/√Hz. The point count
+    /// is the number of frequencies evaluated. Input noise is not computed.
     Noise {
         start: f64,
         stop: f64,

@@ -1,7 +1,7 @@
 use super::{ac_sweep_mode, ParameterSweepKind, TransientMeasurementRequest};
 use crate::{
     analysis::{ACSweepMode, WindowType},
-    netlist::AnalysisSpec,
+    netlist::{AnalysisSpec, VoltageNoiseSweep},
     parser::AcSweep,
 };
 
@@ -47,6 +47,7 @@ pub enum AnalysisRequest {
         start_time: f64,
         max_step: Option<f64>,
     },
+    /// Output voltage noise in V/√Hz with a fixed total logarithmic sample count.
     Noise {
         start: f64,
         stop: f64,
@@ -54,6 +55,10 @@ pub enum AnalysisRequest {
         output_node: String,
         ref_node: String,
     },
+    /// Output voltage noise in V/√Hz on a .NOISE LIN, DEC or OCT grid.
+    NoiseSweep(VoltageNoiseSweep),
+    /// Compatibility path for a raw .NOISE line from an older AnalysisSpec.
+    NoiseLine(String),
     PoleZero {
         input_node: Option<String>,
         output_node: Option<String>,
@@ -170,6 +175,8 @@ impl AnalysisRequest {
                     };
                 }
                 AnalysisSpec::OperatingPoint => return Self::OperatingPoint,
+                AnalysisSpec::NoiseSweep(sweep) => return Self::NoiseSweep(sweep.clone()),
+                AnalysisSpec::Noise(line) => return Self::NoiseLine(line.clone()),
                 _ => {}
             }
         }

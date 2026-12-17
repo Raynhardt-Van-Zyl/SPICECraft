@@ -1,4 +1,5 @@
-use super::ac::{ac_bias, ACAnalysis};
+use super::ac::{ac_bias, ACAnalysis, ACSweepMode};
+use super::dc::DCSweepAnalysis;
 use crate::circuit::elements::{Diode, ElementType, Mosfet, Resistor, BJT};
 use crate::circuit::{Circuit, ElementState};
 use crate::solver::MNAMatrixComplex;
@@ -16,10 +17,13 @@ pub struct NoiseAnalysis {
     pub ref_node: String,
 }
 
+/// Output-referred voltage noise at a single frequency in Hz.
 #[derive(Debug, Clone)]
 pub struct NoiseResult {
     pub frequency: f64,
+    /// Root-sum-square amplitude of uncorrelated contributions, in V/√Hz.
     pub total_noise: f64,
+    /// Alias of total_noise in V/√Hz.
     pub noise_spectral_density: f64,
     pub contributions: Vec<NoiseContribution>,
 }
@@ -28,6 +32,7 @@ pub struct NoiseResult {
 pub struct NoiseContribution {
     pub source_name: String,
     pub noise_type: NoiseType,
+    /// Output voltage amplitude density in V/√Hz from this source.
     pub value: f64,
 }
 
@@ -61,6 +66,7 @@ impl NoiseAnalysis {
     }
 
     /// Output-referred, uncorrelated white noise in V/√Hz between the two named nodes.
+    /// The requested number of samples spans the full logarithmic range.
     pub fn run(&self, circuit: &Circuit) -> Result<Vec<NoiseResult>> {
         crate::solver::mna::require_no_live_references(circuit, "noise")?;
         let output = circuit
@@ -71,9 +77,57 @@ impl NoiseAnalysis {
             .ok_or_else(|| SpicError::NodeNotFound(self.ref_node.clone()))?;
         let frequencies =
             ACAnalysis::new(self.start_freq, self.end_freq, self.num_points).frequencies()?;
+        Self::solve_frequencies(circuit, output, reference, frequencies)
+    }
+
+    /// .NOISE uses the .AC frequency grid. The named independent source is
+    /// validated only. All signal drives are suppressed for output noise.
+    pub(crate) fn run_sweep(
+        &self,
+        circuit: &Circuit,
+        input_source: &str,
+        mode: ACSweepMode,
+    ) -> Result<Vec<NoiseResult>> {
+        crate::solver::mna::require_no_live_references(circuit, "noise")?;
+        DCSweepAnalysis::find_source_index(circuit, input_source)?;
+        // A constant B... DC card can be lowered to a VoltageSource too.
+        let mut name = input_source;
+        while name.starts_with(['x', 'X']) {
+            let Some((_, local)) = name.split_once('.') else {
+                break;
+            };
+            name = local;
+        }
+        if name.starts_with(['b', 'B']) {
+            return Err(SpicError::Analysis(format!(
+                ".NOISE requires an independent source, found '{input_source}'"
+            )));
+        }
+        let output = noise_node(circuit, &self.output_node)?;
+        let reference = noise_node(circuit, &self.ref_node)?;
+        if output == reference {
+            return Err(SpicError::Analysis(
+                ".NOISE requires distinct output and reference nodes".into(),
+            ));
+        }
+        let grid =
+            ACAnalysis::new(self.start_freq, self.end_freq, self.num_points).with_sweep_mode(mode);
+        let frequencies = match mode {
+            ACSweepMode::Linear => grid.frequencies()?,
+            ACSweepMode::Decade | ACSweepMode::Octave => grid.interval_frequencies()?,
+        };
+        Self::solve_frequencies(circuit, output, reference, frequencies)
+    }
+
+    fn solve_frequencies(
+        circuit: &Circuit,
+        output: usize,
+        reference: usize,
+        frequencies: Vec<f64>,
+    ) -> Result<Vec<NoiseResult>> {
         let bias = ac_bias(circuit)?;
         let sources = noise_sources(circuit, bias.as_ref())?;
-        let mut results = Vec::with_capacity(self.num_points);
+        let mut results = Vec::with_capacity(frequencies.len());
 
         for frequency in frequencies {
             let omega = std::f64::consts::TAU * frequency;
@@ -137,6 +191,23 @@ impl NoiseAnalysis {
         }
         Ok(results)
     }
+}
+
+fn noise_node(circuit: &Circuit, name: &str) -> Result<usize> {
+    let mut nodes = (0..circuit.node_count()).filter(|&index| {
+        circuit
+            .node_name(index)
+            .is_some_and(|node| node.eq_ignore_ascii_case(name))
+    });
+    let node = nodes
+        .next()
+        .ok_or_else(|| SpicError::NodeNotFound(name.to_owned()))?;
+    if nodes.next().is_some() {
+        return Err(SpicError::Analysis(format!(
+            "Ambiguous .NOISE node '{name}'"
+        )));
+    }
+    Ok(node)
 }
 
 struct NoiseSource<'a> {

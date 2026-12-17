@@ -319,6 +319,21 @@ pub enum SubcircuitPassiveKind {
     Inductor,
 }
 
+/// A .NOISE voltage measurement between two nodes. The independent input
+/// source is checked but no input-referred noise or gain is calculated.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VoltageNoiseSweep {
+    pub output_node: String,
+    pub ref_node: String,
+    pub input_source: String,
+    /// .NOISE accepts LIN, DEC and OCT.
+    pub sweep: AcSweep,
+    /// Total samples for LIN, samples per decade for DEC or per octave for OCT.
+    pub points: usize,
+    pub start: f64,
+    pub stop: f64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum AnalysisSpec {
     OperatingPoint,
@@ -351,7 +366,9 @@ pub enum AnalysisSpec {
     },
     Measure(String),
     Step(String),
+    /// Legacy raw .NOISE line. New netlists use NoiseSweep.
     Noise(String),
+    NoiseSweep(VoltageNoiseSweep),
     Fourier(String),
     Distortion(String),
     Sensitivity(String),
@@ -406,6 +423,7 @@ impl From<AnalysisDirective> for AnalysisSpec {
             AnalysisDirective::Measure(line) => Self::Measure(line),
             AnalysisDirective::Step(line) => Self::Step(line),
             AnalysisDirective::Noise(line) => Self::Noise(line),
+            AnalysisDirective::NoiseSweep(sweep) => Self::NoiseSweep(sweep),
             AnalysisDirective::Fourier(line) => Self::Fourier(line),
             AnalysisDirective::Disto(line) => Self::Distortion(line),
             AnalysisDirective::Sens(line) => Self::Sensitivity(line),
@@ -462,6 +480,7 @@ impl From<AnalysisSpec> for AnalysisDirective {
             AnalysisSpec::Measure(line) => Self::Measure(line),
             AnalysisSpec::Step(line) => Self::Step(line),
             AnalysisSpec::Noise(line) => Self::Noise(line),
+            AnalysisSpec::NoiseSweep(sweep) => Self::NoiseSweep(sweep),
             AnalysisSpec::Fourier(line) => Self::Fourier(line),
             AnalysisSpec::Distortion(line) => Self::Disto(line),
             AnalysisSpec::Sensitivity(line) => Self::Sens(line),

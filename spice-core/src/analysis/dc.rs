@@ -378,7 +378,7 @@ impl DCSweepAnalysis {
         }
     }
 
-    fn find_source_index(circuit: &Circuit, source_name: &str) -> Result<usize> {
+    pub(super) fn find_source_index(circuit: &Circuit, source_name: &str) -> Result<usize> {
         let mut sources = circuit
             .elements()
             .iter()

@@ -96,7 +96,7 @@ impl ACAnalysis {
     // Standard DEC/OCT cards specify how many steps fit in a factor of 10/2.
     // Generate each interval from its own anchor, without stretching a partial
     // interval to hit an off-grid stop or accumulating roundoff across steps.
-    fn interval_frequencies(&self) -> Result<Vec<f64>> {
+    pub(super) fn interval_frequencies(&self) -> Result<Vec<f64>> {
         self.validate_bounds()?;
         let base: f64 = match self.sweep_mode {
             ACSweepMode::Decade => 10.0,

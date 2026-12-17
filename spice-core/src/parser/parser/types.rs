@@ -40,7 +40,9 @@ pub enum AnalysisDirective {
     },
     Measure(String),
     Step(String),
+    /// Legacy raw .NOISE line. New netlists use NoiseSweep.
     Noise(String),
+    NoiseSweep(crate::netlist::VoltageNoiseSweep),
     Fourier(String),
     Disto(String),
     Sens(String),

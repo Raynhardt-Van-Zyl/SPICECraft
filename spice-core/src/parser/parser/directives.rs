@@ -1,6 +1,6 @@
 use super::{AcSweep, AnalysisDirective};
 use crate::expression::{parse_behavioral_expr, EvalContext, Expr};
-use crate::netlist::ParameterStep;
+use crate::netlist::{ParameterStep, VoltageNoiseSweep};
 use crate::SpicError;
 use std::collections::HashMap;
 
@@ -43,7 +43,7 @@ impl<'a> super::NetlistParser<'a> {
             "TRAN" | "TRANS" => Some(parse_transient(&parts, params)?),
             "MEASURE" | "MEAS" => Some(AnalysisDirective::Measure(line.to_string())),
             "STEP" => Some(AnalysisDirective::Step(line.to_string())),
-            "NOISE" => Some(AnalysisDirective::Noise(line.to_string())),
+            "NOISE" => Some(parse_noise_sweep(&parts, params)?),
             "FOUR" => Some(AnalysisDirective::Fourier(line.to_string())),
             "DISTO" => Some(AnalysisDirective::Disto(line.to_string())),
             "SENS" => Some(AnalysisDirective::Sens(line.to_string())),
@@ -170,8 +170,64 @@ fn parse_ac_sweep(
     parts: &[&str],
     params: &HashMap<String, f64>,
 ) -> crate::Result<AnalysisDirective> {
-    let invalid =
-        || SpicError::Parse(".AC requires LIN, DEC or OCT, a point count, start and stop".into());
+    let (sweep, points, start, stop) = parse_frequency_sweep(".AC", &parts[1..], params)?;
+    Ok(AnalysisDirective::Ac {
+        sweep,
+        points,
+        start,
+        stop,
+    })
+}
+
+fn parse_noise_sweep(
+    parts: &[&str],
+    params: &HashMap<String, f64>,
+) -> crate::Result<AnalysisDirective> {
+    let invalid = || {
+        SpicError::Parse(
+            ".NOISE requires V(out[,ref]) source {LIN|DEC|OCT} count start stop".into(),
+        )
+    };
+    let [_, measurement @ .., input_source, mode, count, start, stop] = parts else {
+        return Err(invalid());
+    };
+    // Spaces around the comma in a differential voltage are optional.
+    let measurement = measurement.join(" ");
+    let nodes = measurement
+        .strip_prefix(['V', 'v'])
+        .and_then(|text| text.trim_start().strip_prefix('('))
+        .and_then(|text| text.strip_suffix(')'))
+        .ok_or_else(invalid)?;
+    let (output, reference) = nodes.split_once(',').unwrap_or((nodes, "0"));
+    let (output, reference) = (output.trim(), reference.trim());
+    if [output, reference].iter().any(|name| {
+        name.is_empty() || name.contains(['(', ')', ',']) || name.contains(char::is_whitespace)
+    }) {
+        return Err(invalid());
+    }
+    let (sweep, points, start, stop) =
+        parse_frequency_sweep(".NOISE", &[mode, count, start, stop], params)?;
+    Ok(AnalysisDirective::NoiseSweep(VoltageNoiseSweep {
+        output_node: output.to_owned(),
+        ref_node: reference.to_owned(),
+        input_source: (*input_source).to_owned(),
+        sweep,
+        points,
+        start,
+        stop,
+    }))
+}
+
+fn parse_frequency_sweep(
+    directive: &str,
+    parts: &[&str],
+    params: &HashMap<String, f64>,
+) -> crate::Result<(AcSweep, usize, f64, f64)> {
+    let invalid = || {
+        SpicError::Parse(format!(
+            "{directive} requires LIN, DEC or OCT, a point count, start and stop"
+        ))
+    };
     let mode = |value: &str| match value.to_ascii_uppercase().as_str() {
         "LIN" => Some(AcSweep::Linear),
         "DEC" => Some(AcSweep::Decade),
@@ -179,29 +235,26 @@ fn parse_ac_sweep(
         _ => None,
     };
     let (sweep, points, start, stop) = match parts {
-        [_, kind, points, start, stop] => (mode(kind).ok_or_else(invalid)?, points, start, stop),
-        [_, start, stop, points] if mode(start).is_none() => {
+        [kind, points, start, stop] => (mode(kind).ok_or_else(invalid)?, points, start, stop),
+        [start, stop, points] if directive == ".AC" && mode(start).is_none() => {
             (AcSweep::Logarithmic, points, start, stop)
         }
         _ => return Err(invalid()),
     };
-    let points = analysis_operand(params, ".AC", "count", points)?;
+    let points = analysis_operand(params, directive, "count", points)?;
     if points < 1.0 || points.fract() != 0.0 || points >= usize::MAX as f64 {
-        return Err(SpicError::Parse(
-            ".AC requires a positive integer point count".into(),
-        ));
+        return Err(SpicError::Parse(format!(
+            "{directive} requires a positive integer point count"
+        )));
     }
-    let start = analysis_operand(params, ".AC", "start", start)?;
-    let stop = analysis_operand(params, ".AC", "stop", stop)?;
+    let start = analysis_operand(params, directive, "start", start)?;
+    let stop = analysis_operand(params, directive, "stop", stop)?;
     if start < 0.0 || stop < start || (sweep != AcSweep::Linear && start == 0.0) {
-        return Err(SpicError::Parse("invalid .AC frequency bounds".into()));
+        return Err(SpicError::Parse(format!(
+            "invalid {directive} frequency bounds"
+        )));
     }
-    Ok(AnalysisDirective::Ac {
-        sweep,
-        points: points as usize,
-        start,
-        stop,
-    })
+    Ok((sweep, points as usize, start, stop))
 }
 
 fn parse_transient(

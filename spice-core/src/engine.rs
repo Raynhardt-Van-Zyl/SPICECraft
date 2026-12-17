@@ -300,6 +300,39 @@ impl SimulationSession {
                     results,
                 })
             }
+            AnalysisRequest::NoiseLine(line) => {
+                let directive = crate::parser::NetlistParser::parse_analysis_directive(
+                    &line,
+                    &Default::default(),
+                )?;
+                let Some(crate::parser::AnalysisDirective::NoiseSweep(sweep)) = directive else {
+                    return Err(SpicError::Parse("expected a .NOISE directive".into()));
+                };
+                self.run(AnalysisRequest::NoiseSweep(sweep))
+            }
+            AnalysisRequest::NoiseSweep(sweep) => {
+                if sweep.sweep == crate::parser::AcSweep::Logarithmic {
+                    return Err(SpicError::Analysis(
+                        ".NOISE requires LIN, DEC or OCT".into(),
+                    ));
+                }
+                let results = NoiseAnalysis::new(sweep.start, sweep.stop, sweep.points)
+                    .output_node(&sweep.output_node)
+                    .ref_node(&sweep.ref_node)
+                    .run_sweep(
+                        &self.circuit,
+                        &sweep.input_source,
+                        ac_sweep_mode(sweep.sweep),
+                    )?;
+                Ok(RunOutput::Noise {
+                    start: sweep.start,
+                    stop: sweep.stop,
+                    points: results.len(),
+                    output_node: sweep.output_node,
+                    ref_node: sweep.ref_node,
+                    results,
+                })
+            }
             AnalysisRequest::PoleZero {
                 input_node,
                 output_node,
