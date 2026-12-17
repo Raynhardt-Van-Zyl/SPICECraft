@@ -254,17 +254,9 @@ fn rc_complex_frequency_response() {
 #[test]
 #[ignore = "requires ngspice"]
 fn rc_output_noise() {
-    let mut session = SimulationSession::from_netlist(RC).unwrap();
-    let RunOutput::Noise { results, .. } = session
-        .run(AnalysisRequest::Noise {
-            start: 10.0,
-            stop: 1000.0,
-            points: 3,
-            output_node: "out".into(),
-            ref_node: "0".into(),
-        })
-        .unwrap()
-    else {
+    let mut session =
+        SimulationSession::from_netlist(&format!("{RC}.NOISE V(out) V1 DEC 1 10 1k\n")).unwrap();
+    let RunOutput::Noise { results, .. } = session.run(AnalysisRequest::Infer).unwrap() else {
         panic!("expected noise output")
     };
     let reference = ngspice(
@@ -609,5 +601,127 @@ fn biased_diode_pole_and_weak_signal_harmonics() {
             0.0,
             1e-4,
         );
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn nmos_level1_bias_and_gain() {
+    check_mos1("NMOS", 1.0);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn pmos_level1_bias_and_gain() {
+    check_mos1("PMOS", -1.0);
+}
+
+fn check_mos1(model: &str, sign: f64) {
+    // Reverse the DC supplies and threshold for PMOS, retaining the same
+    // positive 1 V AC test drive. Swap drain and source to exercise both
+    // orientations of the channel in each polarity.
+    for terminals in ["out gate 0", "0 gate out"] {
+        let deck = |gate, body| {
+            format!(
+                "* Level 1 common source\nVdd rail 0 {}\nVg gate 0 DC {} AC {gate}\n\
+                 Vb body 0 DC {} AC {body}\nR1 rail out 5k\nM1 {terminals} body MOD W=10u L=1u\n\
+                 .MODEL MOD {model}(LEVEL=1 VTO={} KP=20u LAMBDA=0.02 GAMMA=0.4 PHI=0.6 TNOM=20)\n",
+                5.0 * sign,
+                2.0 * sign,
+                -0.5 * sign,
+                0.7 * sign
+            )
+        };
+        let gate_drive = deck(1, 0);
+        let ac_session = |input: &str| {
+            SimulationSession::from_netlist(&format!("{input}.AC LIN 1 1 1\n")).unwrap()
+        };
+        let mut session = ac_session(&gate_drive);
+        let RunOutput::ParameterSweep { result, .. } = session
+            .run(AnalysisRequest::ParameterSweep {
+                sweep: ParameterSweepKind::Temperature,
+                start: -20.0,
+                stop: 100.0,
+                points: 4,
+            })
+            .unwrap()
+        else {
+            panic!("expected temperature sweep")
+        };
+        let reference = ngspice(
+            &gate_drive,
+            "dc temp -20 100 40",
+            ["v(out)[0]", "v(out)[1]", "v(out)[2]", "v(out)[3]"],
+        );
+        let temperatures = [-20.0, 20.0, 60.0, 100.0];
+        assert_eq!(result.step_values.len(), temperatures.len());
+        assert_eq!(result.node_voltages.len(), reference.len());
+        for (i, (row, expected)) in result.node_voltages.iter().zip(reference).enumerate() {
+            let temperature = temperatures[i];
+            assert!((result.step_values[i] - temperature).abs() < 1e-12);
+            let actual = real_node_value(session.circuit(), row, "out").unwrap();
+            // ngspice includes temperature-dependent leakage at the substrate junctions.
+            let tolerance = if temperature == 100.0 { 5e-6 } else { 1e-6 };
+            compare(
+                &format!("{model} ({terminals}) output V at {temperature} °C"),
+                actual,
+                expected,
+                tolerance,
+                0.0,
+            );
+        }
+
+        // Vary the substrate voltage with the gate and rail held fixed.
+        let RunOutput::DcSweep { result, .. } = session
+            .run(AnalysisRequest::DcSweep {
+                source: "Vb".into(),
+                start: 0.0,
+                stop: -sign,
+                points: 3,
+            })
+            .unwrap()
+        else {
+            panic!("expected substrate bias sweep")
+        };
+        let reference = ngspice(
+            &gate_drive,
+            &format!("dc Vb 0 {} {}", -sign, -0.5 * sign),
+            ["v(out)[0]", "v(out)[1]", "v(out)[2]"],
+        );
+        assert_eq!(result.source_values, [0.0, -0.5 * sign, -sign]);
+        assert_eq!(result.node_voltages.len(), reference.len());
+        for (i, (row, expected)) in result.node_voltages.iter().zip(reference).enumerate() {
+            let bias = result.source_values[i];
+            let actual = real_node_value(session.circuit(), row, "out").unwrap();
+            compare(
+                &format!("{model} ({terminals}) output V at Vb = {bias} V"),
+                actual,
+                expected,
+                1e-6,
+                0.0,
+            );
+        }
+
+        // Reuse the swept circuit for gate gain to check bias restoration.
+        let body_drive = deck(0, 1);
+        for (drive, input, mut session) in [
+            ("gate", &gate_drive, session),
+            ("body", &body_drive, ac_session(&body_drive)),
+        ] {
+            let RunOutput::Ac { results, .. } = session.run(AnalysisRequest::Infer).unwrap() else {
+                panic!("expected AC output")
+            };
+            let [gain] = ngspice(input, "ac lin 1 1 1", ["real(v(out))"]);
+            let out = session.circuit().get_node_index("out").unwrap() - 1;
+            assert_eq!(results.len(), 1);
+            assert!(results[0].voltages[out].im.abs() < 1e-9);
+            compare(
+                &format!("{model} ({terminals}) {drive} gain at 1 Hz"),
+                results[0].voltages[out].re,
+                gain,
+                0.0,
+                1e-6,
+            );
+        }
     }
 }

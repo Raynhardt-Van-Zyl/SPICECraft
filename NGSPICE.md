@@ -20,8 +20,11 @@ control commands or output conventions.
 | 0 to 1 V source sweep with 0.3 V steps | Larger of 1 pV and 1e−8 relative |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
 | Diode-connected NPN at 1 mA and 20, 60 and 100 °C | 2 µV absolute and on changes from 20 °C |
+| MOS1 output voltage at −20, 20, 60 and 100 °C | 1 µV absolute through 60 °C and 5 µV at 100 °C |
+| MOS1 output voltage at 0, 0.5 and 1 V reverse body bias | 1 µV absolute |
+| MOS1 gate and body gains at 1 Hz and 27 °C | 1 ppm relative on signed real gain |
 | RC output voltage at 10, 100 and 1000 Hz | 1e−8 relative on each real and imaginary component |
-| RC output noise at the same frequencies and 300 K | 20 ppm relative in V/√Hz |
+| RC output noise inferred from `.NOISE V(out) V1 DEC 1 10 1k` at 300 K | 20 ppm relative in V/√Hz |
 | Affine voltage source with current feedback at 200 Hz | 2 nV on output voltage and 2 pA on sense current, per component |
 | RLC conjugate poles, RC ladder poles and finite zero | Larger of 1e−6 rad/s and 1e−7 relative per component |
 | Biased diode RC pole | Larger of 1e−6 rad/s and 100 ppm relative per component |
@@ -37,6 +40,19 @@ constants used for thermal voltage. The noise test sets ngspice to 26.85 °C to 
 SPICECraft's 300 K resistor noise model. The charging test starts with a discharged
 1 µF capacitor, uses ngspice's `uic` option and compares the endpoint despite the
 two integrators choosing different time grids.
+
+## Level 1 MOSFETs
+
+The NMOS and PMOS tests each use a 5 kΩ load and repeat the measurements
+after swapping drain and source. At 0.5 V reverse body bias, the four DC
+samples span the nominal model temperature of 20 °C. The wider tolerance at
+100 °C accounts for substrate junction leakage in ngspice that SPICECraft's
+channel model omits.
+
+At 27 °C, the tests sweep the reverse body bias from zero to 1 V. After
+restoring the 0.5 V bias they apply a 1 V AC drive to the gate and then to
+the body. Each run holds the other terminal at AC ground. The signed real gain at
+1 Hz checks the two transconductances without relying on a capacitance model.
 
 ## Poles, zeros and harmonic distortion
 
