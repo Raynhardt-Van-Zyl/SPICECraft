@@ -108,6 +108,22 @@ impl Measurement {
         }
     }
 
+    /// Maximum voltage magnitude over the recorded AC frequencies.
+    pub fn new_ac_max(name: &str, expr: &str) -> Self {
+        Self {
+            analysis_type: AnalysisKind::Ac,
+            ..Self::new_max(name, expr)
+        }
+    }
+
+    /// Minimum voltage magnitude over the recorded AC frequencies.
+    pub fn new_ac_min(name: &str, expr: &str) -> Self {
+        Self {
+            analysis_type: AnalysisKind::Ac,
+            ..Self::new_min(name, expr)
+        }
+    }
+
     pub fn new_find_when(name: &str, expr: &str, condition: &str, edge: Edge) -> Self {
         Self {
             name: name.to_string(),
@@ -248,28 +264,143 @@ fn add_compensated(sum: &mut f64, correction: &mut f64, term: f64) {
     *sum = next;
 }
 
+struct Node<'a> {
+    name: &'a str,
+    index: usize,
+}
+
+impl<'a> Node<'a> {
+    fn resolve(circuit: Option<&Circuit>, name: &'a str) -> Result<Self> {
+        let index = match circuit {
+            Some(circuit) => circuit
+                .get_node_index(name)
+                .ok_or_else(|| SpicError::NodeNotFound(name.to_string()))?,
+            // Without a node table the caller supplies one anonymous signal.
+            None => usize::from(name != "0"),
+        };
+        Ok(Self { name, index })
+    }
+
+    fn read<T: Copy + Default>(&self, row: &[T], sample: usize) -> Result<T> {
+        if self.index == 0 {
+            return Ok(T::default());
+        }
+        row.get(self.index - 1).copied().ok_or_else(|| {
+            SpicError::Analysis(format!(
+                "missing voltage for node '{}' at sample {sample}",
+                self.name
+            ))
+        })
+    }
+}
+
 pub(crate) fn node_trace(
     circuit: &Circuit,
     voltages: &[DVector<f64>],
     node: &str,
 ) -> Result<Vec<f64>> {
-    let index = circuit
-        .get_node_index(node)
-        .ok_or_else(|| SpicError::NodeNotFound(node.to_string()))?;
-    if index == 0 {
-        return Ok(vec![0.0; voltages.len()]);
-    }
+    let node = Node::resolve(Some(circuit), node)?;
     voltages
         .iter()
         .enumerate()
-        .map(|(sample, row)| {
-            row.get(index - 1).copied().ok_or_else(|| {
-                SpicError::Analysis(format!(
-                    "missing voltage for node '{node}' at sample {sample}"
-                ))
-            })
-        })
+        .map(|(sample, row)| node.read(row.as_slice(), sample))
         .collect()
+}
+
+struct VoltageProbe<'a> {
+    positive: Node<'a>,
+    negative: Node<'a>,
+}
+
+impl<'a> VoltageProbe<'a> {
+    fn parse(circuit: Option<&Circuit>, expr: &'a str) -> Result<Self> {
+        let expr = expr.trim();
+        let invalid =
+            || SpicError::Analysis(format!("expected a node, V(node), or V(a,b), got '{expr}'"));
+        let (positive, negative) = if let Some((function, args)) = expr.split_once('(') {
+            if !function.trim().eq_ignore_ascii_case("v") {
+                return Err(invalid());
+            }
+            let args = args.strip_suffix(')').ok_or_else(invalid)?;
+            args.split_once(',').unwrap_or((args, "0"))
+        } else {
+            (expr, "0")
+        };
+
+        let positive = positive.trim();
+        let negative = negative.trim();
+        for name in [positive, negative] {
+            if name.is_empty()
+                || name.contains(['(', ')', ','])
+                || name.contains(char::is_whitespace)
+            {
+                return Err(invalid());
+            }
+        }
+        if circuit.is_none() && positive != "0" && negative != "0" {
+            return Err(SpicError::Analysis(
+                "differential voltage measurements require a circuit".into(),
+            ));
+        }
+        Ok(Self {
+            positive: Node::resolve(circuit, positive)?,
+            negative: Node::resolve(circuit, negative)?,
+        })
+    }
+
+    fn read<T>(&self, row: &[T], sample: usize) -> Result<T>
+    where
+        T: Copy + Default + std::ops::Sub<Output = T>,
+    {
+        Ok(self.positive.read(row, sample)? - self.negative.read(row, sample)?)
+    }
+}
+
+enum Samples<'a> {
+    Transient(&'a TransientResult),
+    Ac(&'a [ACResult]),
+}
+
+impl Samples<'_> {
+    fn measure(&self, probe: &VoltageProbe<'_>, kind: &MeasureType) -> Result<f64> {
+        match self {
+            Self::Transient(result) => {
+                let values = result
+                    .voltages
+                    .iter()
+                    .enumerate()
+                    .map(|(i, row)| probe.read(row.as_slice(), i))
+                    .collect::<Result<Vec<_>>>()?;
+                measure_trace(kind, Some(&result.time_points), &values)
+            }
+            Self::Ac(results) => {
+                if !matches!(kind, MeasureType::Max | MeasureType::Min) {
+                    return Err(SpicError::Analysis(
+                        "AC measurements support only minimum and maximum voltage magnitude".into(),
+                    ));
+                }
+                let values = results
+                    .iter()
+                    .enumerate()
+                    .map(|(i, sample)| {
+                        if !sample.frequency.is_finite()
+                            || sample.frequency < 0.0
+                            || !sample.omega.is_finite()
+                            || sample.omega < 0.0
+                        {
+                            return Err(SpicError::Analysis(format!(
+                                "invalid AC frequency at sample {i}"
+                            )));
+                        }
+                        // Preserve phase cancellation by subtracting the complex
+                        // phasors before taking the magnitude.
+                        Ok(probe.read(sample.voltages.as_slice(), i)?.norm())
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                measure_trace(kind, None, &values)
+            }
+        }
+    }
 }
 
 pub struct MeasureEvaluator {
@@ -295,54 +426,74 @@ impl MeasureEvaluator {
         self.measurements.push(measurement);
     }
 
-    /// Evaluate an unnamed single-signal trace. Multiple columns require
-    /// [Self::evaluate_transient_with_circuit] to resolve node references.
+    /// Evaluate an unnamed single-signal trace, skipping unsupported requests.
+    /// Use [Self::evaluate_transient_with_circuit] for named or differential signals.
     pub fn evaluate_transient(&mut self, result: &TransientResult) -> Vec<MeasureResult> {
-        self.results.clear();
-        if !result.voltages.iter().all(|row| row.len() == 1) {
-            return Vec::new();
-        }
-        let values = result.voltages.iter().map(|v| v[0]).collect::<Vec<_>>();
-        let mut measurements = Vec::new();
-        for meas in &self.measurements {
-            if meas.analysis_type == AnalysisKind::Tran {
-                if let Ok(value) =
-                    measure_trace(&meas.measure_type, Some(&result.time_points), &values)
-                {
-                    self.results.insert(meas.name.clone(), value);
-                    measurements.push(MeasureResult {
-                        name: meas.name.clone(),
-                        value,
-                        measure_type: meas.measure_type.clone(),
-                    });
-                }
-            }
-        }
-        measurements
+        self.evaluate(None, Samples::Transient(result))
+            .unwrap_or_default()
     }
 
-    /// Evaluate transient measurements using bare node names or V(node).
+    /// Evaluate bare node names, V(node), and signed differences V(a,b).
     /// A failed request clears the result cache without publishing partial data.
     pub fn evaluate_transient_with_circuit(
         &mut self,
         circuit: &Circuit,
         result: &TransientResult,
     ) -> Result<Vec<MeasureResult>> {
+        self.evaluate(Some(circuit), Samples::Transient(result))
+    }
+
+    /// Measure the minimum or maximum magnitude of one unnamed AC signal.
+    /// Unsupported requests are skipped. Multiple columns require
+    /// [Self::evaluate_ac_with_circuit] to resolve node references.
+    pub fn evaluate_ac(&mut self, results: &[ACResult]) -> Vec<MeasureResult> {
+        self.evaluate(None, Samples::Ac(results))
+            .unwrap_or_default()
+    }
+
+    /// Measure the minimum or maximum recorded voltage magnitude across an AC
+    /// sweep. Bare nodes and V(node) are ground-referenced. V(a,b) measures
+    /// the magnitude of the complex difference. No peaks are interpolated.
+    /// A failed request clears the result cache without publishing partial data.
+    pub fn evaluate_ac_with_circuit(
+        &mut self,
+        circuit: &Circuit,
+        results: &[ACResult],
+    ) -> Result<Vec<MeasureResult>> {
+        self.evaluate(Some(circuit), Samples::Ac(results))
+    }
+
+    fn evaluate(
+        &mut self,
+        circuit: Option<&Circuit>,
+        samples: Samples<'_>,
+    ) -> Result<Vec<MeasureResult>> {
         self.results.clear();
+        let (analysis, single_signal) = match samples {
+            Samples::Transient(result) => (
+                AnalysisKind::Tran,
+                result.voltages.iter().all(|v| v.len() == 1),
+            ),
+            Samples::Ac(results) => (
+                AnalysisKind::Ac,
+                results.iter().all(|r| r.voltages.len() == 1),
+            ),
+        };
+        if circuit.is_none() && !single_signal {
+            return Ok(Vec::new());
+        }
         let mut measurements = Vec::new();
         for meas in &self.measurements {
-            if meas.analysis_type != AnalysisKind::Tran {
+            if meas.analysis_type != analysis {
                 continue;
             }
-            let expr = meas.expr.trim();
-            let node = expr
-                .strip_prefix("V(")
-                .or_else(|| expr.strip_prefix("v("))
-                .and_then(|s| s.strip_suffix(')'))
-                .unwrap_or(expr)
-                .trim();
-            let values = node_trace(circuit, &result.voltages, node)?;
-            let value = measure_trace(&meas.measure_type, Some(&result.time_points), &values)?;
+            let value = VoltageProbe::parse(circuit, &meas.expr)
+                .and_then(|probe| samples.measure(&probe, &meas.measure_type));
+            let value = match value {
+                Ok(value) => value,
+                Err(_) if circuit.is_none() => continue,
+                Err(error) => return Err(error),
+            };
             measurements.push(MeasureResult {
                 name: meas.name.clone(),
                 value,
@@ -352,35 +503,6 @@ impl MeasureEvaluator {
         self.results
             .extend(measurements.iter().map(|m| (m.name.clone(), m.value)));
         Ok(measurements)
-    }
-
-    pub fn evaluate_ac(&mut self, results: &[ACResult]) -> Vec<MeasureResult> {
-        self.results.clear();
-        let mut measure_results = Vec::new();
-
-        for meas in &self.measurements {
-            if meas.analysis_type != AnalysisKind::Ac {
-                continue;
-            }
-
-            if matches!(meas.measure_type, MeasureType::Max | MeasureType::Min) {
-                let values: Vec<f64> = results.iter().map(|r| r.voltages[0].norm()).collect();
-                let value = match meas.measure_type {
-                    MeasureType::Max => values.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
-                    MeasureType::Min => values.iter().cloned().fold(f64::INFINITY, f64::min),
-                    _ => continue,
-                };
-
-                self.results.insert(meas.name.clone(), value);
-                measure_results.push(MeasureResult {
-                    name: meas.name.clone(),
-                    value,
-                    measure_type: meas.measure_type.clone(),
-                });
-            }
-        }
-
-        measure_results
     }
 
     pub fn get_result(&self, name: &str) -> Option<f64> {
