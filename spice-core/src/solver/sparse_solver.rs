@@ -44,11 +44,7 @@ impl SparseSolver {
             return Ok(DVector::zeros(0));
         }
 
-        self.solve_real_entries(
-            n,
-            iter_dense_entries(matrix).map(|(row, col, value)| (row, col, value)),
-            rhs,
-        )
+        self.solve_real_entries(n, iter_dense_entries(matrix), rhs)
     }
 
     pub fn solve_complex_dense(
@@ -67,11 +63,7 @@ impl SparseSolver {
             return Ok(DVector::zeros(0));
         }
 
-        self.solve_complex_entries(
-            n,
-            iter_dense_entries(matrix).map(|(row, col, value)| (row, col, value)),
-            rhs,
-        )
+        self.solve_complex_entries(n, iter_dense_entries(matrix), rhs)
     }
 
     pub fn invalidate(&mut self) {

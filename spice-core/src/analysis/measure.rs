@@ -179,7 +179,7 @@ impl MeasureEvaluator {
         }
 
         if let Some(first_voltage) = result.voltages.first() {
-            if first_voltage.len() >= 1 {
+            if !first_voltage.is_empty() {
                 return Some(result.voltages.iter().map(|v| v[0]).collect());
             }
         }

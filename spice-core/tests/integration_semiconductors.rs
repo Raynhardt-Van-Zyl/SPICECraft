@@ -252,12 +252,13 @@ D1 out 0 DMODEL
 
 #[test]
 fn test_bsim3_ids_calculation() {
-    let mut model = BSIM3Model::default();
-    model.vth0 = 0.4;
-    model.u0 = 200.0;
-    model.tox = 1e-8;
-
-    let bsim3 = BSIM3::new("M1", 1, 2, 0, 0);
+    let mut bsim3 = BSIM3::new("M1", 1, 2, 0, 0);
+    bsim3.model = BSIM3Model {
+        vth0: 0.4,
+        u0: 200.0,
+        tox: 1e-8,
+        ..Default::default()
+    };
 
     let (ids, gm, gds) = bsim3.ids(1.0, 0.8, 0.0, 0.8);
 

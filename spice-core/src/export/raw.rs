@@ -30,14 +30,14 @@ impl RawFileWriter {
         writeln!(writer, "Flags: real")?;
         writeln!(writer, "No. Variables: {}", voltages.len())?;
         writeln!(writer, "No. Points: 1")?;
-        writeln!(writer, "")?;
+        writeln!(writer)?;
         writeln!(writer, "Variables:")?;
 
         for (i, name) in node_names.iter().enumerate() {
             writeln!(writer, "\t{} {}", i, name)?;
         }
 
-        writeln!(writer, "")?;
+        writeln!(writer)?;
         writeln!(writer, "Values:")?;
         let _ = writeln!(writer, "#1");
 
@@ -67,14 +67,14 @@ impl RawFileWriter {
         writeln!(writer, "Flags: complex")?;
         writeln!(writer, "No. Variables: {}", num_vars)?;
         writeln!(writer, "No. Points: {}", num_points)?;
-        writeln!(writer, "")?;
+        writeln!(writer)?;
         writeln!(writer, "Variables:")?;
 
         for (i, name) in node_names.iter().enumerate() {
             writeln!(writer, "\t{} {}", i, name)?;
         }
 
-        writeln!(writer, "")?;
+        writeln!(writer)?;
 
         for (point_idx, freq) in frequency.iter().enumerate() {
             writeln!(writer, "Values: #{} {:.6e}", point_idx + 1, freq)?;
@@ -107,14 +107,14 @@ impl RawFileWriter {
         writeln!(writer, "Flags: real")?;
         writeln!(writer, "No. Variables: {}", num_vars)?;
         writeln!(writer, "No. Points: {}", num_points)?;
-        writeln!(writer, "")?;
+        writeln!(writer)?;
         writeln!(writer, "Variables:")?;
 
         for (i, name) in node_names.iter().enumerate() {
             writeln!(writer, "\t{} {}", i, name)?;
         }
 
-        writeln!(writer, "")?;
+        writeln!(writer)?;
 
         for (point_idx, time) in time_points.iter().enumerate() {
             writeln!(writer, "Values: #{} {:.6e}", point_idx + 1, time)?;

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 impl<'a> NetlistParser<'a> {
     pub(crate) fn should_skip_assembly_line(trimmed: &str, params: &HashMap<String, f64>) -> bool {
-        if trimmed.is_empty() || trimmed.starts_with('*') {
+        if trimmed.is_empty() || trimmed.starts_with(['*', ';']) {
             return true;
         }
 
@@ -41,19 +41,19 @@ impl<'a> NetlistParser<'a> {
 
         for part in parts {
             let upper = part.to_uppercase();
-            if upper.starts_with("R=") {
-                line_params.resistance = Self::eval_param_value(&upper[2..], params);
-            } else if upper.starts_with("L=") {
-                line_params.inductance = Self::eval_param_value(&upper[2..], params);
-            } else if upper.starts_with("G=") {
-                line_params.conductance = Self::eval_param_value(&upper[2..], params);
-            } else if upper.starts_with("C=") {
-                line_params.capacitance = Self::eval_param_value(&upper[2..], params);
-            } else if upper.starts_with("TD=") {
-                line_params.delay = Self::eval_param_value(&upper[3..], params);
-            } else if upper.starts_with("LEN=") {
-                line_params.length = Self::eval_param_value(&upper[4..], params);
-            }
+            let Some((key, value)) = upper.split_once('=') else {
+                continue;
+            };
+            let field = match key {
+                "R" => &mut line_params.resistance,
+                "L" => &mut line_params.inductance,
+                "G" => &mut line_params.conductance,
+                "C" => &mut line_params.capacitance,
+                "TD" => &mut line_params.delay,
+                "LEN" => &mut line_params.length,
+                _ => continue,
+            };
+            *field = Self::eval_param_value(value, params);
         }
 
         line_params

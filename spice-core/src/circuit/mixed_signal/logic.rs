@@ -194,7 +194,7 @@ impl DigitalGate for AndGate {
     }
 
     fn evaluate(&self, inputs: &[LogicLevel]) -> LogicLevel {
-        if inputs.iter().any(|i| *i == LogicLevel::Unknown) {
+        if inputs.contains(&LogicLevel::Unknown) {
             return LogicLevel::Unknown;
         }
         if inputs.iter().all(|i| *i == LogicLevel::High) {
@@ -240,14 +240,10 @@ impl DigitalGate for OrGate {
     }
 
     fn evaluate(&self, inputs: &[LogicLevel]) -> LogicLevel {
-        if inputs.iter().any(|i| *i == LogicLevel::Unknown) {
-            if inputs.iter().any(|i| *i == LogicLevel::High) {
-                return LogicLevel::High;
-            }
-            return LogicLevel::Unknown;
-        }
-        if inputs.iter().any(|i| *i == LogicLevel::High) {
+        if inputs.contains(&LogicLevel::High) {
             LogicLevel::High
+        } else if inputs.contains(&LogicLevel::Unknown) {
+            LogicLevel::Unknown
         } else {
             LogicLevel::Low
         }
@@ -318,7 +314,7 @@ impl DigitalGate for NandGate {
     }
 
     fn evaluate(&self, inputs: &[LogicLevel]) -> LogicLevel {
-        if inputs.iter().any(|i| *i == LogicLevel::Unknown) {
+        if inputs.contains(&LogicLevel::Unknown) {
             return LogicLevel::Unknown;
         }
         if inputs.iter().all(|i| *i == LogicLevel::High) {
@@ -359,10 +355,7 @@ impl DigitalGate for NorGate {
     }
 
     fn evaluate(&self, inputs: &[LogicLevel]) -> LogicLevel {
-        if inputs.iter().any(|i| *i == LogicLevel::Unknown) {
-            if inputs.iter().any(|i| *i == LogicLevel::Low) {
-                return LogicLevel::Unknown;
-            }
+        if inputs.contains(&LogicLevel::Unknown) {
             return LogicLevel::Unknown;
         }
         if inputs.iter().all(|i| *i == LogicLevel::Low) {
@@ -403,7 +396,7 @@ impl DigitalGate for XorGate {
     }
 
     fn evaluate(&self, inputs: &[LogicLevel]) -> LogicLevel {
-        if inputs.iter().any(|i| *i == LogicLevel::Unknown) {
+        if inputs.contains(&LogicLevel::Unknown) {
             return LogicLevel::Unknown;
         }
         let high_count = inputs.iter().filter(|i| **i == LogicLevel::High).count();

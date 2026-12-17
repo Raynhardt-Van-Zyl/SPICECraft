@@ -113,7 +113,7 @@ impl CsvExporter {
 
         writeln!(writer, "=== SPICE Simulation Data Export ===")?;
         writeln!(writer, "Generated: {}", chrono_lite_date())?;
-        writeln!(writer, "")?;
+        writeln!(writer)?;
 
         if !frequency.is_empty() {
             writeln!(writer, "=== AC Analysis ===")?;
@@ -134,7 +134,7 @@ impl CsvExporter {
                 }
                 writeln!(writer)?;
             }
-            writeln!(writer, "")?;
+            writeln!(writer)?;
         }
 
         if !time_points.is_empty() {

@@ -132,8 +132,10 @@ impl<'a> super::NetlistParser<'a> {
             }
             "PWL" if values.len() >= 2 => {
                 let mut points: Vec<(f64, f64)> = values
-                    .chunks_exact(2)
-                    .map(|chunk| (chunk[0], chunk[1]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&[time, value]| (time, value))
                     .collect();
                 points.sort_by(|a, b| a.0.total_cmp(&b.0));
                 Some(SourceWaveform::Pwl { points })

@@ -81,9 +81,7 @@ where
     R: Send + Clone,
     F: Fn(R, T) -> R + Send + Sync,
 {
-    data.iter()
-        .cloned()
-        .fold(identity.clone(), |acc, x| op(acc, x))
+    data.iter().cloned().fold(identity.clone(), op)
 }
 
 pub struct ThreadPoolConfig {

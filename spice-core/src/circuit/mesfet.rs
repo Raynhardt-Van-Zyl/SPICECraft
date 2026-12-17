@@ -16,6 +16,10 @@ pub struct TOM1Params {
 }
 
 impl TOM1Params {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the public TOM1 parameter order."
+    )]
     pub fn new(
         vto: f64,
         beta: f64,
@@ -61,6 +65,10 @@ pub struct MESFET {
 }
 
 impl MESFET {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the public four-terminal MESFET constructor signature."
+    )]
     pub fn new(
         name: impl Into<String>,
         drain_node: usize,
@@ -242,6 +250,12 @@ impl TOM2Params {
     }
 }
 
+impl Default for TOM2Params {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct MESFET2 {
     pub name: String,
     pub drain_node: usize,
@@ -254,6 +268,10 @@ pub struct MESFET2 {
 }
 
 impl MESFET2 {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the public four-terminal MESFET constructor signature."
+    )]
     pub fn new(
         name: impl Into<String>,
         drain_node: usize,
@@ -340,6 +358,12 @@ impl TOM3Params {
     }
 }
 
+impl Default for TOM3Params {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct MESFET3 {
     pub name: String,
     pub drain_node: usize,
@@ -352,6 +376,10 @@ pub struct MESFET3 {
 }
 
 impl MESFET3 {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the public four-terminal MESFET constructor signature."
+    )]
     pub fn new(
         name: impl Into<String>,
         drain_node: usize,

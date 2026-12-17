@@ -244,6 +244,10 @@ impl BSIM3 {
         self.model.nch
     }
 
+    #[allow(
+        clippy::manual_clamp,
+        reason = "Preserve the model's lower bound for NaN inputs. clamp would propagate NaN."
+    )]
     pub fn ids(&self, vgs: f64, vds: f64, vbs: f64, vbd: f64) -> (f64, f64, f64) {
         let m = &self.model;
         let w = self.width;
@@ -286,9 +290,7 @@ impl BSIM3 {
         let vth_sc = vth - 0.5 * (vbs_eff + vbd_eff) * (m.cdscb / (cox + m.cdscb.max(1e-20)));
         let vth_final = vth_sc + m.pvth0;
 
-        let (ids, gm, gds) = if vgs_eff < vth_final {
-            (0.0, 0.0, 0.0)
-        } else if vds_eff == 0.0 {
+        let (ids, gm, gds) = if vgs_eff < vth_final || vds_eff == 0.0 {
             (0.0, 0.0, 0.0)
         } else {
             let vgsteff = vgs_eff - vth_final;

@@ -164,9 +164,8 @@ impl NonlinearMagneticCore {
 
         let mr = m.ms * m.c * h_abs / (m.c * h_abs + m.a);
         let anh = m.ms * (1.0 - m.c) * h_abs.powi(2) / (h_abs.powi(2) + m.a);
-        let b = (anh + mr) * sign * m.area;
 
-        b
+        (anh + mr) * sign * m.area
     }
 
     pub fn inverse_bh(&self, b_target: f64) -> f64 {

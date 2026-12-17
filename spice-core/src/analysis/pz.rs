@@ -118,7 +118,7 @@ impl PoleZeroAnalysis {
         for i in 0..n.min(10) {
             let mut test_matrix = matrix.clone();
             for j in 0..n {
-                test_matrix[(i, j)] = test_matrix[(i, j)] + C::new(1e-6, 0.0);
+                test_matrix[(i, j)] += C::new(1e-6, 0.0);
             }
 
             if let Some(evals) = test_matrix.eigenvalues() {

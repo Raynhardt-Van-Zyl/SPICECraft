@@ -149,7 +149,7 @@ impl NutmegParser {
         if upper.starts_with("SET ") {
             let rest = line.strip_prefix("SET").unwrap_or("").trim().to_string();
             let parts: Vec<&str> = rest.splitn(2, ' ').collect();
-            let var = parts.get(0).unwrap_or(&"").to_string();
+            let var = parts.first().unwrap_or(&"").to_string();
             let val = parts.get(1).map(|s| s.to_string());
             return Some(ControlCommand::Set(var, val));
         }
@@ -283,10 +283,8 @@ impl NutmegParser {
                 "+" => return Some(left + right),
                 "-" => return Some(left - right),
                 "*" => return Some(left * right),
-                "/" => {
-                    if right.abs() > 1e-30 {
-                        return Some(left / right);
-                    }
+                "/" if right.abs() > 1e-30 => {
+                    return Some(left / right);
                 }
                 _ => {}
             }
