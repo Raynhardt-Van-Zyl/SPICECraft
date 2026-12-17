@@ -361,8 +361,9 @@ Decade and octave sweeps require positive frequencies. AC returns all samples or
 error. Real and complex matrix solutions undergo scaled per-equation residual checks
 with a relative tolerance of 1e−8. After a failed check, the solver can
 recover values imposed by a single matrix coefficient, such as a grounded
-voltage source. For real systems it can also reuse the LU factorization for
-up to two [iterative refinement steps](spice-core/tests/integration_dc_refinement.rs).
+voltage source. Both [real](spice-core/tests/integration_dc_refinement.rs) and
+[complex](spice-core/tests/integration_ac_refinement.rs) solves can reuse the
+LU factorization for up to two iterative refinement steps.
 Each solves `A δ = b − Ax` and adds the correction `δ` to the candidate.
 The solver repeats the same checks on all original equations before
 accepting a corrected solution. Nonlinear devices require a successful DC bias.

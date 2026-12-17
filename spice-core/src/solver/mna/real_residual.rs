@@ -79,6 +79,10 @@ impl RowResidual {
     fn is_small(&self) -> bool {
         (self.sum + self.correction).abs() <= RELATIVE_TOLERANCE * self.magnitude
     }
+
+    fn unscaled(&self) -> Option<f64> {
+        super::real_equilibration::shift_exactly(self.sum + self.correction, self.exponent)
+    }
 }
 
 /// Check a candidate from a validated real system. Pivoting can introduce
@@ -266,7 +270,7 @@ pub(super) fn correction_rhs(
     let rows = residual_rows(equations, solution).ok()?;
     let mut rhs = DVector::zeros(rows.len());
     for (value, row) in rhs.iter_mut().zip(rows) {
-        *value = super::real_equilibration::shift_exactly(row.sum + row.correction, row.exponent)?;
+        *value = row.unscaled()?;
     }
     Some(rhs)
 }
@@ -284,9 +288,12 @@ fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Result<()> {
     Ok(())
 }
 
-/// Check both components of each AC equation at a shared row scale. The
+/// Accumulate both components of each AC equation at a shared row scale. The
 /// solver has already validated the matrix entries, dimensions and RHS.
-fn verify_ac(equations: &ComplexEquationSystem, solution: &DVector<Complex64>) -> Result<()> {
+fn ac_residual_rows(
+    equations: &ComplexEquationSystem,
+    solution: &DVector<Complex64>,
+) -> Result<Vec<[RowResidual; 2]>> {
     if solution.len() != equations.num_nodes || solution.iter().any(|value| !value.is_finite()) {
         return Err(SpicError::Solver(
             "AC solve produced an incomplete or non-finite solution".into(),
@@ -328,7 +335,23 @@ fn verify_ac(equations: &ComplexEquationSystem, solution: &DVector<Complex64>) -
     for (row, component, mantissa, exponent) in terms() {
         rows[row][component].add(mantissa, exponent);
     }
+    Ok(rows)
+}
 
+pub(super) fn ac_correction_rhs(
+    equations: &ComplexEquationSystem,
+    solution: &DVector<Complex64>,
+) -> Option<DVector<Complex64>> {
+    let rows = ac_residual_rows(equations, solution).ok()?;
+    let mut rhs = DVector::zeros(rows.len());
+    for (value, [real, imag]) in rhs.iter_mut().zip(rows) {
+        *value = Complex64::new(real.unscaled()?, imag.unscaled()?);
+    }
+    Some(rhs)
+}
+
+fn verify_ac(equations: &ComplexEquationSystem, solution: &DVector<Complex64>) -> Result<()> {
+    let rows = ac_residual_rows(equations, solution)?;
     for (row, [real, imag]) in rows.iter().enumerate() {
         let residual = (real.sum + real.correction).abs() + (imag.sum + imag.correction).abs();
         if residual > RELATIVE_TOLERANCE * (real.magnitude + imag.magnitude) {

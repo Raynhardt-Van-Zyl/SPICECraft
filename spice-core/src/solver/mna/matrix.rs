@@ -260,7 +260,7 @@ impl MNAMatrix {
                 solver.invalidate();
             }
             let solve = solver.factor_real_entries(size, original.sparse_entries())?;
-            solve_verified(
+            solve_real_verified(
                 original,
                 move |rhs| Ok(solve(rhs)),
                 |scaled| solver.solve_real_entries(size, scaled.sparse_entries(), &scaled.rhs),
@@ -270,7 +270,7 @@ impl MNAMatrix {
                 let lu = input.dense_matrix().lu();
                 move |rhs: &DVector<f64>| lu.solve(rhs).ok_or(SpicError::SingularMatrix)
             };
-            solve_verified(original, factor(original), |scaled| {
+            solve_real_verified(original, factor(original), |scaled| {
                 factor(scaled)(&scaled.rhs)
             })
         }
@@ -287,18 +287,47 @@ impl MNAMatrix {
     }
 }
 
-fn solve_verified(
+fn solve_real_verified(
     original: &EquationSystem,
     solve: impl Fn(&DVector<f64>) -> Result<DVector<f64>>,
     solve_scaled: impl FnOnce(&EquationSystem) -> Result<DVector<f64>>,
 ) -> Result<DVector<f64>> {
-    let mut solution = solve(&original.rhs)?;
-    let Err(error) = real_residual::verify_candidate(original, &mut solution) else {
+    solve_verified(
+        &original.rhs,
+        solve,
+        |x| real_residual::verify_candidate(original, x),
+        |x| real_residual::correction_rhs(original, x),
+        || solve_scaled(&equilibrate(original)?).ok(),
+    )
+}
+
+fn solve_ac_verified(
+    original: &ComplexEquationSystem,
+    solve: impl Fn(&DVector<Complex64>) -> Result<DVector<Complex64>>,
+) -> Result<DVector<Complex64>> {
+    solve_verified(
+        &original.rhs,
+        solve,
+        |x| real_residual::verify_ac_candidate(original, x),
+        |x| real_residual::ac_correction_rhs(original, x),
+        || None,
+    )
+}
+
+fn solve_verified<T: nalgebra::ComplexField>(
+    rhs: &DVector<T>,
+    solve: impl Fn(&DVector<T>) -> Result<DVector<T>>,
+    verify: impl Fn(&mut DVector<T>) -> Result<()>,
+    correction_rhs: impl Fn(&DVector<T>) -> Option<DVector<T>>,
+    fallback: impl FnOnce() -> Option<DVector<T>>,
+) -> Result<DVector<T>> {
+    let mut solution = solve(rhs)?;
+    let Err(error) = verify(&mut solution) else {
         return Ok(solution);
     };
     // Keep factorization and non-finite-solution refusals. Pivoting again
     // after either can hide an exact row dependency behind rounding.
-    if solution.len() != original.num_nodes || solution.iter().any(|value| !value.is_finite()) {
+    if solution.len() != rhs.len() || solution.iter().any(|value| !value.is_finite()) {
         return Err(error);
     }
 
@@ -306,13 +335,13 @@ fn solve_verified(
     // Reuse the factorization for A dx = b - Ax to recover digits lost
     // during elimination. Bound retries and check all original rows.
     for _ in 0..2 {
-        let Some(rhs) = real_residual::correction_rhs(original, &solution) else {
+        let Some(residual) = correction_rhs(&solution) else {
             break;
         };
-        let Ok(delta) = solve(&rhs) else {
+        let Ok(delta) = solve(&residual) else {
             break;
         };
-        if delta.len() != original.num_nodes || delta.iter().any(|value| !value.is_finite()) {
+        if delta.len() != rhs.len() || delta.iter().any(|value| !value.is_finite()) {
             break;
         }
         let candidate = &solution + delta;
@@ -320,17 +349,15 @@ fn solve_verified(
             break;
         }
         solution = candidate;
-        if real_residual::verify_candidate(original, &mut solution).is_ok() {
+        if verify(&mut solution).is_ok() {
             return Ok(solution);
         }
     }
     // Release the original LU before building another factorization.
     drop(solve);
-    if let Some(scaled) = equilibrate(original) {
-        if let Ok(mut candidate) = solve_scaled(&scaled) {
-            if real_residual::verify_candidate(original, &mut candidate).is_ok() {
-                return Ok(candidate);
-            }
+    if let Some(mut candidate) = fallback() {
+        if verify(&mut candidate).is_ok() {
+            return Ok(candidate);
         }
     }
     Err(error)
@@ -501,23 +528,21 @@ impl MNAMatrixComplex {
             return Ok(DVector::zeros(0));
         }
 
-        let mut solution = if sparse {
+        if sparse {
             let solver = self
                 .sparse_solver
                 .get_or_insert_with(|| SparseSolver::new(n));
             if solver.n() != n {
                 solver.invalidate();
             }
-            solver.solve_complex_entries(n, self.eq.sparse_entries(), &self.eq.rhs)?
+            let solve = solver.factor_complex_entries(n, self.eq.sparse_entries())?;
+            solve_ac_verified(&self.eq, move |rhs| Ok(solve(rhs)))
         } else {
-            self.eq
-                .dense_matrix()
-                .lu()
-                .solve(&self.eq.rhs)
-                .ok_or(SpicError::SingularMatrix)?
-        };
-        real_residual::verify_ac_candidate(&self.eq, &mut solution)?;
-        Ok(solution)
+            let lu = self.eq.dense_matrix().lu();
+            solve_ac_verified(&self.eq, move |rhs| {
+                lu.solve(rhs).ok_or(SpicError::SingularMatrix)
+            })
+        }
     }
 
     pub fn invalidate_sparse(&mut self) {

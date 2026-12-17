@@ -116,12 +116,24 @@ impl SparseSolver {
     where
         I: IntoIterator<Item = (usize, usize, Complex64)>,
     {
-        self.n = n;
         if n == 0 {
+            self.n = n;
             return Ok(DVector::zeros(0));
         }
-        let solve = self.factor_sparse_entries(n, entries, true)?;
+        let solve = self.factor_complex_entries(n, entries)?;
         Ok(solve(rhs))
+    }
+
+    pub(super) fn factor_complex_entries<I>(
+        &mut self,
+        n: usize,
+        entries: I,
+    ) -> crate::Result<impl Fn(&DVector<Complex64>) -> DVector<Complex64>>
+    where
+        I: IntoIterator<Item = (usize, usize, Complex64)>,
+    {
+        self.n = n;
+        self.factor_sparse_entries(n, entries, true)
     }
 
     fn factor_sparse_entries<T, I>(
