@@ -1,14 +1,15 @@
 # SPICECraft engine checkpoint
 
-Development is paused after the branch-current measurements milestone.
-The tested engine revision is [5607cdc](https://github.com/Raynhardt-Van-Zyl/SPICECraft/commit/5607cdc7868cc84a9961601ff09570b938061a32)
-on `work/kernel-reliability`. This checkpoint adds documentation only.
-The changes are on the development branch. `main` was left untouched.
+The [v0.0.1 release](https://github.com/Raynhardt-Van-Zyl/SPICECraft/releases/tag/v0.0.1)
+includes the branch-current measurements milestone. The verification baseline
+below was recorded at [5607cdc](https://github.com/Raynhardt-Van-Zyl/SPICECraft/commit/5607cdc7868cc84a9961601ff09570b938061a32)
+on `work/kernel-reliability`. Continue from `main` or check out the `v0.0.1`
+tag to reproduce the release exactly.
 
 ## Resume from a fresh checkout
 
 ```sh
-git clone --branch work/kernel-reliability https://github.com/Raynhardt-Van-Zyl/SPICECraft.git
+git clone --branch main https://github.com/Raynhardt-Van-Zyl/SPICECraft.git
 cd SPICECraft
 git merge-base --is-ancestor 5607cdc7868cc84a9961601ff09570b938061a32 HEAD
 git status -sb
