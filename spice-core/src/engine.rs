@@ -375,6 +375,10 @@ impl SimulationSession {
                 )?;
                 Ok(RunOutput::TransferFunction { result })
             }
+            AnalysisRequest::SensitivityLine(line) => {
+                let output_node = request::sensitivity_node(&line)?;
+                self.run(AnalysisRequest::Sensitivity { output_node })
+            }
             AnalysisRequest::Sensitivity { output_node } => {
                 let result = SensitivityAnalysis::new().run(&mut self.circuit, &output_node)?;
                 Ok(RunOutput::Sensitivity { result })

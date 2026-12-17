@@ -128,7 +128,9 @@ impl<'a> NetlistParser<'a> {
                 continue;
             }
 
-            if let Some(directive @ (".STEP" | ".MEAS" | ".MEASURE" | ".FOUR" | ".PZ")) = keyword {
+            if let Some(directive @ (".STEP" | ".MEAS" | ".MEASURE" | ".FOUR" | ".PZ" | ".SENS")) =
+                keyword
+            {
                 if in_control {
                     control_lines.push(trimmed.to_string());
                     continue;

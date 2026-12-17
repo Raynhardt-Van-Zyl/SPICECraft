@@ -189,3 +189,13 @@ fn differential_pole_zero_report_has_two_poles_and_one_zero() {
     let zero = text.lines().find(|row| row.starts_with("zero,")).unwrap();
     assert!((numbers(&zero[5..])[0] + 2000. / 3.).abs() < 1e-5);
 }
+
+#[test]
+fn dc_sensitivity_report_includes_a_zero_bias_input() {
+    let text = csv(pipe("I1 0 out 0\nR1 out 0 1k\n.SENS V(out)\n"));
+    let row = text.lines().find(|line| line.starts_with("I1,")).unwrap();
+    let fields: Vec<_> = row.split(',').collect();
+    assert!((fields[2].parse::<f64>().unwrap() - 1000.0).abs() < 2e-6);
+    assert_eq!(fields[4], "out");
+    assert_eq!(fields[5].parse::<f64>().unwrap(), 0.0);
+}

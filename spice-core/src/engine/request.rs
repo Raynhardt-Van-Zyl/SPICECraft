@@ -70,6 +70,8 @@ pub enum AnalysisRequest {
         input_source: String,
         output_node: String,
     },
+    /// An authored DC .SENS V(node) request.
+    SensitivityLine(String),
     Sensitivity {
         output_node: String,
     },
@@ -180,9 +182,33 @@ impl AnalysisRequest {
                 AnalysisSpec::NoiseSweep(sweep) => return Self::NoiseSweep(sweep.clone()),
                 AnalysisSpec::Noise(line) => return Self::NoiseLine(line.clone()),
                 AnalysisSpec::PoleZero(line) => return Self::PoleZeroLine(line.clone()),
+                AnalysisSpec::Sensitivity(line) => return Self::SensitivityLine(line.clone()),
                 _ => {}
             }
         }
         Self::OperatingPoint
     }
+}
+
+pub(super) fn sensitivity_node(line: &str) -> crate::Result<String> {
+    let invalid = || crate::SpicError::Parse(".SENS requires a single DC output V(node)".into());
+    let words = crate::parser::NetlistParser::split_line_before_comment(line);
+    let [keyword, args @ ..] = words.as_slice() else {
+        return Err(invalid());
+    };
+    if !keyword.eq_ignore_ascii_case(".SENS") {
+        return Err(invalid());
+    }
+    let text = args.join(" ");
+    let (probe, extra) = crate::analysis::measure::voltage_probe(&text).map_err(|_| invalid())?;
+    if !extra.is_empty() {
+        return Err(invalid());
+    }
+    // voltage_probe canonicalizes its result as V(a) or V(a,b).
+    let nodes = &probe[2..probe.len() - 1];
+    let node = nodes.strip_suffix(",0").unwrap_or(nodes);
+    if node == "0" || node.contains(',') {
+        return Err(invalid());
+    }
+    Ok(node.to_owned())
 }
