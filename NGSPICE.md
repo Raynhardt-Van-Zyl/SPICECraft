@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 109 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,550 scalar
+The 112 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,654 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -20,6 +20,8 @@ control commands or output conventions.
 | `.TF I(Vsense)`, gain and both port resistances on 12 linear circuits and one biased diode | 1e−8 relative on linear circuits and 10 ppm on the diode |
 | Loaded and unpowered divider `.SENS V(out)` | 1e−8 relative on bias and source sensitivities, 2 ppm on resistor sensitivities |
 | Loaded diode `.SENS V(out)` against centered ngspice DC sweeps | 2 µV absolute on bias and 5 ppm relative on sensitivities |
+| Loaded ladder `.SENS V(a,b)` and `.SENS I(Vsense)`, 90 bias and sensitivity comparisons | 2 ppm relative |
+| Diode voltage and branch current sensitivity against centered ngspice DC sweeps | 10 ppm relative on bias and sensitivities |
 | 0 to 1 V source sweep with 0.3 V steps | Larger of 1 pV and 1e−8 relative |
 | Divider `.DC R1` sweeps in both directions | Exact resistance grid and 1e−8 relative on voltage |
 | Divider with resistor temperature coefficients, 21 operating points and 24 nested sweep points | Exact inner grids and 1e−8 relative on voltage |
@@ -310,9 +312,23 @@ parameters during `.SENS`. The test instead takes centered differences of
 ngspice DC sweeps with steps of 10 µV, 10 nA and 0.01 Ω. These checks cover
 the independent sources and series resistor only.
 
-For nonzero output voltage, each test also compares normalized sensitivities
-against `(p / Vout) × dVout/dp` using the ngspice bias and slope. At zero
-output this ratio is undefined. The test checks SPICECraft's convention of
+The [differential voltage and branch current tests](spice-core/tests/ngspice_reference/sens_outputs.rs)
+use a 1 kΩ, 2 kΩ and 3 kΩ ladder between 9 V and 1 V. A 0.5 mA sink
+loads the first tap. The middle section drops 2.5 V at 1.25 mA, with a
+zero-volt sensor in series. The tests reverse the voltage probes, measure
+ground relative to the second tap and reverse the floating sensor. Its
+current changes sign when reversed, while its derivative with respect to
+its own voltage remains −1/6000 S. Setting the sensor to 0.15 V in the
+original direction reduces the current to 1.225 mA.
+
+A second diode test uses a 0.8 V drive and a 0.1 V sense source. Centered
+ngspice sweeps perturb each source by ±10 µV and the series resistor by
+±0.01 Ω. The same solutions give the slopes of the voltage across the
+diode and the current into the positive terminal of the sense source.
+
+For nonzero output `y`, each test also compares normalized sensitivities
+against `(p / y) × dy/dp` using the ngspice bias and slope. At zero output
+this ratio is undefined. The test checks SPICECraft's convention of
 reporting zero separately.
 
 ## Controlled sources
