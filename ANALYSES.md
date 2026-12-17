@@ -153,6 +153,15 @@ returns an error.
 diode to the inverse Shockley equation within 2 µV, including series resistance and
 non-default model coefficients.
 
+For `.STEP PARAM`, model parameters and instance geometry are evaluated at the
+trial temperature and parameter values before the bias solve. A model valid at its
+specified temperature can be used even when its temperature law fails at 27 °C.
+The [model sweep tests](spice-core/tests/model_parameter_sweep.rs) check diode and
+BJT bias, resistor temperature coefficients and alias precedence. The [FET
+tests](spice-core/tests/fet_parameter_sweep.rs) cover shared models and per-instance
+geometry. An assignment shadowed by a later declaration or overridden on every
+instance does not by itself make a sweep target eligible.
+
 ## Junction field-effect transistors
 
 A [level 1 JFET](spice-core/examples/jfet_amplifier.cir) uses a J card with

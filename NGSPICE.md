@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 85 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,700 scalar
+The 88 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,730 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -28,6 +28,7 @@ control commands or output conventions.
 | Nested `.DC` divider sweep, 12 resistance and voltage pairs | Exact grids and 1e−8 relative on output voltage |
 | Nested `.DC` NPN collector curves, 12 voltage and current pairs | Exact collector voltage grid, 1e−18 A on base drive, 2 µV on base voltage, larger of 10 pA and 2 ppm on collector current |
 | `.STEP PARAM` with derived parameters, 34 node voltages at nine operating points | 20 nV absolute |
+| `.STEP PARAM` with diode, NPN and resistor model expressions, ten node voltages per circuit | 1 µV for the diode and NPN, 20 nV for the resistor dividers |
 | Signed divider sweeps and RC frequency response, 28 DC and 25 AC `.MEAS` results | 2 ppm relative |
 | First AC crossing frequency and phase from raw ngspice samples | 1e−7 relative |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
@@ -147,7 +148,7 @@ SPICECraft restores the original operating point.
 ngspice 44.2 does not implement `.STEP`. For each step, the test starts a
 fresh ngspice process, omits `.STEP` and sets `.PARAM trim` to that value.
 All downstream expressions stay intact. SPICECraft runs the complete sweep
-from a prepared netlist after discarding the original text. Both tests check
+from a prepared netlist after discarding the original text. The tests check
 the step coordinates and confirm that the nominal bias and temperature
 remain unchanged.
 
@@ -159,6 +160,20 @@ remain unchanged.
   with 2, 1, 0 and −1. The derived ambient temperature takes values of 60,
   35, 10 and −15 °C. The upper divider resistor changes its nominal value
   and both temperature coefficients at every step.
+
+Three model tests use five integer values of `trim` from −2 to 2.
+
+- Two diodes share a model whose saturation current falls from 60 fA to
+  20 fA and whose series resistance rises from 0 to 40 Ω. The first drive
+  rises from 0.4 to 2 mA, while the second stays at 1 mA to isolate the
+  model change.
+- A 10 µA source drives the base of an NPN with a 1 kΩ collector load.
+  Only the model depends on the stepped parameter. The tests compare base
+  and collector voltages as `BF` rises from 20 to 60 and `VAF` from 35 to
+  115 V.
+- At 85 °C, two dividers share a resistor model with `TNOM=20`. A descending
+  sweep changes both coefficients. An explicit `TC1=0` on one resistor
+  leaves that divider sensitive only to the quadratic term.
 
 ## DC and AC measurements
 

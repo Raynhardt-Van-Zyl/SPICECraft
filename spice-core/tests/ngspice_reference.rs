@@ -462,6 +462,7 @@ fn step_param_indirect_drive_and_controlled_gains() {
         "-1 1 .5",
         &[-1., -0.5, 0., 0.5, 1.],
         ["pin", "load", "e", "g", "f", "h"],
+        2e-8,
     );
 }
 
@@ -480,6 +481,61 @@ fn step_param_overrides_derived_trim_and_updates_temperature() {
         "2 -1 -1",
         &[2., 1., 0., -1.],
         ["out"],
+        2e-8,
+    );
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn step_param_diode_model_and_bias_current() {
+    // D2 sees the same stepped model as D1 but a fixed drive. This isolates
+    // the model change from the independent current-source expression.
+    let circuit = ".PARAM leakage={1e-14 * (4 - trim)}\n\
+        I1 0 a DC {(trim + 3) * .4m}\nI2 0 b 1m\nD1 a 0 DM\nD2 b 0 DM\n\
+        .MODEL DM D(IS={leakage} RS={20 + trim * 10} N=1.2)\n";
+    compare_step_biases(
+        circuit,
+        ".25",
+        "-2 2 1",
+        &[-2., -1., 0., 1., 2.],
+        ["a", "b"],
+        1e-6,
+    );
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn step_param_bjt_gain_and_early_voltage() {
+    // Only the model depends on trim. A fixed base current makes the
+    // collector load sensitive to both forward gain and Early voltage.
+    let circuit = ".PARAM gain={40 + 10 * trim}\nVsup rail 0 5\nIb 0 b 10u\n\
+        Rc rail c 1k\nQ1 c b 0 Qgain\n\
+        .MODEL Qgain NPN(IS=2e-14 BF={gain} VAF={75 + trim * 20})\n";
+    compare_step_biases(
+        circuit,
+        ".25",
+        "-2 2 1",
+        &[-2., -1., 0., 1., 2.],
+        ["b", "c"],
+        1e-6,
+    );
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn step_param_resistor_model_with_instance_override() {
+    // Both dividers use the same model. R3 suppresses its linear term,
+    // leaving the quadratic coefficient free to change in every trial.
+    let circuit = ".PARAM alpha={trim * 1m}\nV1 in 0 9\n\
+        R1 in out 1k RREF\nR2 out 0 2k\nR3 in tap 1k RREF TC1=0\nR4 tap 0 2k\n\
+        .MODEL RREF RES(TC1={alpha} TC2={2u + trim * 1u} TNOM=20)\n.TEMP 85\n";
+    compare_step_biases(
+        circuit,
+        ".25",
+        "2 -2 -1",
+        &[2., 1., 0., -1., -2.],
+        ["out", "tap"],
+        2e-8,
     );
 }
 
@@ -489,6 +545,7 @@ fn compare_step_biases<const N: usize>(
     range: &str,
     grid: &[f64],
     nodes: [&str; N],
+    tolerance: f64,
 ) {
     let deck = |trim: &str, step: &str| {
         format!("* Parameter trials\n.PARAM offset=.25\n.PARAM trim={trim}\n{circuit}{step}.OP\n")
@@ -521,7 +578,7 @@ fn compare_step_biases<const N: usize>(
                 &format!("V({node}) at trim={trim}"),
                 actual,
                 voltage,
-                2e-8,
+                tolerance,
                 0.,
             );
         }

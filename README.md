@@ -340,8 +340,19 @@ temperature-dependent load and amplifier produce 2, 6.12 and 12.48 V.
 
 Supported operands include R/C/L values, inline resistor temperature coefficients,
 DC voltage and current supplies, E/G/F/H gains, behavioral `V=` and `I=` expressions
-and the ambient `.TEMP`. Models, subcircuits, mixed source waveforms and unsupported
-directives or dependencies produce a sweep error before the first sample.
+and the ambient `.TEMP`. A sweep can also change values inside a named resistor,
+diode, BJT, JFET or Level 1 MOSFET model. MOSFET `W` and `L` and JFET `AREA` and
+`M` can vary by instance. Each nonlinear trial solves a fresh DC operating point.
+
+In the [diode area sweep](spice-core/examples/diode_area.cir), increasing the number
+of parallel cells from 1 to 8 increases saturation current and reduces series
+resistance. At 1 mA the forward voltage falls from 675.118 to 603.834 mV. Repeating
+the first trial gives the original voltage.
+
+Prepared parameter sweeps require flat circuits with declared device models.
+Subcircuits, mixed source waveforms, unsupported instance options and unused sweep
+targets produce an error. A trial with invalid geometry, temperature or model
+values aborts the sweep and leaves the nominal circuit intact.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the issue and verification workflow, and
 [ATTRIBUTION.md](ATTRIBUTION.md) for the kernel's source and licence.
