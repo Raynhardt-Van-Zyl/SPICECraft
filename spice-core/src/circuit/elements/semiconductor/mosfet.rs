@@ -1,3 +1,4 @@
+use super::depletion::JunctionCapacitance;
 use super::*;
 use num_complex::Complex64;
 use std::any::Any;
@@ -39,7 +40,17 @@ pub struct MosfetModel {
     pub cgdo: f64,
     /// Gate-to-bulk overlap capacitance per metre of effective channel length.
     pub cgbo: f64,
-    /// Reference temperature for KP, PHI and VTO, in degrees Celsius.
+    /// Zero-bias bulk-drain capacitance of one device in farads.
+    pub cbd: f64,
+    /// Zero-bias bulk-source capacitance of one device in farads.
+    pub cbs: f64,
+    /// Built-in bulk junction potential in volts.
+    pub pb: f64,
+    /// Bulk junction grading coefficient.
+    pub mj: f64,
+    /// Forward bias depletion continuation as a fraction of PB.
+    pub fc: f64,
+    /// Reference temperature for channel and junction parameters, in degrees Celsius.
     pub tnom: f64,
     /// Operating temperature of this instance, in degrees Celsius.
     pub temperature_c: f64,
@@ -61,6 +72,11 @@ impl Default for MosfetModel {
             cgso: 0.0,
             cgdo: 0.0,
             cgbo: 0.0,
+            cbd: 0.0,
+            cbs: 0.0,
+            pb: 0.8,
+            mj: 0.5,
+            fc: 0.5,
             tnom: 27.0,
             temperature_c: 27.0,
         }
@@ -129,6 +145,19 @@ impl MosfetModel {
         .map(|(coefficient, extent)| (coefficient, coefficient * extent * self.multiplier))
     }
 
+    fn body_capacitances(&self) -> [JunctionCapacitance; 2] {
+        [self.cbs, self.cbd].map(|capacitance| {
+            JunctionCapacitance {
+                zero_bias: capacitance * self.multiplier,
+                potential: self.pb,
+                grading: self.mj,
+                fc: self.fc,
+                polarity: self.polarity_sign(),
+            }
+            .at_temperature(self.tnom, self.temperature_c)
+        })
+    }
+
     pub(crate) fn valid_temperature_model(&self) -> bool {
         let parameters = self.channel_parameters();
         [self.temperature_c, self.tnom]
@@ -140,6 +169,7 @@ impl MosfetModel {
                 self.length,
                 self.effective_length(),
                 self.multiplier,
+                self.pb,
                 self.phi,
                 parameters.beta,
                 parameters.phi,
@@ -154,6 +184,14 @@ impl MosfetModel {
                 .into_iter()
                 .all(|(coefficient, capacitance)| {
                     coefficient == 0.0 || (capacitance.is_finite() && capacitance > 0.0)
+                })
+            && [self.cbs, self.cbd]
+                .into_iter()
+                .zip(self.body_capacitances())
+                .all(|(nominal, junction)| {
+                    nominal >= 0.0
+                        && junction.valid()
+                        && (nominal == 0.0 || junction.zero_bias > 0.0)
                 })
             && parameters.threshold.is_finite()
     }
@@ -295,10 +333,31 @@ impl Mosfet {
         ]
     }
 
-    fn active_overlaps(&self, id: usize) -> impl Iterator<Item = JunctionBranch> {
+    /// Physical bulk junctions remain on the same pins in reverse operation.
+    pub(crate) fn body_capacitors(&self, id: usize) -> [JunctionBranch; 2] {
+        let [bs, bd] = self.model.body_capacitances();
+        [
+            JunctionBranch::new(CapacitorKey::BulkSource(id), self.node_b, self.node_s, bs),
+            JunctionBranch::new(CapacitorKey::BulkDrain(id), self.node_b, self.node_d, bd),
+        ]
+    }
+
+    pub(super) fn storage_branches(&self, id: usize) -> impl Iterator<Item = JunctionBranch> {
         self.overlap_capacitors(id)
             .into_iter()
-            .filter(JunctionBranch::active)
+            .chain(self.body_capacitors(id))
+    }
+
+    fn storage_at_bias(
+        &self,
+        id: usize,
+        vbs: f64,
+        vds: f64,
+    ) -> impl Iterator<Item = (JunctionBranch, f64)> {
+        // The zero-voltage tangent is exact for the three fixed overlaps.
+        self.storage_branches(id)
+            .zip([0.0, 0.0, 0.0, vbs, vbs - vds])
+            .filter(|(branch, _)| branch.active())
     }
 
     fn stamp_small_signal(
@@ -309,8 +368,8 @@ impl Mosfet {
         vds: f64,
         vbs: f64,
     ) {
-        for branch in self.active_overlaps(0) {
-            let (_, capacitance, _) = branch.linearize(0.0, 0.0);
+        for (branch, voltage) in self.storage_at_bias(0, vbs, vds) {
+            let (_, capacitance, _) = branch.linearize(voltage, 0.0);
             eq.stamp_capacitor(branch.p, branch.n, omega * capacitance);
         }
         let (gains, _) = self.stamp_coefficients(vgs, vds, vbs);
@@ -405,9 +464,11 @@ impl Element for Mosfet {
         element_id: usize,
     ) -> crate::Result<()> {
         self.stamp_operating_point(eq, bias, element_id);
-        for branch in self.active_overlaps(element_id) {
-            // The zero-voltage tangent is exact for a linear capacitor.
-            branch.stamp(eq, dt, accepted, 0.0, 0.0);
+        let (vbs, vds) = bias
+            .mosfet_state(element_id)
+            .map_or((0.0, 0.0), |state| (state.vbs, state.vds));
+        for (branch, voltage) in self.storage_at_bias(element_id, vbs, vds) {
+            branch.stamp(eq, dt, accepted, voltage, 0.0);
         }
         Ok(())
     }
@@ -419,7 +480,7 @@ impl Element for Mosfet {
         state: &ElementState,
     ) {
         self.stamp_linearized(eq, 0.0, 0.0, 0.0);
-        for branch in self.active_overlaps(0) {
+        for branch in self.storage_branches(0).filter(JunctionBranch::active) {
             branch.stamp_euler(eq, dt, state);
         }
     }
@@ -432,7 +493,10 @@ impl Element for Mosfet {
         element_id: usize,
     ) {
         self.stamp_operating_point(eq, state, element_id);
-        for branch in self.active_overlaps(element_id) {
+        for branch in self
+            .storage_branches(element_id)
+            .filter(JunctionBranch::active)
+        {
             branch.stamp_euler(eq, dt, state);
         }
     }

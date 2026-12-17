@@ -31,12 +31,12 @@ pub(crate) fn junction_capacitors(
             .downcast_ref::<JFET>()
             .map(|j| j.junction_capacitors(id))
     };
-    let overlaps = device
+    let mos_storage = device
         .downcast_ref::<Mosfet>()
-        .map(|m| m.overlap_capacitors(id));
+        .map(|m| m.storage_branches(id));
     branches
         .into_iter()
         .flatten()
-        .chain(overlaps.into_iter().flatten())
+        .chain(mos_storage.into_iter().flatten())
         .filter(JunctionBranch::active)
 }

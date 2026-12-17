@@ -493,6 +493,21 @@ fn nonlinear_currents(
                 return Err(invalid());
             }
             let state = bias.mosfet_state(id).ok_or_else(invalid)?;
+            // Body junctions use the physical pins, even if the channel below reverses.
+            let voltages = [("BS", state.vbs), ("BD", state.vbs - state.vds)];
+            for (branch, (name, voltage)) in m.body_capacitors(id).into_iter().zip(voltages) {
+                if !branch.active() {
+                    continue;
+                }
+                let charge = branch.depletion_derivatives(voltage).ok_or_else(|| {
+                    SpicError::Analysis(format!(
+                        "distortion bias for '{}' is on the {name} depletion boundary (FC × PB)",
+                        m.name
+                    ))
+                })?;
+                let port = Port(branch.p, branch.n);
+                junction(port, port, (0.0, 0.0), charge);
+            }
             mosfet_currents(m, state, &mut terms)?;
         } else {
             return Err(invalid());

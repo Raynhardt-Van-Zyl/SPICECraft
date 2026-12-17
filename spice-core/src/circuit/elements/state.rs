@@ -11,6 +11,8 @@ pub(crate) enum CapacitorKey {
     GateSource(usize),
     GateDrain(usize),
     GateBulk(usize),
+    BulkSource(usize),
+    BulkDrain(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
