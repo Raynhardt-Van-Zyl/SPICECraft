@@ -104,13 +104,7 @@ pub fn transient_node_trace(
     voltage_points: &[DVector<f64>],
     node: &str,
 ) -> crate::Result<Vec<f64>> {
-    let node_index = circuit
-        .get_node_index(node)
-        .ok_or_else(|| SpicError::NodeNotFound(node.to_string()))?;
-    Ok(voltage_points
-        .iter()
-        .map(|values| node_solution_value(values, node_index))
-        .collect())
+    crate::analysis::measure::node_trace(circuit, voltage_points, node)
 }
 
 fn node_solution_value(values: &DVector<f64>, node_index: usize) -> f64 {

@@ -1,4 +1,7 @@
 use crate::analysis::{ACResult, TransientResult};
+use crate::circuit::Circuit;
+use crate::{Result, SpicError};
+use nalgebra::DVector;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
@@ -119,6 +122,156 @@ impl Measurement {
     }
 }
 
+// Evaluate a single trace. With timestamps, the samples define a piecewise
+// linear function. Without them each sample has equal statistical weight.
+pub(crate) fn measure_trace(
+    kind: &MeasureType,
+    times: Option<&[f64]>,
+    values: &[f64],
+) -> Result<f64> {
+    if values.is_empty() || !values.iter().all(|v| v.is_finite()) {
+        return Err(SpicError::Analysis(
+            "measurement trace requires nonempty, finite samples".into(),
+        ));
+    }
+    if let Some(t) = times {
+        if t.len() != values.len()
+            || !t.iter().all(|x| x.is_finite())
+            || t.windows(2).any(|w| w[0] >= w[1])
+        {
+            return Err(SpicError::Analysis(
+                "measurement requires one strictly increasing, finite timestamp per sample".into(),
+            ));
+        }
+        if t.len() < 2 && matches!(kind, MeasureType::Avg | MeasureType::Rms) {
+            return Err(SpicError::Analysis(
+                "transient average and RMS require a nonzero time interval".into(),
+            ));
+        }
+    }
+
+    let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    match kind {
+        MeasureType::Min => return Ok(min),
+        MeasureType::Max => return Ok(max),
+        MeasureType::Pp if (max - min).is_finite() => return Ok(max - min),
+        MeasureType::Pp => return Err(SpicError::Analysis("peak-to-peak value overflowed".into())),
+        MeasureType::Avg | MeasureType::Rms => {}
+        _ => return Err(SpicError::Analysis("unsupported measurement type".into())),
+    }
+
+    let rms = matches!(kind, MeasureType::Rms);
+    if min == max {
+        return Ok(if rms { max.abs() } else { max });
+    }
+    // Leave headroom at f64::MAX and normalize tiny signals before weighting.
+    let peak = min.abs().max(max.abs());
+    let scale = if peak > f64::MAX / 2.0 {
+        2.0
+    } else {
+        peak.min(1.0)
+    };
+    // Bound last-bit rounding errors before restoring the voltage scale.
+    Ok(if rms {
+        root_mean_square(times, values, scale).min(peak / scale) * scale
+    } else {
+        average(times, values, scale).clamp(min / scale, max / scale) * scale
+    })
+}
+
+fn root_mean_square(times: Option<&[f64]>, values: &[f64], scale: f64) -> f64 {
+    let Some(t) = times else {
+        let root_count = (values.len() as f64).sqrt();
+        return values
+            .iter()
+            .fold(0.0, |rms, &v| rms.hypot(v / scale / root_count));
+    };
+    let root_total = root_duration(t[0], t[t.len() - 1]);
+    let mut rms = 0.0_f64;
+    for (interval, pair) in t.windows(2).zip(values.windows(2)) {
+        let a = pair[0] / scale;
+        let b = pair[1] / scale;
+        // For a linear ramp, mean(v²) = mid² + (half delta)² / 3.
+        // hypot avoids squaring large or tiny voltages directly.
+        let w = root_duration(interval[0], interval[1]) / root_total;
+        rms = rms
+            .hypot(a.midpoint(b) * w)
+            .hypot(a.midpoint(-b) * w / 3.0_f64.sqrt());
+    }
+    rms
+}
+
+fn average(times: Option<&[f64]>, values: &[f64], scale: f64) -> f64 {
+    let mut sum = 0.0;
+    let mut correction = 0.0;
+    for (i, &value) in values.iter().enumerate() {
+        let v = value / scale;
+        let term = if let Some(t) = times {
+            // Each endpoint contributes half its adjacent intervals. Sum these
+            // individually to retain small terms between large opposite signs.
+            let start = t[i.saturating_sub(1)];
+            let end = t[(i + 1).min(t.len() - 1)];
+            let weight = (end - start) / (t[t.len() - 1] - t[0]);
+            if weight.is_normal() {
+                v * weight * 0.5
+            } else {
+                // sqrt(dt)/sqrt(T) stays representable even if dt/T underflows.
+                let w = root_duration(start, end) / root_duration(t[0], t[t.len() - 1]);
+                v * w * w * 0.5
+            }
+        } else {
+            v / values.len() as f64
+        };
+        add_compensated(&mut sum, &mut correction, term);
+    }
+    sum + correction
+}
+
+fn root_duration(start: f64, end: f64) -> f64 {
+    let dt = end - start;
+    if dt.is_finite() {
+        dt.sqrt()
+    } else {
+        // Finite endpoints can still span more than f64::MAX.
+        (-start).sqrt().hypot(end.sqrt())
+    }
+}
+
+fn add_compensated(sum: &mut f64, correction: &mut f64, term: f64) {
+    let next = *sum + term;
+    *correction += if sum.abs() >= term.abs() {
+        (*sum - next) + term
+    } else {
+        (term - next) + *sum
+    };
+    *sum = next;
+}
+
+pub(crate) fn node_trace(
+    circuit: &Circuit,
+    voltages: &[DVector<f64>],
+    node: &str,
+) -> Result<Vec<f64>> {
+    let index = circuit
+        .get_node_index(node)
+        .ok_or_else(|| SpicError::NodeNotFound(node.to_string()))?;
+    if index == 0 {
+        return Ok(vec![0.0; voltages.len()]);
+    }
+    voltages
+        .iter()
+        .enumerate()
+        .map(|(sample, row)| {
+            row.get(index - 1).copied().ok_or_else(|| {
+                SpicError::Analysis(format!(
+                    "missing voltage for node '{node}' at sample {sample}"
+                ))
+            })
+        })
+        .collect()
+}
+
 pub struct MeasureEvaluator {
     pub measurements: Vec<Measurement>,
     pub results: HashMap<String, f64>,
@@ -142,103 +295,63 @@ impl MeasureEvaluator {
         self.measurements.push(measurement);
     }
 
+    /// Evaluate an unnamed single-signal trace. Multiple columns require
+    /// [Self::evaluate_transient_with_circuit] to resolve node references.
     pub fn evaluate_transient(&mut self, result: &TransientResult) -> Vec<MeasureResult> {
         self.results.clear();
-        let mut measure_results = Vec::new();
+        if !result.voltages.iter().all(|row| row.len() == 1) {
+            return Vec::new();
+        }
+        let values = result.voltages.iter().map(|v| v[0]).collect::<Vec<_>>();
+        let mut measurements = Vec::new();
+        for meas in &self.measurements {
+            if meas.analysis_type == AnalysisKind::Tran {
+                if let Ok(value) =
+                    measure_trace(&meas.measure_type, Some(&result.time_points), &values)
+                {
+                    self.results.insert(meas.name.clone(), value);
+                    measurements.push(MeasureResult {
+                        name: meas.name.clone(),
+                        value,
+                        measure_type: meas.measure_type.clone(),
+                    });
+                }
+            }
+        }
+        measurements
+    }
 
+    /// Evaluate transient measurements using bare node names or V(node).
+    /// A failed request clears the result cache without publishing partial data.
+    pub fn evaluate_transient_with_circuit(
+        &mut self,
+        circuit: &Circuit,
+        result: &TransientResult,
+    ) -> Result<Vec<MeasureResult>> {
+        self.results.clear();
+        let mut measurements = Vec::new();
         for meas in &self.measurements {
             if meas.analysis_type != AnalysisKind::Tran {
                 continue;
             }
-
-            let value = match meas.measure_type {
-                MeasureType::Rms => self.compute_rms(result),
-                MeasureType::Avg => self.compute_avg(result),
-                MeasureType::Pp => self.compute_pp(result),
-                MeasureType::Max => self.compute_max(result),
-                MeasureType::Min => self.compute_min(result),
-                _ => continue,
-            };
-
-            if let Some(v) = value {
-                self.results.insert(meas.name.clone(), v);
-                measure_results.push(MeasureResult {
-                    name: meas.name.clone(),
-                    value: v,
-                    measure_type: meas.measure_type.clone(),
-                });
-            }
+            let expr = meas.expr.trim();
+            let node = expr
+                .strip_prefix("V(")
+                .or_else(|| expr.strip_prefix("v("))
+                .and_then(|s| s.strip_suffix(')'))
+                .unwrap_or(expr)
+                .trim();
+            let values = node_trace(circuit, &result.voltages, node)?;
+            let value = measure_trace(&meas.measure_type, Some(&result.time_points), &values)?;
+            measurements.push(MeasureResult {
+                name: meas.name.clone(),
+                value,
+                measure_type: meas.measure_type.clone(),
+            });
         }
-
-        measure_results
-    }
-
-    fn get_trace_values(&self, result: &TransientResult, _expr: &str) -> Option<Vec<f64>> {
-        if result.time_points.is_empty() || result.voltages.is_empty() {
-            return None;
-        }
-
-        if let Some(first_voltage) = result.voltages.first() {
-            if !first_voltage.is_empty() {
-                return Some(result.voltages.iter().map(|v| v[0]).collect());
-            }
-        }
-        None
-    }
-
-    fn compute_rms(&self, result: &TransientResult) -> Option<f64> {
-        let values = self.get_trace_values(result, "")?;
-        if values.is_empty() {
-            return None;
-        }
-
-        let n = values.len() as f64;
-        let dt = if result.time_points.len() > 1 {
-            (result.time_points.last()? - result.time_points.first()?) / (n - 1.0)
-        } else {
-            0.0
-        };
-
-        let sum_squares: f64 = values.iter().map(|&v| v * v).sum();
-        Some((sum_squares * dt / (result.time_points.last()? - result.time_points.first()?)).sqrt())
-    }
-
-    fn compute_avg(&self, result: &TransientResult) -> Option<f64> {
-        let values = self.get_trace_values(result, "")?;
-        if values.is_empty() {
-            return None;
-        }
-
-        let n = values.len() as f64;
-        let dt = if result.time_points.len() > 1 {
-            (result.time_points.last()? - result.time_points.first()?) / (n - 1.0)
-        } else {
-            0.0
-        };
-
-        let sum: f64 = values.iter().sum();
-        Some(sum * dt / (result.time_points.last()? - result.time_points.first()?))
-    }
-
-    fn compute_pp(&self, result: &TransientResult) -> Option<f64> {
-        let values = self.get_trace_values(result, "")?;
-        let max_val = values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-        let min_val = values.iter().cloned().fold(f64::INFINITY, f64::min);
-        Some(max_val - min_val)
-    }
-
-    fn compute_max(&self, result: &TransientResult) -> Option<f64> {
-        let values = self.get_trace_values(result, "")?;
-        values
-            .iter()
-            .cloned()
-            .fold(f64::NEG_INFINITY, f64::max)
-            .into()
-    }
-
-    fn compute_min(&self, result: &TransientResult) -> Option<f64> {
-        let values = self.get_trace_values(result, "")?;
-        values.iter().cloned().fold(f64::INFINITY, f64::min).into()
+        self.results
+            .extend(measurements.iter().map(|m| (m.name.clone(), m.value)));
+        Ok(measurements)
     }
 
     pub fn evaluate_ac(&mut self, results: &[ACResult]) -> Vec<MeasureResult> {
@@ -297,7 +410,7 @@ mod tests {
         };
 
         let measurements = evaluator.evaluate_transient(&result);
-        assert!(!measurements.is_empty());
+        assert_eq!(measurements[0].value, 1.0);
     }
 
     #[test]

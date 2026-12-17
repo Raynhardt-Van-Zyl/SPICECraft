@@ -9,8 +9,8 @@ mod values;
 pub use crate::analysis::{ACSweepMode, WindowType};
 pub use control::{ControlCommandKind, ControlCommandView, ControlPlan};
 pub use measurements::{
-    compute_measurement_value, TransientMeasurementKind, TransientMeasurementRequest,
-    TransientMeasurementResult,
+    compute_measurement_value, compute_transient_measurement_value, TransientMeasurementKind,
+    TransientMeasurementRequest, TransientMeasurementResult,
 };
 pub use output::{ExportFormat, ExportRequest, ExportSummary, ParameterSweepKind, RunOutput};
 pub use request::AnalysisRequest;
@@ -484,7 +484,11 @@ impl SimulationSession {
                         &transient.voltages,
                         &measurement.node,
                     )?;
-                    let value = compute_measurement_value(measurement.kind, &trace_values)?;
+                    let value = compute_transient_measurement_value(
+                        measurement.kind,
+                        &transient.time_points,
+                        &trace_values,
+                    )?;
                     results.push(TransientMeasurementResult {
                         name: measurement.name,
                         kind: measurement.kind,

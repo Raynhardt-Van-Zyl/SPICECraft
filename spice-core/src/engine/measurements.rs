@@ -1,4 +1,5 @@
-use crate::{Result, SpicError};
+use crate::analysis::measure::{measure_trace, MeasureType};
+use crate::Result;
 
 #[derive(Debug, Clone)]
 pub struct TransientMeasurementRequest {
@@ -47,39 +48,32 @@ impl TransientMeasurementKind {
     }
 }
 
+impl From<TransientMeasurementKind> for MeasureType {
+    fn from(kind: TransientMeasurementKind) -> Self {
+        match kind {
+            TransientMeasurementKind::Rms => Self::Rms,
+            TransientMeasurementKind::Average => Self::Avg,
+            TransientMeasurementKind::PeakToPeak => Self::Pp,
+            TransientMeasurementKind::Max => Self::Max,
+            TransientMeasurementKind::Min => Self::Min,
+        }
+    }
+}
+
+/// Measure discrete samples with equal weight, independent of timestamps.
 pub fn compute_measurement_value(
     measurement_kind: TransientMeasurementKind,
     trace_values: &[f64],
 ) -> Result<f64> {
-    if trace_values.is_empty() {
-        return Err(SpicError::Analysis(
-            "measurement trace has no values".to_string(),
-        ));
-    }
+    measure_trace(&measurement_kind.into(), None, trace_values)
+}
 
-    match measurement_kind {
-        TransientMeasurementKind::Rms => {
-            let mean_square = trace_values.iter().map(|value| value * value).sum::<f64>()
-                / trace_values.len() as f64;
-            Ok(mean_square.sqrt())
-        }
-        TransientMeasurementKind::Average => {
-            Ok(trace_values.iter().sum::<f64>() / trace_values.len() as f64)
-        }
-        TransientMeasurementKind::PeakToPeak => {
-            let min_value = trace_values.iter().copied().fold(f64::INFINITY, f64::min);
-            let max_value = trace_values
-                .iter()
-                .copied()
-                .fold(f64::NEG_INFINITY, f64::max);
-            Ok(max_value - min_value)
-        }
-        TransientMeasurementKind::Max => Ok(trace_values
-            .iter()
-            .copied()
-            .fold(f64::NEG_INFINITY, f64::max)),
-        TransientMeasurementKind::Min => {
-            Ok(trace_values.iter().copied().fold(f64::INFINITY, f64::min))
-        }
-    }
+/// Measure a piecewise-linear waveform over its full recorded time interval.
+/// Average and RMS require at least two strictly increasing timestamps.
+pub fn compute_transient_measurement_value(
+    measurement_kind: TransientMeasurementKind,
+    time_points: &[f64],
+    trace_values: &[f64],
+) -> Result<f64> {
+    measure_trace(&measurement_kind.into(), Some(time_points), trace_values)
 }
