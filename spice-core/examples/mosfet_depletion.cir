@@ -1,0 +1,12 @@
+.TITLE Charging a MOSFET drain junction and a fixed capacitor
+* Each current source delivers 1 pC in 1 us. The channel stays off.
+I1 0 drain 1u
+M1 drain 0 0 0 NM
+.MODEL NM NMOS(LEVEL=1 VTO=1 KP=100u CBD=1p PB=.8 MJ=.5)
+I2 0 fixed 1u
+C1 fixed 0 1p
+.TRAN 1n 1u 0 1n UIC
+.MEAS TRAN junction_v FIND V(drain) AT=1u
+.MEAS TRAN fixed_v FIND V(fixed) AT=1u
+.MEAS TRAN difference_v FIND V(drain,fixed) AT=1u
+.END

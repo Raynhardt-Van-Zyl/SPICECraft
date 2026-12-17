@@ -3444,3 +3444,96 @@ fn check_mos_overlap_ramp(geometry: &str, ld: &str, drive: f64, tau_ns: f64) {
         }
     }
 }
+
+#[test]
+#[ignore = "requires ngspice"]
+fn mos_body_depletion_terminal_currents() {
+    for (kind, sign) in [("NMOS", 1.0), ("PMOS", -1.0)] {
+        for temp in [-40, 35, 100] {
+            // Both junctions at zero bias, two reverse biases in either
+            // channel orientation, then each junction beyond FC × PB.
+            for (d, s) in [
+                (0.0, 0.0),
+                (0.6, 0.25),
+                (0.1, 0.45),
+                (-0.29, 0.15),
+                (0.15, -0.29),
+            ] {
+                let vd = sign * d;
+                let vs = sign * s;
+                let deck = format!(
+                    "* MOS1 body junctions\n.TEMP {temp}\nVd d 0 {vd}\nVs s 0 {vs}\nVb b 0 DC 0 AC 1\n\
+                     M1 d 0 s b MOD W=12u L=2u M=2.5\n.MODEL MOD {kind}(LEVEL=1 VTO={sign} \
+                     KP=100u CBD=9p CBS=4p PB=.8 MJ=.37 FC=.25 TNOM=35)\n"
+                );
+                let session = SimulationSession::from_netlist(&deck).unwrap();
+                let ac = ACAnalysis::new(1e6, 1e6, 1).run(session.circuit()).unwrap();
+                // The voltage sources clamp both diffusions. Only the
+                // quadrature currents measure charge independent of leakage.
+                let reference = ngspice(
+                    &deck,
+                    "ac lin 1 1meg 1meg",
+                    ["imag(i(Vd))", "imag(i(Vs))", "imag(i(Vb))"],
+                );
+                let probes = [("vd", 22.5e-12), ("vs", 10e-12), ("vb", -32.5e-12)];
+                for ((branch, c0), sample) in probes.into_iter().zip(reference) {
+                    let label = format!("{kind} Vd={vd} Vs={vs} at {temp} °C Im I({branch})");
+                    let actual = ac[0].branch_currents[branch].im;
+                    compare(&label, actual, sample, 0.0, 1e-7);
+                    if temp == 35 && d == 0.0 && s == 0.0 {
+                        assert!((actual / ac[0].omega - c0).abs() < 1e-20, "{label}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn mos_body_depletion_charge_and_discharge() {
+    // Integrated PWL current at 100 ns intervals in units of Ipeak × 100 ns.
+    const AREAS: [f64; 7] = [0.5, 1.5, 2.5, 3.0, 2.5, 1.5, 1.0];
+    for (kind, sign) in [("NMOS", 1.0), ("PMOS", -1.0)] {
+        let drive = |i: f64| {
+            format!(
+                "PWL(0 0 100n {i}u 300n {i}u 500n {}u 600n {}u 700n 0)",
+                -i, -i
+            )
+        };
+        let deck = format!(
+            "* MOS1 body charge\nId 0 d {}\nIs 0 s {}\nM1 d 0 s 0 MOD W=12u L=2u M=2.5\n\
+             .MODEL MOD {kind}(LEVEL=1 VTO={sign} KP=100u CBD=8p CBS=4p PB=.8 MJ=.5)\n\
+             .TRAN 1n 700n 0 100p UIC\n",
+            drive(sign * 50.0),
+            drive(sign * 15.0)
+        );
+        let mut session = SimulationSession::from_netlist(&deck).unwrap();
+        let RunOutput::Transient { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected transient output")
+        };
+        assert_eq!(result.time_points.last(), Some(&700e-9));
+        let probes: [String; 14] =
+            std::array::from_fn(|i| format!("v({})[{}]", ["d", "s"][i % 2], (i / 2 + 1) * 100));
+        let reference = ngspice(&deck, "run\nlinearize v(d) v(s)", probes);
+        for (i, (area, samples)) in AREAS
+            .into_iter()
+            .zip(reference.as_chunks::<2>().0)
+            .enumerate()
+        {
+            let ns = 100 * (i + 1);
+            for ((terminal, scale), &sample) in [("d", 0.25), ("s", 0.15)].into_iter().zip(samples)
+            {
+                // Both junctions stay reverse biased. For MJ=1/2 the charge
+                // law inverts to |V| = x + x²/(4 PB), x = |Q| / (M × C0).
+                let x = area * scale;
+                let exact = sign * (x + x * x / 3.2);
+                let out = session.circuit().get_node_index(terminal).unwrap() - 1;
+                let actual = transient_voltage(&result, out, ns as f64 / 1e9);
+                let label = format!("{kind} V({terminal}) at {ns} ns");
+                compare_startup(&label, actual, sample, exact, 5e-7);
+            }
+        }
+    }
+}

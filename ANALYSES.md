@@ -145,8 +145,8 @@ The [Level 1 MOSFET model](spice-core/tests/integration_mosfet_temperature.rs)
 scales KP by `r^(-3/2)` and adjusts the surface potential and threshold using
 the temperature-dependent silicon bandgap. The model handles NMOS and PMOS
 in both terminal orientations with an enhancement-mode |VTO| convention.
-It omits substrate diode leakage and junction capacitance, intrinsic channel
-charge, process-derived parameters and instance TEMP overrides. A declared level other than 1
+It omits substrate diode leakage, intrinsic channel charge, process-derived
+parameters and instance TEMP overrides. A declared level other than 1
 returns an error.
 
 [Temperature tests](spice-core/tests/integration_temperature.rs) compare a current-driven
@@ -204,6 +204,31 @@ In the [drain ramp example](spice-core/examples/mos_gate_feedthrough.cir), the
 MOSFET is off. A 0.2 V rise in 100 ns injects 20 µA through the 10 pF gate-drain
 capacitance. The gate sees 36 pF in total and a 10 kΩ resistance to ground. Its
 voltage peaks at 48.507 mV and decays with a 360 ns time constant.
+
+## MOSFET body junctions
+
+The Level 1 model accepts `CBD` and `CBS` in farads. These are the zero-bias
+capacitances of the bulk-drain and bulk-source junctions of one device at
+the nominal temperature. Both default to zero. The instance multiplier `M`
+scales each one. The junctions remain tied to the physical terminals when
+the channel reverses.
+
+The built-in potential `PB` defaults to 0.8 V. The grading coefficient `MJ`
+and forward-bias fraction `FC` both default to 0.5. Use a positive `PB`,
+`MJ` between 0 and 1 inclusive, and `0 ≤ FC < 1`. Let `v` be the voltage of
+the bulk relative to the diffusion for NMOS, or its negative for PMOS.
+Up to `FC × PB` the differential capacitance is `C₀ × (1 − v/PB)^(-MJ)`.
+Beyond that point the capacitance follows its tangent. Use `MJ=0` for
+constant capacitance.
+
+[AC and pole-zero analyses](spice-core/tests/integration_mosfet_depletion_ac.rs)
+use the slope of charge at the DC bias. [Transient analysis](spice-core/tests/integration_mosfet_depletion_transient.rs)
+tracks each terminal charge separately. In the [charging example](spice-core/examples/mosfet_depletion.cir),
+a current of 1 µA delivers 1 pC in 1 µs. The fixed 1 pF capacitor reaches 1 V.
+The junction begins at 1 pF and loses capacitance under reverse bias, reaching
+1.3125 V. [Distortion analysis](spice-core/tests/integration_mosfet_depletion_disto.rs)
+includes both charge derivatives and rejects a bias on a nonlinear continuation
+boundary.
 
 ## Junction field-effect transistors
 
