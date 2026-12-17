@@ -132,11 +132,22 @@ impl ComponentKind {
     }
 }
 
+/// Nominal resistance in ohms with an optional model and instance overrides.
+/// An explicit zero coefficient overrides the corresponding model value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResistorSpec {
+    pub value: f64,
+    pub model: Option<String>,
+    pub tc1: Option<f64>,
+    pub tc2: Option<f64>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ComponentPayload {
     Passive {
         value: f64,
     },
+    TemperatureResistor(ResistorSpec),
     /// Capacitor voltage or inductor current, signed from the first pin to the second.
     InitializedPassive {
         value: f64,

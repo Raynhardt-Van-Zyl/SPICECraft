@@ -154,6 +154,7 @@ fn model_parameters(
 ) -> Result<HashMap<String, f64>> {
     let mut parameters = HashMap::new();
     let bjt = kind.eq_ignore_ascii_case("NPN") || kind.eq_ignore_ascii_case("PNP");
+    let resistor = kind.eq_ignore_ascii_case("R") || kind.eq_ignore_ascii_case("RES");
     while !assignments.is_empty() {
         let (key, operand, remaining) =
             super::values::split_assignment(assignments).ok_or_else(|| {
@@ -178,19 +179,19 @@ fn model_parameters(
                 ))
             })?;
         let key = key.to_uppercase();
-        if bjt {
-            // Resolve repeated Early voltages while assignment order is
-            // available. Keep the final authored spelling in the typed map.
-            let other = match key.as_str() {
-                "VA" => Some("VAF"),
-                "VAF" => Some("VA"),
-                "VB" => Some("VAR"),
-                "VAR" => Some("VB"),
-                _ => None,
-            };
-            if let Some(other) = other {
-                parameters.remove(other);
-            }
+        // Resolve aliases while assignment order is available. Keep the
+        // final authored spelling in the typed map.
+        let other = match key.as_str() {
+            "VA" if bjt => Some("VAF"),
+            "VAF" if bjt => Some("VA"),
+            "VB" if bjt => Some("VAR"),
+            "VAR" if bjt => Some("VB"),
+            "TC" if resistor => Some("TC1"),
+            "TC1" if resistor => Some("TC"),
+            _ => None,
+        };
+        if let Some(other) = other {
+            parameters.remove(other);
         }
         parameters.insert(key, value);
         assignments = remaining;

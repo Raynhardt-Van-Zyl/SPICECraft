@@ -1,28 +1,94 @@
 use crate::{
     circuit::elements::{
-        BJTModel, BJTPolarity, Diode, JFETModel, JFETPolarity, MosfetModel, MosfetPolarity, JFET,
-        VT,
+        BJTModel, BJTPolarity, Diode, JFETModel, JFETPolarity, MosfetModel, MosfetPolarity,
+        Resistor, JFET, VT,
     },
-    netlist::{ComponentPayload, ModelSpec, NetlistDocument},
+    netlist::{ComponentPayload, ModelSpec, NetlistDocument, ResistorSpec},
     Result, SpicError,
 };
 use std::collections::HashMap;
 
 pub(super) struct ModelRegistry<'a> {
     models: HashMap<String, &'a ModelSpec>,
+    temperature_c: Option<f64>,
 }
 
 impl<'a> ModelRegistry<'a> {
     pub(super) fn from_document(document: &'a NetlistDocument) -> Self {
-        Self::from_specs(&document.models)
+        Self::from_specs(&document.models, document.temperature_c)
     }
 
-    pub(super) fn from_specs(models: &'a [ModelSpec]) -> Self {
+    pub(super) fn from_specs(models: &'a [ModelSpec], temperature_c: Option<f64>) -> Self {
         let models = models
             .iter()
             .map(|model| (model.name.to_uppercase(), model))
             .collect();
-        Self { models }
+        Self {
+            models,
+            temperature_c,
+        }
+    }
+
+    pub(super) fn contains_model(&self, name: &str) -> bool {
+        self.models.contains_key(&name.to_uppercase())
+    }
+
+    pub(super) fn resistor(
+        &self,
+        name: &str,
+        (p, n): (usize, usize),
+        spec: &ResistorSpec,
+    ) -> Result<Resistor> {
+        // Resistor::new preserves the legacy magnitude convention for plain
+        // cards. A temperature model requires a positive nominal resistance.
+        if !spec.value.is_finite() || spec.value <= 0.0 {
+            return Err(SpicError::Circuit(format!(
+                "resistor '{name}' requires a finite positive nominal resistance"
+            )));
+        }
+        let mut resistor = Resistor::new(name, p, n, spec.value);
+        let (mut tc1, mut tc2, mut tnom) = (None, None, None);
+        if let Some(model_name) = &spec.model {
+            let model = self.models.get(&model_name.to_uppercase()).ok_or_else(|| {
+                SpicError::Circuit(format!(
+                    "resistor model '{model_name}' for '{name}' is not defined"
+                ))
+            })?;
+            if !matches!(normalized_model_kind(model).as_str(), "R" | "RES") {
+                return Err(SpicError::Circuit(format!(
+                    "resistor model '{}' for '{name}' has unsupported kind '{}'",
+                    model.name, model.kind
+                )));
+            }
+            for (key, &value) in &model.parameters {
+                let slot = match key.to_ascii_uppercase().as_str() {
+                    "TC" | "TC1" => &mut tc1,
+                    "TC2" => &mut tc2,
+                    "TNOM" if value > -273.15 => &mut tnom,
+                    _ => return Err(SpicError::Circuit(format!(
+                        "invalid or unsupported resistor parameter {key}={value} in model '{}' for '{name}'",
+                        model.name
+                    ))),
+                };
+                if !value.is_finite() || slot.replace(value).is_some() {
+                    return Err(SpicError::Circuit(format!(
+                        "invalid or repeated resistor parameter {key} in model '{}' for '{name}'",
+                        model.name
+                    )));
+                }
+            }
+        }
+        // A zero override is distinct from an absent coefficient. Validate
+        // the combined law only at the selected temperature, never at an
+        // intermediate model default that may be outside its valid range.
+        resistor.tc1 = spec.tc1.or(tc1).unwrap_or(resistor.tc1);
+        resistor.tc2 = spec.tc2.or(tc2).unwrap_or(resistor.tc2);
+        resistor.tnom = tnom.unwrap_or(resistor.tnom);
+        resistor.temperature_c = self.temperature_c.unwrap_or(resistor.temperature_c);
+        if let Some(message) = resistor.validate_resistance() {
+            return Err(SpicError::Circuit(message));
+        }
+        Ok(resistor)
     }
 
     pub(super) fn switch_model(&self, model_name: &str) -> Result<SwitchModel> {

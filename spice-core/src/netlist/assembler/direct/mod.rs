@@ -83,6 +83,16 @@ pub(super) fn assemble_typed_document(
             }
         }
         let result = match (&component.kind, &component.payload) {
+            (ComponentKind::Resistor, ComponentPayload::TemperatureResistor(spec)) => {
+                let spec = trial
+                    .and_then(|values| values.resistors.get(&index))
+                    .unwrap_or(spec);
+                nodes::two_terminal_nodes(&mut circuit, &mut node_map, &component.pins)
+                    .and_then(|nodes| model_registry.resistor(&component.name, nodes, spec))
+                    .map(|resistor| {
+                        circuit.add_element(Box::new(resistor));
+                    })
+            }
             (
                 ComponentKind::Resistor | ComponentKind::Capacitor | ComponentKind::Inductor,
                 ComponentPayload::Passive { value }
@@ -451,6 +461,9 @@ pub(super) fn supports_direct_assembly(kind: &ComponentKind, payload: &Component
         (
             ComponentKind::Resistor | ComponentKind::Capacitor | ComponentKind::Inductor,
             ComponentPayload::Passive { .. }
+        ) | (
+            ComponentKind::Resistor,
+            ComponentPayload::TemperatureResistor(_)
         ) | (
             ComponentKind::Capacitor | ComponentKind::Inductor,
             ComponentPayload::InitializedPassive { .. }

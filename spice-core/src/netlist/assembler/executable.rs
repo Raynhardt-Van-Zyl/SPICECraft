@@ -14,6 +14,7 @@ impl<'a> NetlistParser<'a> {
     pub(crate) fn parse_executable(
         &mut self,
         initial_voltages: &[(String, f64)],
+        temperature_c: Option<f64>,
     ) -> Result<ParsedNetlist> {
         let NetlistCatalog {
             params,
@@ -21,11 +22,10 @@ impl<'a> NetlistParser<'a> {
             control_block,
             analyses,
             default_ac_source,
-            temperature_c,
             models,
             ..
         } = self.collect_catalog()?;
-        let model_registry = ModelRegistry::from_specs(&models);
+        let model_registry = ModelRegistry::from_specs(&models, temperature_c);
         let subcircuit_defs = subcircuit_defs
             .into_iter()
             .map(|definition| (definition.name.clone(), definition))
@@ -52,6 +52,7 @@ impl<'a> NetlistParser<'a> {
                     trimmed,
                     &subcircuit_defs,
                     &params,
+                    &model_registry,
                     &mut flattened,
                 )?;
                 continue;
@@ -72,10 +73,16 @@ impl<'a> NetlistParser<'a> {
                         'C' => PassiveKind::Capacitor,
                         _ => PassiveKind::Inductor,
                     };
-                    let values = Self::parse_passive(&parts, &params)?;
                     let p = nodes::get_or_create_node(parts[1], &mut node_map, &mut flattened);
                     let n = nodes::get_or_create_node(parts[2], &mut node_map, &mut flattened);
-                    kind.add_to_circuit(&mut flattened, parts[0], (p, n), values)?;
+                    kind.add_card(
+                        &mut flattened,
+                        parts[0],
+                        (p, n),
+                        &parts,
+                        &params,
+                        &model_registry,
+                    )?;
                 }
                 'V' | 'I' if parts.len() >= 4 => {
                     let name = parts[0];

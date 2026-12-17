@@ -5,6 +5,7 @@ mod directives;
 mod lines;
 mod models;
 mod prepass;
+mod resistors;
 mod sources;
 pub(crate) mod types;
 mod values;
@@ -15,7 +16,8 @@ pub use types::{AcSweep, AnalysisDirective, ParsedNetlist};
 use crate::circuit::Circuit;
 use crate::netlist::{
     analysis_specs_to_directives, assemble_document, AnalysisSpec, ComponentKind, ComponentPayload,
-    ComponentSpec, ControlSpec, NetlistDocument, ParameterSet, PreparedNetlist, SwitchControlSpec,
+    ComponentSpec, ControlSpec, ModelSpec, NetlistDocument, ParameterSet, PreparedNetlist,
+    SwitchControlSpec,
 };
 use crate::Result;
 use std::borrow::Cow;
@@ -156,7 +158,7 @@ impl<'a> NetlistParser<'a> {
             };
             let kind = ComponentKind::from_designator(name);
             let pins = component_pins(&kind, &fields);
-            let payload = component_payload(&kind, &fields, &catalog.params)?;
+            let payload = component_payload(&kind, &fields, &catalog.params, &catalog.models)?;
             components.push(ComponentSpec {
                 name: name.to_string(),
                 kind,
@@ -319,11 +321,24 @@ fn component_payload(
     kind: &ComponentKind,
     fields: &[&str],
     parameters: &HashMap<String, f64>,
+    models: &[ModelSpec],
 ) -> Result<ComponentPayload> {
     Ok(match kind {
-        ComponentKind::Resistor | ComponentKind::Capacitor | ComponentKind::Inductor
-            if fields.len() >= 4 =>
-        {
+        ComponentKind::Resistor if fields.len() >= 4 => {
+            let resistor = NetlistParser::parse_resistor(fields, parameters, |name| {
+                models
+                    .iter()
+                    .any(|model| model.name.eq_ignore_ascii_case(name))
+            })?;
+            if resistor.model.is_none() && resistor.tc1.is_none() && resistor.tc2.is_none() {
+                ComponentPayload::Passive {
+                    value: resistor.value,
+                }
+            } else {
+                ComponentPayload::TemperatureResistor(resistor)
+            }
+        }
+        ComponentKind::Capacitor | ComponentKind::Inductor if fields.len() >= 4 => {
             match NetlistParser::parse_passive(fields, parameters)? {
                 (value, Some(initial_condition)) => ComponentPayload::InitializedPassive {
                     value,

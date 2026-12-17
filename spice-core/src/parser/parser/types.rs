@@ -81,6 +81,13 @@ pub enum AcSweep {
 
 pub(crate) type SourceSpec = crate::netlist::SourceSignal;
 
+/// Flat resistor expressions retained by prepared parameter sweeps.
+pub(crate) struct ResistorOperands {
+    pub value: String,
+    pub tc1: Option<String>,
+    pub tc2: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct SenseSourceSpec {
     pub(crate) node_p: usize,

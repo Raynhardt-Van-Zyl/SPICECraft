@@ -27,6 +27,33 @@ pub struct AssemblyResult {
 }
 
 impl SubcircuitPassiveKind {
+    /// Hierarchical and legacy executable cards retain their raw operands.
+    /// Resolve models and instance coefficients just as for typed cards.
+    fn add_card(
+        self,
+        circuit: &mut Circuit,
+        name: &str,
+        nodes: (usize, usize),
+        fields: &[&str],
+        params: &std::collections::HashMap<String, f64>,
+        models: &models::ModelRegistry<'_>,
+    ) -> Result<()> {
+        let invalid = |err| SpicError::Circuit(format!("component '{name}': {err}"));
+        let values = if self == Self::Resistor {
+            let spec =
+                NetlistParser::parse_resistor(fields, params, |key| models.contains_model(key))
+                    .map_err(invalid)?;
+            if spec.model.is_some() || spec.tc1.is_some() || spec.tc2.is_some() {
+                circuit.add_element(Box::new(models.resistor(name, nodes, &spec)?));
+                return Ok(());
+            }
+            (spec.value, None)
+        } else {
+            NetlistParser::parse_passive(fields, params).map_err(invalid)?
+        };
+        self.add_to_circuit(circuit, name, nodes, values)
+    }
+
     // Use the same construction and validation for typed, hierarchical, and
     // source fallback paths. Device magnitudes and signed ICs are independent.
     fn add_to_circuit(
@@ -112,6 +139,9 @@ fn assemble_source_text(document: &NetlistDocument) -> Result<AssemblyResult> {
     // A source-only caller may have supplied no typed components at all.
     // Prefer native assembly so nested definitions and scoping are checked.
     let mut source = parser.parse_document()?;
+    // Apply a caller's override before validating temperature-dependent
+    // devices, including in a source-only fallback document.
+    source.temperature_c = document.temperature_c.or(source.temperature_c);
     // Source-only documents inherit the parsed .IC cards. For a typed
     // document, even an explicitly cleared list replaces the source values.
     if !document.components.is_empty() || !document.initial_voltages.is_empty() {
@@ -130,7 +160,7 @@ fn assemble_source_text(document: &NetlistDocument) -> Result<AssemblyResult> {
     let mut result = if let Some(assembly) = direct::assemble_typed_document(&source, None) {
         assembly?
     } else {
-        let parsed = parser.parse_executable(&source.initial_voltages)?;
+        let parsed = parser.parse_executable(&source.initial_voltages, source.temperature_c)?;
         // Legacy-only flat cards (e.g. a model-less diode) are valid, but the
         // legacy parser can also silently omit a malformed or unknown card.
         if !parsed
@@ -154,11 +184,6 @@ fn assemble_source_text(document: &NetlistDocument) -> Result<AssemblyResult> {
             control_block: parsed.control_block,
         }
     };
-    if let Some(celsius) = document.temperature_c {
-        if result.circuit.ambient_temperature_c() != Some(celsius) {
-            result.circuit.set_temperature(celsius)?;
-        }
-    }
     if !document.analyses.is_empty() {
         result.analyses.clone_from(&document.analyses);
     }

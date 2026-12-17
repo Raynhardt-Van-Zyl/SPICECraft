@@ -138,6 +138,10 @@ impl<'a> super::NetlistParser<'a> {
         } else {
             (operands, None)
         };
+        Ok((Self::passive_value(operands), initial))
+    }
+
+    pub(super) fn passive_value<'s>(operands: &[&'s str]) -> Cow<'s, str> {
         // Legacy "R1 a b 0 2k" has a literal zero placeholder. Never
         // substitute the final token for an unknown or zero-valued global.
         let operands = match operands {
@@ -149,11 +153,10 @@ impl<'a> super::NetlistParser<'a> {
             }
             operands => operands,
         };
-        let value: Cow<'s, str> = match operands {
+        match operands {
             [one] => Cow::Borrowed(one),
             _ => Cow::Owned(operands.join(" ")),
-        };
-        Ok((value, initial))
+        }
     }
 
     pub(crate) fn parse_passive(

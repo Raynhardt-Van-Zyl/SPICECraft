@@ -53,10 +53,14 @@ impl SubcircuitAssembler<'_, '_> {
         match element.kind {
             SubcircuitBodyKind::Passive(kind) => {
                 let [node_p, node_n] = self.bind_nodes(scope, [fields[1], fields[2]]);
-                let values = NetlistParser::parse_passive(&fields, self.params).map_err(|err| {
-                    SpicError::Circuit(format!("subcircuit element '{name}': {err}"))
-                })?;
-                kind.add_to_circuit(self.circuit, &name, (node_p, node_n), values)?;
+                kind.add_card(
+                    self.circuit,
+                    &name,
+                    (node_p, node_n),
+                    &fields,
+                    self.params,
+                    self.model_registry,
+                )?;
             }
             SubcircuitBodyKind::VoltageSource => {
                 let [p, n] = self.bind_nodes(scope, [fields[1], fields[2]]);

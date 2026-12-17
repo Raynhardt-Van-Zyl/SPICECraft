@@ -4,7 +4,7 @@ pub use grid::ParameterStep;
 
 use super::{
     assembler::{assemble_with_trial, behavioral::BehavioralSignal},
-    AssemblyResult, ComponentKind, ComponentPayload, NetlistDocument,
+    AssemblyResult, ComponentKind, ComponentPayload, NetlistDocument, ResistorSpec,
 };
 use crate::{
     expression::{affine::uses_circuit_references, parse_behavioral_expr, EvalContext, Expr},
@@ -110,6 +110,28 @@ impl PreparedNetlist {
             passives.insert(*index, (value, initial));
         }
 
+        let mut resistors = HashMap::new();
+        for binding in &bindings.resistors {
+            let name = &self.document.components[binding.index].name;
+            let evaluate = |expr: &Expr| {
+                finite_value(expr, &context)
+                    .ok_or_else(|| trial_error(name, "resistor expression has no finite result"))
+            };
+            let value = evaluate(&binding.value)?;
+            if value <= 0.0 {
+                return Err(trial_error(name, "resistance must be positive"));
+            }
+            resistors.insert(
+                binding.index,
+                ResistorSpec {
+                    value,
+                    model: None,
+                    tc1: binding.tc1.as_ref().map(evaluate).transpose()?,
+                    tc2: binding.tc2.as_ref().map(evaluate).transpose()?,
+                },
+            );
+        }
+
         let mut behavioral = HashMap::new();
         for (index, signal) in &bindings.behavioral {
             let name = &self.document.components[*index].name;
@@ -130,6 +152,7 @@ impl PreparedNetlist {
         let values = TrialValues {
             params: context.params,
             passives,
+            resistors,
             behavioral,
         };
         assemble_with_trial(&self.document, Some(&values))
@@ -158,11 +181,21 @@ impl PreparedNetlist {
 pub(super) struct TrialValues {
     pub(super) params: HashMap<String, f64>,
     pub(super) passives: HashMap<usize, (f64, Option<f64>)>,
+    pub(super) resistors: HashMap<usize, ResistorSpec>,
     pub(super) behavioral: HashMap<usize, BehavioralSignal>,
+}
+
+#[derive(Clone, Debug)]
+struct ResistorBinding {
+    index: usize,
+    value: Expr,
+    tc1: Option<Expr>,
+    tc2: Option<Expr>,
 }
 
 #[derive(Clone, Debug, Default)]
 struct Bindings {
+    resistors: Vec<ResistorBinding>,
     passives: Vec<(usize, Expr, Option<Expr>)>,
     behavioral: Vec<(usize, BehavioralSignal)>,
     targets: HashSet<String>,
@@ -191,7 +224,41 @@ impl Bindings {
                     component.name
                 )
             };
+            let mut compile = |operand: &str, expected: f64| {
+                let expression = NetlistParser::constant_expression(operand)
+                    .map_err(|error| format!("{}: {error}", unsupported()))?;
+                let mut names = HashSet::new();
+                parameter_names(&expression, &mut names);
+                if names.contains("TIME")
+                    || uses_circuit_references(&expression)
+                    || finite_value(&expression, &context) != Some(expected)
+                {
+                    return Err(unsupported());
+                }
+                bindings.targets.extend(names);
+                Ok(expression)
+            };
             match (&component.kind, &component.payload) {
+                (ComponentKind::Resistor, ComponentPayload::TemperatureResistor(spec)) => {
+                    if spec.model.is_some() {
+                        return Err(unsupported());
+                    }
+                    let fields = NetlistParser::resistor_operands(&fields)
+                        .map_err(|error| error.to_string())?;
+                    let value = compile(&fields.value, spec.value)?;
+                    let mut coefficient =
+                        |raw: Option<&str>, expected: Option<f64>| match (raw, expected) {
+                            (None, None) => Ok(None),
+                            (Some(raw), Some(value)) => compile(raw, value).map(Some),
+                            _ => Err(unsupported()),
+                        };
+                    bindings.resistors.push(ResistorBinding {
+                        index,
+                        value,
+                        tc1: coefficient(fields.tc1.as_deref(), spec.tc1)?,
+                        tc2: coefficient(fields.tc2.as_deref(), spec.tc2)?,
+                    });
+                }
                 (
                     ComponentKind::Resistor | ComponentKind::Capacitor | ComponentKind::Inductor,
                     ComponentPayload::Passive { value }
@@ -199,20 +266,6 @@ impl Bindings {
                 ) => {
                     let (operand, initial) = NetlistParser::passive_operands(&fields)
                         .map_err(|error| error.to_string())?;
-                    let mut compile = |operand: &str, expected: f64| {
-                        let expression = NetlistParser::constant_expression(operand)
-                            .map_err(|error| format!("{}: {error}", unsupported()))?;
-                        let mut names = HashSet::new();
-                        parameter_names(&expression, &mut names);
-                        if names.contains("TIME")
-                            || uses_circuit_references(&expression)
-                            || finite_value(&expression, &context) != Some(expected)
-                        {
-                            return Err(unsupported());
-                        }
-                        bindings.targets.extend(names);
-                        Ok(expression)
-                    };
                     let expression = compile(&operand, *value)?;
                     let initial = match (&component.payload, initial) {
                         (ComponentPayload::Passive { .. }, None) => None,
