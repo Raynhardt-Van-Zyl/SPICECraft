@@ -17,8 +17,8 @@ pub use vdmos::{VDMOSModel, VDMOS};
 use super::*;
 use depletion::JunctionBranch;
 
-/// The same physical branches drive both the source-event policy and
-/// the charge history committed after a successful transient trial.
+/// The same physical branches drive UIC constraints, source breakpoints
+/// and the charge history committed after a successful transient trial.
 pub(crate) fn junction_capacitors(
     element: &dyn Element,
     id: usize,
@@ -31,8 +31,12 @@ pub(crate) fn junction_capacitors(
             .downcast_ref::<JFET>()
             .map(|j| j.junction_capacitors(id))
     };
+    let overlaps = device
+        .downcast_ref::<Mosfet>()
+        .map(|m| m.overlap_capacitors(id));
     branches
         .into_iter()
         .flatten()
+        .chain(overlaps.into_iter().flatten())
         .filter(JunctionBranch::active)
 }

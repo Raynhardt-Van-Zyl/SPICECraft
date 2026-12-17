@@ -4,7 +4,7 @@
 use super::{bjt::DiffusionCharge, CapacitorKey, ElementState};
 use crate::stamping::EquationSystem;
 
-/// Physical junction terminals and their storage history. Orientation stays
+/// Physical terminals of a device capacitor and its storage history. Orientation stays
 /// fixed when a channel reverses or a transistor switches operating regions.
 pub(crate) struct JunctionBranch {
     pub key: CapacitorKey,
@@ -23,6 +23,23 @@ impl JunctionBranch {
             model,
             diffusion: None,
         }
+    }
+
+    /// With zero grading the junction law reduces to Q = C V at every
+    /// bias. Fixed capacitors use the same integration and startup history.
+    pub(super) fn constant(key: CapacitorKey, p: usize, n: usize, capacitance: f64) -> Self {
+        Self::new(
+            key,
+            p,
+            n,
+            JunctionCapacitance {
+                zero_bias: capacitance,
+                grading: 0.0,
+                potential: 1.0,
+                fc: 0.5,
+                polarity: 1.0,
+            },
+        )
     }
 
     pub fn active(&self) -> bool {

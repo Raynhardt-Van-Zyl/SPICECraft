@@ -27,6 +27,12 @@ pub struct MosfetModel {
     pub phi: f64,
     pub width: f64,
     pub length: f64,
+    /// Gate-to-source overlap capacitance per metre of channel width.
+    pub cgso: f64,
+    /// Gate-to-drain overlap capacitance per metre of channel width.
+    pub cgdo: f64,
+    /// Gate-to-bulk overlap capacitance per metre of channel length.
+    pub cgbo: f64,
     /// Reference temperature for KP, PHI and VTO, in degrees Celsius.
     pub tnom: f64,
     /// Operating temperature of this instance, in degrees Celsius.
@@ -44,6 +50,9 @@ impl Default for MosfetModel {
             phi: 0.6,
             width: 1e-5,
             length: 1e-6,
+            cgso: 0.0,
+            cgdo: 0.0,
+            cgbo: 0.0,
             tnom: 27.0,
             temperature_c: 27.0,
         }
@@ -95,6 +104,14 @@ impl MosfetModel {
         parameters
     }
 
+    fn overlap_geometry(&self) -> [(f64, f64); 3] {
+        [
+            (self.cgso, self.width),
+            (self.cgdo, self.width),
+            (self.cgbo, self.length),
+        ]
+    }
+
     pub(crate) fn valid_temperature_model(&self) -> bool {
         let parameters = self.channel_parameters();
         [self.temperature_c, self.tnom]
@@ -113,6 +130,13 @@ impl MosfetModel {
             && [self.lambda, self.gamma]
                 .into_iter()
                 .all(|value| value.is_finite() && value >= 0.0)
+            && self
+                .overlap_geometry()
+                .into_iter()
+                .all(|(coefficient, extent)| {
+                    let capacitance = coefficient * extent;
+                    coefficient == 0.0 || (capacitance.is_finite() && capacitance > 0.0)
+                })
             && parameters.threshold.is_finite()
     }
 }
@@ -239,13 +263,35 @@ impl Mosfet {
         )
     }
 
+    // The overlap follows the physical diffusion pins, even if the channel
+    // reverses direction during the timestep.
+    pub(crate) fn overlap_capacitors(&self, id: usize) -> [JunctionBranch; 3] {
+        let [gs, gd, gb] = self.model.overlap_geometry().map(|(c, extent)| c * extent);
+        [
+            JunctionBranch::constant(CapacitorKey::GateSource(id), self.node_g, self.node_s, gs),
+            JunctionBranch::constant(CapacitorKey::GateDrain(id), self.node_g, self.node_d, gd),
+            JunctionBranch::constant(CapacitorKey::GateBulk(id), self.node_g, self.node_b, gb),
+        ]
+    }
+
+    fn active_overlaps(&self, id: usize) -> impl Iterator<Item = JunctionBranch> {
+        self.overlap_capacitors(id)
+            .into_iter()
+            .filter(JunctionBranch::active)
+    }
+
     fn stamp_small_signal(
         &self,
         eq: &mut crate::stamping::ComplexEquationSystem,
+        omega: f64,
         vgs: f64,
         vds: f64,
         vbs: f64,
     ) {
+        for branch in self.active_overlaps(0) {
+            let (_, capacitance, _) = branch.linearize(0.0, 0.0);
+            eq.stamp_capacitor(branch.p, branch.n, omega * capacitance);
+        }
         let (gains, _) = self.stamp_coefficients(vgs, vds, vbs);
         for (row, sign) in [(self.node_d, 1.0), (self.node_s, -1.0)] {
             if row == 0 {
@@ -311,8 +357,8 @@ impl Element for Mosfet {
         self.stamp_linearized(eq, mos_state.vgs, mos_state.vds, mos_state.vbs);
     }
 
-    fn stamp_ac(&self, eq: &mut crate::stamping::ComplexEquationSystem, _omega: f64) {
-        self.stamp_small_signal(eq, 0.0, 0.0, 0.0);
+    fn stamp_ac(&self, eq: &mut crate::stamping::ComplexEquationSystem, omega: f64) {
+        self.stamp_small_signal(eq, omega, 0.0, 0.0, 0.0);
     }
 
     fn stamp_ac_operating_point(
@@ -323,21 +369,38 @@ impl Element for Mosfet {
         element_id: usize,
     ) {
         if let Some(bias) = state.mosfet_state(element_id) {
-            self.stamp_small_signal(eq, bias.vgs, bias.vds, bias.vbs);
+            self.stamp_small_signal(eq, omega, bias.vgs, bias.vds, bias.vbs);
         } else {
             self.stamp_ac(eq, omega);
         }
+    }
+
+    fn stamp_transient_operating_point(
+        &self,
+        eq: &mut crate::stamping::EquationSystem,
+        dt: f64,
+        accepted: &ElementState,
+        bias: &ElementState,
+        element_id: usize,
+    ) -> crate::Result<()> {
+        self.stamp_operating_point(eq, bias, element_id);
+        for branch in self.active_overlaps(element_id) {
+            // The zero-voltage tangent is exact for a linear capacitor.
+            branch.stamp(eq, dt, accepted, 0.0, 0.0);
+        }
+        Ok(())
     }
 
     fn stamp_transient(
         &self,
         eq: &mut crate::stamping::EquationSystem,
         dt: f64,
-        _state: &ElementState,
+        state: &ElementState,
     ) {
-        let mos_state = MosfetState::zero();
-        self.stamp_linearized(eq, mos_state.vgs, mos_state.vds, mos_state.vbs);
-        let _ = dt;
+        self.stamp_linearized(eq, 0.0, 0.0, 0.0);
+        for branch in self.active_overlaps(0) {
+            branch.stamp_euler(eq, dt, state);
+        }
     }
 
     fn stamp_transient_for_element(
@@ -347,12 +410,10 @@ impl Element for Mosfet {
         state: &ElementState,
         element_id: usize,
     ) {
-        let mos_state = state
-            .mosfet_state(element_id)
-            .cloned()
-            .unwrap_or_else(MosfetState::zero);
-        self.stamp_linearized(eq, mos_state.vgs, mos_state.vds, mos_state.vbs);
-        let _ = dt;
+        self.stamp_operating_point(eq, state, element_id);
+        for branch in self.active_overlaps(element_id) {
+            branch.stamp_euler(eq, dt, state);
+        }
     }
 
     fn set_temperature(&mut self, temperature_c: f64) {

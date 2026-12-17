@@ -10,6 +10,7 @@ pub(crate) enum CapacitorKey {
     BaseCollector(usize),
     GateSource(usize),
     GateDrain(usize),
+    GateBulk(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

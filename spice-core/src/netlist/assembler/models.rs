@@ -170,6 +170,9 @@ impl<'a> ModelRegistry<'a> {
             mos.gamma = model_parameter(model, &["GAMMA"]).unwrap_or(mos.gamma);
             mos.phi = model_parameter(model, &["PHI"]).unwrap_or(mos.phi);
             mos.tnom = model_parameter(model, &["TNOM"]).unwrap_or(mos.tnom);
+            mos.cgso = model_parameter(model, &["CGSO"]).unwrap_or(mos.cgso);
+            mos.cgdo = model_parameter(model, &["CGDO"]).unwrap_or(mos.cgdo);
+            mos.cgbo = model_parameter(model, &["CGBO"]).unwrap_or(mos.cgbo);
             mos.width = model_parameter(model, &["W"]).unwrap_or(mos.width);
             mos.length = model_parameter(model, &["L"]).unwrap_or(mos.length);
         }
@@ -184,7 +187,7 @@ impl<'a> ModelRegistry<'a> {
         mos.temperature_c = self.temperature_c.unwrap_or(mos.temperature_c);
         if !mos.valid_temperature_model() {
             return Err(SpicError::Circuit(format!(
-                "invalid MOSFET channel, geometry or temperature in model '{model_name}' for '{name}'"
+                "invalid MOSFET channel, geometry, overlap capacitance or temperature in model '{model_name}' for '{name}'"
             )));
         }
         Ok(mos)
