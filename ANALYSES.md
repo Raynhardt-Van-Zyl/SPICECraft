@@ -273,12 +273,20 @@ to `sqrt(8 × reltol) / (2πf)` when smaller, to bound the piecewise-linear
 interpolation error for an undamped sine. This cap can override the usual
 minimum step. A run that would exceed the step budget returns an error.
 
-At an [ideal pulse edge or delayed sine phase jump](spice-core/tests/integration_transient_jumps.rs),
+At an [ideal pulse edge](spice-core/tests/integration_transient_jumps.rs),
 the sample at the edge carries the new drive. Circuits with energy storage
 also take a sample just before the edge to limit spurious charging over the
 previous interval. The separation targets one millionth of the smaller of
 the initial step and the adjacent event intervals, subject to floating-point
 resolution. Integration restarts with backward Euler after the jump.
+
+A [delayed sine source](spice-core/tests/integration_sine_bias.rs) holds
+`offset + amplitude × sin(phase)` until its delay expires. The phase is
+in degrees. Both damping and oscillation begin at that instant. For example,
+`SIN(2 3 1k 100u 1k 30)` starts at 3.5 V and stays there through 100 µs.
+The implicit DC value is the waveform value at zero. An explicit `DC`
+overrides that value in operating-point analysis. A frequency of zero
+means zero hertz in SPICECraft.
 
 [Piecewise-linear inputs](spice-core/tests/integration_pwl.rs) use the left
 value at repeated timestamps and the right value for the following segment.
@@ -309,13 +317,30 @@ Use `C1 a b 1u IC=-2` for an initial V(a,b) of −2 V or
 and default to zero. The initial solve enforces these conditions while
 computing the other [time-zero voltages](spice-core/tests/integration_transient_initial_conditions.rs).
 Consistent loops of capacitor constraints are allowed. Conflicting voltage
-constraints cause an error. The separate `.IC` node directive is unsupported.
+constraints cause an error.
 
-With `UIC`, semiconductor junctions with storage begin at zero junction
-voltage unless ideal voltage constraints already fix their terminals.
-A [diode with series resistance](spice-core/tests/integration_transient_prebias_diode.rs)
-can start with a nonzero terminal drop and zero internal charge. Without
-`UIC` the initial charge comes from the static junction solution.
+Use a top-level [node assignment](spice-core/tests/parser_initial_voltages.rs)
+such as `.IC V(out)=3 V(ref)={bias}` to set one or more starting voltages.
+Names are case-insensitive, and the last assignment to a node wins.
+Use a scoped name such as `V(X2.internal)` to address a subcircuit node.
+Unknown or ambiguous names, nonzero ground and differential probes are
+rejected. The [startup mode](spice-core/tests/integration_initial_voltages.rs)
+determines where the assigned values apply.
+
+- Ordinary `.TRAN` holds the named nodes at their specified voltages
+  during the initial operating-point solve. The first step releases them.
+  A separate `.OP` analysis ignores these assignments.
+- With `UIC`, each capacitor starts with the assigned voltage difference
+  across its terminals. Unassigned nodes count as zero, even if driven by
+  a voltage source. An explicit capacitor `IC=` takes precedence, including
+  `IC=0`. Inductor currents still use `IC=` or zero.
+- With `UIC`, [semiconductor junctions](spice-core/tests/integration_initial_junction_voltages.rs)
+  with storage use the assigned terminal difference unless an ideal voltage
+  constraint fixes the junction voltage. For a diode with series resistance,
+  the assignment sets the internal junction voltage. A 1 mA drive through
+  500 Ω adds 0.5 V to that voltage at the device terminals. Without `UIC`
+  the [initial diode charge](spice-core/tests/integration_transient_prebias_diode.rs)
+  comes from the static junction solution.
 
 For netlist behavior, use `AnalysisRequest::Infer`, `AnalysisRequest::TransientDeck`
 or `TransientAnalysis::run_window_with_startup` with
@@ -508,6 +533,9 @@ before opening the destination. A successful export replaces its contents.
 
 ## Parser and Rust API notes
 
+- `NetlistDocument::initial_voltages` preserves ordered `.IC` assignments.
+  `Circuit::set_initial_voltages` replaces them together. An empty list clears
+  them and an invalid assignment leaves the previous settings intact.
 - `Capacitor::new` and `Inductor::new` initialize the new `initial_voltage`
   and `initial_current` fields to `None`. Set these fields explicitly in
   struct literals. Typed decks represent `IC=` with `ComponentPayload::InitializedPassive`

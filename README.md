@@ -215,6 +215,12 @@ zero, reaching about 0.6321 V after 1 ms. For a precharged capacitor, add
 `IC=3` after `1u` on the C1 line and keep `UIC`. The voltage now falls from
 3 V toward 1 V.
 
+To initialize a node while the rest of the circuit settles, keep the original
+C1 line and use `.IC V(out)=3` with `.TRAN 1u 5m`. The solver holds `out` at
+3 V for the initial bias and releases it on the first step. The same deck's
+`.OP` result remains 1 V. See [initial conditions](ANALYSES.md#initial-conditions)
+for floating capacitors, device overrides and junction storage.
+
 The [stored energy example](spice-core/examples/initial_energy.cir) uses
 `IC=` to set a capacitor voltage and an inductor current. Both circuits have
 a 1 ms time constant. After 1 ms their voltages have decayed from +3 V and

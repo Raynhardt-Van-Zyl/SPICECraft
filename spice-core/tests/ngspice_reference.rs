@@ -868,6 +868,9 @@ fn ideal_voltage_gain_under_heavy_load() {
 
 // Interpolate the adaptive trace at the physical time of an ngspice sample.
 fn transient_voltage(result: &TransientResult, out: usize, t: f64) -> f64 {
+    if t == result.time_points[0] {
+        return result.voltages[0][out];
+    }
     let right = result.time_points.partition_point(|&time| time < t);
     let t0 = result.time_points[right - 1];
     let t1 = result.time_points[right];
@@ -969,6 +972,160 @@ fn inferred_transient_startup_with_explicit_dc_and_waveforms() {
     ] {
         check_startup(source, "Cc rc 0 1u", "Ll in rl 1", drive, [0.0, 0.0]);
     }
+}
+
+const FLOATING_IC: &str = "* Floating capacitor\nVdrive in 0 4\nR1 in out 500\nR2 ref 0 500\n\
+    C1 out ref 1u\n.IC V(out)=2 V(ref)=-1\n";
+
+#[test]
+#[ignore = "requires ngspice"]
+fn node_ic_leaves_the_operating_point_unchanged() {
+    let deck = format!("{FLOATING_IC}.OP\n");
+    let mut session = SimulationSession::from_netlist(&deck).unwrap();
+    let RunOutput::OperatingPoint { voltages, .. } = session.run(AnalysisRequest::Infer).unwrap()
+    else {
+        panic!("expected operating point")
+    };
+    let [out, reference] = ngspice(&deck, "run", ["v(out)", "v(ref)"]);
+    for (node, expected, dc) in [("out", out, 4.0), ("ref", reference, 0.0)] {
+        let actual = real_node_value(session.circuit(), &voltages, node).unwrap();
+        compare_startup(&format!(".IC .OP v({node})"), actual, expected, dc, 1e-8);
+    }
+}
+
+fn check_node_ic(
+    circuit: &str,
+    node: &str,
+    pinned: f64,
+    released: f64,
+    uic_start: f64,
+    equilibrium: f64,
+) {
+    for uic in [false, true] {
+        let mode = if uic { " UIC" } else { "" };
+        let deck = format!("{circuit}.TRAN 10u 2m 0 1u{mode}\n");
+        let mut session = SimulationSession::from_netlist(&deck).unwrap();
+        let RunOutput::Transient { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected transient output")
+        };
+        assert_eq!(result.time_points.first(), Some(&0.0));
+        assert_eq!(result.time_points.last(), Some(&2e-3));
+        let out = session.circuit().get_node_index(node).unwrap() - 1;
+        // ngspice starts the UIC trace at its first positive step. Only
+        // ordinary startup has a physical t=0 sample of the pinned node.
+        let ticks = [if uic { 1 } else { 0 }, 10, 50, 100, 200];
+        let reference = ngspice(
+            &deck,
+            &format!("run\nlinearize v({node})"),
+            ticks.map(|i| format!("v({node})[{i}]")),
+        );
+        let start = if uic { uic_start } else { released };
+        for (tick, sample) in ticks.into_iter().zip(reference) {
+            let t = (f64::from(tick) * 10e-6).min(2e-3);
+            let actual = transient_voltage(&result, out, t);
+            let exact = if tick == 0 {
+                pinned
+            } else {
+                equilibrium + (start - equilibrium) * (-t / 1e-3).exp()
+            };
+            let label = format!(".IC .TRAN{mode} v({node}) at {t} s from {start} V");
+            compare_startup(&label, actual, sample, exact, 5e-6);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn node_ic_releases_both_terminals_of_a_floating_capacitor() {
+    // A 3 V difference survives release. The equal resistors immediately
+    // impose V(out) + V(ref) = 4 V, giving 3.5 V and 0.5 V at t=0+.
+    check_node_ic(FLOATING_IC, "out", 2.0, 3.5, 3.5, 4.0);
+    check_node_ic(FLOATING_IC, "ref", -1.0, 0.5, 0.5, 0.0);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn node_ic_with_driven_reference_and_component_override() {
+    // The unlisted ref node contributes zero to the UIC voltage difference.
+    // Vref then lifts the output to 3 V. Reversing the capacitor and giving
+    // it IC=0.5 V instead sets V(ref) - V(out) = 0.5 V.
+    for (card, uic_start) in [("C1 out ref 1u", 3.0), ("C1 ref out 1u IC=.5", 0.5)] {
+        let deck = format!(
+            "* Driven reference\nVdrive in 0 4\nR1 in out 1k\nVref ref 0 1\n{card}\n.IC V(out)=2\n"
+        );
+        check_node_ic(&deck, "out", 2.0, 2.0, uic_start, 4.0);
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn node_ic_sets_the_diode_junction_voltage_behind_series_resistance() {
+    let deck = "* Reverse-biased diode\nI1 0 out 1m\nD1 out 0 DM\n\
+        .model DM D(IS=1e-14 RS=500 CJO=1u M=0)\n.IC V(out)=-.3\n.TRAN 1u 10u UIC\n";
+    let mut session = SimulationSession::from_netlist(deck).unwrap();
+    let RunOutput::Transient { result, .. } = session.run(AnalysisRequest::Infer).unwrap() else {
+        panic!("expected transient output")
+    };
+    let out = session.circuit().get_node_index("out").unwrap() - 1;
+    // The 1 mA drive immediately drops 0.5 V across RS. The reverse-biased
+    // junction starts at -0.3 V and charges at 1 mA / 1 µF = 1000 V/s.
+    assert_eq!(result.time_points.first(), Some(&0.0));
+    assert!((result.voltages[0][out] - 0.2).abs() < 1e-8);
+    let ticks = [1, 2, 5, 10];
+    let reference = ngspice(
+        deck,
+        "run\nlinearize v(out)",
+        ticks.map(|i| format!("v(out)[{i}]")),
+    );
+    for (tick, sample) in ticks.into_iter().zip(reference) {
+        let t = f64::from(tick) * 1e-6;
+        let actual = transient_voltage(&result, out, t);
+        let label = format!(".IC diode terminal voltage at {tick} µs");
+        compare_startup(&label, actual, sample, 0.2 + 1000.0 * t, 1e-8);
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn delayed_sine_startup_preserves_phase_until_oscillation() {
+    let deck = "* Delayed sine\nV1 out 0 DC 4 SIN(2 3 1k 100u 1k 30)\nR1 out 0 1k\n\
+        .TRAN 1u 1.1m 0 100n\n";
+    let mut session = SimulationSession::from_netlist(deck).unwrap();
+    let RunOutput::Transient { result, .. } = session.run(AnalysisRequest::Infer).unwrap() else {
+        panic!("expected transient output")
+    };
+    let out = session.circuit().get_node_index("out").unwrap() - 1;
+    // Linear interpolation across the change of slope can bias the sample
+    // at exactly 100 µs. Check the breakpoint itself against the formula.
+    assert!((transient_voltage(&result, out, 100e-6) - 3.5).abs() < 1e-10);
+    let ticks = [0, 50, 99, 101, 150, 200, 350, 600, 850, 1100];
+    let reference = ngspice(
+        deck,
+        "run\nlinearize v(out)",
+        ticks.map(|i| format!("v(out)[{i}]")),
+    );
+    for (tick, sample) in ticks.into_iter().zip(reference) {
+        let t = (f64::from(tick) * 1e-6).min(1.1e-3);
+        let actual = transient_voltage(&result, out, t);
+        let x = (t - 100e-6).max(0.0) * 1e3;
+        let phase = std::f64::consts::TAU * x + std::f64::consts::FRAC_PI_6;
+        let exact = 2.0 + 3.0 * (-x).exp() * phase.sin();
+        compare_startup(
+            &format!("delayed sine at {tick} µs"),
+            actual,
+            sample,
+            exact,
+            1e-6,
+        );
+    }
+    let RunOutput::OperatingPoint { voltages, .. } =
+        session.run(AnalysisRequest::OperatingPoint).unwrap()
+    else {
+        panic!("expected operating point")
+    };
+    let [dc] = ngspice(deck, "op", ["v(out)"]);
+    compare_startup("delayed sine .OP", voltages[out], dc, 4.0, 1e-8);
 }
 
 fn check_junction_startup(circuit: &str, equilibrium: f64, charging: impl Fn(f64) -> f64) {

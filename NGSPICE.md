@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 59 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,036 scalar
+The 64 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,093 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -53,6 +53,9 @@ control commands or output conventions.
 | NJF and PJF `.DISTO` in saturation and the ohmic region | 1e−12 relative on frequency and 1 ppm on each harmonic peak amplitude |
 | RC voltage after charging for 1 ms | 0.1 mV absolute |
 | RC and RL startup in `.TRAN` with and without `UIC`, 96 voltage samples | 5 µV absolute |
+| Node voltages specified by `.IC`, two `.OP` and 40 transient samples | 10 nV for `.OP`, 5 µV for `.TRAN` |
+| Reverse-biased diode with `.IC`, `UIC` and 500 Ω series resistance, four terminal voltages | 10 nV absolute |
+| Delayed sine with 30° initial phase, one `.OP` and ten transient samples | 10 nV for `.OP`, 1 µV for `.TRAN` |
 | Diode, NPN and NJF startup with and without `UIC`, 42 voltage samples | 2 µV absolute |
 | NPN and PNP base voltage during and after a 100 ns ramp, six samples per circuit | 2 µV absolute |
 | Graded BJT junctions crossing the forward-bias boundary, 17 transient samples | 2 µV absolute |
@@ -333,7 +336,33 @@ must also match `Vdrive + (Vstart − Vdrive) × exp(−t / 1 ms)` within 5 µV.
   at 1 V and the zero-phase sine starts at 2 V. These levels set the initial
   bias and remain constant throughout the 2 ms run.
 
-The semiconductor startup tests use `.TRAN 10n 3u 0 1n` at 27 °C and sample
+The `.IC` tests compare the voltages at both terminals of a 1 µF capacitor.
+Two 500 Ω resistors connect its terminals to 4 V and
+ground. The operating point stays at 4 V and 0 V. Ordinary `.TRAN` pins the
+nodes at 2 V and −1 V at time zero. When released, they move to 3.5 V and
+0.5 V, preserving the 3 V difference, then relax with a 1 ms time constant.
+With `UIC`, ngspice begins at the first positive step, so the comparisons
+start at 10 µs.
+
+A second circuit holds the reference terminal at 1 V and specifies only
+`.IC V(out)=2`. Ordinary startup pins the output at 2 V. With `UIC`, the
+unlisted reference contributes zero to the initial capacitor voltage, so
+the 1 V reference lifts the output to 3 V. Reversing the capacitor and
+specifying `IC=.5` overrides the node assignment and starts the output at
+0.5 V with `UIC`.
+
+For a diode with series resistance, `.IC V(out)=-.3` and `UIC` set the
+junction to −0.3 V. A 1 mA source drops 0.5 V across the 500 Ω resistance.
+The external terminal therefore starts at 0.2 V and rises by 1 mV per µs as
+the constant 1 µF junction capacitance charges.
+
+The delayed sine test uses `DC 4 SIN(2 3 1k 100u 1k 30)`. The transient
+voltage holds at 3.5 V until oscillation and damping begin at 100 µs. The
+test compares samples at 99 and 101 µs and checks the exact delay against
+the formula to avoid interpolating across the change in slope. A subsequent
+operating point still gives 4 V.
+
+The zero-charge startup tests use `.TRAN 10n 3u 0 1n` at 27 °C and sample
 each voltage seven times from 50 ns through 3 µs. Ordinary startup keeps each
 device at equilibrium. With `UIC`, each active junction starts with zero
 charge. Both simulators must also match these analytic responses within 2 µV.
