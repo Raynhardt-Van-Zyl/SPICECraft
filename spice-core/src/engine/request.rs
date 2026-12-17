@@ -48,6 +48,14 @@ pub enum AnalysisRequest {
         start_time: f64,
         max_step: Option<f64>,
     },
+    /// A netlist .TRAN analysis. UIC skips the initial DC operating point.
+    TransientDeck {
+        time_step: f64,
+        stop_time: f64,
+        start_time: f64,
+        max_step: Option<f64>,
+        uic: bool,
+    },
     /// Output voltage noise in V/√Hz with a fixed total logarithmic sample count.
     Noise {
         start: f64,
@@ -149,9 +157,12 @@ impl AnalysisRequest {
                     };
                 }
                 AnalysisSpec::Transient { step, stop } => {
-                    return Self::Transient {
+                    return Self::TransientDeck {
                         time_step: *step,
                         stop_time: *stop,
+                        start_time: 0.0,
+                        max_step: None,
+                        uic: false,
                     };
                 }
                 AnalysisSpec::TransientWindow {
@@ -159,12 +170,19 @@ impl AnalysisRequest {
                     stop,
                     start,
                     max_step,
+                }
+                | AnalysisSpec::TransientUic {
+                    step,
+                    stop,
+                    start,
+                    max_step,
                 } => {
-                    return Self::TransientWindow {
+                    return Self::TransientDeck {
                         time_step: *step,
                         stop_time: *stop,
                         start_time: *start,
                         max_step: *max_step,
+                        uic: matches!(spec, AnalysisSpec::TransientUic { .. }),
                     };
                 }
                 AnalysisSpec::DcSweep {

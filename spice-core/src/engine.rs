@@ -27,7 +27,8 @@ use crate::{
     analysis::{
         ACAnalysis, DCAnalysis, DCSweepAnalysis, DistortionAnalysis, FourierAnalysis,
         MonteCarloAnalysis, NoiseAnalysis, ParamSweepAnalysis, PoleZeroAnalysis,
-        SensitivityAnalysis, TransferFunctionAnalysis, TransientAnalysis, WorstCaseAnalysis,
+        SensitivityAnalysis, TransferFunctionAnalysis, TransientAnalysis, TransientStartup,
+        WorstCaseAnalysis,
     },
     circuit::Circuit,
     export::{CsvExporter, RawFileWriter},
@@ -170,11 +171,13 @@ impl SimulationSession {
         stop_time: f64,
         start_time: f64,
         max_step: Option<f64>,
+        startup: TransientStartup,
     ) -> Result<RunOutput> {
-        let result = TransientAnalysis::new(stop_time, time_step).run_window(
+        let result = TransientAnalysis::new(stop_time, time_step).run_window_with_startup(
             &self.circuit,
             start_time,
             max_step,
+            startup,
         )?;
         Ok(RunOutput::Transient {
             nodes: self.node_names(),
@@ -281,13 +284,33 @@ impl SimulationSession {
             AnalysisRequest::Transient {
                 time_step,
                 stop_time,
-            } => self.run_transient(time_step, stop_time, 0.0, None),
+            } => self.run_transient(time_step, stop_time, 0.0, None, TransientStartup::Zero),
             AnalysisRequest::TransientWindow {
                 time_step,
                 stop_time,
                 start_time,
                 max_step,
-            } => self.run_transient(time_step, stop_time, start_time, max_step),
+            } => self.run_transient(
+                time_step,
+                stop_time,
+                start_time,
+                max_step,
+                TransientStartup::Zero,
+            ),
+            AnalysisRequest::TransientDeck {
+                time_step,
+                stop_time,
+                start_time,
+                max_step,
+                uic,
+            } => {
+                let startup = if uic {
+                    TransientStartup::UseInitialConditions
+                } else {
+                    TransientStartup::OperatingPoint
+                };
+                self.run_transient(time_step, stop_time, start_time, max_step, startup)
+            }
             AnalysisRequest::Noise {
                 start,
                 stop,

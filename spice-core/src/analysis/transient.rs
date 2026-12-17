@@ -1,3 +1,6 @@
+mod startup;
+pub use startup::TransientStartup;
+
 use crate::analysis::{DCAnalysis, TransientResult};
 use crate::circuit::elements::{
     junction_capacitors, uses_nonlinear_bias, Capacitor, CapacitorKey, CurrentSource, Diode,
@@ -85,7 +88,7 @@ impl SourceEvents {
             .chunk_by(|a, b| a.0 == b.0)
             .filter(|group| group[0].0 >= 0.0)
             .peekable();
-        // At t = 0 the stored circuit state is zero. The source driving
+        // With repeated knots at zero, the source driving
         // the first interval is the *right* limit if zero is repeated.
         let initial = knots
             .next_if(|group| group[0].0 == 0.0)
@@ -93,7 +96,7 @@ impl SourceEvents {
         if initial != 0.0 {
             let duration = knots.peek().map_or(stop, |next| next[0].0.min(stop));
             // An offset introduces an O(h) area error in the linear
-            // reconstruction from the stored zero sample.
+            // reconstruction from a legacy zero-start sample.
             self.pwl_restarts.push((0.0, duration * reltol));
         }
 
@@ -243,6 +246,18 @@ impl TransientAnalysis {
         start_time: f64,
         max_step: Option<f64>,
     ) -> Result<TransientResult> {
+        self.run_window_with_startup(circuit, start_time, max_step, TransientStartup::Zero)
+    }
+
+    /// Integrate from the requested initial state. The saved interval and
+    /// step limit are independent of the choice of time-zero conditions.
+    pub fn run_window_with_startup(
+        &self,
+        circuit: &Circuit,
+        start_time: f64,
+        max_step: Option<f64>,
+        startup: TransientStartup,
+    ) -> Result<TransientResult> {
         if !self.stop_time.is_finite() || self.stop_time <= 0.0 {
             return Err(SpicError::Analysis(
                 "transient stop time must be finite and positive".into(),
@@ -273,7 +288,6 @@ impl TransientAnalysis {
             .elements()
             .iter()
             .any(|e| uses_nonlinear_bias(e.as_ref()));
-        let num_nodes = circuit.node_count();
         let mut time_points = Vec::new();
         let mut voltages = Vec::new();
 
@@ -283,14 +297,15 @@ impl TransientAnalysis {
         let mut retries = 0;
         let mut accepted_steps = 0;
 
-        let mut state = ElementState::new();
+        let (mut solution_old, mut state) = startup.initialize(circuit, nonlinear)?;
         state.integration.method = self.method;
-        let matrix_size = num_nodes.saturating_sub(1);
-        let mut solution_old = DVector::zeros(matrix_size);
-        if nonlinear {
-            DCAnalysis::update_device_state(circuit, &solution_old, &mut state);
-        }
-        Self::update_device_state(circuit, &solution_old, dt, &mut state)?;
+        Self::update_device_state(
+            circuit,
+            &solution_old,
+            dt,
+            &mut state,
+            startup == TransientStartup::UseInitialConditions,
+        )?;
 
         let mut events = self.source_events(circuit)?;
         let mut active_limit = max_step;
@@ -373,7 +388,7 @@ impl TransientAnalysis {
                     }
                     retries = 0;
                     t = t_next;
-                    Self::update_device_state(circuit, &sol, step_dt, &mut state)?;
+                    Self::update_device_state(circuit, &sol, step_dt, &mut state, false)?;
                     if jump == Some(t) {
                         // Do not reuse an impulse as a trapezoidal derivative
                         // or a Gear history sample on the new plateau.
@@ -555,6 +570,7 @@ impl TransientAnalysis {
         solution: &DVector<f64>,
         dt: f64,
         state: &mut ElementState,
+        uic: bool,
     ) -> Result<()> {
         state.node_voltages.clear();
         state.clear_reactive_sample();
@@ -581,8 +597,14 @@ impl TransientAnalysis {
                 );
             } else if let Some(diode) = element.as_any().downcast_ref::<Diode>() {
                 if diode.has_storage() {
-                    let vd = Self::node_voltage(solution, diode.node_p)
-                        - Self::node_voltage(solution, diode.node_n);
+                    let vd = if uic && diode.rs > 0.0 {
+                        // The internal junction is uncharged even with a
+                        // finite terminal voltage across the series resistor.
+                        0.0
+                    } else {
+                        Self::node_voltage(solution, diode.node_p)
+                            - Self::node_voltage(solution, diode.node_n)
+                    };
                     diode.accept_storage(state, element_id, dt, vd)?;
                 }
             } else if let Some(inductor) = element.as_any().downcast_ref::<Inductor>() {

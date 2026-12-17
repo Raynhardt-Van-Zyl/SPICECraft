@@ -157,7 +157,7 @@ impl MNAMatrix {
         Ok(matrix)
     }
 
-    fn stamp_real(
+    pub(crate) fn stamp_real(
         circuit: &Circuit,
         transient_time: Option<f64>,
         mut stamp_device: impl FnMut(usize, &dyn crate::circuit::Element, &mut EquationSystem),

@@ -119,9 +119,25 @@ impl Diode {
         vd: f64,
     ) -> Result<()> {
         let key = CapacitorKey::Diode(id);
-        let derivative = state.integration.capacitor(key, 1.0, dt, 0.0);
-        let trial = self.trial(vd, &derivative)?;
-        state.integration.accept_charge(key, dt, trial.charge);
+        let charge = if state.time == 0.0 {
+            // There is no displacement current at equilibrium. A trial step
+            // from zero charge would introduce an artificial drop across Rs
+            // that depends on the first timestep.
+            let (vj, current, _) = self.junction_solution(vd);
+            let (depletion, _) = self.depletion().charge_and_slope(vj);
+            let charge = self.tt.mul_add(current, depletion);
+            if !charge.is_finite() {
+                return Err(SpicError::Solver(format!(
+                    "diode '{}' has non-finite initial charge at {vd:e} V",
+                    self.name
+                )));
+            }
+            charge
+        } else {
+            let derivative = state.integration.capacitor(key, 1.0, dt, 0.0);
+            self.trial(vd, &derivative)?.charge
+        };
+        state.integration.accept_charge(key, dt, charge);
         Ok(())
     }
 }

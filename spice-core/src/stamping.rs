@@ -35,10 +35,15 @@ impl EquationSystem {
             return idx;
         }
 
+        let idx = self.add_auxiliary_unknown();
+        self.branch_currents.insert(key, idx);
+        idx
+    }
+
+    pub(crate) fn add_auxiliary_unknown(&mut self) -> usize {
         let idx = self.num_nodes;
         self.num_nodes += 1;
         self.rhs = resize_real_vector(&self.rhs, self.num_nodes);
-        self.branch_currents.insert(key, idx);
         idx
     }
 

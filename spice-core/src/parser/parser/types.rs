@@ -34,6 +34,13 @@ pub enum AnalysisDirective {
         start: f64,
         max_step: Option<f64>,
     },
+    /// A .TRAN card with UIC skips the initial DC operating point.
+    TranUic {
+        step: f64,
+        stop: f64,
+        start: f64,
+        max_step: Option<f64>,
+    },
     DifferentialTransfer {
         output_positive: String,
         output_negative: String,

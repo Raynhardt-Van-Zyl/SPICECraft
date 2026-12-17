@@ -64,7 +64,7 @@ impl VoltageSource {
             .unwrap_or(self.value)
     }
 
-    fn stamp_value(&self, eq: &mut crate::stamping::EquationSystem, value: f64) {
+    pub(crate) fn stamp_value(&self, eq: &mut crate::stamping::EquationSystem, value: f64) {
         let n = eq.num_nodes;
         if let Some(branch_idx) = eq.branch_current_index(&self.name) {
             if self.node_p > 0 && self.node_p <= eq.node_unknowns {
@@ -237,7 +237,7 @@ impl CurrentSource {
             .unwrap_or(self.value)
     }
 
-    fn stamp_value(&self, eq: &mut crate::stamping::EquationSystem, value: f64) {
+    pub(crate) fn stamp_value(&self, eq: &mut crate::stamping::EquationSystem, value: f64) {
         let n = eq.num_nodes;
         if self.node_p > 0 && self.node_p <= n {
             let idx_p = self.node_p - 1;

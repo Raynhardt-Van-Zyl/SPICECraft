@@ -12,7 +12,7 @@ use std::collections::HashSet;
 
 impl SimulationSession {
     pub(super) fn infer_report(&mut self) -> Result<Option<RunOutput>> {
-        use AnalysisSpec::{AcSweep, Fourier, Measure, Transient, TransientWindow};
+        use AnalysisSpec::{AcSweep, Fourier, Measure, Transient, TransientUic, TransientWindow};
 
         if !self
             .analyses
@@ -26,9 +26,10 @@ impl SimulationSession {
             .iter()
             .filter(|a| !matches!(a, Measure(_) | Fourier(_)));
         let (kind, plot) = match (plots.next(), plots.next()) {
-            (Some(plot @ (Transient { .. } | TransientWindow { .. })), None) => {
-                (AnalysisKind::Tran, plot)
-            }
+            (
+                Some(plot @ (Transient { .. } | TransientWindow { .. } | TransientUic { .. })),
+                None,
+            ) => (AnalysisKind::Tran, plot),
             (Some(plot @ AcSweep { .. }), None) => (AnalysisKind::Ac, plot),
             _ => {
                 return Err(SpicError::Analysis(

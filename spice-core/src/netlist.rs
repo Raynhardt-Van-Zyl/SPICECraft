@@ -405,6 +405,13 @@ pub enum AnalysisSpec {
         start: f64,
         max_step: Option<f64>,
     },
+    /// A .TRAN card with UIC skips the initial DC operating point.
+    TransientUic {
+        step: f64,
+        stop: f64,
+        start: f64,
+        max_step: Option<f64>,
+    },
     DifferentialTransfer {
         output_positive: String,
         output_negative: String,
@@ -460,6 +467,17 @@ impl From<AnalysisDirective> for AnalysisSpec {
                 start,
                 max_step,
             } => Self::TransientWindow {
+                step,
+                stop,
+                start,
+                max_step,
+            },
+            AnalysisDirective::TranUic {
+                step,
+                stop,
+                start,
+                max_step,
+            } => Self::TransientUic {
                 step,
                 stop,
                 start,
@@ -527,6 +545,17 @@ impl From<AnalysisSpec> for AnalysisDirective {
                 start,
                 max_step,
             } => Self::TranWindow {
+                step,
+                stop,
+                start,
+                max_step,
+            },
+            AnalysisSpec::TransientUic {
+                step,
+                stop,
+                start,
+                max_step,
+            } => Self::TranUic {
                 step,
                 stop,
                 start,

@@ -21,7 +21,7 @@ fn inferred(session: &mut SimulationSession) -> TransientResult {
 
 #[test]
 fn window_preserves_capacitor_history_and_uses_absolute_times() {
-    let source = format!("{RC}.PARAM BEGIN=913u\n.TRAN 10u 2m {{BEGIN}} 2u\n");
+    let source = format!("{RC}.PARAM BEGIN=913u\n.TRAN 10u 2m {{BEGIN}} 2u UIC\n");
     let mut session = SimulationSession::from_netlist(&source).unwrap();
     let out = session.circuit().get_node_index("out").unwrap();
     let RunOutput::Transient {
@@ -133,7 +133,7 @@ fn invalid_windows_fail_in_text_and_rust_requests() {
         "0 0",
         "0 -1",
         "0 unknown",
-        "0 1 UIC",
+        "0 UIC 1",
         "0 1 2",
     ] {
         let deck = format!("{RC}.TRAN 0.1 1 {args}\n");

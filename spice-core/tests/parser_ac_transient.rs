@@ -115,7 +115,7 @@ fn invalid_ac_and_transient_cards_cannot_silently_infer_an_operating_point() {
         ".TRAN",
         ".TRAN 1u",
         ".TRANS 0 1u",
-        ".TRAN 1u 1m UIC",
+        ".TRAN 1u 1m UIC UIC",
         ".TRAN 1u bad",
     ] {
         let deck = format!("{SOURCE}{directive}\n");
