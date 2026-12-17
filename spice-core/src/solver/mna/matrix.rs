@@ -251,41 +251,29 @@ impl MNAMatrix {
             return Ok(DVector::zeros(0));
         }
 
-        let sparse_solver = &mut self.sparse_solver;
-        let mut factor_and_solve = |input: &EquationSystem| {
-            if sparse {
-                let solver = sparse_solver.get_or_insert_with(|| SparseSolver::new(size));
-                // The public equation system can be replaced between solves.
-                if solver.n() != size {
-                    solver.invalidate();
-                }
-                solver.solve_real_entries(size, input.sparse_entries(), &input.rhs)
-            } else {
-                input
-                    .dense_matrix()
-                    .lu()
-                    .solve(&input.rhs)
-                    .ok_or(crate::SpicError::SingularMatrix)
+        if sparse {
+            let solver = self
+                .sparse_solver
+                .get_or_insert_with(|| SparseSolver::new(size));
+            // The public equation system can be replaced between solves.
+            if solver.n() != size {
+                solver.invalidate();
             }
-        };
-
-        let mut solution = factor_and_solve(original)?;
-        let Err(error) = real_residual::verify_candidate(original, &mut solution) else {
-            return Ok(solution);
-        };
-        // Keep factorization and non-finite-solution refusals. Pivoting again
-        // after either can hide an exact row dependency behind rounding.
-        if solution.len() != size || solution.iter().any(|value| !value.is_finite()) {
-            return Err(error);
+            let solve = solver.factor_real_entries(size, original.sparse_entries())?;
+            solve_verified(
+                original,
+                move |rhs| Ok(solve(rhs)),
+                |scaled| solver.solve_real_entries(size, scaled.sparse_entries(), &scaled.rhs),
+            )
+        } else {
+            let factor = |input: &EquationSystem| {
+                let lu = input.dense_matrix().lu();
+                move |rhs: &DVector<f64>| lu.solve(rhs).ok_or(SpicError::SingularMatrix)
+            };
+            solve_verified(original, factor(original), |scaled| {
+                factor(scaled)(&scaled.rhs)
+            })
         }
-        if let Some(scaled) = equilibrate(original) {
-            if let Ok(mut candidate) = factor_and_solve(&scaled) {
-                if real_residual::verify_candidate(original, &mut candidate).is_ok() {
-                    return Ok(candidate);
-                }
-            }
-        }
-        Err(error)
     }
 
     pub fn invalidate_sparse(&mut self) {
@@ -297,6 +285,55 @@ impl MNAMatrix {
     pub fn save_state(&mut self) {
         self.rhs_history.push(self.eq.rhs.clone());
     }
+}
+
+fn solve_verified(
+    original: &EquationSystem,
+    solve: impl Fn(&DVector<f64>) -> Result<DVector<f64>>,
+    solve_scaled: impl FnOnce(&EquationSystem) -> Result<DVector<f64>>,
+) -> Result<DVector<f64>> {
+    let mut solution = solve(&original.rhs)?;
+    let Err(error) = real_residual::verify_candidate(original, &mut solution) else {
+        return Ok(solution);
+    };
+    // Keep factorization and non-finite-solution refusals. Pivoting again
+    // after either can hide an exact row dependency behind rounding.
+    if solution.len() != original.num_nodes || solution.iter().any(|value| !value.is_finite()) {
+        return Err(error);
+    }
+
+    // Floating sources can leave a reference only picovolts from ground.
+    // Reuse the factorization for A dx = b - Ax to recover digits lost
+    // during elimination. Bound retries and check all original rows.
+    for _ in 0..2 {
+        let Some(rhs) = real_residual::correction_rhs(original, &solution) else {
+            break;
+        };
+        let Ok(delta) = solve(&rhs) else {
+            break;
+        };
+        if delta.len() != original.num_nodes || delta.iter().any(|value| !value.is_finite()) {
+            break;
+        }
+        let candidate = &solution + delta;
+        if candidate == solution {
+            break;
+        }
+        solution = candidate;
+        if real_residual::verify_candidate(original, &mut solution).is_ok() {
+            return Ok(solution);
+        }
+    }
+    // Release the original LU before building another factorization.
+    drop(solve);
+    if let Some(scaled) = equilibrate(original) {
+        if let Ok(mut candidate) = solve_scaled(&scaled) {
+            if real_residual::verify_candidate(original, &mut candidate).is_ok() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err(error)
 }
 
 pub struct MNAMatrixComplex {

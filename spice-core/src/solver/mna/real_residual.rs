@@ -193,7 +193,7 @@ fn recover_constraints<T: Copy + PartialEq>(
     changed
 }
 
-fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Result<()> {
+fn residual_rows(equations: &EquationSystem, solution: &DVector<f64>) -> Result<Vec<RowResidual>> {
     let n = equations.num_nodes;
     if equations.rhs.len() != n || solution.len() != n {
         return Err(SpicError::Solver(format!(
@@ -253,6 +253,26 @@ fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Result<()> {
         }
     }
 
+    Ok(rows)
+}
+
+/// Construct b - Ax for iterative refinement. A correction solve uses the
+/// original matrix, so undo each row's power-of-two normalization exactly.
+/// If a residual cannot be represented, retain the original solve failure.
+pub(super) fn correction_rhs(
+    equations: &EquationSystem,
+    solution: &DVector<f64>,
+) -> Option<DVector<f64>> {
+    let rows = residual_rows(equations, solution).ok()?;
+    let mut rhs = DVector::zeros(rows.len());
+    for (value, row) in rhs.iter_mut().zip(rows) {
+        *value = super::real_equilibration::shift_exactly(row.sum + row.correction, row.exponent)?;
+    }
+    Some(rhs)
+}
+
+fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Result<()> {
+    let rows = residual_rows(equations, solution)?;
     // Both sides of |b - Ax| <= tolerance * (|b| + sum |A_ij x_j|) have
     // been divided by the same power of two in each row.
     if let Some(row) = rows.iter().position(|row| !row.is_small()) {

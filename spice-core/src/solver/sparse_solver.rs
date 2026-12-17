@@ -86,8 +86,25 @@ impl SparseSolver {
     where
         I: IntoIterator<Item = (usize, usize, f64)>,
     {
+        if n == 0 {
+            self.n = n;
+            return Ok(DVector::zeros(0));
+        }
+        let solve = self.factor_real_entries(n, entries)?;
+        Ok(solve(rhs))
+    }
+
+    /// Keep the numeric LU local to a single real solve and its corrections.
+    pub(super) fn factor_real_entries<I>(
+        &mut self,
+        n: usize,
+        entries: I,
+    ) -> crate::Result<impl Fn(&DVector<f64>) -> DVector<f64>>
+    where
+        I: IntoIterator<Item = (usize, usize, f64)>,
+    {
         self.n = n;
-        self.solve_sparse_entries(n, entries, rhs, false)
+        self.factor_sparse_entries(n, entries, false)
     }
 
     pub fn solve_complex_entries<I>(
@@ -100,24 +117,23 @@ impl SparseSolver {
         I: IntoIterator<Item = (usize, usize, Complex64)>,
     {
         self.n = n;
-        self.solve_sparse_entries(n, entries, rhs, true)
+        if n == 0 {
+            return Ok(DVector::zeros(0));
+        }
+        let solve = self.factor_sparse_entries(n, entries, true)?;
+        Ok(solve(rhs))
     }
 
-    fn solve_sparse_entries<T, I>(
+    fn factor_sparse_entries<T, I>(
         &mut self,
         n: usize,
         entries: I,
-        rhs: &DVector<T>,
         complex: bool,
-    ) -> crate::Result<DVector<T>>
+    ) -> crate::Result<impl Fn(&DVector<T>) -> DVector<T>>
     where
         T: ComplexField + num_traits::Zero + Copy + PartialEq + nalgebra::Scalar,
         I: IntoIterator<Item = (usize, usize, T)>,
     {
-        if n == 0 {
-            return Ok(DVector::zeros(0));
-        }
-
         let (sparse, pattern) = build_sparse_matrix(n, n, entries)?;
         if pattern.is_empty() {
             return Err(crate::SpicError::SingularMatrix);
@@ -148,13 +164,11 @@ impl SparseSolver {
             Lu::try_new_with_symbolic(symbolic, sparse.as_ref()).map_err(map_lu_error)?
         };
 
-        let rhs_col = Col::from_fn(rhs.len(), |i| rhs[i]);
-        let solution = lu.solve(rhs_col.as_ref());
-
-        Ok(DVector::from_iterator(
-            solution.nrows(),
-            (0..solution.nrows()).map(|i| solution[i]),
-        ))
+        Ok(move |rhs: &DVector<T>| {
+            let rhs_col = Col::from_fn(rhs.len(), |i| rhs[i]);
+            let solution = lu.solve(rhs_col.as_ref());
+            DVector::from_iterator(solution.nrows(), (0..solution.nrows()).map(|i| solution[i]))
+        })
     }
 }
 
