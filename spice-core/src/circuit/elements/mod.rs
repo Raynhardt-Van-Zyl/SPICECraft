@@ -13,8 +13,8 @@ pub use core::{Element, ElementCapabilities, ElementType, IS, N, VT};
 pub use magnetic::{MagneticCoreModel, MutualInductor, NonlinearMagneticCore};
 pub use passive::{Capacitor, Inductor, Resistor};
 pub use semiconductor::{
-    BJTModel, BJTPolarity, BSIM3Model, BSIM3Params, Diode, JFETModel, Mosfet, MosfetModel,
-    MosfetPolarity, VDMOSModel, BJT, BSIM3, FNOM, JFET, VDMOS,
+    BJTModel, BJTPolarity, BSIM3Model, BSIM3Params, Diode, JFETModel, JFETPolarity, Mosfet,
+    MosfetModel, MosfetPolarity, VDMOSModel, BJT, BSIM3, FNOM, JFET, VDMOS,
 };
 pub use sources::{BehavioralCurrentSource, BehavioralVoltageSource, CurrentSource, VoltageSource};
 pub use state::{
@@ -29,6 +29,7 @@ pub(crate) fn uses_nonlinear_bias(element: &dyn Element) -> bool {
     let device = element.as_any();
     device.is::<Diode>()
         || device.is::<Mosfet>()
+        || device.is::<JFET>()
         || device.is::<BJT>()
         || device.is::<super::CurrentControlledSwitch>()
         || device.is::<super::VoltageControlledSwitch>()

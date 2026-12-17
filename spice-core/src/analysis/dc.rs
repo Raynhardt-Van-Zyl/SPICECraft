@@ -168,6 +168,19 @@ impl DCAnalysis {
                 ElementType::VoltageControlledSwitch | ElementType::CurrentControlledSwitch
             )
         });
+        // JFETs read their terminal biases directly from node voltages.
+        // Keep branch currents out of this map and make ground explicit.
+        let has_jfet = circuit
+            .elements()
+            .iter()
+            .any(|e| e.element_type() == ElementType::JFET);
+        let set_node_bias = |state: &mut ElementState, voltages: &DVector<f64>| {
+            state.node_voltages.clear();
+            state.node_voltages.insert(0, 0.0);
+            state
+                .node_voltages
+                .extend(voltages.iter().enumerate().map(|(i, &v)| (i + 1, v)));
+        };
         let mut previous: Option<DVector<f64>> = None;
 
         for iteration in 0..self.newton.max_iterations {
@@ -193,8 +206,7 @@ impl DCAnalysis {
             let mut switched = false;
             if has_switches {
                 let mut next = ElementState::new();
-                next.node_voltages
-                    .extend(solution.iter().enumerate().map(|(i, &v)| (i + 1, v)));
+                set_node_bias(&mut next, &solution);
                 next.branch_currents = mna.branch_current_solution(&solved_full);
                 for element in circuit.elements() {
                     let device = element.as_any();
@@ -217,6 +229,8 @@ impl DCAnalysis {
                 }
                 state.node_voltages = next.node_voltages;
                 state.branch_currents = next.branch_currents;
+            } else if has_jfet {
+                set_node_bias(&mut state, &solution);
             }
 
             let state_delta = Self::update_device_state(circuit, &solution, &mut state);

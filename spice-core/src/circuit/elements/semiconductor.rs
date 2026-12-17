@@ -8,7 +8,7 @@ mod vdmos;
 pub use bjt::{BJTModel, BJTPolarity, BJT};
 pub use bsim3::{BSIM3Model, BSIM3Params, BSIM3, FNOM};
 pub use diode::Diode;
-pub use jfet::{JFETModel, JFET};
+pub use jfet::{JFETModel, JFETPolarity, JFET};
 pub use mosfet::{Mosfet, MosfetModel, MosfetPolarity};
 pub use vdmos::{VDMOSModel, VDMOS};
 
