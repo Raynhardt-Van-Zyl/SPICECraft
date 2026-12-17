@@ -139,3 +139,21 @@ fn explicit_temperature_reaches_the_operating_point() {
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains(".TEMP"));
 }
+
+#[test]
+fn temperature_sweep_prints_celsius_and_each_bias() {
+    let text = csv(pipe(include_str!("../examples/diode_temperature.cir")));
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("Temperature (degC),in,out"));
+    for (temp, expected) in [(27., 0.692888), (56., 0.645052), (85., 0.596611)] {
+        let row = numbers(lines.next().unwrap());
+        assert_eq!(row[0], temp);
+        assert!((row[2] - expected).abs() < 1e-6, "{text}");
+    }
+    assert!(lines.next().is_none());
+    for directive in [".STEP TEMP 0 5 -1", ".STEP TEMP LIST", ".STEP UNKNOWN"] {
+        let output = pipe(&format!("V1 in 0 1\n{directive}\n"));
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+}

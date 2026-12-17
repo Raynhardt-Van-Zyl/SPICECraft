@@ -2,6 +2,7 @@ mod control;
 mod measurements;
 mod output;
 mod request;
+mod temperature;
 #[cfg(test)]
 mod tests;
 mod values;
@@ -186,6 +187,9 @@ impl SimulationSession {
         match request {
             AnalysisRequest::Infer => {
                 if let Some(output) = self.infer_parameter_sweep()? {
+                    return Ok(output);
+                }
+                if let Some(output) = self.infer_temperature_sweep()? {
                     return Ok(output);
                 }
                 let inferred = AnalysisRequest::infer_from_specs(&self.analyses);
@@ -649,7 +653,7 @@ mod sweep_eligibility_tests {
     }
 
     #[test]
-    fn materialized_sessions_refuse_inferred_parameter_step_and_preserve_legacy_metadata() {
+    fn materialized_sessions_require_bindings_only_for_parameter_steps() {
         let text = format!("{DIVIDER}{PARAMETER_STEP}.OP\n");
         let document = parse_netlist_document(&text).unwrap();
         let mut sessions = [
@@ -668,9 +672,14 @@ mod sweep_eligibility_tests {
             check_operating_point(session, AnalysisRequest::OperatingPoint);
         }
 
-        let legacy = format!("{DIVIDER}.STEP TEMP 0 20 10 ; PARAM mentioned in a comment\n");
+        let temperatures = format!("{DIVIDER}.STEP TEMP 0 20 10 ; PARAM mentioned in a comment\n");
         let mut session =
-            SimulationSession::from_parsed(parse_netlist_full(&legacy).unwrap()).unwrap();
-        check_operating_point(&mut session, AnalysisRequest::Infer);
+            SimulationSession::from_parsed(parse_netlist_full(&temperatures).unwrap()).unwrap();
+        let RunOutput::ParameterSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected a temperature sweep");
+        };
+        assert_eq!(result.step_values, [0., 10., 20.]);
+        check_operating_point(&mut session, AnalysisRequest::OperatingPoint);
     }
 }

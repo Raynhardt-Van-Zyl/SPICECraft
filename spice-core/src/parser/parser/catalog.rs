@@ -128,7 +128,16 @@ impl<'a> NetlistParser<'a> {
                 continue;
             }
 
-            if keyword == Some(".STEP") && !in_control && !in_subckt {
+            if keyword == Some(".STEP") {
+                if in_control {
+                    control_lines.push(trimmed.to_string());
+                    continue;
+                }
+                if in_subckt {
+                    return Err(SpicError::Parse(
+                        ".STEP must be a top-level directive".into(),
+                    ));
+                }
                 step_directives.push(directive_operands(trimmed));
             }
 

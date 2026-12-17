@@ -19,7 +19,8 @@ Usage: spicecraft <netlist.cir | ->
 Read a UTF-8 SPICE netlist from a file or use - for standard input.
 Write the first inferred analysis as CSV to standard output.
 
-Supported analyses: .OP (default), .DC, .AC, .TRAN, .TF, .NOISE, .STEP PARAM.
+Supported analyses: .OP (default), .DC, .AC, .TRAN, .TF, .NOISE,
+.STEP PARAM and .STEP TEMP.
 Use --help for this message or --version for the version.";
 
 fn main() -> ExitCode {
@@ -79,14 +80,6 @@ fn simulate(input: &OsStr, writer: &mut impl Write) -> io::Result<()> {
             | AnalysisSpec::Distortion(line)
             | AnalysisSpec::Sensitivity(line)
             | AnalysisSpec::PoleZero(line) => line,
-            AnalysisSpec::Step(line)
-                if !line
-                    .split_whitespace()
-                    .nth(1)
-                    .is_some_and(|s| s.eq_ignore_ascii_case("PARAM")) =>
-            {
-                line
-            }
             _ => continue,
         };
         return Err(io::Error::other(format!(

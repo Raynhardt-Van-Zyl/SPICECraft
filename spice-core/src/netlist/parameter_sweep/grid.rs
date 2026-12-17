@@ -37,7 +37,7 @@ impl ParameterStep {
         let parse = |role, operand| {
             Decimal::parse(operand).ok_or_else(|| {
                 format!(
-                    ".STEP PARAM {role} must be a finite, representable decimal literal with at most {MAX_LITERAL_BYTES} bytes"
+                    ".STEP {role} must be a finite, representable decimal literal with at most {MAX_LITERAL_BYTES} bytes"
                 )
             })
         };
@@ -64,7 +64,7 @@ impl ParameterStep {
     pub(crate) fn increment_grid(&self) -> Result<Vec<f64>> {
         if self.increment.coefficient.is_zero() {
             return Err(SpicError::Analysis(
-                "parameter sweep requires a nonzero increment".into(),
+                ".STEP requires a nonzero increment".into(),
             ));
         }
 
@@ -83,7 +83,7 @@ impl ParameterStep {
         let ascending = stop > start;
         if ascending != (self.increment() > 0.0) {
             return Err(SpicError::Analysis(
-                "parameter sweep increment must advance toward the stop value".into(),
+                ".STEP increment must advance toward the stop value".into(),
             ));
         }
         if self.start() == self.stop() {
@@ -98,14 +98,14 @@ impl ParameterStep {
             .map(|intervals| intervals + 1)
             .ok_or_else(|| {
                 SpicError::Analysis(format!(
-                    ".STEP PARAM grid exceeds {MAX_INCREMENT_SAMPLES} samples"
+                    ".STEP grid exceeds {MAX_INCREMENT_SAMPLES} samples"
                 ))
             })?;
 
         let mut values = Vec::new();
         values
             .try_reserve_exact(count)
-            .map_err(|_| SpicError::Analysis("cannot allocate parameter sweep samples".into()))?;
+            .map_err(|_| SpicError::Analysis("cannot allocate .STEP samples".into()))?;
         let mut previous = self.start();
         let mut current = start;
         values.push(previous);
@@ -131,9 +131,7 @@ impl ParameterStep {
 }
 
 fn grid_advance_error() -> SpicError {
-    SpicError::Analysis(
-        "parameter sweep grid cannot advance within its representable bounds".into(),
-    )
+    SpicError::Analysis(".STEP grid cannot advance within its representable bounds".into())
 }
 
 #[derive(Clone, Debug, PartialEq)]
