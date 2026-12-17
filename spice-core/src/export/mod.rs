@@ -2,7 +2,7 @@ mod csv;
 mod raw;
 mod utils;
 
-pub use csv::CsvExporter;
+pub use csv::{write_csv, CsvExporter};
 pub use raw::RawFileWriter;
 
 use utils::chrono_lite_date;

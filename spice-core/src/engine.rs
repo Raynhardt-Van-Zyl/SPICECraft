@@ -510,70 +510,41 @@ impl SimulationSession {
     }
 
     pub fn export(&mut self, request: ExportRequest) -> Result<ExportSummary> {
-        let output_path = request.output_path.clone();
+        let output_path = request.output_path;
         let output_format = request.format;
         let output = self.run(request.analysis)?;
         let analysis = output.kind().to_string();
-        let nodes = output.nodes().to_vec();
 
         match (output_format, output) {
-            (ExportFormat::Csv, RunOutput::OperatingPoint { voltages, .. }) => {
-                CsvExporter::new(&output_path)
-                    .write_dc_results(&nodes, &voltages)
-                    .map_err(|err| SpicError::Analysis(err.to_string()))?;
+            (ExportFormat::Csv, output) => CsvExporter::new(&output_path).write_output(&output),
+            (ExportFormat::Raw, RunOutput::OperatingPoint { nodes, voltages }) => {
+                RawFileWriter::new(&output_path).write_dc_results(&nodes, &voltages)
             }
-            (ExportFormat::Raw, RunOutput::OperatingPoint { voltages, .. }) => {
-                RawFileWriter::new(&output_path)
-                    .write_dc_results(&nodes, &voltages)
-                    .map_err(|err| SpicError::Analysis(err.to_string()))?;
+            (ExportFormat::Raw, RunOutput::Ac { nodes, results, .. }) => {
+                // Move the vectors into the writer's layout without duplicating
+                // every complex solution from the sweep.
+                let (frequencies, voltages): (Vec<_>, Vec<_>) = results
+                    .into_iter()
+                    .map(|sample| (sample.frequency, sample.voltages))
+                    .unzip();
+                RawFileWriter::new(&output_path).write_ac_results(&frequencies, &nodes, &voltages)
             }
-            (ExportFormat::Csv, RunOutput::Ac { results, .. }) => {
-                let frequencies = results
-                    .iter()
-                    .map(|point| point.frequency)
-                    .collect::<Vec<_>>();
-                let voltage_vectors = results
-                    .iter()
-                    .map(|point| point.voltages.clone())
-                    .collect::<Vec<_>>();
-                CsvExporter::new(&output_path)
-                    .write_ac_results(&frequencies, &nodes, &voltage_vectors)
-                    .map_err(|err| SpicError::Analysis(err.to_string()))?;
-            }
-            (ExportFormat::Raw, RunOutput::Ac { results, .. }) => {
-                let frequencies = results
-                    .iter()
-                    .map(|point| point.frequency)
-                    .collect::<Vec<_>>();
-                let voltage_vectors = results
-                    .iter()
-                    .map(|point| point.voltages.clone())
-                    .collect::<Vec<_>>();
-                RawFileWriter::new(&output_path)
-                    .write_ac_results(&frequencies, &nodes, &voltage_vectors)
-                    .map_err(|err| SpicError::Analysis(err.to_string()))?;
-            }
-            (ExportFormat::Csv, RunOutput::Transient { result, .. }) => {
-                CsvExporter::new(&output_path)
-                    .write_transient_results(&result.time_points, &nodes, &result.voltages)
-                    .map_err(|err| SpicError::Analysis(err.to_string()))?;
-            }
-            (ExportFormat::Raw, RunOutput::Transient { result, .. }) => {
-                RawFileWriter::new(&output_path)
-                    .write_transient_results(&result.time_points, &nodes, &result.voltages)
-                    .map_err(|err| SpicError::Analysis(err.to_string()))?;
-            }
-            (_, other) => {
+            (ExportFormat::Raw, RunOutput::Transient { nodes, result, .. }) => RawFileWriter::new(
+                &output_path,
+            )
+            .write_transient_results(&result.time_points, &nodes, &result.voltages),
+            (ExportFormat::Raw, other) => {
                 return Err(SpicError::Analysis(format!(
-                    "unsupported export analysis '{}'",
+                    "unsupported raw export analysis '{}'",
                     other.kind()
                 )));
             }
         }
+        .map_err(|err| SpicError::Analysis(err.to_string()))?;
 
         let bytes = std::fs::metadata(&output_path)
-            .map(|metadata| metadata.len())
-            .unwrap_or(0);
+            .map_err(|err| SpicError::Analysis(err.to_string()))?
+            .len();
 
         Ok(ExportSummary {
             analysis,
