@@ -11,16 +11,18 @@ use crate::{
 };
 use std::collections::{BTreeMap, HashMap};
 
-pub(super) fn prepare_dc_stamps(
+pub(super) fn prepare_real_stamps(
     circuit: &Circuit,
     equations: &mut EquationSystem,
+    transient_time: Option<f64>,
 ) -> Result<HashMap<usize, BehavioralStamp>, String> {
     let sources = circuit
         .elements()
         .iter()
         .enumerate()
         .filter_map(|(index, element)| {
-            LiveSource::from_element(element.as_ref()).map(|source| (index, source))
+            BehavioralSource::from_element(element.as_ref(), transient_time.is_some())
+                .map(|source| (index, source))
         })
         .collect::<Vec<_>>();
     if sources.is_empty() {
@@ -34,11 +36,14 @@ pub(super) fn prepare_dc_stamps(
     // references and feedback through a behavioral voltage source's own branch possible.
     for (index, source) in sources {
         let branch = match source.kind {
-            SourceKind::Voltage => {
+            SourceKind::Voltage { series_resistance } => {
                 if names.element_count(source.name) > 1 {
                     return Err(source.error("the voltage source's branch name is ambiguous"));
                 }
-                Some(equations.register_branch_current(source.name))
+                Some((
+                    equations.register_branch_current(source.name),
+                    series_resistance,
+                ))
             }
             SourceKind::Current => None,
         };
@@ -48,16 +53,17 @@ pub(super) fn prepare_dc_stamps(
     registered
         .into_iter()
         .map(|(index, source, branch)| {
-            BehavioralStamp::new(source, branch, &names, equations).map(|stamp| (index, stamp))
+            BehavioralStamp::new(source, branch, &names, equations, transient_time)
+                .map(|stamp| (index, stamp))
         })
         .collect()
 }
 
-fn first_live_source(circuit: &Circuit) -> Option<LiveSource<'_>> {
+fn first_live_source(circuit: &Circuit) -> Option<BehavioralSource<'_>> {
     circuit
         .elements()
         .iter()
-        .find_map(|element| LiveSource::from_element(element.as_ref()))
+        .find_map(|element| BehavioralSource::from_element(element.as_ref(), false))
 }
 
 pub(crate) fn first_live_source_name(circuit: &Circuit) -> Option<&str> {
@@ -83,11 +89,11 @@ pub(crate) fn require_no_live_references(circuit: &Circuit, analysis: &str) -> c
 }
 
 enum SourceKind {
-    Voltage,
+    Voltage { series_resistance: f64 },
     Current,
 }
 
-struct LiveSource<'a> {
+struct BehavioralSource<'a> {
     name: &'a str,
     terminals: [usize; 2],
     expression: &'a Expr,
@@ -95,16 +101,18 @@ struct LiveSource<'a> {
     kind: SourceKind,
 }
 
-impl<'a> LiveSource<'a> {
-    fn from_element(element: &'a dyn Element) -> Option<Self> {
-        let source =
+impl<'a> BehavioralSource<'a> {
+    fn from_element(element: &'a dyn Element, include_scalar: bool) -> Option<Self> {
+        let mut source =
             if let Some(source) = element.as_any().downcast_ref::<BehavioralVoltageSource>() {
                 Self {
                     name: &source.name,
                     terminals: [source.node_p, source.node_n],
                     expression: &source.expression,
                     params: &source.params,
-                    kind: SourceKind::Voltage,
+                    kind: SourceKind::Voltage {
+                        series_resistance: 0.0,
+                    },
                 }
             } else {
                 let source = element.as_any().downcast_ref::<BehavioralCurrentSource>()?;
@@ -119,8 +127,18 @@ impl<'a> LiveSource<'a> {
 
         // An invalid programmatic expression must reach validation even if
         // it has no live references. Never descend into it to find out.
-        (source.expression.check_limits().is_err() || uses_circuit_references(source.expression))
-            .then_some(source)
+        if source.expression.check_limits().is_err() || uses_circuit_references(source.expression) {
+            return Some(source);
+        }
+        if !include_scalar {
+            return None;
+        }
+        // A time-only source may become undefined on a later trial. Include it
+        // in checked lowering, retaining the scalar voltage model's series R.
+        if let SourceKind::Voltage { series_resistance } = &mut source.kind {
+            *series_resistance = BehavioralVoltageSource::SERIES_RESISTANCE;
+        }
+        Some(source)
     }
 
     fn error(&self, description: impl std::fmt::Display) -> String {
@@ -173,11 +191,16 @@ impl<'a> CircuitNames<'a> {
         Ok(node.checked_sub(1))
     }
 
-    fn branch_column(&self, name: &str, equations: &EquationSystem) -> Result<usize, String> {
+    fn branch_column(
+        &self,
+        name: &str,
+        equations: &EquationSystem,
+        analysis: &str,
+    ) -> Result<usize, String> {
         match self.element_count(name) {
             0 => Err(format!("current reference I({name}) names an unknown device")),
             1 => equations.branch_current_index(name).ok_or_else(|| {
-                format!("current reference I({name}) requires a device with a supported DC branch current")
+                format!("current reference I({name}) requires a device with a supported {analysis} branch current")
             }),
             _ => Err(format!("current reference I({name}) is ambiguous")),
         }
@@ -193,17 +216,18 @@ impl<'a> CircuitNames<'a> {
 
 pub(super) struct BehavioralStamp {
     terminals: [Option<usize>; 2],
-    branch: Option<usize>,
+    branch: Option<(usize, f64)>,
     constant: f64,
     coefficients: BTreeMap<usize, f64>,
 }
 
 impl BehavioralStamp {
     fn new(
-        source: LiveSource<'_>,
-        branch: Option<usize>,
+        source: BehavioralSource<'_>,
+        branch: Option<(usize, f64)>,
         names: &CircuitNames<'_>,
         equations: &EquationSystem,
+        transient_time: Option<f64>,
     ) -> Result<Self, String> {
         if source
             .terminals
@@ -213,13 +237,24 @@ impl BehavioralStamp {
             return Err(source.error("a terminal refers to a node outside the circuit"));
         }
 
-        let affine =
-            lower(source.expression, source.params).map_err(|error| source.error(error))?;
+        let analysis = if transient_time.is_some() {
+            "transient"
+        } else {
+            "DC"
+        };
+        let affine = lower(
+            source.expression,
+            source.params,
+            transient_time.unwrap_or(0.0),
+        )
+        .map_err(|error| source.error(error))?;
         let mut coefficients = BTreeMap::new();
         for reference in affine.references {
             let column = match reference {
                 CircuitReference::Voltage(name) => names.node_column(name),
-                CircuitReference::Current(name) => names.branch_column(name, equations).map(Some),
+                CircuitReference::Current(name) => {
+                    names.branch_column(name, equations, analysis).map(Some)
+                }
             }
             .map_err(|error| source.error(error))?;
             if let (Some(column), Some(&value)) = (column, affine.coefficients.get(&reference)) {
@@ -242,13 +277,16 @@ impl BehavioralStamp {
     pub(super) fn stamp(&self, equations: &mut EquationSystem) {
         let terminals = self.terminals.into_iter().zip([1.0, -1.0]);
 
-        if let Some(branch) = self.branch {
-            // The branch equation is V(+) - V(-) - sum(a_k * x_k) = constant.
+        if let Some((branch, series_resistance)) = self.branch {
+            // The branch equation is V(+) - V(-) - R*I - sum(a_k * x_k) = constant.
             for (node, sign) in terminals {
                 if let Some(row) = node {
                     equations.add_matrix(row, branch, sign);
                     equations.add_matrix(branch, row, sign);
                 }
+            }
+            if series_resistance != 0.0 {
+                equations.add_matrix(branch, branch, -series_resistance);
             }
             equations.add_rhs(branch, self.constant);
             for (&column, &coefficient) in &self.coefficients {

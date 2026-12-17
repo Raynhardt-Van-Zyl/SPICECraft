@@ -22,8 +22,10 @@ pub enum ElementStateSlot {
     Custom(&'static str),
 }
 
+#[derive(Clone)]
 pub struct ElementState {
     pub time: f64,
+    pub(crate) integration: crate::solver::integration::IntegrationHistory,
     pub node_voltages: HashMap<usize, f64>,
     pub branch_currents: HashMap<String, f64>,
     pub scalar_slots: HashMap<ElementStateKey, f64>,
@@ -89,6 +91,7 @@ impl ElementState {
     pub fn new() -> Self {
         Self {
             time: 0.0,
+            integration: Default::default(),
             node_voltages: HashMap::new(),
             branch_currents: HashMap::new(),
             scalar_slots: HashMap::new(),
@@ -109,10 +112,17 @@ impl ElementState {
     }
 
     pub fn clear_dynamic_device_state(&mut self) {
+        self.integration = Default::default();
+        self.clear_reactive_sample();
+        self.clear_semiconductor_states();
+    }
+
+    // Clear the old reactive samples without discarding the nonlinear bias
+    // or the integration method's multi-step history.
+    pub(crate) fn clear_reactive_sample(&mut self) {
         self.scalar_slots.clear();
         self.capacitor_voltages.clear();
         self.inductor_currents.clear();
-        self.clear_semiconductor_states();
     }
 
     pub fn capacitor_voltage_by_node(&self, node_index: usize) -> Option<f64> {

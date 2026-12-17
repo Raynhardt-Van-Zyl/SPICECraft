@@ -1,9 +1,9 @@
 use super::{
-    behavioral::{first_live_source_name, prepare_dc_stamps, unsupported_live_references},
+    behavioral::{first_live_source_name, prepare_real_stamps, unsupported_live_references},
     real_equilibration::{equilibrate, validate_system},
     real_residual, SolverConfig,
 };
-use crate::circuit::elements::{Inductor, VoltageSource};
+use crate::circuit::elements::{uses_nonlinear_bias, Inductor, VoltageSource};
 use crate::circuit::{Circuit, ElementState};
 use crate::solver::SparseSolver;
 use crate::stamping::{ComplexEquationSystem, EquationSystem};
@@ -73,16 +73,46 @@ impl MNAMatrix {
     }
 
     pub fn stamp_dc(circuit: &Circuit) -> Self {
-        Self::stamp_real(circuit, None)
+        Self::stamp_real(circuit, None, |_, element, eq| element.stamp_dc(eq))
     }
 
     pub fn stamp_operating_point(circuit: &Circuit, state: &ElementState) -> Self {
-        Self::stamp_real(circuit, Some(state))
+        Self::stamp_real(circuit, None, |id, element, eq| {
+            element.stamp_operating_point(eq, state, id);
+        })
     }
 
-    fn stamp_real(circuit: &Circuit, state: Option<&ElementState>) -> Self {
+    /// Solve behavioral references in the same system as the other devices.
+    /// Only TIME and device history are known before solving the current step.
+    pub(crate) fn stamp_transient(
+        circuit: &Circuit,
+        dt: f64,
+        state: &ElementState,
+        bias: &ElementState,
+    ) -> Result<Self> {
+        let mut matrix = Self::stamp_real(circuit, Some(state.time), |id, elem, eq| {
+            if uses_nonlinear_bias(elem) {
+                elem.stamp_operating_point(eq, bias, id);
+            } else {
+                elem.stamp_transient_for_element(eq, dt, state, id);
+            }
+        });
+        if let Some(message) = matrix.stamp_error.take() {
+            return Err(SpicError::Analysis(format!(
+                "transient at t={:e} s: {message}",
+                state.time
+            )));
+        }
+        Ok(matrix)
+    }
+
+    fn stamp_real(
+        circuit: &Circuit,
+        transient_time: Option<f64>,
+        stamp_device: impl Fn(usize, &dyn crate::circuit::Element, &mut EquationSystem),
+    ) -> Self {
         let mut matrix = Self::new_for_circuit(circuit);
-        let behavioral = match prepare_dc_stamps(circuit, &mut matrix.eq) {
+        let behavioral = match prepare_real_stamps(circuit, &mut matrix.eq, transient_time) {
             Ok(stamps) => stamps,
             Err(message) => {
                 matrix.stamp_error = Some(message);
@@ -93,10 +123,8 @@ impl MNAMatrix {
         for (element_id, elem) in circuit.elements().iter().enumerate() {
             if let Some(stamp) = behavioral.get(&element_id) {
                 stamp.stamp(&mut matrix.eq);
-            } else if let Some(state) = state {
-                elem.stamp_operating_point(&mut matrix.eq, state, element_id);
             } else {
-                elem.stamp_dc(&mut matrix.eq);
+                stamp_device(element_id, elem.as_ref(), &mut matrix.eq);
             }
         }
         matrix.eq.add_gmin_shunts();
@@ -108,7 +136,14 @@ impl MNAMatrix {
                     .values()
                     .all(|value| value.is_finite()))
         {
-            matrix.stamp_error = Some("behavioral DC matrix contains non-finite values".into());
+            let analysis = if transient_time.is_some() {
+                "transient"
+            } else {
+                "DC"
+            };
+            matrix.stamp_error = Some(format!(
+                "behavioral {analysis} matrix contains non-finite values"
+            ));
         }
 
         matrix
@@ -117,7 +152,8 @@ impl MNAMatrix {
     pub(crate) fn validate_dc_references(circuit: &Circuit) -> Result<()> {
         if first_live_source_name(circuit).is_some() {
             let mut matrix = Self::new_for_circuit(circuit);
-            prepare_dc_stamps(circuit, &mut matrix.eq).map_err(crate::SpicError::Analysis)?;
+            prepare_real_stamps(circuit, &mut matrix.eq, None)
+                .map_err(crate::SpicError::Analysis)?;
         }
         Ok(())
     }

@@ -1,6 +1,6 @@
 use crate::circuit::elements::{
-    BJTPolarity, BJTState, Capacitor, CurrentSource, Diode, DiodeState, ElementType, Inductor,
-    Mosfet, MosfetState, Resistor, VoltageSource, BJT,
+    uses_nonlinear_bias, BJTPolarity, BJTState, Capacitor, CurrentSource, Diode, DiodeState,
+    ElementType, Inductor, Mosfet, MosfetState, Resistor, VoltageSource, BJT,
 };
 use crate::circuit::{
     Circuit, CurrentControlledSwitch, Element, ElementState, VoltageControlledSwitch,
@@ -34,14 +34,10 @@ pub(super) fn solve_dc_node_voltages(circuit: &Circuit) -> Result<DVector<f64>> 
 pub(super) fn solve_dc_voltage(circuit: &Circuit, node: usize) -> Result<f64> {
     // Perturbations for sensitivity, worst-case and Monte Carlo analyses
     // need a fresh bias for every trial. Linear custom elements still stamp once.
-    let nonlinear = circuit.elements().iter().any(|e| {
-        let device = e.as_any();
-        device.is::<Diode>()
-            || device.is::<Mosfet>()
-            || device.is::<BJT>()
-            || device.is::<CurrentControlledSwitch>()
-            || device.is::<VoltageControlledSwitch>()
-    });
+    let nonlinear = circuit
+        .elements()
+        .iter()
+        .any(|e| uses_nonlinear_bias(e.as_ref()));
     let solution = if nonlinear {
         DCAnalysis::new().run(circuit)?
     } else {
@@ -147,6 +143,20 @@ impl DCAnalysis {
         &self,
         circuit: &Circuit,
     ) -> Result<(DVector<f64>, ElementState)> {
+        self.solve_bias(circuit, ElementState::new(), |bias| {
+            Ok(MNAMatrix::stamp_operating_point(circuit, bias))
+        })
+    }
+
+    /// Solve a sequence of linearizations. Transient callers supply the
+    /// last accepted bias as an initial guess and hold reactive history fixed
+    /// in the stamp callback until the step is accepted.
+    pub(super) fn solve_bias(
+        &self,
+        circuit: &Circuit,
+        mut state: ElementState,
+        stamp: impl Fn(&ElementState) -> Result<MNAMatrix>,
+    ) -> Result<(DVector<f64>, ElementState)> {
         if !self.newton.vntol.is_finite() || self.newton.vntol <= 0.0 {
             return Err(SpicError::Analysis(
                 "DC voltage tolerance must be finite and positive".into(),
@@ -158,33 +168,25 @@ impl DCAnalysis {
                 ElementType::VoltageControlledSwitch | ElementType::CurrentControlledSwitch
             )
         });
-        let mut state = ElementState::new();
         let mut previous: Option<DVector<f64>> = None;
 
         for iteration in 0..self.newton.max_iterations {
-            let mut mna = MNAMatrix::stamp_operating_point(circuit, &state);
+            let mut mna = stamp(&state)?;
             let solved_full = mna.solve_dc()?;
-            let solved = mna.node_solution(&solved_full);
-            let solution = if let Some(prev) = &previous {
-                if iteration < 4 {
-                    solved
-                } else {
-                    prev.zip_map(&solved, f64::midpoint)
+            let mut solution = mna.node_solution(&solved_full);
+            let mut max_delta = f64::INFINITY;
+            if let Some(prev) = &previous {
+                max_delta = solution
+                    .iter()
+                    .zip(prev.iter())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f64::max);
+                // Damp only intermediate trials. The accepted node voltages
+                // and branch currents must come from the same linear solve.
+                if iteration >= 4 && max_delta >= self.newton.vntol {
+                    solution = prev.zip_map(&solution, f64::midpoint);
                 }
-            } else {
-                solved
-            };
-
-            let max_delta = previous
-                .as_ref()
-                .map(|prev| {
-                    solution
-                        .iter()
-                        .zip(prev.iter())
-                        .map(|(a, b)| (a - b).abs())
-                        .fold(0.0, f64::max)
-                })
-                .unwrap_or(f64::INFINITY);
+            }
 
             // A threshold crossing changes the circuit topology even when the
             // control signal changed by less than the voltage tolerance.
@@ -220,6 +222,9 @@ impl DCAnalysis {
             let state_delta = Self::update_device_state(circuit, &solution, &mut state);
 
             if !switched && max_delta.max(state_delta) < self.newton.vntol {
+                if !has_switches {
+                    state.branch_currents = mna.branch_current_solution(&solved_full);
+                }
                 return Ok((solution, state));
             }
 
@@ -239,7 +244,7 @@ impl DCAnalysis {
         }
     }
 
-    fn update_device_state(
+    pub(super) fn update_device_state(
         circuit: &Circuit,
         solution: &DVector<f64>,
         state: &mut ElementState,

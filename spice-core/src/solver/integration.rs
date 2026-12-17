@@ -1,9 +1,122 @@
 use nalgebra::DVector;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum IntegrationMethod {
+    /// First-order, strongly damped implicit integration.
+    BackwardEuler,
+    /// Second-order trapezoidal integration after a backward Euler startup.
+    #[default]
     Trapezoidal,
+    /// Variable-step second-order backward differentiation (BDF2).
     Gear,
+}
+
+/// Memory used only by transient elements. Update it once after a successful
+/// solve. Newton iterations and rejected steps must see the same history.
+#[derive(Clone, Default)]
+pub(crate) struct IntegrationHistory {
+    pub method: IntegrationMethod,
+    pub previous_step: Option<f64>,
+    capacitors: std::collections::HashMap<usize, Sample>,
+    inductors: std::collections::HashMap<String, Sample>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Sample {
+    previous: f64,
+    older: f64,
+    // Capacitor current or total voltage across an inductor.
+    conjugate: f64,
+}
+
+/// Linear companion relation y = slope * (x - previous) - offset.
+/// For a capacitor x is voltage and y current. For an inductor they swap.
+pub(crate) struct Companion {
+    pub slope: f64,
+    previous: f64,
+    offset: f64,
+}
+
+impl Companion {
+    pub fn history(&self) -> f64 {
+        self.slope.mul_add(self.previous, self.offset)
+    }
+
+    fn evaluate(&self, value: f64) -> f64 {
+        self.slope.mul_add(value - self.previous, -self.offset)
+    }
+}
+
+impl IntegrationHistory {
+    fn companion(&self, value: f64, dt: f64, old: Sample) -> Companion {
+        let base = value / dt;
+        // Begin with backward Euler because neither a derivative nor a second
+        // sample exists at t = 0. Restart Gear on excessive step growth to
+        // keep its parasitic root r²/(1+2r) strictly inside the unit circle.
+        let (slope, offset) = match (self.method, self.previous_step) {
+            (IntegrationMethod::Trapezoidal, Some(_)) => (2.0 * base, old.conjugate),
+            (IntegrationMethod::Gear, Some(h)) if dt / h <= 2.0 => {
+                let ratio = dt / h;
+                let weight = ratio / (1.0 + ratio);
+                (
+                    base * (1.0 + weight),
+                    base * ratio * weight * (old.previous - old.older),
+                )
+            }
+            _ => (base, 0.0),
+        };
+        Companion {
+            slope,
+            previous: old.previous,
+            offset,
+        }
+    }
+
+    pub fn capacitor(&self, id: usize, c: f64, dt: f64, voltage: f64) -> Companion {
+        let old = self.capacitors.get(&id).copied().unwrap_or(Sample {
+            previous: voltage,
+            ..Sample::default()
+        });
+        self.companion(c, dt, old)
+    }
+
+    pub fn inductor(&self, name: &str, l: f64, dt: f64, current: f64, mutual: bool) -> Companion {
+        let mut old = self
+            .inductors
+            .get(&name.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(Sample {
+                previous: current,
+                ..Sample::default()
+            });
+        // The self-inductance stamp includes the entire previous winding
+        // voltage. Counting it again in the mutual stamp would duplicate it.
+        if mutual {
+            old.conjugate = 0.0;
+        }
+        self.companion(l, dt, old)
+    }
+
+    pub fn accept_capacitor(&mut self, id: usize, c: f64, dt: f64, voltage: f64) {
+        let model = self.capacitor(id, c, dt, voltage);
+        self.capacitors.insert(
+            id,
+            Sample {
+                previous: voltage,
+                older: model.previous,
+                conjugate: model.evaluate(voltage),
+            },
+        );
+    }
+
+    pub fn accept_inductor(&mut self, name: &str, current: f64, voltage: f64) {
+        let old = self.inductors.entry(name.to_ascii_lowercase()).or_default();
+        *old = Sample {
+            previous: current,
+            older: old.previous,
+            conjugate: voltage,
+        };
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -111,30 +224,34 @@ impl Gear {
         }
     }
 
+    /// Uniform-step backward differentiation weights, newest sample first.
+    /// The transient solver uses a separate variable-step formula for Gear.
     pub fn coefficients(&self, dt: f64) -> Vec<f64> {
-        match self.order {
-            1 => vec![1.0 / dt, -1.0 / dt],
-            2 => vec![1.5 / dt, -2.0 / dt, 0.5 / dt],
-            3 => vec![
-                11.0 / (6.0 * dt),
-                -18.0 / (6.0 * dt),
-                9.0 / (6.0 * dt),
-                -1.5 / (6.0 * dt),
-            ],
-            _ => vec![1.0 / dt, -1.0 / dt],
-        }
+        let (weights, denominator): (&[f64], f64) = match self.order.clamp(1, 6) {
+            1 => (&[1.0, -1.0], 1.0),
+            2 => (&[3.0, -4.0, 1.0], 2.0),
+            3 => (&[11.0, -18.0, 9.0, -2.0], 6.0),
+            4 => (&[25.0, -48.0, 36.0, -16.0, 3.0], 12.0),
+            5 => (&[137.0, -300.0, 300.0, -200.0, 75.0, -12.0], 60.0),
+            _ => (&[147.0, -360.0, 450.0, -400.0, 225.0, -72.0, 10.0], 60.0),
+        };
+        weights.iter().map(|w| (w / denominator) / dt).collect()
     }
 
-    pub fn integrate(&self, y: &[f64], dt: f64) -> f64
-    where
-        Self: Sized,
-    {
-        let coeffs = self.coefficients(dt);
-        let n = y.len().min(coeffs.len());
+    /// Estimate the derivative from equally spaced samples, newest first.
+    /// Use the highest available order up to the requested order. A single
+    /// sample (or none) supplies no change and returns zero.
+    pub fn integrate(&self, y: &[f64], dt: f64) -> f64 {
+        if y.len() < 2 {
+            return 0.0;
+        }
+        let order = self.order.min(y.len() - 1);
+        let coeffs = Self::new(order).coefficients(dt);
+        // Subtract the current value first to reject a constant offset exactly.
         y.iter()
-            .take(n)
-            .zip(coeffs.iter())
-            .map(|(yi, c)| yi * c)
+            .skip(1)
+            .zip(&coeffs[1..])
+            .map(|(yi, c)| (yi - y[0]) * c)
             .sum()
     }
 }

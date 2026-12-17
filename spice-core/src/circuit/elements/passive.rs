@@ -198,14 +198,17 @@ impl Element for Capacitor {
         element_id: usize,
     ) {
         let n = eq.num_nodes;
-        let g_eq = self.value / dt;
         let Some(v_cap) = state.scalar_slot(ElementStateKey::new(
             element_id,
             ElementStateSlot::CapacitorVoltage,
         )) else {
             return;
         };
-        let i_eq = g_eq * v_cap;
+        let model = state
+            .integration
+            .capacitor(element_id, self.value, dt, v_cap);
+        let g_eq = model.slope;
+        let i_eq = model.history();
 
         if self.node_p > 0 && self.node_p <= n {
             let idx_p = self.node_p - 1;
@@ -334,7 +337,6 @@ impl Element for Inductor {
         element_id: usize,
     ) {
         let branch_idx = eq.register_branch_current(&self.name);
-        let l_over_dt = self.value.max(1e-30) / dt.max(1e-30);
         let i_old = state
             .scalar_slot(ElementStateKey::new(
                 element_id,
@@ -352,8 +354,11 @@ impl Element for Inductor {
             eq.add_matrix(idx_n, branch_idx, -1.0);
             eq.add_matrix(branch_idx, idx_n, -1.0);
         }
-        eq.add_matrix(branch_idx, branch_idx, -l_over_dt);
-        eq.add_rhs(branch_idx, -l_over_dt * i_old);
+        let model = state
+            .integration
+            .inductor(&self.name, self.value, dt, i_old, false);
+        eq.add_matrix(branch_idx, branch_idx, -model.slope);
+        eq.add_rhs(branch_idx, -model.history());
     }
 
     fn as_any(&self) -> &dyn Any {

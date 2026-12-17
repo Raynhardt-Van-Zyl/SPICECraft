@@ -85,22 +85,21 @@ impl Element for MutualInductor {
             return;
         };
 
-        let m_over_dt = mutual_inductance / dt.max(1e-30);
-        let i1_old = state
-            .branch_currents
-            .get(&self.inductor1_name.to_ascii_lowercase())
-            .copied()
-            .unwrap_or(0.0);
-        let i2_old = state
-            .branch_currents
-            .get(&self.inductor2_name.to_ascii_lowercase())
-            .copied()
-            .unwrap_or(0.0);
-
-        eq.add_matrix(branch1_idx, branch2_idx, -m_over_dt);
-        eq.add_matrix(branch2_idx, branch1_idx, -m_over_dt);
-        eq.add_rhs(branch1_idx, -m_over_dt * i2_old);
-        eq.add_rhs(branch2_idx, -m_over_dt * i1_old);
+        for (row, column, other) in [
+            (branch1_idx, branch2_idx, &self.inductor2_name),
+            (branch2_idx, branch1_idx, &self.inductor1_name),
+        ] {
+            let current = state
+                .branch_currents
+                .get(&other.to_ascii_lowercase())
+                .copied()
+                .unwrap_or(0.0);
+            let model = state
+                .integration
+                .inductor(other, mutual_inductance, dt, current, true);
+            eq.add_matrix(row, column, -model.slope);
+            eq.add_rhs(row, -model.history());
+        }
     }
 
     fn as_any(&self) -> &dyn Any {

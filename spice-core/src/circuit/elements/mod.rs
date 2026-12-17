@@ -22,3 +22,14 @@ pub use state::{
 };
 pub use transmission::{LosslessTransmissionLine, LossyTransmissionLine};
 pub use waveform::SourceWaveform;
+
+/// Memoryless device models whose transient conductance must be updated
+/// during the same nonlinear iteration as their operating-point stamp.
+pub(crate) fn uses_nonlinear_bias(element: &dyn Element) -> bool {
+    let device = element.as_any();
+    device.is::<Diode>()
+        || device.is::<Mosfet>()
+        || device.is::<BJT>()
+        || device.is::<super::CurrentControlledSwitch>()
+        || device.is::<super::VoltageControlledSwitch>()
+}

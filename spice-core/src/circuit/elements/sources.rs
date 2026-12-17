@@ -310,7 +310,7 @@ pub struct BehavioralVoltageSource {
 }
 
 impl BehavioralVoltageSource {
-    const SERIES_RESISTANCE: f64 = 1e-6;
+    pub(crate) const SERIES_RESISTANCE: f64 = 1e-6;
 
     fn stamp_conductance(&self, n: usize, mut add: impl FnMut(usize, usize, f64)) {
         let g = 1.0 / Self::SERIES_RESISTANCE;

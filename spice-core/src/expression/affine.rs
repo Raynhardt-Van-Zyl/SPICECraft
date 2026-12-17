@@ -152,11 +152,13 @@ pub(crate) fn uses_circuit_references(expression: &Expr) -> bool {
 pub(crate) fn lower<'a>(
     expression: &'a Expr,
     params: &HashMap<String, f64>,
+    time: f64,
 ) -> Result<AffineExpression<'a>, String> {
     expression
         .check_limits()
         .map_err(|error| error.to_string())?;
     let context = EvalContext {
+        time,
         params: params
             .iter()
             .map(|(name, &value)| (name.to_uppercase(), value))
@@ -254,7 +256,7 @@ mod tests {
         let expression =
             parse_behavioral_expr("2*V(in,return) - I(Xload.Vsense)/4 + BIAS + MAX(1, 3) + TIME")
                 .unwrap();
-        let lowered = lower(&expression, &HashMap::from([("bias".into(), 2.0)])).unwrap();
+        let lowered = lower(&expression, &HashMap::from([("bias".into(), 2.0)]), 0.0).unwrap();
         assert_eq!(lowered.constant, 5.0);
         assert_eq!(
             lowered.coefficients,
@@ -270,7 +272,7 @@ mod tests {
     fn cancels_coefficients_and_keeps_reference_names_for_validation() {
         let expression =
             parse_behavioral_expr("(V(n)-V(n))*I(V1) + V(keep)^1 + V(0) + V(check)^0").unwrap();
-        let lowered = lower(&expression, &HashMap::new()).unwrap();
+        let lowered = lower(&expression, &HashMap::new(), 0.0).unwrap();
         assert_eq!(lowered.constant, 1.0);
         assert_eq!(
             lowered.coefficients,
@@ -293,7 +295,7 @@ mod tests {
     fn lowers_constant_functions_after_ground_and_cancellation() {
         let expression =
             parse_behavioral_expr("SIN(V(0)) + IF(1, 3, 4) + ABS(V(in)-V(in))").unwrap();
-        let lowered = lower(&expression, &HashMap::new()).unwrap();
+        let lowered = lower(&expression, &HashMap::new(), 0.0).unwrap();
         assert_eq!(lowered.constant, 3.0);
         assert!(lowered.coefficients.is_empty());
         assert_eq!(
@@ -307,12 +309,12 @@ mod tests {
         for (function, reference) in [("v", Voltage("sense")), ("I", Current("sense"))] {
             let expression = Expr::Func(function.into(), Box::new(Expr::Parameter("sense".into())));
             assert!(uses_circuit_references(&expression));
-            let lowered = lower(&expression, &HashMap::new()).unwrap();
+            let lowered = lower(&expression, &HashMap::new(), 0.0).unwrap();
             assert_eq!(lowered.coefficients, BTreeMap::from([(reference, 1.0)]));
         }
         let expression = Expr::Func("V".into(), Box::new(Expr::Number(1.0)));
         assert!(uses_circuit_references(&expression));
-        assert!(lower(&expression, &HashMap::new())
+        assert!(lower(&expression, &HashMap::new(), 0.0)
             .unwrap_err()
             .contains("requires a circuit name"));
 
@@ -334,7 +336,7 @@ mod tests {
             ("V(in)+SQRT(-1)", "non-finite"),
         ] {
             let expression = parse_behavioral_expr(source).unwrap();
-            let error = lower(&expression, &HashMap::new()).unwrap_err();
+            let error = lower(&expression, &HashMap::new(), 0.0).unwrap_err();
             assert!(error.contains(message), "{source}: {error}");
         }
     }

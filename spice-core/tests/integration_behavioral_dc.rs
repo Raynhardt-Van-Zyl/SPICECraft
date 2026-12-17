@@ -3,8 +3,7 @@ use std::collections::HashMap;
 use spice_core::{
     analysis::{
         ACAnalysis, DCAnalysis, DCSweepAnalysis, MonteCarloAnalysis, NoiseAnalysis,
-        ParamSweepAnalysis, PoleZeroAnalysis, TransferFunctionAnalysis, TransientAnalysis,
-        WorstCaseAnalysis,
+        ParamSweepAnalysis, PoleZeroAnalysis, TransferFunctionAnalysis, WorstCaseAnalysis,
     },
     engine::{AnalysisRequest, RunOutput, SimulationSession},
     parser::parse_netlist,
@@ -176,10 +175,6 @@ fn unsupported_analysis_reports_live_behavioral_source() {
     .unwrap();
     let cases = [
         (ACAnalysis::new(1.0, 2.0, 2).run(&circuit).map(|_| ()), "AC"),
-        (
-            TransientAnalysis::new(1e-3, 1e-6).run(&circuit).map(|_| ()),
-            "transient",
-        ),
         (
             NoiseAnalysis::new(1.0, 2.0, 2).run(&circuit).map(|_| ()),
             "noise",
