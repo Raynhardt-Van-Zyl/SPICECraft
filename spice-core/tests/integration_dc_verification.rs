@@ -302,3 +302,22 @@ fn ground_only_operating_points_check_populated_equations() {
     matrix.config = SolverConfig::new(0);
     assert!(matches!(matrix.solve_dc(), Err(SpicError::SingularMatrix)));
 }
+
+#[test]
+fn pivoting_preserves_the_imposed_voltage_near_a_sine_zero_crossing() {
+    // KCL contains a large conductance and an order-one branch current.
+    // Recovering the prescribed voltage solely from that row loses precision.
+    for sign in [-1., 1.] {
+        let imposed = sign * 2. * std::f64::consts::PI.sin();
+        let circuit = parse_netlist(&format!("V1 d 0 {imposed:e}\nR1 d 0 1m\nI1 0 d 1\n")).unwrap();
+        let mut matrix = MNAMatrix::stamp_dc(&circuit);
+        matrix.config = SolverConfig::new(0).with_sparse_disabled();
+        for solution in [
+            matrix.solve_dc().unwrap(),
+            matrix.solve_dc_sparse().unwrap(),
+        ] {
+            assert!((solution[0] / imposed - 1.).abs() < 1e-8);
+            assert!((solution[1] - (1. - imposed * 1e3)).abs() < 1e-14);
+        }
+    }
+}

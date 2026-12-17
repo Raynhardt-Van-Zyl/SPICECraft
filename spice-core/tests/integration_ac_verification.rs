@@ -170,6 +170,36 @@ fn dense_and_sparse_complex_solves_verify_results_and_reject_invalid_stamps() {
 }
 
 #[test]
+fn grounded_ac_voltage_survives_cancellation_in_a_capacitive_divider() {
+    // The source equation imposes V(d) directly, even though LU can
+    // recover it by subtracting much larger terms in the capacitor KCL.
+    // Check both the imposed voltage and the coupled nodes after recovery.
+    let jw = Complex64::new(0.0, TAU * 500e3);
+    let drive = Complex64::from_polar(0.1, 17_f64.to_radians());
+    for magnitude in [0.0, 2e-16] {
+        let circuit = parse_netlist(&format!(
+            "Vd d 0 DC 0 AC {magnitude} 31\nC1 d out 15u\nC2 out 0 30u\n\
+             Rg out 0 10g\nI1 0 out AC 100m 17\n"
+        ))
+        .unwrap();
+        let d = circuit.get_node_index("d").unwrap() - 1;
+        let out = circuit.get_node_index("out").unwrap() - 1;
+        let vd = Complex64::from_polar(magnitude, 31_f64.to_radians());
+        let vout = (drive + jw * 15e-6 * vd) / (1e-10 + 1e-12 + jw * 45e-6);
+        let branch = jw * 15e-6 * (vout - vd) - 1e-12 * vd;
+        let mut matrix = MNAMatrixComplex::stamp_ac(&circuit, jw.im);
+        matrix.config.use_sparse = false;
+        let source = matrix.eq.branch_current_index("vd").unwrap();
+        for solution in [matrix.solve_ac(), matrix.solve_ac_sparse()] {
+            let x = solution.unwrap();
+            assert!((x[d] - vd).norm() <= 1e-12 * magnitude, "{}", x[d]);
+            assert!((x[out] - vout).norm() < 1e-17, "{}", x[out]);
+            assert!((x[source] - branch).norm() < 1e-15, "{}", x[source]);
+        }
+    }
+}
+
+#[test]
 fn constant_behavioral_sources_keep_their_small_signal_impedance() {
     for (source, expected) in [
         // A voltage source has no AC drive and retains its 1 microohm series resistance.

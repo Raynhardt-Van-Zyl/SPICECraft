@@ -82,8 +82,8 @@ impl RowResidual {
 }
 
 /// Check a candidate from a validated real system. Pivoting can introduce
-/// roundoff in variables that must be exactly zero (e.g. the branch current
-/// through an unloaded 0 V source). Correct only those variables, then apply
+/// roundoff in variables fixed by an equation with a single nonzero term,
+/// e.g. a grounded source near a zero crossing. Recover that value and apply
 /// the same residual test to every row of the original system.
 pub(super) fn verify_candidate(
     equations: &EquationSystem,
@@ -96,30 +96,93 @@ pub(super) fn verify_candidate(
         return Err(error);
     }
 
-    // In a homogeneous row with just one unknown, that unknown is zero.
-    // Propagate these constraints through other homogeneous rows. Each row
-    // enters the queue at most once and each coefficient is visited O(1) times.
-    let mut columns = vec![Vec::new(); equations.num_nodes];
-    let mut rows = vec![Vec::new(); equations.num_nodes];
-    for (row, col, value) in equations.sparse_entries() {
-        if equations.rhs[row] == 0.0 && value != 0.0 {
-            columns[row].push(col);
+    if recover_constraints(
+        equations.rhs.as_slice(),
+        equations.sparse_entries(),
+        solution.as_mut_slice(),
+        0.0,
+        |rhs, coefficient| {
+            let value = rhs / coefficient;
+            value.is_finite().then_some(value)
+        },
+    ) {
+        verify(equations, solution)
+    } else {
+        Err(error)
+    }
+}
+
+pub(super) fn verify_ac_candidate(
+    equations: &ComplexEquationSystem,
+    solution: &mut DVector<Complex64>,
+) -> Result<()> {
+    let Err(error) = verify_ac(equations, solution) else {
+        return Ok(());
+    };
+    if solution.len() != equations.num_nodes || solution.iter().any(|value| !value.is_finite()) {
+        return Err(error);
+    }
+    if recover_constraints(
+        equations.rhs.as_slice(),
+        equations.sparse_entries(),
+        solution.as_mut_slice(),
+        Complex64::ZERO,
+        |rhs, coefficient| {
+            // Normalize before complex division so the squared norm of a
+            // tiny or large coefficient does not underflow or overflow.
+            let scale = coefficient.re.abs().max(coefficient.im.abs());
+            let value = (rhs / scale) / (coefficient / scale);
+            value.is_finite().then_some(value)
+        },
+    ) {
+        verify_ac(equations, solution)
+    } else {
+        Err(error)
+    }
+}
+
+// Run only after factorization on a validated system. A repaired candidate
+// still has to pass the same full residual check as the original solution.
+fn recover_constraints<T: Copy + PartialEq>(
+    rhs: &[T],
+    entries: impl Iterator<Item = (usize, usize, T)>,
+    solution: &mut [T],
+    zero: T,
+    divide: impl Fn(T, T) -> Option<T>,
+) -> bool {
+    // Propagate only exact zeros. A nonzero constraint can be recovered
+    // directly, but subtracting it from other rows could cause cancellation.
+    // Each row enters the queue at most once.
+    let mut columns = vec![Vec::new(); rhs.len()];
+    let mut rows = vec![Vec::new(); rhs.len()];
+    for (row, col, value) in entries {
+        if value != zero {
+            columns[row].push((col, value));
             rows[col].push(row);
         }
     }
     let mut remaining: Vec<_> = columns.iter().map(Vec::len).collect();
-    let mut pending: Vec<_> = (0..equations.num_nodes)
-        .filter(|&i| remaining[i] == 1)
-        .collect();
-    let mut forced = vec![false; equations.num_nodes];
+    let mut pending: Vec<_> = (0..rhs.len()).filter(|&i| remaining[i] == 1).collect();
+    let mut forced_zero = vec![false; rhs.len()];
     let mut changed = false;
     while let Some(row) = pending.pop() {
-        let Some(&col) = columns[row].iter().find(|&&col| !forced[col]) else {
+        let Some(&(col, coefficient)) = columns[row].iter().find(|&&(col, _)| !forced_zero[col])
+        else {
             continue;
         };
-        forced[col] = true;
-        changed |= solution[col] != 0.0;
-        solution[col] = 0.0;
+        let rhs = rhs[row];
+        let Some(value) = divide(rhs, coefficient) else {
+            return false;
+        };
+        if value == zero && rhs != zero {
+            return false;
+        }
+        changed |= solution[col] != value;
+        solution[col] = value;
+        if rhs != zero {
+            continue;
+        }
+        forced_zero[col] = true;
         for &other_row in &rows[col] {
             remaining[other_row] -= 1;
             if remaining[other_row] == 1 {
@@ -127,11 +190,7 @@ pub(super) fn verify_candidate(
             }
         }
     }
-    if changed {
-        verify(equations, solution)
-    } else {
-        Err(error)
-    }
+    changed
 }
 
 fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Result<()> {
@@ -207,10 +266,7 @@ fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Result<()> {
 
 /// Check both components of each AC equation at a shared row scale. The
 /// solver has already validated the matrix entries, dimensions and RHS.
-pub(super) fn verify_ac(
-    equations: &ComplexEquationSystem,
-    solution: &DVector<Complex64>,
-) -> Result<()> {
+fn verify_ac(equations: &ComplexEquationSystem, solution: &DVector<Complex64>) -> Result<()> {
     if solution.len() != equations.num_nodes || solution.iter().any(|value| !value.is_finite()) {
         return Err(SpicError::Solver(
             "AC solve produced an incomplete or non-finite solution".into(),
@@ -268,6 +324,23 @@ pub(super) fn verify_ac(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tiny_imposed_voltage_can_be_recovered_without_relaxing_other_rows() {
+        let mut equations = EquationSystem::new(2);
+        equations.add_matrix(0, 0, 1e3);
+        equations.add_matrix(0, 1, 1.0);
+        equations.add_rhs(0, 1.0);
+        equations.add_matrix(1, 0, -1.0);
+        equations.add_rhs(1, -2e-16);
+        let mut candidate = DVector::from_vec(vec![2.001e-16, 1.0 - 2e-13]);
+        assert!(verify(&equations, &candidate).is_err());
+        verify_candidate(&equations, &mut candidate).unwrap();
+        assert_eq!(candidate[0], 2e-16);
+        candidate[0] = 0.0;
+        candidate[1] = 1.001;
+        assert!(verify_candidate(&equations, &mut candidate).is_err());
+    }
 
     #[test]
     fn zero_constraints_propagate_and_stop_at_a_nonzero_rhs() {

@@ -422,7 +422,7 @@ impl MNAMatrixComplex {
             return Ok(DVector::zeros(0));
         }
 
-        let solution = if sparse {
+        let mut solution = if sparse {
             let solver = self
                 .sparse_solver
                 .get_or_insert_with(|| SparseSolver::new(n));
@@ -437,7 +437,7 @@ impl MNAMatrixComplex {
                 .solve(&self.eq.rhs)
                 .ok_or(SpicError::SingularMatrix)?
         };
-        real_residual::verify_ac(&self.eq, &solution)?;
+        real_residual::verify_ac_candidate(&self.eq, &mut solution)?;
         Ok(solution)
     }
 
