@@ -28,7 +28,7 @@ nonzero exit status. Run `cargo build --locked --release --bin spicecraft` to bu
 `target/release/spicecraft` for repeated use.
 
 The command runs the first analysis inferred by the engine. It supports `.OP`
-(the default), `.DC`, `.AC`, `.TRAN`, `.TF`, `.NOISE` and DC sweeps with `.STEP PARAM`
+(the default), `.DC`, `.AC`, `.TRAN`, `.TF`, `.NOISE`, `.PZ`, `.SENS` and DC sweeps with `.STEP PARAM`
 or `.STEP TEMP`.
 Use one analysis per input file. The command does not execute `.CONTROL` blocks.
 Add `.TEMP 85` to select an operating temperature of 85 °C for bias and thermal noise.
@@ -39,6 +39,19 @@ see the junction voltage fall from 0.692888 V at 27 °C to 0.596611 V at 85 °C.
 ```sh
 cargo run --locked --quiet --bin spicecraft -- spice-core/examples/diode_temperature.cir
 ```
+
+## Find poles and sensitivities
+
+Run the [differential RC example](spice-core/examples/rc_ports.cir) to see the
+two poles and one zero of a voltage transfer, in radians per second.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/rc_ports.cir
+```
+
+For a DC sensitivity report, add `.SENS V(out)` to the divider in place of
+`.OP`. The output includes the derivative of the voltage at `out` with respect
+to each resistance and the input voltage.
 
 ## Measure a waveform
 

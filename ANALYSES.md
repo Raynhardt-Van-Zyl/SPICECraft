@@ -30,6 +30,20 @@ a current sink's sign, the diode differential resistance, switch feedback and so
 restoration. [Grid tests](spice-core/tests/parser_dc_sweep.rs) cover fractional steps,
 including a 3 nV step ending exactly at 9 nV.
 
+## DC sensitivity
+
+`.SENS V(out)` reports the derivative of one node voltage with respect to
+independent voltage and current sources and each resistance. The units are
+V/V, V/A and V/Ω respectively. Ideal C and L values have zero DC sensitivity.
+Model parameters and controlled-source gains are omitted. AC sensitivity and
+differential outputs are unsupported.
+
+A single [adjoint solve](spice-core/tests/integration_sensitivity.rs) uses
+the nominal DC Jacobian. It works at zero source amplitude and includes
+nonlinear device conductances. Normalized sensitivity is
+`(p / Vout) × dVout/dp` and is reported as zero when Vout is exactly zero.
+For a zero-bias current drive into 1 kΩ the raw slope remains about 1000 V/A.
+
 ## Temperature
 
 One top-level `.TEMP 85` sets the operating temperature in °C for the assembled
@@ -96,8 +110,8 @@ The AC response omits parasitic capacitances. See the [AC tests](spice-core/test
 
 [Affine behavioral sources](spice-core/tests/integration_behavioral_ac.rs) contribute
 their linear coefficients to the AC matrix. DC offsets affect the bias but contribute
-no AC drive. Signed current references support independent voltage sources, inductors
-and behavioral voltage sources with live references. Ideal affine sources transfer
+no AC drive. Signed current references support independent voltage sources, inductors,
+E and named H branches and behavioral voltage sources with live references. Ideal affine sources transfer
 noise and can change poles and zeros through feedback. Expressions combining time with
 live references are unsupported in AC.
 
@@ -131,6 +145,19 @@ JFET, BSIM3, VDMOS, switches and lossy lines return an unsupported-model error.
 measurements, a controlled-source amplifier and a biased diode.
 
 ## Poles and zeros
+
+Use `.PZ in+ in- out+ out- VOL PZ` for the voltage transfer between two
+ports. Choose `CUR` to inject one ampere into the positive input and
+withdraw it at the negative input. Choose `POL`, `ZER` or `PZ` to report
+poles, zeros or both. For example, the [differential filter](spice-core/examples/rc_ports.cir)
+has poles near −1408.25 and −591.75 rad/s and a zero near −666.67 rad/s.
+
+`PoleZeroSweep::from_directive` decodes the request. The small-signal
+analysis retains the DC bias. A voltage drive reuses an independent voltage
+source across the input or adds an ideal voltage constraint to the AC matrix.
+A current drive across an ideal voltage source is rejected. Other independent
+AC drives are suppressed. [Port tests](spice-core/tests/integration_pz_ports.rs)
+cover a nonlinear load, reversed ports and transfer selection.
 
 `AnalysisRequest::PoleZero` measures the transfer from a named independent
 voltage or current source to a single node voltage. The input node must be a
@@ -268,7 +295,7 @@ underlying transient or AC data.
 `SimulationSession::export` supports operating points, AC sweeps, transient
 traces and [DC sweeps](spice-core/tests/export_raw_sweeps.rs) in CSV and RAW
 format. Source, parameter and temperature sweeps retain their original order and
-signed values. CSV also supports measurement and Fourier reports, transfer
+signed values. CSV also supports DC sensitivity, measurement and Fourier reports, transfer
 functions, total output noise and pole-zero results. Use `export::write_csv` to
 send a `RunOutput` to a Rust writer or `CsvExporter::write_output` to create a file. [CSV files](spice-core/tests/export_csv.rs) retain round-trip numeric
 precision and quote headers when needed. Standalone AC columns hold magnitudes
@@ -294,14 +321,17 @@ before opening the destination. A successful export replaces its contents.
   destruction are iterative. Match on `&expr` when binding owned fields because `Expr`
   implements `Drop`.
 - [Nested E, G, F and H sources](spice-core/tests/integration_subcircuit_controlled.rs)
-  bind their terminals in the local instance. F and H require an independent
-  voltage source in the same definition. Forward references are supported.
+  bind their terminals in the local instance. F and H can reference [local V, E or H
+  branches](spice-core/tests/integration_subcircuit_branches.rs) in either order.
+  [E sources](spice-core/tests/integration_vcvs.rs) now impose ideal voltage
+  constraints with named branch currents. Conflicting constraints are errors.
   F and H now take positive current into the controlling source's positive
   terminal. This reverses the previous output sign for both devices.
 - `NetlistDocument` literals now include `temperature_c: Option<f64>`. Use `None`
   for device defaults. Match `SubcircuitBodyKind::Diode` for nested diodes.
 - Construct diodes with `Diode::new` or `Diode::with_params`. Update exhaustive matches
-  for `AnalysisRequest::DcSweepStep`, `AnalysisRequest::AcPerInterval`,
+  for `RunOutput::Measurements`, `AnalysisRequest::PoleZeroLine`,
+  `AnalysisRequest::SensitivityLine`, `AnalysisRequest::DcSweepStep`, `AnalysisRequest::AcPerInterval`,
   `AnalysisRequest::TransientWindow`, `AnalysisDirective::TranWindow`,
   `AnalysisSpec::TransientWindow`, `AcSweep::Logarithmic`, `IntegrationMethod::BackwardEuler` and the `TransferFunction` variants of
   `AnalysisDirective` and `AnalysisSpec`. Source and temperature sweep voltage rows
