@@ -45,21 +45,10 @@ V1 input 0 DC 5
         .input_node("input")
         .output_node("output");
 
-    let result = pz.run(&circuit);
-
-    match result {
-        Ok(pz_result) => {
-            println!(
-                "PZ Result: {} poles, {} zeros",
-                pz_result.pole_real.len(),
-                pz_result.zero_real.len()
-            );
-        }
-        Err(e) => {
-            println!(
-                "PZ analysis returned error (expected for simple RC): {:?}",
-                e
-            );
-        }
-    }
+    let result = pz.run(&circuit).unwrap();
+    assert_eq!(result.pole_real.len(), 1);
+    assert!((result.pole_real[0] + 1000.0).abs() < 1e-4);
+    assert_eq!(result.pole_imag, [0.0]);
+    assert!(result.zero_real.is_empty());
+    assert!(result.zero_imag.is_empty());
 }
