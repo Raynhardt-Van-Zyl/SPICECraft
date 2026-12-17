@@ -1,7 +1,7 @@
 //! Dynamic diode current at one trial step. The internal junction is
 //! eliminated locally without exposing extra nodes in the time trace.
 
-use super::{CapacitorKey, Diode, ElementState, MAX_EXPONENT};
+use super::{CapacitorKey, Diode, ElementState};
 use crate::solver::integration::Companion;
 use crate::stamping::EquationSystem;
 use crate::{Result, SpicError};
@@ -37,8 +37,7 @@ impl Diode {
                 self.name
             ))
         };
-        let limit = MAX_EXPONENT * nvt;
-        let mut voltage = vd.min(limit);
+        let mut voltage = vd;
         if self.rs > 0.0 {
             // The I(V) and Q(V) curves are increasing and convex. Their
             // tangent at zero bounds the root from above. In forward bias
@@ -47,10 +46,9 @@ impl Diode {
             let drive = (-self.rs).mul_add(zero.current, vd);
             voltage = drive / self.rs.mul_add(zero.slope, 1.0);
             if drive > 0.0 && is > 0.0 {
-                let scale = self.rs * is * derivative.slope.mul_add(self.tt, 1.0);
-                voltage = voltage.min(nvt * (drive / scale).ln_1p());
+                let factor = derivative.slope.mul_add(self.tt, 1.0);
+                voltage = voltage.min(self.forward_bound(drive, is, nvt, factor));
             }
-            voltage = voltage.min(limit);
         }
         for _ in 0..64 {
             let trial = evaluate(voltage);
@@ -65,12 +63,7 @@ impl Diode {
             if step.abs() <= 16.0 * f64::EPSILON * (nvt + voltage.abs()) {
                 return Ok(trial);
             }
-            // Match the memoryless diode's exponent limit on a high
-            // forward-voltage Newton trial. The outer solve sees its tangent.
-            if voltage == limit && step < 0.0 {
-                return Ok(trial);
-            }
-            voltage = (voltage - step).min(limit);
+            voltage -= step;
         }
         Err(error())
     }

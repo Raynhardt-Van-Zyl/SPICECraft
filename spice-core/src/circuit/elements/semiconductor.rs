@@ -3,6 +3,7 @@ mod bsim3;
 mod depletion;
 mod diode;
 mod jfet;
+mod junction;
 mod mosfet;
 mod vdmos;
 

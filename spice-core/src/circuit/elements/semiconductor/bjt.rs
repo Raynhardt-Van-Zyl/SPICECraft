@@ -247,11 +247,18 @@ impl BJT {
     }
 
     fn junction_terms(voltage: f64, scale: f64, vt: f64) -> (f64, f64) {
-        let exponent = (voltage.clamp(-5.0, 1.0) / vt).clamp(-80.0, 80.0);
-        let exp_v = exponent.exp();
-        let current = scale * exponent.exp_m1();
-        let conductance = scale * exp_v / vt;
-        (current, conductance)
+        junction::current_and_slope(voltage, scale, vt)
+    }
+
+    pub(crate) fn limit_bias(&self, be: f64, bc: f64, old: Option<&BJTState>) -> (f64, f64) {
+        let sign = self.polarity_factor();
+        let JunctionParameters { is, vt, .. } = self.model.junction_parameters();
+        let limit =
+            |raw, previous| sign * junction::limit_forward(sign * raw, sign * previous, is, vt);
+        (
+            limit(be, old.map_or_else(|| self.default_vbe(), |q| q.vbe)),
+            limit(bc, old.map_or(0.0, |q| q.vbc)),
+        )
     }
 
     fn polarity_factor(&self) -> f64 {
@@ -262,7 +269,8 @@ impl BJT {
     }
 
     fn default_vbe(&self) -> f64 {
-        0.7 * self.polarity_factor()
+        let JunctionParameters { is, vt, .. } = self.model.junction_parameters();
+        junction::initial_bias(is, vt) * self.polarity_factor()
     }
 
     /// Evaluate currents and the DC Jacobian at the same bias. The Newton

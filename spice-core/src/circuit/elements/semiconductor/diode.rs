@@ -5,8 +5,6 @@ use super::*;
 use num_complex::Complex64;
 use std::any::Any;
 
-const MAX_EXPONENT: f64 = 80.0;
-
 pub struct Diode {
     pub name: String,
     pub node_p: usize,
@@ -136,8 +134,33 @@ impl Diode {
     }
 
     fn intrinsic(vj: f64, (is, nvt): (f64, f64)) -> (f64, f64) {
-        let x = (vj / nvt).clamp(-MAX_EXPONENT, MAX_EXPONENT);
-        (is * x.exp_m1(), is * x.exp() / nvt)
+        junction::current_and_slope(vj, is, nvt)
+    }
+
+    fn initial_bias(&self) -> f64 {
+        let (is, nvt) = self.junction_parameters();
+        junction::initial_bias(is, nvt)
+    }
+
+    pub(crate) fn limit_bias(&self, raw: f64, old: Option<&DiodeState>) -> f64 {
+        // Once Rs dominates the dynamic resistance, the terminal slope
+        // cannot grow by more than a factor of two. Allow the full drop.
+        if old.is_some_and(|d| self.rs * d.conductance >= 0.5) {
+            return raw;
+        }
+        let (is, nvt) = self.junction_parameters();
+        let previous = old.map_or_else(|| junction::initial_bias(is, nvt), |d| d.voltage);
+        junction::limit_forward(raw, previous, is, nvt)
+    }
+
+    // ln(1 + drive/(Rs * IS * factor)), also for a ratio that overflows.
+    fn forward_bound(&self, drive: f64, is: f64, nvt: f64, factor: f64) -> f64 {
+        let ratio = drive / (self.rs * is * factor);
+        if ratio.is_finite() {
+            nvt * ratio.ln_1p()
+        } else {
+            nvt * (drive.ln() - self.rs.ln() - is.ln() - factor.ln())
+        }
     }
 
     /// Retain the junction voltage itself. Reconstructing it as Vd - Rs*I
@@ -154,7 +177,7 @@ impl Diode {
         // that current gives a tight upper bound for the first Newton step,
         // including when most of the terminal voltage drops across Rs.
         let mut vj = if vd > 0.0 {
-            vd.min(nvt * (vd / (self.rs * is)).ln_1p())
+            vd.min(self.forward_bound(vd, is, nvt, 1.0))
         } else {
             0.0
         };
@@ -214,10 +237,6 @@ impl Diode {
     }
 
     fn stamp_linearized(&self, eq: &mut crate::stamping::EquationSystem, vd: f64) {
-        // Limit trial voltages at the junction exponent bound. A fixed
-        // terminal cap would corrupt the bias for large N or Rs.
-        let (is, nvt) = self.junction_parameters();
-        let vd = vd.min(MAX_EXPONENT * nvt + self.rs * is * MAX_EXPONENT.exp_m1());
         let n = eq.num_nodes;
         let (id, gd) = self.shockley(vd);
 
@@ -262,7 +281,7 @@ impl Element for Diode {
     }
 
     fn stamp_dc(&self, eq: &mut crate::stamping::EquationSystem) {
-        self.stamp_linearized(eq, 0.7);
+        self.stamp_linearized(eq, self.initial_bias());
     }
 
     fn stamp_operating_point(
@@ -274,12 +293,12 @@ impl Element for Diode {
         let vd = state
             .diode_state(element_id)
             .map(|s| s.voltage)
-            .unwrap_or(0.7);
+            .unwrap_or_else(|| self.initial_bias());
         self.stamp_linearized(eq, vd);
     }
 
     fn stamp_ac(&self, eq: &mut crate::stamping::ComplexEquationSystem, omega: f64) {
-        self.stamp_conductance(eq, 0.7, omega);
+        self.stamp_conductance(eq, self.initial_bias(), omega);
     }
 
     fn stamp_ac_operating_point(
@@ -289,7 +308,9 @@ impl Element for Diode {
         state: &ElementState,
         element_id: usize,
     ) {
-        let vd = state.diode_state(element_id).map_or(0.7, |s| s.voltage);
+        let vd = state
+            .diode_state(element_id)
+            .map_or_else(|| self.initial_bias(), |s| s.voltage);
         self.stamp_conductance(eq, vd, omega);
     }
 
@@ -325,7 +346,7 @@ impl Element for Diode {
         state: &ElementState,
     ) {
         if !self.has_storage() {
-            return self.stamp_linearized(eq, 0.7);
+            return self.stamp_linearized(eq, self.initial_bias());
         }
         let voltage = |node| state.node_voltages.get(&node).copied().unwrap_or_default();
         self.stamp_euler(eq, dt, voltage(self.node_p) - voltage(self.node_n));

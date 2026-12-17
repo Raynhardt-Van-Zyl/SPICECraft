@@ -1,6 +1,6 @@
 use crate::circuit::elements::{
-    uses_nonlinear_bias, BJTPolarity, BJTState, Capacitor, CurrentSource, Diode, DiodeState,
-    ElementType, Inductor, Mosfet, MosfetState, Resistor, VoltageSource, BJT,
+    uses_nonlinear_bias, BJTState, Capacitor, CurrentSource, Diode, DiodeState, ElementType,
+    Inductor, Mosfet, MosfetState, Resistor, VoltageSource, BJT,
 };
 use crate::circuit::{
     validate_temperature, Circuit, CurrentControlledSwitch, Element, ElementState,
@@ -281,10 +281,14 @@ impl DCAnalysis {
             match element.element_type() {
                 ElementType::Diode => {
                     if let Some(diode) = element.as_any().downcast_ref::<Diode>() {
-                        let vd = Self::node_voltage(solution, diode.node_p)
+                        let raw = Self::node_voltage(solution, diode.node_p)
                             - Self::node_voltage(solution, diode.node_n);
+                        let previous = previous_diode_states.get(&element_id);
+                        let vd = diode.limit_bias(raw, previous);
+                        // A stable limited tangent alone cannot establish convergence.
+                        max_state_delta = max_state_delta.max((raw - vd).abs());
                         let (current, conductance) = diode.shockley(vd);
-                        if let Some(previous) = previous_diode_states.get(&element_id) {
+                        if let Some(previous) = previous {
                             max_state_delta = max_state_delta.max((vd - previous.voltage).abs());
                         }
                         state.set_diode_state(
@@ -333,19 +337,8 @@ impl DCAnalysis {
                         let ve = Self::node_voltage(solution, bjt.node_e);
                         let raw_vbe = vb - ve;
                         let raw_vbc = vb - vc;
-                        // Only forward bias needs exponential limiting. A fixed reverse
-                        // clamp leaves normal high-voltage stages permanently unconverged.
-                        let polarity = match bjt.model.polarity {
-                            BJTPolarity::Npn => 1.0,
-                            BJTPolarity::Pnp => -1.0,
-                        };
                         let previous = previous_bjt_states.get(&element_id);
-                        let limit = |raw: f64, old: Option<f64>| {
-                            let ceiling = old.map_or(1.0, |v| (polarity * v).max(0.0) + 0.2);
-                            polarity * (polarity * raw).min(ceiling.min(1.0))
-                        };
-                        let vbe = limit(raw_vbe, previous.map(|v| v.vbe));
-                        let vbc = limit(raw_vbc, previous.map(|v| v.vbc));
+                        let (vbe, vbc) = bjt.limit_bias(raw_vbe, raw_vbc, previous);
                         max_state_delta = max_state_delta
                             .max((raw_vbe - vbe).abs())
                             .max((raw_vbc - vbc).abs());

@@ -12,6 +12,15 @@ current switches select their resistance from the previous bias and must settle 
 the solver accepts the operating point. Current switches follow the transient convention
 of positive current delivered by the sensing voltage source.
 
+The [diode](spice-core/tests/diode_forward_bias.rs) and
+[BJT](spice-core/tests/bjt_forward_bias.rs) models limit large forward Newton
+steps using the junction thermal voltage and saturation current at the current
+temperature. The voltage convergence check includes the difference between
+the proposed and limited bias. This preserves resistance terms in the matrix
+on early iterations. A converged transistor junction can exceed 1 V. At very
+low saturation currents the models combine the saturation current and exponential
+in logarithmic form when needed to keep the current and its derivative finite.
+
 - `.DC target start stop increment` and `AnalysisRequest::DcSweepStep` use a signed
   increment. Decimal suffixes are scaled before conversion to `f64`. Grid arithmetic uses
   the decimal representations of the resulting values. A stop between samples is excluded.
