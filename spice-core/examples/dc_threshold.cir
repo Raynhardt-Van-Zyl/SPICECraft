@@ -1,0 +1,11 @@
+.TITLE Find the base drive where a common-emitter stage crosses half supply
+Vcc rail 0 5
+Vin base 0 0
+Rc rail out 2k
+Q1 out base 0 QN
+.MODEL QN NPN(IS=1f BF=100 VAF=50)
+.DC Vin 0.5 0.8 0.5m
+.MEAS DC threshold_v WHEN V(out)=2.5 FALL=1
+.MEAS DC drop_v FIND V(rail,out) AT=0.7
+.MEAS DC swing_v PP V(out) FROM=0.65 TO=0.72
+.END

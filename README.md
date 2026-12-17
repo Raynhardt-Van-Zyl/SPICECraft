@@ -144,6 +144,22 @@ Use `.MEAS TRAN mean AVG V(a,b)` for a time-weighted average or
 harmonic report, pair a transient analysis with `.FOUR 1k V(out)`.
 See the [report syntax and limits](ANALYSES.md#netlist-reports).
 
+## Measure a sweep
+
+The [RC cutoff example](spice-core/examples/rc_cutoff.cir) finds the frequency
+where a 1 V AC input produces half the low-frequency output power. The
+[DC threshold example](spice-core/examples/dc_threshold.cir) finds the base
+voltage where a transistor pulls its collector down to half the supply.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/rc_cutoff.cir
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/dc_threshold.cir
+```
+
+The cutoff is about 1,591.55 Hz and the phase there is −0.7854 radians.
+The transistor reaches 2.5 V at its collector with 0.71954 V at its base.
+Each report interpolates between the recorded samples.
+
 ## Run the Rust examples
 
 ```sh

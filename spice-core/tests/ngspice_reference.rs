@@ -1,4 +1,5 @@
 //! Optional comparisons against the ngspice executable. See NGSPICE.md.
+use spice_core::analysis::measure::AnalysisKind;
 use spice_core::analysis::{
     ACAnalysis, ACSweepMode, DCAnalysis, NoiseAnalysis, NoiseInputKind, NoiseType, PZResult,
     SensResult, TransientAnalysis, TransientResult,
@@ -224,6 +225,223 @@ fn biased_diode_sensitivity_against_centered_dc_sweeps() {
     for (name, parameter, derivative) in [("V1", 0.9, dv), ("I1", 20e-6, di), ("R1", 1000.0, dr)] {
         compare_sensitivity(&result, bias, name, parameter, derivative, 5e-6);
     }
+}
+
+const MEAS_DIVIDER: &str = "* Signed divider\nV1 in 0 0\nR1 in out 1k\nR2 out 0 1k\n";
+
+#[test]
+#[ignore = "requires ngspice"]
+fn meas_dc_signed_coordinates_and_sweep_direction() {
+    for (range, edge, last) in [
+        (
+            "-4 4 .5",
+            "WHEN V(out)=-.625 RISE=1",
+            "FIND V(in) WHEN V(out)=.625 RISE=LAST",
+        ),
+        (
+            "4 -4 -.5",
+            "WHEN V(out)=-.625 FALL=1",
+            "FIND V(in) WHEN V(out)=.625 FALL=LAST",
+        ),
+    ] {
+        let deck = format!("{MEAS_DIVIDER}.DC V1 {range}\n");
+        let values = compare_measures(
+            &deck,
+            AnalysisKind::Dc,
+            [
+                "FIND V(out) AT=-1.25",
+                edge,
+                "FIND V(out) WHEN V(in)=-1.25 CROSS=1",
+                last,
+                "AVG V(out) FROM=-2 TO=3",
+                "MAX V(out) FROM=-2 TO=3",
+                "MIN V(out) FROM=-2 TO=3",
+                "PP V(out) FROM=-2 TO=3",
+            ],
+        );
+        for (actual, exact) in values
+            .into_iter()
+            .zip([-0.625, -1.25, -0.625, 1.25, 0.25, 1.5, -1., 2.5])
+        {
+            assert!((actual - exact).abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn meas_dc_statistics_and_signed_integral() {
+    // The same line segment is traversed twice. Its mean square is
+    // (a² + ab + b²)/3 for a = -1 V and b = 1.5 V.
+    let up = compare_measures(
+        &format!("{MEAS_DIVIDER}.DC V1 -4 4 .015625\n"),
+        AnalysisKind::Dc,
+        [
+            "AVG V(out) FROM=-2 TO=3",
+            "MAX V(out) FROM=-2 TO=3",
+            "MIN V(out) FROM=-2 TO=3",
+            "PP V(out) FROM=-2 TO=3",
+            "RMS V(out) FROM=-2 TO=3",
+            "INTEG V(out) FROM=-2 TO=3",
+        ],
+    );
+    let down = compare_measures(
+        &format!("{MEAS_DIVIDER}.DC V1 3 -2 -.015625\n"),
+        AnalysisKind::Dc,
+        [
+            "AVG V(out)",
+            "MAX V(out)",
+            "MIN V(out)",
+            "PP V(out)",
+            "RMS V(out)",
+            "INTEG V(out)",
+        ],
+    );
+    let rms = (1.75_f64 / 3.).sqrt();
+    for (samples, integral) in [(up, 1.25), (down, -1.25)] {
+        for (actual, exact) in samples
+            .into_iter()
+            .zip([0.25, 1.5, -1., 2.5, rms, integral])
+        {
+            assert!((actual - exact).abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn meas_ac_logarithmic_sweep_interpolates_projected_values_in_hz() {
+    let deck = format!("{RC}.AC DEC 2 10 10k\n");
+    let values = compare_measures(
+        &deck,
+        AnalysisKind::Ac,
+        [
+            "FIND V(out) AT=150",
+            "FIND VM(out) AT=150",
+            "FIND VR(out) AT=150",
+            "FIND VI(out) AT=150",
+            "FIND VP(out) AT=150",
+            "FIND VDB(out) AT=150",
+            "WHEN VM(out)=.75 FALL=1",
+            "FIND VP(out) WHEN VM(out)=.75 FALL=1",
+            "FIND VR(out) WHEN VM(out)=.75 CROSS=1",
+            "WHEN VDB(out)=-3 FALL=1",
+            "WHEN VI(out)=-.3 FALL=1",
+            "WHEN VI(out)=-.3 RISE=1",
+            "FIND VM(out) WHEN VI(out)=-.3 CROSS=2",
+        ],
+    );
+    assert_eq!(values[0], values[1]);
+    // Magnitude interpolation differs from taking the magnitude after
+    // interpolating the two complex components.
+    assert!((values[1] - values[2].hypot(values[3])).abs() > 0.01);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn meas_ac_linear_sweep_statistics_and_windows() {
+    compare_measures(
+        &format!("{RC}.AC LIN 1001 100 1100\n"),
+        AnalysisKind::Ac,
+        [
+            "AVG VM(out)",
+            "MAX VM(out)",
+            "MIN VM(out)",
+            "PP VM(out)",
+            "RMS VM(out)",
+            "INTEG VM(out)",
+            "AVG VM(out) FROM=200 TO=1k",
+            "MAX VM(out) FROM=200 TO=1k",
+            "MIN VM(out) FROM=200 TO=1k",
+            "PP VM(out) FROM=200 TO=1k",
+            "RMS VM(out) FROM=200 TO=1k",
+            "INTEG VM(out) FROM=200 TO=1k",
+        ],
+    );
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn meas_ac_first_interval_against_raw_samples() {
+    let deck = format!("{RC}.AC DEC 2 10 10k\n");
+    let actual = measure_sweep(
+        &deck,
+        AnalysisKind::Ac,
+        [
+            "WHEN VM(out)=.99 FALL=1",
+            "FIND VP(out) WHEN VM(out)=.99 FALL=1",
+        ],
+    );
+    // ngspice 44.2's WHEN can misplace a crossing in the first AC interval.
+    // Interpolate the raw voltages in that interval in ngspice instead.
+    let reference = ngspice(
+        &deck,
+        "run\nlet a = mag(v(out)[0])\nlet f = (.99 - a) / (mag(v(out)[1]) - a)",
+        [
+            "real(frequency[0] + f * (frequency[1] - frequency[0]))",
+            "ph(v(out)[0]) + f * (ph(v(out)[1]) - ph(v(out)[0]))",
+        ],
+    );
+    compare("first crossing Hz", actual[0], reference[0], 0., 1e-7);
+    compare(
+        "first crossing phase rad",
+        actual[1],
+        reference[1],
+        0.,
+        1e-7,
+    );
+}
+
+fn measure_keyword(kind: AnalysisKind) -> &'static str {
+    match kind {
+        AnalysisKind::Ac => "AC",
+        AnalysisKind::Dc => "DC",
+        AnalysisKind::Tran => "TRAN",
+    }
+}
+
+fn measure_sweep<const N: usize>(deck: &str, kind: AnalysisKind, queries: [&str; N]) -> [f64; N] {
+    let mut input = deck.to_owned();
+    for (i, query) in queries.iter().enumerate() {
+        input.push_str(&format!(".MEAS {} m{i} {query}\n", measure_keyword(kind)));
+    }
+    let mut session = SimulationSession::from_netlist(&input).unwrap();
+    let RunOutput::Measurements { analysis, results } =
+        session.run(AnalysisRequest::Infer).unwrap()
+    else {
+        panic!("expected measurements for {input}")
+    };
+    assert_eq!(analysis, kind);
+    assert_eq!(results.len(), N);
+    std::array::from_fn(|i| {
+        assert_eq!(results[i].name, format!("m{i}"));
+        results[i].value
+    })
+}
+
+fn compare_measures<const N: usize>(
+    deck: &str,
+    kind: AnalysisKind,
+    queries: [&str; N],
+) -> [f64; N] {
+    let actual = measure_sweep(deck, kind, queries);
+    // Control commands retain named scalar vectors for inspection. In AC
+    // ngspice uses VM for the magnitude that SPICECraft also accepts as V.
+    let mut commands = String::from("run");
+    for (i, query) in queries.iter().enumerate() {
+        let command = format!("\nmeas {} m{i} {query}", measure_keyword(kind));
+        if kind == AnalysisKind::Ac {
+            commands.push_str(&command.replace("V(", "VM("));
+        } else {
+            commands.push_str(&command);
+        }
+    }
+    let probes: [String; N] = std::array::from_fn(|i| format!("m{i}"));
+    let reference = ngspice(deck, &commands, probes);
+    for (i, query) in queries.iter().enumerate() {
+        compare(query, actual[i], reference[i], 0., 2e-6);
+    }
+    actual
 }
 
 #[test]

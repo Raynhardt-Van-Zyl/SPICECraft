@@ -1,0 +1,9 @@
+.TITLE Half-power frequency and phase of an RC low-pass filter
+Vin in 0 AC 1
+R1 in out 1k
+C1 out 0 100n
+.AC DEC 100 10 1Meg
+.MEAS AC cutoff_hz WHEN VDB(out)=-3.01029995664 FALL=1
+.MEAS AC phase_rad FIND VP(out) WHEN VDB(out)=-3.01029995664 FALL=1
+.MEAS AC at_10k_db FIND VDB(out) AT=10k
+.END

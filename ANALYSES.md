@@ -453,9 +453,10 @@ from zero to 1 V these yield 0.5 V and 1/√3 V, regardless of sample spacing.
 Use `compute_transient_measurement_value` for timestamped data and
 `compute_measurement_value` for equally weighted samples. For multiple nodes
 use `MeasureEvaluator::evaluate_transient_with_circuit` to resolve names.
-Use `evaluate_ac_with_circuit` for named AC measurements. A differential
-`V(a,b)` retains its sign in time-domain measurements. In AC the evaluator
-subtracts the two complex phasors before taking the magnitude.
+Use `evaluate_dc_with_circuit` or `evaluate_ac_with_circuit` for sweep measurements.
+A differential `V(a,b)` retains its sign in DC and transient measurements.
+In AC the evaluator subtracts the two complex phasors before computing the
+requested magnitude, phase or component.
 
 Use `FourierAnalysis::try_run` or `try_run_with_signal` for checked results.
 The legacy methods return a default result on invalid input. Fourier analysis uses the
@@ -507,9 +508,9 @@ and derivatives.
 
 ## Netlist reports
 
-With `AnalysisRequest::Infer` or the command-line runner, pair one `.TRAN` or
-`.AC` analysis with one or more `.MEAS` or `.MEASURE` directives. The solver
-runs once. The CSV output contains `Name,Value` rows in declaration order.
+With `AnalysisRequest::Infer` or the command-line runner, pair one `.TRAN`,
+`.AC` or single-target `.DC` analysis with one or more matching `.MEAS` or
+`.MEASURE` directives. The solver runs once. The CSV output contains `Name,Value` rows in declaration order.
 Measurement names must be unique ignoring case. For example, the
 [ramp deck](spice-core/examples/ramp_measurements.cir) uses the following forms.
 
@@ -530,8 +531,8 @@ inside the retained interval. In this example, the differential ramp rises
 from 0.75 V to 1.5 V during the window, giving a mean of 1.125 V.
 `INTEG` computes signed trapezoidal area in volt-seconds.
 `FIND` interpolates at an absolute time in seconds within the interval.
-AC supports `MAX` and `MIN` of voltage magnitude. Use `V(out)` for a single
-node or `V(a,b)` for a differential probe. The session returns
+Use `V(out)` for a single node or `V(a,b)` for a differential probe.
+The session returns
 `RunOutput::Measurements` after every request succeeds.
 
 Use [threshold measurements](spice-core/examples/rc_crossings.cir) to record
@@ -545,12 +546,50 @@ a crossing time or the voltage of another signal at that instant.
 
 A `WHEN` condition defaults to the first crossing in either direction.
 Choose one of `RISE`, `FALL` or `CROSS` with a positive integer or `LAST`.
-An optional `TD=100u` starts counting strictly after 100 µs. Time and voltage
+In transient reports, optional `TD=100u` starts counting strictly after 100 µs. Time and voltage
 use linear interpolation on the same segment of the retained transient.
 Reaching a threshold counts once, even if several samples remain on it.
 Starting on the threshold or leaving a plateau does not count as an arrival.
 Missing edges fail the report. Differential probes work on both sides of
 `FIND … WHEN`. See the [measurement tests](spice-core/tests/integration_measure_when.rs).
+
+### Measuring DC and AC sweeps
+
+Both sweep types support the six statistics, optional `FROM` and `TO` windows,
+`FIND … AT`, `WHEN` and `FIND … WHEN`. Averages and RMS weight each interval
+by its width on the sweep axis. `INTEG` integrates over that axis. `TD`,
+`TRIG` and `TARG` are specific to transient reports. The following examples
+come from separate decks.
+
+```spice
+.DC Vin 0.5 0.8 0.5m
+.MEAS DC threshold_v WHEN V(out)=2.5 FALL=1
+.MEAS DC swing_v PP V(out) FROM=0.65 TO=0.72
+```
+
+For [DC sweeps](spice-core/tests/integration_measure_dc.rs), coordinates
+use the target's units (V, A, Ω or °C). A descending sweep reverses the
+sign of `INTEG`. `RISE` and `FALL` follow the order of the samples. Two
+explicit bounds select the same interval in either order. Omitted `FROM`
+and `TO` default to the first and last samples respectively. A nested sweep
+has multiple curves and cannot produce a single measurement report.
+
+```spice
+.AC DEC 100 10 1Meg
+.MEAS AC cutoff_hz WHEN VDB(out)=-3.01029995664 FALL=1
+.MEAS AC phase_rad FIND VP(out) WHEN VDB(out)=-3.01029995664 FALL=1
+```
+
+For [AC sweeps](spice-core/tests/integration_measure_ac.rs), `V` and `VM`
+give voltage magnitude. `VR` and `VI` give real and imaginary parts. `VDB`
+is 20 log₁₀ of the magnitude relative to 1 V. `VP` returns principal phase
+in radians without unwrapping. Ordinary AC plot CSV columns use degrees.
+A zero phasor makes `VDB` and `VP` undefined and fails the report.
+SPICECraft converts each phasor to the requested scalar before interpolating
+linearly in hertz, including for logarithmic grids. Increase the sample density
+near sharp transitions or a phase wrap.
+
+### Transient delays and Fourier reports
 
 A [delay measurement](spice-core/tests/integration_measure_delay.rs) reports
 the target time minus the trigger time in seconds.
@@ -572,7 +611,7 @@ The CSV includes peak amplitude, cosine phase in degrees, DC component,
 THD in percent, RMS of the reported harmonics and full signal RMS.
 [Report tests](spice-core/tests/parser_reports.rs) check differential inputs,
 window selection and errors. Explicit Rust plot requests still return the
-underlying transient or AC data.
+underlying DC, transient or AC data.
 
 ## Result files
 

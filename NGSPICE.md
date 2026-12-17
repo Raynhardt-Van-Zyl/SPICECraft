@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 74 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,492 scalar
+The 79 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,547 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -24,6 +24,8 @@ control commands or output conventions.
 | Diode `.DC TEMP` sweeps in both directions | Exact temperature grid and 2 µV absolute on voltage and changes from the first sample |
 | Nested `.DC` divider sweep, 12 resistance and voltage pairs | Exact grids and 1e−8 relative on output voltage |
 | Nested `.DC` NPN collector curves, 12 voltage and current pairs | Exact collector voltage grid, 1e−18 A on base drive, 2 µV on base voltage, larger of 10 pA and 2 ppm on collector current |
+| Signed divider sweeps and RC frequency response, 28 DC and 25 AC `.MEAS` results | 2 ppm relative |
+| First AC crossing frequency and phase from raw ngspice samples | 1e−7 relative |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
 | Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |
 | Diode at −150 °C, 1 to 5 mA | 0.2 µV absolute |
@@ -115,6 +117,37 @@ SPICECraft restores the original operating point.
   voltage source in SPICECraft converts collector current to 1 V per mA for
   comparison with ngspice's `−I(Vce)`, including the negative current at
   zero collector voltage.
+
+## DC and AC measurements
+
+The tests run SPICECraft netlists with `.MEAS` cards and the corresponding
+ngspice `meas` control commands. The commands expose named results with
+about seven significant digits. The tolerance also covers small differences
+in numerical integration.
+
+The DC divider has equal resistors. Sweeping from −4 to 4 V in both
+directions checks signed coordinates, `FIND AT`, `WHEN`, `FIND WHEN` and
+the direction of crossings between samples. With a 1/64 V step, the tests
+compare `AVG`, `MAX`, `MIN`, `PP`, `RMS` and `INTEG` over the interval from
+−2 to 3 V and a full descending sweep from 3 to −2 V. Only the integral
+changes sign, from 1.25 to −1.25 V².
+
+The 1 kΩ, 1 µF filter uses 1 Hz steps for the same six statistics over
+100 to 1100 Hz and within a 200 to 1000 Hz window. A separate
+`.AC DEC 2 10 10k` sweep checks interpolation at 150 Hz and at threshold
+crossings. The tests interpolate magnitude, real and imaginary parts,
+principal phase in radians and decibels separately, using frequency in Hz.
+For magnitude they compare both SPICECraft `V` and `VM` with ngspice `VM`.
+
+Two ngspice 44.2 behaviors affect the comparisons.
+
+- In the first AC interval, `WHEN VM(out)=.99 FALL=1` reported 26.9451 Hz.
+  Linear interpolation of the raw magnitudes gives 20.0941 Hz. The test
+  uses those raw samples to check crossing frequency and phase.
+- For a descending DC sweep with explicit bounds, `RMS` failed and `INTEG`
+  returned zero in the divider example. Bounds between samples also left
+  the interpolated endpoints out of the extrema. The reference statistics
+  use bounds on the grid and a full descending sweep for RMS and integral.
 
 ## Forward-biased junctions
 

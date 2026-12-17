@@ -193,6 +193,91 @@ fn differential_pole_zero_report_has_two_poles_and_one_zero() {
     assert!((numbers(&zero[5..])[0] + 2000. / 3.).abs() < 1e-5);
 }
 
+fn check_report(deck: &str, expected: &[(&str, f64)]) {
+    let text = csv(pipe(deck));
+    let mut rows = text.lines();
+    assert_eq!(rows.next(), Some("Name,Value"));
+    for &(label, value) in expected {
+        let (name, field) = rows.next().unwrap().split_once(',').unwrap();
+        assert_eq!(name, label);
+        let actual = field.parse::<f64>().unwrap();
+        assert!(
+            (actual - value).abs() < 1e-10,
+            "{name}: {actual} vs {value}"
+        );
+    }
+    assert_eq!(rows.next(), None);
+}
+
+#[test]
+fn descending_dc_reports_retain_edge_direction_and_signed_area() {
+    // V(a) follows the swept voltage. Its integral from 3 V to -1 V is
+    // negative, and the differential crosses -1.25 V at a bias of -0.25 V.
+    check_report(
+        "Va a 0 0
+Vref ref 0 1
+.DC Va 3 -1 -1
+.MEAS DC area INTEG V(a)
+.MEAS DC crossing WHEN V(a,ref)=-1.25 FALL=1
+.MEASURE DC reversed FIND V(ref,a) WHEN V(a)=-.75 FALL=LAST
+.MEAS DC sample FIND V(a,ref) AT=-.5
+.END",
+        &[
+            ("area", -4.),
+            ("crossing", -0.25),
+            ("reversed", 1.75),
+            ("sample", -1.5),
+        ],
+    );
+}
+
+#[test]
+fn ac_measurements_project_the_differential_phasor_and_report_phase_in_radians() {
+    // V(a,b) = -0.16 + 0.12j. The phase is in quadrant II and the gain
+    // in dB is negative even though the magnitude is positive.
+    check_report(
+        "Va a 0 AC 120m 90
+Vb b 0 AC 160m
+.AC LIN 3 1k 3k
+.MEAS AC plain MAX V(a,b)
+.MEAS AC magnitude MIN VM(a,b)
+.MEAS AC real FIND VR(a,b) AT=1.25k
+.MEAS AC imag FIND VI(a,b) AT=1.5k
+.MEAS AC phase FIND VP(a,b) AT=2k
+.MEAS AC gain FIND VDB(a,b) AT=2.5k
+.END",
+        &[
+            ("plain", 0.2),
+            ("magnitude", 0.2),
+            ("real", -0.16),
+            ("imag", 0.12),
+            ("phase", 0.12_f64.atan2(-0.16)),
+            ("gain", 20. * 0.2_f64.log10()),
+        ],
+    );
+}
+
+#[test]
+fn invalid_sweep_reports_never_emit_a_plot_or_partial_csv() {
+    let circuit = "V1 in 0 AC 1\nR1 in out 1k\nC1 out 0 1u\n";
+    for (plot, kind, query) in [
+        (".DC V1 -1 1 1", "DC", "WHEN V(in)=0 TD=0"),
+        (".AC LIN 3 0 1k", "AC", "WHEN VM(out)=.5 TD=0"),
+        (".DC V1 -1 1 1", "DC", "TRIG AT=0 TARG AT=1"),
+        (".AC LIN 3 0 1k", "AC", "TRIG AT=0 TARG AT=1"),
+        (".DC V1 -1 1 1", "DC", "FIND V(in) AT=-2"),
+        (".AC LIN 3 0 1k", "AC", "FIND VI(out) WHEN VM(out)=2"),
+        (".DC V1 -1 1 1 R1 1k 2k 1k", "DC", "MIN V(in)"),
+    ] {
+        let deck =
+            format!("{circuit}{plot}\n.MEAS {kind} first MAX V(in)\n.MEAS {kind} last {query}\n");
+        let output = pipe(&deck);
+        assert!(!output.status.success(), "{deck}");
+        assert!(output.stdout.is_empty(), "{deck}");
+        assert!(!output.stderr.is_empty(), "{deck}");
+    }
+}
+
 #[test]
 fn dc_sensitivity_report_includes_a_zero_bias_input() {
     let text = csv(pipe("I1 0 out 0\nR1 out 0 1k\n.SENS V(out)\n"));
