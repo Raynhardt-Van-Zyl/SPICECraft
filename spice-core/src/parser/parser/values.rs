@@ -187,6 +187,12 @@ impl<'a> super::NetlistParser<'a> {
 // spaces and commas inside .PARAM and .MODEL expressions stay in the value.
 pub(super) fn split_assignment(text: &str) -> Option<(&str, &str, &str)> {
     let (key, rest) = text.split_once('=')?;
+    let (operand, remaining) = split_assignment_operand(rest);
+    Some((key.trim(), operand, remaining))
+}
+
+// A positional area can precede the named assignments on a JFET card.
+pub(super) fn split_assignment_operand(rest: &str) -> (&str, &str) {
     let split = match rest.find('=') {
         Some(next) => rest[..next]
             .trim_end()
@@ -197,5 +203,5 @@ pub(super) fn split_assignment(text: &str) -> Option<(&str, &str, &str)> {
     let (operand, remaining) = rest.split_at(split);
     let operand = operand.trim();
     let operand = operand.strip_suffix(',').unwrap_or(operand).trim_end();
-    Some((key.trim(), operand, remaining.trim_start()))
+    (operand, remaining.trim_start())
 }

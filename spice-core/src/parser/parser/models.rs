@@ -1,4 +1,8 @@
-use crate::{expression::EvalContext, netlist::ModelSpec, Result, SpicError};
+use crate::{
+    expression::EvalContext,
+    netlist::{ComponentPayload, ModelSpec},
+    Result, SpicError,
+};
 use std::collections::HashMap;
 
 impl<'a> super::NetlistParser<'a> {
@@ -19,11 +23,11 @@ impl<'a> super::NetlistParser<'a> {
             .collect()
     }
 
-    pub(crate) fn jfet_instance_model(
+    pub(crate) fn jfet_instance(
         name: &str,
         operands: &[&str],
         params: &HashMap<String, f64>,
-    ) -> Result<Option<String>> {
+    ) -> Result<ComponentPayload> {
         // The model follows the three J pins. Older decks can include an
         // extra ground placeholder before the model, e.g. J1 d g 0 0 NJFET.
         let operands = match operands {
@@ -31,39 +35,59 @@ impl<'a> super::NetlistParser<'a> {
             _ => operands,
         };
         let Some((model, options)) = operands.split_first() else {
-            return Ok(None);
+            return Ok(ComponentPayload::Jfet { model: None });
         };
         if model.contains('=') {
             return Err(SpicError::Parse(format!(
                 "JFET '{name}' requires a model before '{model}'"
             )));
         }
-        // Area and parallel-device scaling affect all currents. Retain only
-        // explicit defaults until those instance parameters are implemented.
-        let mut area = false;
-        let mut multiplier = false;
-        for (index, option) in options.iter().enumerate() {
-            let invalid = || {
-                SpicError::Parse(format!(
-                    "unsupported JFET option '{option}' for '{name}' (only AREA=1 or M=1)"
-                ))
+        let model = model.to_uppercase();
+        let options = options.join(" ");
+        let (positional, mut rest) = super::values::split_assignment_operand(&options);
+        let mut area = (!positional.is_empty()).then_some(positional);
+        let mut multiplier = None;
+        while !rest.is_empty() {
+            let Some((key, value, remaining)) = super::values::split_assignment(rest) else {
+                return Err(SpicError::Parse(format!(
+                    "malformed JFET options '{rest}' for '{name}'"
+                )));
             };
-            let (key, value) = match option.split_once('=') {
-                Some(pair) => pair,
-                None if index == 0 => ("AREA", *option),
-                _ => return Err(invalid()),
-            };
-            let used = match key.to_ascii_uppercase().as_str() {
-                "AREA" => &mut area,
-                "M" => &mut multiplier,
-                _ => return Err(invalid()),
-            };
-            if *used || Self::scalar_value(value, params) != Ok(1.0) {
-                return Err(invalid());
+            match key.to_ascii_uppercase().as_str() {
+                "AREA" if area.is_none() => area = Some(value),
+                "M" if multiplier.is_none() => multiplier = Some(value),
+                _ => {
+                    return Err(SpicError::Parse(format!(
+                        "unknown or repeated JFET option '{key}' for '{name}'"
+                    )))
+                }
             }
-            *used = true;
+            rest = remaining;
         }
-        Ok(Some(model.to_uppercase()))
+        let positive = |key: &str, operand: Option<&str>| -> Result<f64> {
+            let Some(operand) = operand else {
+                return Ok(1.0);
+            };
+            Self::scalar_value(operand, params)
+                .ok()
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .ok_or_else(|| {
+                    SpicError::Parse(format!(
+                        "invalid JFET {key}='{operand}' for '{name}', expected a positive scalar"
+                    ))
+                })
+        };
+        let area = positive("AREA", area)?;
+        let multiplier = positive("M", multiplier)?;
+        Ok(if area == 1.0 && multiplier == 1.0 {
+            ComponentPayload::Jfet { model: Some(model) }
+        } else {
+            ComponentPayload::ScaledJfet {
+                model,
+                area,
+                multiplier,
+            }
+        })
     }
 
     pub(super) fn parse_models(

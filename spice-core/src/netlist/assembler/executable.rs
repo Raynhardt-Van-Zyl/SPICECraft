@@ -1,7 +1,7 @@
 use super::{behavioral, models::ModelRegistry, nodes, subcircuits, transmission};
 use crate::circuit::elements::{
     Capacitor, CurrentSource, Inductor, LosslessTransmissionLine, Mosfet, MutualInductor, Resistor,
-    VoltageSource, BJT, CCCS, CCVS, JFET, VCCS, VCVS,
+    VoltageSource, BJT, CCCS, CCVS, VCCS, VCVS,
 };
 use crate::circuit::{Circuit, CurrentControlledSwitch, VoltageControlledSwitch};
 use crate::parser::parser::catalog::NetlistCatalog;
@@ -393,9 +393,8 @@ impl<'a> NetlistParser<'a> {
                         let node_s =
                             nodes::get_or_create_node(node_s_name, &mut node_map, &mut flattened);
 
-                        let model = Self::jfet_instance_model(name, &parts[4..], &params)?;
-                        let mut jfet = JFET::new(name, node_d, node_g, node_s);
-                        jfet.model = model_registry.jfet_model(name, model.as_deref())?;
+                        let payload = Self::jfet_instance(name, &parts[4..], &params)?;
+                        let jfet = model_registry.jfet(name, [node_d, node_g, node_s], &payload)?;
                         flattened.add_element(Box::new(jfet));
                     }
                 }

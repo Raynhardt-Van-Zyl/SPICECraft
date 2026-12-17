@@ -1,10 +1,10 @@
 use super::nodes::{get_or_create_node, two_terminal_nodes};
 use crate::{
     circuit::{
-        elements::{Mosfet, BJT, JFET},
+        elements::{Mosfet, BJT},
         Circuit,
     },
-    netlist::assembler::models::ModelRegistry,
+    netlist::{assembler::models::ModelRegistry, ComponentPayload},
     Result,
 };
 use std::collections::HashMap;
@@ -79,7 +79,7 @@ pub(super) fn add_jfet(
     model_registry: &ModelRegistry<'_>,
     name: &str,
     pins: &[String],
-    model_name: Option<&str>,
+    payload: &ComponentPayload,
 ) -> Result<()> {
     if pins.len() != 3 {
         return Err(crate::SpicError::Circuit(format!(
@@ -89,8 +89,7 @@ pub(super) fn add_jfet(
     let node_d = get_or_create_node(circuit, node_map, &pins[0]);
     let node_g = get_or_create_node(circuit, node_map, &pins[1]);
     let node_s = get_or_create_node(circuit, node_map, &pins[2]);
-    let mut jfet = JFET::new(name, node_d, node_g, node_s);
-    jfet.model = model_registry.jfet_model(name, model_name)?;
+    let jfet = model_registry.jfet(name, [node_d, node_g, node_s], payload)?;
     circuit.add_element(Box::new(jfet));
     Ok(())
 }

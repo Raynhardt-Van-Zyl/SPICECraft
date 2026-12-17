@@ -333,9 +333,9 @@ fn component_payload(
                 model: fields.last().map(|model| model.to_uppercase()),
             }
         }
-        ComponentKind::Jfet if fields.len() >= 4 => ComponentPayload::Jfet {
-            model: NetlistParser::jfet_instance_model(fields[0], &fields[4..], parameters)?,
-        },
+        ComponentKind::Jfet if fields.len() >= 4 => {
+            NetlistParser::jfet_instance(fields[0], &fields[4..], parameters)?
+        }
         ComponentKind::VoltageControlledVoltageSource
         | ComponentKind::VoltageControlledCurrentSource
             if fields.len() >= 6 =>

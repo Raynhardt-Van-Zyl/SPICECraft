@@ -1,8 +1,9 @@
 use spice_core::{
+    analysis::DCAnalysis,
     circuit::{
         elements::{
             JFETPolarity::{NChannel, PChannel},
-            JFET,
+            JFET, VT,
         },
         Circuit,
     },
@@ -165,15 +166,27 @@ fn invalid_models_identify_the_scoped_device_and_parameter() {
 }
 
 #[test]
-fn missing_and_wrong_models_and_unsupported_instance_scaling_never_fall_back_to_defaults() {
+fn invalid_models_and_instance_options_never_fall_back_to_defaults() {
     for tail in [
         "unknown",
         "missing 1",
         "njf\n.model NJF NMOS",
         "x\n.model x D",
-        "PJF 2",
+        "PJF -2",
+        "PJF 0",
+        "PJF 1 2",
+        "PJF AREA = {missing + 2}",
+        "PJF M =",
+        "PJF M=0",
+        "PJF M=-1",
+        "PJF M=1e309",
+        "PJF M=1e200 AREA=1e200",
+        "PJF M=1e-200 AREA=1e-200",
+        "huge 1e10\n.model huge PJF BETA=1e300",
+        "large 1e10\n.model large PJF IS=1e300",
+        "tiny 1e-50\n.model tiny PJF IS=1e-300",
         "NJF AREA=0",
-        "JFET M=2",
+        "JFET MULT=2",
         "PJF 1 AREA=1",
         "PJF m=1 m=1",
         "NJF OFF",
@@ -194,4 +207,110 @@ fn missing_and_wrong_models_and_unsupported_instance_scaling_never_fall_back_to_
         assemble_document_with_source_fallback(&doc),
         Err(SpicError::Circuit(message)) if message.contains("VTO") && message.contains("J1")
     ));
+}
+
+#[test]
+fn positional_and_named_scaling_agree_for_typed_and_legacy_instances() {
+    let deck = "J1 a g 0 chip {x + 1} M = {2 * x}\n\
+                J2 b g 0 chip m=4, area = 3\n\
+                J3 c g 0 chip AREA=500m M=.25\n\
+                J4 d g 0 chip\n\
+                J5 e g 0 0 NJFET 2\n\
+                .param x=2\n.model chip PJF (VTO=-3 BETA=250u IS=1p LAMBDA=.02 PB=.75)\n";
+    let mut doc = parse_netlist_document(deck).unwrap();
+    doc.source_text.clear();
+    assert_eq!(
+        doc.components[0].payload,
+        ComponentPayload::ScaledJfet {
+            model: "CHIP".to_owned(),
+            area: 3.0,
+            multiplier: 4.0,
+        }
+    );
+    for component in &mut doc.components {
+        component.raw_fields.clear();
+        component.source_line.clear();
+    }
+    let legacy = NetlistDocument::new(format!("{deck}D1 a 0\n"));
+    for circuit in [
+        assemble_document(&doc).unwrap().circuit,
+        assemble_document_with_source_fallback(&legacy)
+            .unwrap()
+            .circuit,
+    ] {
+        for (name, scale) in [("J1", 12.), ("J2", 12.), ("J3", 0.125), ("J4", 1.)] {
+            let model = &jfet(&circuit, name).model;
+            assert_eq!(model.polarity, PChannel);
+            assert_eq!(model.beta, 250e-6 * scale);
+            assert_eq!(model.is, 1e-12 * scale);
+            assert_eq!(model.vto, -3.);
+            assert_eq!(model.lambda, 0.02);
+            assert_eq!(model.pb, 0.75);
+        }
+        let generic = &jfet(&circuit, "J5").model;
+        assert_eq!(generic.polarity, NChannel);
+        assert_eq!(generic.beta, 2e-4);
+        assert_eq!(generic.is, 2e-14);
+    }
+}
+
+#[test]
+fn typed_scale_validation_takes_priority_over_original_source() {
+    let mut doc = parse_netlist_document("J1 d g 0 NJF 2 M=3\n").unwrap();
+    for (area, multiplier) in [
+        (-1., -1.),
+        (0., 1.),
+        (1., f64::NAN),
+        (f64::INFINITY, 1.),
+        (f64::MAX, 2.),
+    ] {
+        doc.components[0].payload = ComponentPayload::ScaledJfet {
+            model: "NJF".into(),
+            area,
+            multiplier,
+        };
+        assert!(matches!(
+            assemble_document_with_source_fallback(&doc),
+            Err(SpicError::Circuit(message)) if message.contains("J1") && message.contains("AREA")
+        ));
+    }
+}
+
+#[test]
+fn nested_scaled_instances_bind_global_parameters_without_altering_the_model() {
+    let deck = "Xa a g Cell\nXb b g Cell\n\
+                .subckt Cell d g\nJ1 d g 0 foo AREA = {x + 1} M={x}\nJ2 d g 0 foo\n.ends\n\
+                .param x=2\n.model foo NJF IS=0 BETA=1m\n";
+    let circuit = parse_netlist(deck).unwrap();
+    for path in ["Xa", "Xb"] {
+        for (name, beta) in [("J1", 6e-3), ("J2", 1e-3)] {
+            let model = &jfet(&circuit, &format!("{path}.{name}")).model;
+            assert_eq!(model.beta, beta);
+            assert_eq!(model.is, 0.);
+        }
+    }
+    for invalid in ["{x - 2}", "{missing}", "1e309"] {
+        let deck = deck.replace("{x + 1}", invalid);
+        let Err(error) = parse_netlist(&deck) else {
+            panic!("unexpected success for {deck}");
+        };
+        assert!(error.to_string().contains("Xa.J1"), "{error}");
+    }
+}
+
+#[test]
+fn dc_current_scales_once_in_the_channel_and_both_gate_junctions() {
+    let circuit = parse_netlist(
+        "Vdd rail 0 5\nVg gate 0 -1\nRd rail out 1k\nJ1 out gate 0 NJF 2 M=3\n\
+         Ig 0 bias 1m\nJ2 0 bias 0 NJF M=2 AREA=3\n",
+    )
+    .unwrap();
+    let dc = DCAnalysis::new().run(&circuit).unwrap();
+    // In saturation Vgs - Vto = 1 V. The six identical channels each
+    // conduct 100 µA. The driven gate feeds two equal junctions per device.
+    let drain = jfet(&circuit, "J1").node_d;
+    let gate = jfet(&circuit, "J2").node_g;
+    let bias = VT * (1e-3_f64 / (2. * 6. * 1e-14)).ln_1p();
+    assert!((dc[drain - 1] - 4.4).abs() < 1e-6, "{dc:?}");
+    assert!((dc[gate - 1] - bias).abs() < 1e-6, "{dc:?}");
 }

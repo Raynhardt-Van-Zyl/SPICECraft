@@ -1,8 +1,9 @@
 use crate::{
     circuit::elements::{
-        BJTModel, BJTPolarity, Diode, JFETModel, JFETPolarity, MosfetModel, MosfetPolarity, VT,
+        BJTModel, BJTPolarity, Diode, JFETModel, JFETPolarity, MosfetModel, MosfetPolarity, JFET,
+        VT,
     },
-    netlist::{ModelSpec, NetlistDocument},
+    netlist::{ComponentPayload, ModelSpec, NetlistDocument},
     Result, SpicError,
 };
 use std::collections::HashMap;
@@ -178,7 +179,50 @@ impl<'a> ModelRegistry<'a> {
         Ok(bjt_model)
     }
 
-    pub(super) fn jfet_model(&self, name: &str, model_name: Option<&str>) -> Result<JFETModel> {
+    pub(super) fn jfet(
+        &self,
+        name: &str,
+        [d, g, s]: [usize; 3],
+        payload: &ComponentPayload,
+    ) -> Result<JFET> {
+        let (model_name, area, multiplier) = match payload {
+            ComponentPayload::Jfet { model } => (model.as_deref(), 1.0, 1.0),
+            ComponentPayload::ScaledJfet {
+                model,
+                area,
+                multiplier,
+            } => (Some(model.as_str()), *area, *multiplier),
+            _ => {
+                return Err(SpicError::Circuit(format!(
+                    "invalid JFET payload for '{name}'"
+                )))
+            }
+        };
+        let mut model = self.jfet_model(name, model_name)?;
+        // Each instance owns its model. Scale its channel and both junctions
+        // here so all analysis methods use the same effective parameters.
+        let scale = area * multiplier;
+        let beta = model.beta * scale;
+        let is = model.is * scale;
+        if area <= 0.0
+            || multiplier <= 0.0
+            || !beta.is_finite()
+            || beta <= 0.0
+            || !is.is_finite()
+            || (model.is > 0.0 && is == 0.0)
+        {
+            return Err(SpicError::Circuit(format!(
+                "invalid JFET scaling AREA={area} M={multiplier} for '{name}'"
+            )));
+        }
+        model.beta = beta;
+        model.is = is;
+        let mut jfet = JFET::new(name, d, g, s);
+        jfet.model = model;
+        Ok(jfet)
+    }
+
+    fn jfet_model(&self, name: &str, model_name: Option<&str>) -> Result<JFETModel> {
         let Some(model_name) = model_name else {
             return Ok(JFETModel::default());
         };

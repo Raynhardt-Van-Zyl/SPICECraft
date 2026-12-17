@@ -3,7 +3,7 @@ use crate::{
     circuit::{
         elements::{
             Capacitor, CurrentSource, Inductor, Mosfet, Resistor, VoltageSource, BJT, CCCS, CCVS,
-            JFET, VCCS, VCVS,
+            VCCS, VCVS,
         },
         Circuit,
     },
@@ -166,11 +166,10 @@ impl SubcircuitAssembler<'_, '_> {
                 self.circuit.add_element(Box::new(diode));
             }
             SubcircuitBodyKind::Jfet => {
-                let model = NetlistParser::jfet_instance_model(&name, &fields[4..], self.params)
+                let payload = NetlistParser::jfet_instance(&name, &fields[4..], self.params)
                     .map_err(|err| SpicError::Circuit(err.to_string()))?;
-                let [d, g, s] = self.bind_nodes(scope, [fields[1], fields[2], fields[3]]);
-                let mut jfet = JFET::new(&name, d, g, s);
-                jfet.model = self.model_registry.jfet_model(&name, model.as_deref())?;
+                let nodes = self.bind_nodes(scope, [fields[1], fields[2], fields[3]]);
+                let jfet = self.model_registry.jfet(&name, nodes, &payload)?;
                 self.circuit.add_element(Box::new(jfet));
             }
             SubcircuitBodyKind::Bjt => self.add_bjt(scope, &name, &fields)?,

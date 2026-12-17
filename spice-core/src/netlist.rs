@@ -151,6 +151,13 @@ pub enum ComponentPayload {
     Jfet {
         model: Option<String>,
     },
+    /// Instance area and parallel device count, both positive. These scale
+    /// the local channel and gate currents without changing the shared model.
+    ScaledJfet {
+        model: String,
+        area: f64,
+        multiplier: f64,
+    },
     ControlledSource {
         control: ControlSpec,
         gain: f64,

@@ -250,13 +250,16 @@ pub(super) fn assemble_typed_document(
                 substrate,
                 model.as_deref(),
             ),
-            (ComponentKind::Jfet, ComponentPayload::Jfet { model }) => add_jfet(
+            (
+                ComponentKind::Jfet,
+                payload @ (ComponentPayload::Jfet { .. } | ComponentPayload::ScaledJfet { .. }),
+            ) => add_jfet(
                 &mut circuit,
                 &mut node_map,
                 &model_registry,
                 &component.name,
                 &component.pins,
-                model.as_deref(),
+                payload,
             ),
             (
                 ComponentKind::LosslessTransmissionLine,
@@ -486,7 +489,10 @@ pub(super) fn supports_direct_assembly(kind: &ComponentKind, payload: &Component
         ) | (ComponentKind::Diode, ComponentPayload::Diode { .. })
             | (ComponentKind::Mosfet, ComponentPayload::Mosfet { .. })
             | (ComponentKind::Bjt, ComponentPayload::Bjt { .. })
-            | (ComponentKind::Jfet, ComponentPayload::Jfet { .. })
+            | (
+                ComponentKind::Jfet,
+                ComponentPayload::Jfet { .. } | ComponentPayload::ScaledJfet { .. }
+            )
             | (
                 ComponentKind::LosslessTransmissionLine,
                 ComponentPayload::TransmissionLine {
