@@ -1,5 +1,6 @@
 mod bjt;
 mod bsim3;
+mod depletion;
 mod diode;
 mod jfet;
 mod mosfet;

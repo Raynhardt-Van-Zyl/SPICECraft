@@ -578,9 +578,10 @@ impl TransientAnalysis {
                     voltage,
                 );
             } else if let Some(q) = element.as_any().downcast_ref::<BJT>() {
-                for (key, p, n, c) in q.junction_capacitors(element_id) {
+                for (key, p, n, junction) in q.junction_capacitors(element_id) {
                     let voltage = Self::node_voltage(solution, p) - Self::node_voltage(solution, n);
-                    state.integration.accept_capacitor(key, c, dt, voltage);
+                    let (charge, _) = junction.charge_and_slope(voltage);
+                    state.integration.accept_charge(key, dt, charge);
                 }
             } else if let Some(inductor) = element.as_any().downcast_ref::<Inductor>() {
                 let current = state

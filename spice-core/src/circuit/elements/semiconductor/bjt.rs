@@ -1,3 +1,4 @@
+use super::depletion::JunctionCapacitance;
 use super::*;
 use num_complex::Complex64;
 use std::any::Any;
@@ -19,9 +20,14 @@ pub struct BJTModel {
     pub br: f64,
     pub vje: f64,
     pub vjc: f64,
-    /// Constant base-emitter capacitance in farads.
+    /// Grading coefficients for base-emitter and base-collector junctions.
+    pub mje: f64,
+    pub mjc: f64,
+    /// Forward-bias fraction for the linear capacitance continuation.
+    pub fc: f64,
+    /// Zero-bias base-emitter depletion capacitance in farads.
     pub cje: f64,
-    /// Constant base-collector capacitance in farads.
+    /// Zero-bias base-collector depletion capacitance in farads.
     pub cjc: f64,
     pub tf: f64,
     pub tr: f64,
@@ -54,6 +60,9 @@ impl Default for BJTModel {
             br: 1.0,
             vje: 0.75,
             vjc: 0.75,
+            mje: 0.33,
+            mjc: 0.33,
+            fc: 0.5,
             cje: 0.0,
             cjc: 0.0,
             tf: 0.1e-9,
@@ -103,6 +112,23 @@ impl BJTModel {
         }
     }
 
+    fn depletion_capacitances(&self, polarity: f64) -> [JunctionCapacitance; 2] {
+        let make = |zero_bias, potential, grading| {
+            JunctionCapacitance {
+                zero_bias,
+                potential,
+                grading,
+                fc: self.fc,
+                polarity,
+            }
+            .at_temperature(self.tnom, self.temperature_c)
+        };
+        [
+            make(self.cje, self.vje, self.mje),
+            make(self.cjc, self.vjc, self.mjc),
+        ]
+    }
+
     pub(crate) fn valid_temperature_model(&self) -> bool {
         let JunctionParameters { vt, is, bf, br } = self.junction_parameters();
         self.tnom.is_finite()
@@ -111,6 +137,13 @@ impl BJTModel {
             && self.eg >= 0.0
             && self.xti.is_finite()
             && self.xtb.is_finite()
+            && [self.vje, self.vjc]
+                .into_iter()
+                .all(|v| v.is_finite() && v > 0.0)
+            && self
+                .depletion_capacitances(1.0)
+                .iter()
+                .all(JunctionCapacitance::valid)
             && [vt, is, bf, br, is / bf, is / br]
                 .into_iter()
                 .all(|value| value.is_finite() && value > 0.0)
@@ -118,27 +151,27 @@ impl BJTModel {
 }
 
 impl BJT {
+    pub(crate) fn depletion_capacitances(&self) -> [JunctionCapacitance; 2] {
+        self.model.depletion_capacitances(self.polarity_factor())
+    }
+
     /// Signed terminal voltages Vb - Ve and Vb - Vc apply to both polarities.
     pub(crate) fn junction_capacitors(
         &self,
         id: usize,
-    ) -> impl Iterator<Item = (CapacitorKey, usize, usize, f64)> {
+    ) -> impl Iterator<Item = (CapacitorKey, usize, usize, JunctionCapacitance)> {
+        let [be, bc] = self.depletion_capacitances();
         [
-            (
-                CapacitorKey::BaseEmitter(id),
-                self.node_b,
-                self.node_e,
-                self.model.cje,
-            ),
+            (CapacitorKey::BaseEmitter(id), self.node_b, self.node_e, be),
             (
                 CapacitorKey::BaseCollector(id),
                 self.node_b,
                 self.node_c,
-                self.model.cjc,
+                bc,
             ),
         ]
         .into_iter()
-        .filter(|&(_, p, n, value)| p != n && value != 0.0)
+        .filter(|&(_, p, n, value)| p != n && value.zero_bias != 0.0)
     }
 
     pub fn new(
@@ -295,8 +328,9 @@ impl BJT {
             .small_signal_jacobian(vbe, vbc)
             .map(|row| row.map(|value| Complex64::new(value, 0.0)));
 
-        let ybe = Complex64::new(0.0, omega * self.model.cje);
-        let ybc = Complex64::new(0.0, omega * self.model.cjc);
+        let [be, bc] = self.depletion_capacitances();
+        let ybe = Complex64::new(0.0, omega * be.charge_and_slope(vbe).1);
+        let ybc = Complex64::new(0.0, omega * bc.charge_and_slope(vbc).1);
         jacobian[1][1] += ybe + ybc;
         jacobian[1][2] -= ybe;
         jacobian[2][1] -= ybe;
@@ -385,10 +419,20 @@ impl Element for BJT {
         bias: &ElementState,
         element_id: usize,
     ) {
-        self.stamp_operating_point(eq, bias, element_id);
-        for (key, p, n, c) in self.junction_capacitors(element_id) {
-            let model = accepted.integration.capacitor(key, c, dt, 0.0);
-            eq.stamp_capacitor(p, n, model.slope, model.history());
+        let (vbe, vbc) = bias
+            .bjt_state(element_id)
+            .map(|trial| (trial.vbe, trial.vbc))
+            .unwrap_or_else(|| (self.default_vbe(), 0.0));
+        self.stamp_linearized(eq, vbe, vbc);
+        for (key, p, n, junction) in self.junction_capacitors(element_id) {
+            let voltage = if n == self.node_e { vbe } else { vbc };
+            let (g, history) = accepted.integration.charge_stamp(
+                key,
+                dt,
+                voltage,
+                junction.charge_and_slope(voltage),
+            );
+            eq.stamp_capacitor(p, n, g, history);
         }
     }
 
@@ -416,9 +460,10 @@ impl Element for BJT {
         self.stamp_linearized(eq, vb - ve, vb - vc);
         // The unindexed element API has only previous terminal voltages.
         let previous = |node| state.node_voltages.get(&node).copied().unwrap_or_default();
-        for (_, p, n, c) in self.junction_capacitors(0) {
-            let g = c / dt;
-            eq.stamp_capacitor(p, n, g, g * (previous(p) - previous(n)));
+        for (_, p, n, junction) in self.junction_capacitors(0) {
+            let voltage = previous(p) - previous(n);
+            let g = junction.charge_and_slope(voltage).1 / dt;
+            eq.stamp_capacitor(p, n, g, g * voltage);
         }
     }
 

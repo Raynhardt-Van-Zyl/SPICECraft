@@ -264,14 +264,25 @@ diodes, basic MOSFETs, JFETs, BJTs and threshold switches at each trial time, wi
 1 nV voltage update tolerance and a 200-iteration budget. The last accepted
 reactive state remains fixed during iteration and retries.
 
-For NPN and PNP transistors, `CJE` and `CJC` act as constant capacitances
-between base and emitter and between base and collector. AC, pole-zero and
-transient analyses use the same values. In transient analysis each junction
-stores its own voltage and current history, even when the collector and
-emitter share a node. [Tests](spice-core/tests/integration_bjt_capacitances.rs)
-compare all three integrators against equivalent external capacitors. The
-model omits voltage-dependent depletion capacitance and transit-time charge.
-Use `MJE=0 MJC=0 TF=0 TR=0` for comparisons in other simulators.
+For NPN and PNP transistors, `CJE` and `CJC` specify zero-bias depletion
+capacitance at the base-emitter and base-collector junctions. Both default to
+zero. `VJE` and `VJC` default to 0.75 V, grading coefficients `MJE` and `MJC`
+to 0.33, and the forward-bias fraction `FC` to 0.5. In forward-positive
+coordinates, each junction follows `C(V) = C0 / (1 − V/VJ)^M` up to `FC × VJ`.
+Above that voltage, capacitance continues along the tangent. Temperature
+changes [rescale the potential and capacitance](spice-core/tests/integration_bjt_depletion_temperature.rs)
+from their nominal values.
+
+- AC and pole-zero analyses use the differential capacitance at the DC bias.
+- Transient analysis [integrates charge](spice-core/tests/integration_bjt_depletion.rs)
+  for each junction independently. Use `MJE=0 MJC=0` for the
+  [constant capacitance model](spice-core/tests/integration_bjt_capacitances.rs).
+- [Distortion analysis](spice-core/tests/integration_bjt_distortion.rs) includes
+  the second and third charge derivatives at each harmonic frequency. A bias
+  exactly at a nonlinear continuation point has no unique third derivative
+  and returns an error.
+- Transit-time charge remains unsupported. Set `TF=0 TR=0` when comparing
+  this model against simulators that include it.
 
 [Affine behavioral sources](spice-core/tests/integration_behavioral_transient.rs)
 can reference node voltages and branch currents during a trial, including feedback
@@ -425,8 +436,8 @@ before opening the destination. A successful export replaces its contents.
   `AnalysisDirective` and `AnalysisSpec`. Source and temperature sweep voltage rows
   contain only non-ground node voltages, in node order.
 - `MosfetModel` literals now include `tnom` and `temperature_c` in °C. Both default to 27.
-- Unspecified `CJE` and `CJC` now default to zero. Set `CJE=0.5p CJC=0.5p` to
-  retain the previous AC capacitances. Negative capacitances and nonzero
+- Unspecified `CJE` and `CJC` now default to zero. Set
+  `CJE=0.5p CJC=0.5p MJE=0 MJC=0` to retain the previous AC capacitances. Negative capacitances and nonzero
   legacy leakage factors `C2` and `C4` are rejected.
-- `BJTModel` literals now include `eg`, `xti`, `xtb` and `temperature_c`. Prefer
+- `BJTModel` literals now include `mje`, `mjc`, `fc`, `eg`, `xti`, `xtb` and `temperature_c`. Prefer
   `..BJTModel::default()` when using the nominal model.

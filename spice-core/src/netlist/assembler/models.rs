@@ -143,11 +143,14 @@ impl<'a> ModelRegistry<'a> {
             bjt_model.br = value;
         }
         if let Some(value) = model_parameter(model, &["VJE", "PE"]) {
-            bjt_model.vje = value.abs().max(1e-12);
+            bjt_model.vje = value;
         }
         if let Some(value) = model_parameter(model, &["VJC", "PC"]) {
-            bjt_model.vjc = value.abs().max(1e-12);
+            bjt_model.vjc = value;
         }
+        bjt_model.mje = model_parameter(model, &["MJE", "ME"]).unwrap_or(bjt_model.mje);
+        bjt_model.mjc = model_parameter(model, &["MJC", "MC"]).unwrap_or(bjt_model.mjc);
+        bjt_model.fc = model_parameter(model, &["FC"]).unwrap_or(bjt_model.fc);
         // C2 and C4 are legacy leakage factors, not capacitances in farads.
         for name in ["C2", "C4"] {
             if model_parameter(model, &[name]).is_some_and(|v| v != 0.0) {

@@ -14,7 +14,7 @@ const METHODS: [IntegrationMethod; 3] = [
 fn grounded_base_has_two_distinct_rc_ramp_responses() {
     let circuit = parse_netlist(
         "V1 in 0 PWL(0 0 1u 1 2.5u 1)\nRe in e 1k\nRc in c 2k\n\
-         Q1 c 0 e 0 QN\n.MODEL QN NPN(IS=1e-15 CJE=1n CJC=250p TF=0 TR=0)\n",
+         Q1 c 0 e 0 QN\n.MODEL QN NPN(IS=1e-15 CJE=1n CJC=250p MJE=0 MJC=0 TF=0 TR=0)\n",
     )
     .unwrap();
     // Both junctions are reverse biased. With the base grounded they act
@@ -44,7 +44,7 @@ fn grounded_base_has_two_distinct_rc_ramp_responses() {
 fn tied_collector_and_emitter_add_their_capacitances_at_startup() {
     let circuit = parse_netlist(
         "V1 in 0 -1\nR1 in b 1k\nQ1 0 b 0 0 QN\n\
-         .MODEL QN NPN(IS=1e-15 CJE=300p CJC=700p TF=0 TR=0)\n",
+         .MODEL QN NPN(IS=1e-15 CJE=300p CJC=700p MJE=0 MJC=0 TF=0 TR=0)\n",
     )
     .unwrap();
     let b = circuit.get_node_index("b").unwrap() - 1;
@@ -84,8 +84,8 @@ fn biased_junctions_match_mirrored_external_capacitors_with_unequal_steps() {
              Qp cp bp ep 0 QP
              Cbe b{external} e{external} 150p
              Cbc b{external} c{external} 25p
-             .MODEL QN NPN(IS=1e-15 BF=100 BR=2 {npn} TF=0 TR=0)
-             .MODEL QP PNP(IS=1e-15 BF=100 BR=2 {pnp} TF=0 TR=0)"
+             .MODEL QN NPN(IS=1e-15 BF=100 BR=2 {npn} MJE=0 MJC=0 TF=0 TR=0)
+             .MODEL QP PNP(IS=1e-15 BF=100 BR=2 {pnp} MJE=0 MJC=0 TF=0 TR=0)"
         ))
         .unwrap();
         let dc = DCAnalysis::new().run(&circuit).unwrap();
@@ -133,7 +133,8 @@ fn ac_and_pole_zero_use_the_same_parallel_capacitances_as_transient() {
         ("CJE=300p CJC=700p", true),
     ] {
         let circuit = parse_netlist(&format!(
-            "V1 in 0 DC -0.1 AC 1\nR1 in out 1k\nQ1 0 out 0 QN\n.MODEL QN NPN(IS=1e-15 {caps})\n"
+            "V1 in 0 DC -0.1 AC 1\nR1 in out 1k\nQ1 0 out 0 QN\n\
+             .MODEL QN NPN(IS=1e-15 {caps} MJE=0 MJC=0 TF=0 TR=0)\n"
         ))
         .unwrap();
         let ac = ACAnalysis::new(frequency, frequency, 1)

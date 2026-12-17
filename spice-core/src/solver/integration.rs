@@ -81,6 +81,25 @@ impl IntegrationHistory {
         self.companion(c, dt, old)
     }
 
+    /// Integrate charge itself so a voltage-dependent capacitance uses
+    /// I = dQ/dt. Linearize the companion at this Newton trial's voltage.
+    pub fn charge_stamp(
+        &self,
+        id: CapacitorKey,
+        dt: f64,
+        voltage: f64,
+        (charge, capacitance): (f64, f64),
+    ) -> (f64, f64) {
+        let derivative = self.capacitor(id, 1.0, dt, 0.0);
+        let conductance = derivative.slope * capacitance;
+        let history = conductance.mul_add(voltage, -derivative.evaluate(charge));
+        (conductance, history)
+    }
+
+    pub fn accept_charge(&mut self, id: CapacitorKey, dt: f64, charge: f64) {
+        self.accept_capacitor(id, 1.0, dt, charge);
+    }
+
     pub fn inductor(&self, name: &str, l: f64, dt: f64, current: f64, mutual: bool) -> Companion {
         let mut old = self
             .inductors

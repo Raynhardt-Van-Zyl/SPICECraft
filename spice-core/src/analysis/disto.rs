@@ -184,7 +184,7 @@ impl DistortionAnalysis {
             // is the negative of the nonlinear terms on the KCL left side.
             matrix.eq.rhs.fill(Complex64::ZERO);
             for current in currents {
-                current.inject(&mut matrix.eq, &first, second);
+                current.inject(&mut matrix.eq, w, &first, second);
             }
             matrix.solve_ac().map_err(|e| {
                 SpicError::Solver(format!(
@@ -277,8 +277,8 @@ impl Port {
     }
 }
 
-// One homogeneous term of a branch current Taylor polynomial. Each factor
-// can be controlled by a different pair of nodes, e.g. Vgs * Vds.
+// One homogeneous term of a branch current or charge Taylor polynomial.
+// Each factor can be controlled by a different pair of nodes, e.g. Vgs * Vds.
 #[derive(Clone, Copy)]
 enum Product {
     Quadratic(Port, Port),
@@ -287,7 +287,8 @@ enum Product {
 
 struct Current {
     output: Port,
-    coefficient: f64,
+    conduction: f64,
+    charge: f64,
     product: Product,
 }
 
@@ -295,6 +296,7 @@ impl Current {
     fn inject(
         &self,
         eq: &mut ComplexEquationSystem,
+        harmonic_omega: f64,
         first: &DVector<Complex64>,
         second: Option<&DVector<Complex64>>,
     ) {
@@ -311,7 +313,11 @@ impl Current {
                 x.voltage(first) * y.voltage(first) * z.voltage(first) / 4.0
             }
         };
-        self.output.inject(eq, self.coefficient * voltage_product);
+        // Differentiate the charge product at its output frequency. This
+        // includes the H1 × H2 mixing term at 3ω. The AC matrix already
+        // contains the linear conductance and differential capacitance.
+        let coefficient = Complex64::new(self.conduction, harmonic_omega * self.charge);
+        self.output.inject(eq, coefficient * voltage_product);
     }
 }
 
@@ -338,18 +344,24 @@ fn nonlinear_currents(circuit: &Circuit, bias: &ElementState) -> Result<Vec<Curr
         {
             return Err(invalid());
         }
-        let mut add = |output, coefficient, product| {
-            if coefficient != 0.0 {
+        let mut add = |output, conduction, charge, product| {
+            if conduction != 0.0 || charge != 0.0 {
                 terms.push(Current {
                     output,
-                    coefficient,
+                    conduction,
+                    charge,
                     product,
                 });
             }
         };
-        let mut junction = |output, input, (d2, d3): (f64, f64)| {
-            add(output, d2 / 2.0, Product::Quadratic(input, input));
-            add(output, d3 / 6.0, Product::Cubic(input, input, input));
+        let mut junction = |output, input, (i2, i3): (f64, f64), (q2, q3): (f64, f64)| {
+            add(output, i2 / 2.0, q2 / 2.0, Product::Quadratic(input, input));
+            add(
+                output,
+                i3 / 6.0,
+                q3 / 6.0,
+                Product::Cubic(input, input, input),
+            );
         };
         if let Some(d) = device.downcast_ref::<Diode>() {
             if !d.valid_temperature_model() || !d.rs.is_finite() || d.rs < 0.0 {
@@ -357,7 +369,7 @@ fn nonlinear_currents(circuit: &Circuit, bias: &ElementState) -> Result<Vec<Curr
             }
             let v = bias.diode_state(id).ok_or_else(invalid)?.voltage;
             let port = Port(d.node_p, d.node_n);
-            junction(port, port, d.current_derivatives(v));
+            junction(port, port, d.current_derivatives(v), (0.0, 0.0));
         } else if let Some(q) = device.downcast_ref::<BJT>() {
             if !q.model.valid_temperature_model() {
                 return Err(invalid());
@@ -367,10 +379,19 @@ fn nonlinear_currents(circuit: &Circuit, bias: &ElementState) -> Result<Vec<Curr
             let bc = Port(q.node_b, q.node_c);
             let [forward, reverse, base_emitter, base_collector] =
                 q.current_derivatives(state.vbe, state.vbc);
-            junction(Port(q.node_c, q.node_e), be, forward);
-            junction(Port(q.node_e, q.node_c), bc, reverse);
-            junction(be, be, base_emitter);
-            junction(bc, bc, base_collector);
+            let [cbe, cbc] = q.depletion_capacitances();
+            let boundary = |junction: &str| {
+                SpicError::Analysis(format!(
+                    "distortion bias for '{}' is on the {junction} depletion boundary (FC × VJ)",
+                    q.name
+                ))
+            };
+            let qbe = cbe.derivatives(state.vbe).ok_or_else(|| boundary("BE"))?;
+            let qbc = cbc.derivatives(state.vbc).ok_or_else(|| boundary("BC"))?;
+            junction(Port(q.node_c, q.node_e), be, forward, (0.0, 0.0));
+            junction(Port(q.node_e, q.node_c), bc, reverse, (0.0, 0.0));
+            junction(be, be, base_emitter, qbe);
+            junction(bc, bc, base_collector, qbc);
         } else if let Some(j) = device.downcast_ref::<JFET>() {
             let model = &j.model;
             if !model.valid_temperature_model()
@@ -387,7 +408,7 @@ fn nonlinear_currents(circuit: &Circuit, bias: &ElementState) -> Result<Vec<Curr
                 let derivatives = j
                     .gate_derivatives(vg - voltage(node)?)
                     .ok_or_else(invalid)?;
-                junction(port, port, derivatives);
+                junction(port, port, derivatives, (0.0, 0.0));
             }
             if j.node_d != j.node_s {
                 let polarity = j.polarity();
@@ -493,7 +514,8 @@ impl FetChannel {
             if coefficient != 0.0 {
                 terms.push(Current {
                     output: y,
-                    coefficient,
+                    conduction: coefficient,
+                    charge: 0.0,
                     product,
                 });
             }
