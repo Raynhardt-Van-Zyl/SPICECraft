@@ -1,7 +1,7 @@
 use crate::analysis::{DCAnalysis, TransientResult};
 use crate::circuit::elements::{
     uses_nonlinear_bias, Capacitor, CurrentSource, ElementState, ElementStateKey, ElementStateSlot,
-    Inductor, MosfetState, VoltageSource, BSIM3, VDMOS,
+    Inductor, MosfetState, SourceWaveform, VoltageSource, BSIM3, VDMOS,
 };
 use crate::circuit::Circuit;
 use crate::solver::integration::BreakpointTable;
@@ -12,6 +12,28 @@ use nalgebra::DVector;
 // The initial state at t=0 does not count as an accepted step.
 const MAX_STEPS: usize = 100_000;
 const MAX_RETRIES: usize = 32;
+
+#[derive(Default)]
+struct SourceEvents {
+    breakpoints: BreakpointTable,
+    // Sorted latest first. Each cap is activated exactly once, at its
+    // source delay. A future high-frequency source must not limit earlier steps.
+    sine_limits: Vec<(f64, f64)>,
+}
+
+impl SourceEvents {
+    fn activate(&mut self, time: f64, mut limit: f64) -> f64 {
+        while self
+            .sine_limits
+            .last()
+            .is_some_and(|&(delay, _)| delay <= time)
+        {
+            let (_, step) = self.sine_limits.pop().unwrap();
+            limit = limit.min(step);
+        }
+        limit
+    }
+}
 
 pub struct TransientAnalysis {
     pub stop_time: f64,
@@ -109,7 +131,8 @@ impl TransientAnalysis {
         }
         Self::update_device_state(circuit, &solution_old, dt, &mut state);
 
-        let breakpoints = self.compute_breakpoints(circuit)?;
+        let mut events = self.source_events(circuit)?;
+        let mut active_limit = max_step;
 
         if start_time == 0.0 {
             time_points.push(t);
@@ -125,7 +148,9 @@ impl TransientAnalysis {
             }
             // Clip once to the next event. Applying the controller twice here
             // would grow retries and could send them straight back to a failed edge.
-            let event = breakpoints.next_breakpoint(t);
+            active_limit = events.activate(t, active_limit);
+            dt = dt.min(active_limit);
+            let event = events.breakpoints.next_breakpoint(t);
             let mut boundary = event.unwrap_or(self.stop_time);
             if t < start_time {
                 boundary = boundary.min(start_time);
@@ -228,8 +253,9 @@ impl TransientAnalysis {
         }
     }
 
-    fn compute_breakpoints(&self, circuit: &Circuit) -> Result<BreakpointTable> {
-        let mut bp = BreakpointTable::with_capacity(16);
+    fn source_events(&self, circuit: &Circuit) -> Result<SourceEvents> {
+        let mut events = SourceEvents::default();
+        let bp = &mut events.breakpoints;
         for element in circuit.elements() {
             let waveform = element
                 .as_any()
@@ -243,6 +269,33 @@ impl TransientAnalysis {
                 });
 
             if let Some(waveform) = waveform {
+                // A voltage-change estimate alone can miss whole cycles
+                // when both sample times land on zero crossings. For a sine,
+                // linear interpolation error relative to amplitude is bounded
+                // by (ωh)²/8. Resolve at least 16 intervals per period, even
+                // when users choose a loose controller tolerance.
+                if let SourceWaveform::Sin {
+                    amplitude,
+                    frequency,
+                    delay,
+                    ..
+                } = *waveform
+                {
+                    if amplitude != 0.0 && frequency != 0.0 && delay < self.stop_time {
+                        let fraction =
+                            (8.0 * self.timestep_controller.reltol).sqrt() / std::f64::consts::TAU;
+                        let step = fraction.min(1.0 / 16.0) / frequency.abs();
+                        if !(step > 0.0
+                            && (self.stop_time - delay.max(0.0)) / step <= MAX_STEPS as f64)
+                        {
+                            return Err(SpicError::Analysis(format!(
+                                "transient sine {} cannot be resolved within the {MAX_STEPS} step limit",
+                                element.get_name()
+                            )));
+                        }
+                        events.sine_limits.push((delay, step));
+                    }
+                }
                 // Each pulse cycle needs at least one step. Refuse excessive
                 // requests before expanding the periodic source into a vector.
                 if waveform.pulse_cycles_until(self.stop_time) > MAX_STEPS + 1 {
@@ -263,7 +316,8 @@ impl TransientAnalysis {
             }
         }
         bp.finalize();
-        Ok(bp)
+        events.sine_limits.sort_by(|a, b| b.0.total_cmp(&a.0));
+        Ok(events)
     }
 
     fn node_voltage(solution: &DVector<f64>, node_idx: usize) -> f64 {

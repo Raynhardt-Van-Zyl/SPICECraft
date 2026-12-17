@@ -211,3 +211,47 @@ fn a_flat_plateau_cannot_consume_the_next_ramp_in_one_step() {
         );
     }
 }
+
+#[test]
+fn small_sines_are_resolved_even_when_the_initial_step_is_one_period() {
+    use spice_core::engine::{compute_transient_measurement_value, TransientMeasurementKind};
+    // Both inputs give a 1 µV peak at the measured node. Voltage changes
+    // stay below the solver's absolute threshold throughout the simulation.
+    for source in ["V1 in 0 SIN(0 1u 1k)", "I1 0 in SIN(0 1n 1k)"] {
+        let circuit = parse_netlist(&format!("{source}\nR1 in 0 1k\n")).unwrap();
+        let result = TransientAnalysis::new(5e-3, 1e-3).run(&circuit).unwrap();
+        let values: Vec<_> = result.voltages.iter().map(|v| v[0]).collect();
+        let rms = compute_transient_measurement_value(
+            TransientMeasurementKind::Rms,
+            &result.time_points,
+            &values,
+        )
+        .unwrap();
+        let expected = 1e-6 / 2.0f64.sqrt();
+        assert!((rms / expected - 1.0).abs() < 1e-3, "{source}: rms={rms}");
+    }
+}
+
+#[test]
+fn a_delayed_sine_limits_the_step_only_after_its_start() {
+    let circuit = parse_netlist("V1 in 0 SIN(0 1u 1Meg 1)\nR1 in 0 1k\n").unwrap();
+    let trace = TransientAnalysis::new(1.000002, 0.1).run(&circuit).unwrap();
+    let first = trace.time_points.iter().position(|&t| t == 1.0).unwrap();
+    assert!(first < 10);
+    assert!(trace.time_points[first..]
+        .windows(2)
+        .all(|w| w[1] - w[0] < 15e-9));
+    assert!(trace.voltages.iter().any(|v| v[0] > 0.999e-6));
+}
+
+#[test]
+fn inactive_sines_do_not_consume_the_step_budget() {
+    let circuit = parse_netlist("V1 in 0 SIN(0 0 1G)\nV2 x 0 SIN(0 1 1G 2)\n").unwrap();
+    let result = TransientAnalysis::new(1., 0.1).run(&circuit).unwrap();
+    assert!(result.time_points.len() < 10);
+    let active = parse_netlist("V1 in 0 SIN(0 1 1G)\n").unwrap();
+    let error = TransientAnalysis::new(1., 0.1).run(&active).unwrap_err();
+    assert!(
+        matches!(error, SpicError::Analysis(ref msg) if msg.contains("step limit") && msg.contains("V1"))
+    );
+}
