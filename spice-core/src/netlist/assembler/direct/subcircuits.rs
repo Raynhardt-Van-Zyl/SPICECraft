@@ -1,12 +1,12 @@
 use super::super::{behavioral::BehavioralSignal, models::ModelRegistry};
 use crate::{
     circuit::{
-        elements::{Capacitor, Inductor, Mosfet, Resistor, BJT, CCCS, CCVS, VCCS, VCVS},
+        elements::{Mosfet, BJT, CCCS, CCVS, VCCS, VCVS},
         Circuit,
     },
     netlist::{
         subcircuit::{InstanceScope, ScopeNames, SubcircuitLibrary},
-        ComponentSpec, SubcircuitBodyKind, SubcircuitBodySpec, SubcircuitPassiveKind,
+        ComponentSpec, SubcircuitBodyKind, SubcircuitBodySpec,
     },
     parser::{parser::types::SourceSpec, NetlistParser},
     Result, SpicError,
@@ -53,22 +53,10 @@ impl SubcircuitAssembler<'_, '_> {
         match element.kind {
             SubcircuitBodyKind::Passive(kind) => {
                 let [node_p, node_n] = self.bind_nodes(scope, [fields[1], fields[2]]);
-                let value =
-                    NetlistParser::parse_passive_value(&fields, self.params).map_err(|err| {
-                        SpicError::Circuit(format!("subcircuit element '{name}': {err}"))
-                    })?;
-                let passive: Box<dyn crate::circuit::Element> = match kind {
-                    SubcircuitPassiveKind::Resistor => {
-                        Box::new(Resistor::new(&name, node_p, node_n, value))
-                    }
-                    SubcircuitPassiveKind::Capacitor => {
-                        Box::new(Capacitor::new(&name, node_p, node_n, value))
-                    }
-                    SubcircuitPassiveKind::Inductor => {
-                        Box::new(Inductor::new(&name, node_p, node_n, value))
-                    }
-                };
-                self.circuit.add_element(passive);
+                let values = NetlistParser::parse_passive(&fields, self.params).map_err(|err| {
+                    SpicError::Circuit(format!("subcircuit element '{name}': {err}"))
+                })?;
+                kind.add_to_circuit(self.circuit, &name, (node_p, node_n), values)?;
             }
             SubcircuitBodyKind::VoltageSource => {
                 let [p, n] = self.bind_nodes(scope, [fields[1], fields[2]]);

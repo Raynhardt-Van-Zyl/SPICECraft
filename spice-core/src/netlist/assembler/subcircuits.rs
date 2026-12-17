@@ -1,8 +1,5 @@
 use crate::{
-    circuit::{
-        elements::{Capacitor, Inductor, Resistor, VoltageSource},
-        Circuit,
-    },
+    circuit::{elements::VoltageSource, Circuit},
     netlist::{SubcircuitBodyKind, SubcircuitPassiveKind, SubcircuitSpec},
     parser::NetlistParser,
     Result, SpicError,
@@ -91,31 +88,10 @@ fn assemble_subcircuit_passive(
         get_or_create_subcircuit_node(sub_parts[1], instance_node_map, circuit, instance_name);
     let node_n =
         get_or_create_subcircuit_node(sub_parts[2], instance_node_map, circuit, instance_name);
-    let value = NetlistParser::parse_passive_value(sub_parts, params).map_err(|err| {
+    let values = NetlistParser::parse_passive(sub_parts, params).map_err(|err| {
         SpicError::Circuit(format!("subcircuit element '{prefixed_name}': {err}"))
     })?;
-
-    match kind {
-        SubcircuitPassiveKind::Resistor => circuit.add_element(Box::new(Resistor::new(
-            prefixed_name,
-            node_p,
-            node_n,
-            value,
-        ))),
-        SubcircuitPassiveKind::Capacitor => circuit.add_element(Box::new(Capacitor::new(
-            prefixed_name,
-            node_p,
-            node_n,
-            value,
-        ))),
-        SubcircuitPassiveKind::Inductor => circuit.add_element(Box::new(Inductor::new(
-            prefixed_name,
-            node_p,
-            node_n,
-            value,
-        ))),
-    };
-    Ok(())
+    kind.add_to_circuit(circuit, prefixed_name, (node_p, node_n), values)
 }
 
 fn assemble_subcircuit_voltage_source(

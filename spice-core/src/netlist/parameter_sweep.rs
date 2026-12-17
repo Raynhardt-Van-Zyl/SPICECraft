@@ -86,7 +86,7 @@ impl PreparedNetlist {
         context.params.insert(name.to_uppercase(), value);
 
         let mut passives = HashMap::new();
-        for (index, expression) in &bindings.passives {
+        for (index, expression, initial) in &bindings.passives {
             let component = &self.document.components[*index];
             let value = finite_value(expression, &context).ok_or_else(|| {
                 trial_error(&component.name, "passive value has no finite result")
@@ -100,7 +100,14 @@ impl PreparedNetlist {
                     "capacitance or inductance must be nonnegative",
                 ));
             }
-            passives.insert(*index, value);
+            let initial = initial
+                .as_ref()
+                .map(|ic| {
+                    finite_value(ic, &context)
+                        .ok_or_else(|| trial_error(&component.name, "IC has no finite result"))
+                })
+                .transpose()?;
+            passives.insert(*index, (value, initial));
         }
 
         let mut behavioral = HashMap::new();
@@ -150,13 +157,13 @@ impl PreparedNetlist {
 
 pub(super) struct TrialValues {
     pub(super) params: HashMap<String, f64>,
-    pub(super) passives: HashMap<usize, f64>,
+    pub(super) passives: HashMap<usize, (f64, Option<f64>)>,
     pub(super) behavioral: HashMap<usize, BehavioralSignal>,
 }
 
 #[derive(Clone, Debug, Default)]
 struct Bindings {
-    passives: Vec<(usize, Expr)>,
+    passives: Vec<(usize, Expr, Option<Expr>)>,
     behavioral: Vec<(usize, BehavioralSignal)>,
     targets: HashSet<String>,
 }
@@ -187,21 +194,37 @@ impl Bindings {
             match (&component.kind, &component.payload) {
                 (
                     ComponentKind::Resistor | ComponentKind::Capacitor | ComponentKind::Inductor,
-                    ComponentPayload::Passive { value },
+                    ComponentPayload::Passive { value }
+                    | ComponentPayload::InitializedPassive { value, .. },
                 ) => {
-                    let operand = NetlistParser::passive_operand(&fields);
-                    let expression = NetlistParser::constant_expression(&operand)
-                        .map_err(|error| format!("{}: {error}", unsupported()))?;
-                    let mut names = HashSet::new();
-                    parameter_names(&expression, &mut names);
-                    if names.contains("TIME")
-                        || uses_circuit_references(&expression)
-                        || finite_value(&expression, &context) != Some(*value)
-                    {
-                        return Err(unsupported());
-                    }
-                    bindings.targets.extend(names);
-                    bindings.passives.push((index, expression));
+                    let (operand, initial) = NetlistParser::passive_operands(&fields)
+                        .map_err(|error| error.to_string())?;
+                    let mut compile = |operand: &str, expected: f64| {
+                        let expression = NetlistParser::constant_expression(operand)
+                            .map_err(|error| format!("{}: {error}", unsupported()))?;
+                        let mut names = HashSet::new();
+                        parameter_names(&expression, &mut names);
+                        if names.contains("TIME")
+                            || uses_circuit_references(&expression)
+                            || finite_value(&expression, &context) != Some(expected)
+                        {
+                            return Err(unsupported());
+                        }
+                        bindings.targets.extend(names);
+                        Ok(expression)
+                    };
+                    let expression = compile(&operand, *value)?;
+                    let initial = match (&component.payload, initial) {
+                        (ComponentPayload::Passive { .. }, None) => None,
+                        (
+                            ComponentPayload::InitializedPassive {
+                                initial_condition, ..
+                            },
+                            Some(ic),
+                        ) => Some(compile(&ic, *initial_condition)?),
+                        _ => return Err(unsupported()),
+                    };
+                    bindings.passives.push((index, expression, initial));
                 }
                 (
                     ComponentKind::VoltageSource | ComponentKind::CurrentSource,

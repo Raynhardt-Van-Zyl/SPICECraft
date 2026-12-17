@@ -109,35 +109,70 @@ impl<'a> super::NetlistParser<'a> {
         }
     }
 
-    pub(crate) fn passive_operand<'s>(parts: &[&'s str]) -> Cow<'s, str> {
+    pub(crate) fn passive_operands<'s>(
+        parts: &[&'s str],
+    ) -> crate::Result<(Cow<'s, str>, Option<String>)> {
+        let operands = &parts[3..];
+        // Split before interpreting a leading zero. In "C1 a b 0 IC=-2"
+        // the zero is the capacitance, not a placeholder for another value.
+        let (operands, initial) = if let Some(eq) = operands.iter().position(|s| s.contains('=')) {
+            let index = if operands[eq].starts_with('=') {
+                eq.saturating_sub(1)
+            } else {
+                eq
+            };
+            let assignment = operands[index..].join(" ");
+            let (key, initial) = assignment.split_once('=').unwrap();
+            if index == 0
+                || !parts[0].starts_with(['C', 'c', 'L', 'l'])
+                || !key.trim().eq_ignore_ascii_case("IC")
+                || initial.trim().is_empty()
+                || initial.contains('=')
+            {
+                return Err(crate::SpicError::Parse(format!(
+                    "invalid option '{assignment}' on '{}': only C and L accept a single IC after the value",
+                    parts[0]
+                )));
+            }
+            (&operands[..index], Some(initial.trim().to_owned()))
+        } else {
+            (operands, None)
+        };
         // Legacy "R1 a b 0 2k" has a literal zero placeholder. Never
         // substitute the final token for an unknown or zero-valued global.
-        let operands = match &parts[3..] {
+        let operands = match operands {
             [zero, next, ..]
                 if !next.starts_with(['*', '/', '^', '+', '-'])
                     && Self::finite_literal(zero) == Some(0.0) =>
             {
-                &parts[4..]
+                &operands[1..]
             }
             operands => operands,
         };
-        match operands {
+        let value: Cow<'s, str> = match operands {
             [one] => Cow::Borrowed(one),
             _ => Cow::Owned(operands.join(" ")),
-        }
+        };
+        Ok((value, initial))
     }
 
-    pub(crate) fn parse_passive_value(
+    pub(crate) fn parse_passive(
         parts: &[&str],
         params: &HashMap<String, f64>,
-    ) -> crate::Result<f64> {
-        let operand = Self::passive_operand(parts);
-        Self::scalar_value(&operand, params).map_err(|error| {
-            crate::SpicError::Parse(format!(
-                "invalid passive value '{operand}' for '{}': {error}",
-                parts[0]
-            ))
-        })
+    ) -> crate::Result<(f64, Option<f64>)> {
+        let (operand, initial) = Self::passive_operands(parts)?;
+        let read = |label: &str, text: &str| {
+            Self::scalar_value(text, params).map_err(|error| {
+                crate::SpicError::Parse(format!(
+                    "invalid {label} '{text}' for '{}': {error}",
+                    parts[0]
+                ))
+            })
+        };
+        Ok((
+            read("passive value", &operand)?,
+            initial.as_deref().map(|ic| read("IC", ic)).transpose()?,
+        ))
     }
 
     pub(crate) fn parse_controlled_gain(

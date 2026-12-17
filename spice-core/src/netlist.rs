@@ -134,6 +134,11 @@ pub enum ComponentPayload {
     Passive {
         value: f64,
     },
+    /// Capacitor voltage or inductor current, signed from the first pin to the second.
+    InitializedPassive {
+        value: f64,
+        initial_condition: f64,
+    },
     IndependentSource {
         signal: SourceSignal,
     },

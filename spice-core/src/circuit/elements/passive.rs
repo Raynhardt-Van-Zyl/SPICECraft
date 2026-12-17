@@ -103,6 +103,8 @@ pub struct Capacitor {
     pub node_p: usize,
     pub node_n: usize,
     pub value: f64,
+    /// Instance IC in volts, measured from node_p to node_n.
+    pub initial_voltage: Option<f64>,
 }
 
 impl Capacitor {
@@ -112,6 +114,7 @@ impl Capacitor {
             node_p,
             node_n,
             value: value.abs(),
+            initial_voltage: None,
         }
     }
 }
@@ -186,6 +189,8 @@ pub struct Inductor {
     pub node_p: usize,
     pub node_n: usize,
     pub value: f64,
+    /// Instance IC in amperes, flowing from node_p to node_n.
+    pub initial_current: Option<f64>,
 }
 
 impl Inductor {
@@ -195,6 +200,7 @@ impl Inductor {
             node_p,
             node_n,
             value: value.abs(),
+            initial_current: None,
         }
     }
 }

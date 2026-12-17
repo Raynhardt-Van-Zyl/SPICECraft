@@ -9,9 +9,13 @@ pub(crate) mod transmission;
 
 use super::{
     parameter_sweep::TrialValues, AnalysisSpec, ComponentKind, ComponentPayload, NetlistDocument,
+    SubcircuitPassiveKind,
 };
 use crate::{
-    circuit::Circuit,
+    circuit::{
+        elements::{Capacitor, Inductor, Resistor},
+        Circuit,
+    },
     parser::{AnalysisDirective, ControlBlock, NetlistParser},
     Result, SpicError,
 };
@@ -20,6 +24,41 @@ pub struct AssemblyResult {
     pub circuit: Circuit,
     pub analyses: Vec<AnalysisSpec>,
     pub control_block: Option<ControlBlock>,
+}
+
+impl SubcircuitPassiveKind {
+    // Use the same construction and validation for typed, hierarchical, and
+    // source fallback paths. Device magnitudes and signed ICs are independent.
+    fn add_to_circuit(
+        self,
+        circuit: &mut Circuit,
+        name: &str,
+        (p, n): (usize, usize),
+        (value, initial): (f64, Option<f64>),
+    ) -> Result<()> {
+        if !value.is_finite() || initial.is_some_and(|ic| !ic.is_finite()) {
+            return Err(SpicError::Circuit(format!(
+                "component '{name}' requires a finite value and finite IC"
+            )));
+        }
+        match self {
+            Self::Resistor if initial.is_some() => {
+                return Err(SpicError::Circuit(format!(
+                    "resistor '{name}' does not support IC"
+                )));
+            }
+            Self::Resistor => circuit.add_element(Box::new(Resistor::new(name, p, n, value))),
+            Self::Capacitor => circuit.add_element(Box::new(Capacitor {
+                initial_voltage: initial,
+                ..Capacitor::new(name, p, n, value)
+            })),
+            Self::Inductor => circuit.add_element(Box::new(Inductor {
+                initial_current: initial,
+                ..Inductor::new(name, p, n, value)
+            })),
+        };
+        Ok(())
+    }
 }
 
 pub fn assemble_document(document: &NetlistDocument) -> Result<AssemblyResult> {

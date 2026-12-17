@@ -1,9 +1,9 @@
 use super::{behavioral, models::ModelRegistry, nodes, subcircuits, transmission};
 use crate::circuit::elements::{
-    Capacitor, Inductor, LosslessTransmissionLine, Mosfet, MutualInductor, Resistor, BJT, CCCS,
-    CCVS, VCCS, VCVS,
+    LosslessTransmissionLine, Mosfet, MutualInductor, Resistor, BJT, CCCS, CCVS, VCCS, VCVS,
 };
 use crate::circuit::{Circuit, CurrentControlledSwitch, VoltageControlledSwitch};
+use crate::netlist::SubcircuitPassiveKind as PassiveKind;
 use crate::parser::parser::catalog::NetlistCatalog;
 use crate::parser::parser::types::*;
 use crate::parser::{NetlistParser, ParsedNetlist};
@@ -63,53 +63,16 @@ impl<'a> NetlistParser<'a> {
             let first_char = element_id.chars().next().unwrap_or(' ');
 
             match first_char {
-                'R' => {
-                    if parts.len() >= 4 {
-                        let name = parts[0];
-                        let node_p_name = parts[1];
-                        let node_n_name = parts[2];
-                        let value = Self::parse_passive_value(&parts, &params)?;
-
-                        let node_p =
-                            nodes::get_or_create_node(node_p_name, &mut node_map, &mut flattened);
-                        let node_n =
-                            nodes::get_or_create_node(node_n_name, &mut node_map, &mut flattened);
-
-                        let resistor = Resistor::new(name, node_p, node_n, value);
-                        flattened.add_element(Box::new(resistor));
-                    }
-                }
-                'C' => {
-                    if parts.len() >= 4 {
-                        let name = parts[0];
-                        let node_p_name = parts[1];
-                        let node_n_name = parts[2];
-                        let value = Self::parse_passive_value(&parts, &params)?;
-
-                        let node_p =
-                            nodes::get_or_create_node(node_p_name, &mut node_map, &mut flattened);
-                        let node_n =
-                            nodes::get_or_create_node(node_n_name, &mut node_map, &mut flattened);
-
-                        let capacitor = Capacitor::new(name, node_p, node_n, value);
-                        flattened.add_element(Box::new(capacitor));
-                    }
-                }
-                'L' => {
-                    if parts.len() >= 4 {
-                        let name = parts[0];
-                        let node_p_name = parts[1];
-                        let node_n_name = parts[2];
-                        let value = Self::parse_passive_value(&parts, &params)?;
-
-                        let node_p =
-                            nodes::get_or_create_node(node_p_name, &mut node_map, &mut flattened);
-                        let node_n =
-                            nodes::get_or_create_node(node_n_name, &mut node_map, &mut flattened);
-
-                        let inductor = Inductor::new(name, node_p, node_n, value);
-                        flattened.add_element(Box::new(inductor));
-                    }
+                'R' | 'C' | 'L' if parts.len() >= 4 => {
+                    let kind = match first_char {
+                        'R' => PassiveKind::Resistor,
+                        'C' => PassiveKind::Capacitor,
+                        _ => PassiveKind::Inductor,
+                    };
+                    let values = Self::parse_passive(&parts, &params)?;
+                    let p = nodes::get_or_create_node(parts[1], &mut node_map, &mut flattened);
+                    let n = nodes::get_or_create_node(parts[2], &mut node_map, &mut flattened);
+                    kind.add_to_circuit(&mut flattened, parts[0], (p, n), values)?;
                 }
                 'V' | 'I' if parts.len() >= 4 => {
                     let name = parts[0];

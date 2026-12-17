@@ -11,7 +11,7 @@ use self::{
         add_current_controlled_source, add_voltage_controlled_source, CurrentControlledKind,
         CurrentSenseSource, VoltageControlledKind,
     },
-    linear::{add_current_source, add_two_terminal_passive, add_voltage_source, PassiveKind},
+    linear::{add_current_source, add_voltage_source},
     semiconductors::{add_bjt, add_diode, add_jfet, add_mosfet},
     switches::{add_current_controlled_switch, add_voltage_controlled_switch},
     transmission::{
@@ -25,7 +25,7 @@ use crate::{
         parameter_sweep::TrialValues,
         subcircuit::{ComponentOrigin, ScopeNames, SubcircuitLibrary},
         ComponentKind, ComponentPayload, ControlSpec, LossyLineParams, NetlistDocument,
-        SwitchControlSpec,
+        SubcircuitPassiveKind as PassiveKind, SwitchControlSpec,
     },
     Result, SpicError,
 };
@@ -55,9 +55,11 @@ pub(super) fn assemble_typed_document(
         .components
         .iter()
         .filter_map(|component| match (&component.kind, &component.payload) {
-            (ComponentKind::Inductor, ComponentPayload::Passive { value }) => {
-                Some((component.name.to_uppercase(), *value))
-            }
+            (
+                ComponentKind::Inductor,
+                ComponentPayload::Passive { value }
+                | ComponentPayload::InitializedPassive { value, .. },
+            ) => Some((component.name.to_uppercase(), *value)),
             _ => None,
         })
         .collect::<HashMap<_, _>>();
@@ -71,13 +73,8 @@ pub(super) fn assemble_typed_document(
 
     for (index, component) in document.components.iter().enumerate() {
         let first_element = circuit.elements().len();
-        let trial_value = trial
-            .and_then(|values| values.passives.get(&index))
-            .copied();
         // Edited typed documents can bypass the netlist scalar parser.
-        if let ComponentPayload::Passive { value }
-        | ComponentPayload::ControlledSource { gain: value, .. } = &component.payload
-        {
+        if let ComponentPayload::ControlledSource { gain: value, .. } = &component.payload {
             if !value.is_finite() {
                 return Some(Err(SpicError::Circuit(format!(
                     "component '{}' requires a finite value",
@@ -86,34 +83,28 @@ pub(super) fn assemble_typed_document(
             }
         }
         let result = match (&component.kind, &component.payload) {
-            (ComponentKind::Resistor, ComponentPayload::Passive { value }) => {
-                add_two_terminal_passive(
-                    &mut circuit,
-                    &mut node_map,
-                    &component.name,
-                    &component.pins,
-                    trial_value.unwrap_or(*value),
-                    PassiveKind::Resistor,
-                )
-            }
-            (ComponentKind::Capacitor, ComponentPayload::Passive { value }) => {
-                add_two_terminal_passive(
-                    &mut circuit,
-                    &mut node_map,
-                    &component.name,
-                    &component.pins,
-                    trial_value.unwrap_or(*value),
-                    PassiveKind::Capacitor,
-                )
-            }
-            (ComponentKind::Inductor, ComponentPayload::Passive { value }) => {
-                add_two_terminal_passive(
-                    &mut circuit,
-                    &mut node_map,
-                    &component.name,
-                    &component.pins,
-                    trial_value.unwrap_or(*value),
-                    PassiveKind::Inductor,
+            (
+                ComponentKind::Resistor | ComponentKind::Capacitor | ComponentKind::Inductor,
+                ComponentPayload::Passive { value }
+                | ComponentPayload::InitializedPassive { value, .. },
+            ) => {
+                let kind = match component.kind {
+                    ComponentKind::Resistor => PassiveKind::Resistor,
+                    ComponentKind::Capacitor => PassiveKind::Capacitor,
+                    _ => PassiveKind::Inductor,
+                };
+                let initial = match component.payload {
+                    ComponentPayload::InitializedPassive {
+                        initial_condition, ..
+                    } => Some(initial_condition),
+                    _ => None,
+                };
+                let values = trial
+                    .and_then(|trial| trial.passives.get(&index))
+                    .copied()
+                    .unwrap_or((*value, initial));
+                nodes::two_terminal_nodes(&mut circuit, &mut node_map, &component.pins).and_then(
+                    |nodes| kind.add_to_circuit(&mut circuit, &component.name, nodes, values),
                 )
             }
             (ComponentKind::VoltageSource, ComponentPayload::IndependentSource { signal }) => {
@@ -457,6 +448,9 @@ pub(super) fn supports_direct_assembly(kind: &ComponentKind, payload: &Component
         (
             ComponentKind::Resistor | ComponentKind::Capacitor | ComponentKind::Inductor,
             ComponentPayload::Passive { .. }
+        ) | (
+            ComponentKind::Capacitor | ComponentKind::Inductor,
+            ComponentPayload::InitializedPassive { .. }
         ) | (
             ComponentKind::VoltageSource | ComponentKind::CurrentSource,
             ComponentPayload::IndependentSource { .. }

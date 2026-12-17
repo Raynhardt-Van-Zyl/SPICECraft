@@ -54,7 +54,8 @@ impl<'a> NetlistParser<'a> {
             }
             let element_id = parts[0].to_uppercase();
             if element_id.starts_with('L') {
-                inductor_values.insert(element_id, Self::parse_passive_value(&parts, params)?);
+                let (inductance, _) = Self::parse_passive(&parts, params)?;
+                inductor_values.insert(element_id, inductance);
             }
         }
 

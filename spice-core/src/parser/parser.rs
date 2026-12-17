@@ -303,8 +303,12 @@ fn component_payload(
         ComponentKind::Resistor | ComponentKind::Capacitor | ComponentKind::Inductor
             if fields.len() >= 4 =>
         {
-            ComponentPayload::Passive {
-                value: NetlistParser::parse_passive_value(fields, parameters)?,
+            match NetlistParser::parse_passive(fields, parameters)? {
+                (value, Some(initial_condition)) => ComponentPayload::InitializedPassive {
+                    value,
+                    initial_condition,
+                },
+                (value, None) => ComponentPayload::Passive { value },
             }
         }
         ComponentKind::VoltageSource | ComponentKind::CurrentSource if fields.len() >= 4 => {
