@@ -53,6 +53,17 @@ For a DC sensitivity report, add `.SENS V(out)` to the divider in place of
 `.OP`. The output includes the derivative of the voltage at `out` with respect
 to each resistance and the input voltage.
 
+## Simulate a JFET amplifier
+
+This [common-source stage](spice-core/examples/jfet_amplifier.cir) uses a
+10 V supply, a gate bias of −0.5 V and a 100 nF load capacitor. With a 1 V
+AC drive the output magnitude falls as frequency rises. The DC output is
+about 9.465 V.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/jfet_amplifier.cir
+```
+
 ## Measure a waveform
 
 The [ramp example](spice-core/examples/ramp_measurements.cir) keeps the last

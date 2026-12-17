@@ -23,7 +23,10 @@ of positive current delivered by the sensing voltage source.
   gain in V/V for a voltage source or V/A for a current source. A separate 1 A output
   injection with independent drives suppressed gives the output resistance. Both
   resistances are in ohms. The solver's 1 pS node shunts affect very high impedances.
-  Differential output and current-output directives are unsupported.
+  Use `.TF V(a,b) V1` for a [differential
+  output](spice-core/tests/integration_differential_transfer.rs). The test
+  current flows into a and out of b. Swapping terminals reverses gain and keeps
+  output resistance unchanged. Current-output directives are unsupported.
 
 [DC tests](spice-core/tests/integration_dc_analysis.rs) check the 1 kΩ and 2 kΩ divider,
 a current sink's sign, the diode differential resistance, switch feedback and source
@@ -94,6 +97,25 @@ returns an error.
 diode to the inverse Shockley equation within 2 µV, including series resistance and
 non-default model coefficients.
 
+## Junction field-effect transistors
+
+A [level 1 JFET](spice-core/examples/jfet_amplifier.cir) uses a J card with
+drain, gate, source and an NJF or PJF model. Both use a normalized threshold.
+With the default VTO of −2 V a device conducts at zero gate bias. For a channel
+overdrive u above cutoff and drain voltage x in local channel coordinates,
+`h = min(u,x)` and `Id = BETA × h × (2u − h) × (1 + LAMBDA × x)`.
+[Reversing the leads](spice-core/tests/elements_semiconductor_jfet.rs) changes
+the injecting terminal. The derivative with respect to external drain voltage
+then includes the local transconductance.
+
+Both gate junctions contribute Shockley current and incremental conductance.
+The [transient solver](spice-core/tests/integration_jfet_bias.rs) reevaluates
+the terminal currents at each Newton trial. AC and pole-zero analysis use the
+same biased Jacobian. This quasi-static model runs at 27 °C. Intrinsic storage
+and series resistances are unsupported. Use external components for load
+capacitance and source or drain resistance. The [model tests](spice-core/tests/parser_jfet_models.rs)
+cover invalid values, model selection and nested devices.
+
 ## AC and noise
 
 Use `.AC DEC n start stop` for n intervals per decade or `.AC OCT n start stop`
@@ -137,10 +159,12 @@ and returns volts RMS. Ideal independent sources generate no noise.
 
 Thermal noise uses the selected ambient temperature in kelvin. With no ambient
 setting it defaults to 300 K. The white-noise model includes resistor thermal
-noise, diode shot and series
-resistance noise, independent BJT base and collector shot noise, and the long-channel
+noise, diode shot and series resistance noise, independent BJT base and collector shot noise, and the long-channel
 MOSFET saturation approximation with γ = 2/3. It omits flicker noise and correlations.
-JFET, BSIM3, VDMOS, switches and lossy lines return an unsupported-model error.
+[JFET channel noise](spice-core/tests/integration_jfet_noise.rs) uses
+`4kT × (2/3) × |gm|` in A²/Hz at the DC bias, matching the level 1 NLEV=2
+approximation without a separate gate shot-noise term.
+BSIM3, VDMOS, switches and lossy lines return an unsupported-model error.
 [Noise tests](spice-core/tests/integration_noise.rs) check RC filtering, differential
 measurements, a controlled-source amplifier and a biased diode.
 
@@ -174,7 +198,7 @@ an RLC conjugate pair, a notch with nearly identical pole and zero frequencies,
 and a current-driven unstable circuit.
 
 The dense solver supports up to 512 unknowns. It rejects transmission lines,
-BSIM3, VDMOS, JFETs, nonlinear magnetic cores and time-dependent behavioral gains.
+BSIM3, VDMOS, nonlinear magnetic cores and time-dependent behavioral gains.
 Rank decisions and cancellation of common roots are numerical. Ill-conditioned
 or identically zero transfers may return an error.
 
@@ -327,6 +351,10 @@ before opening the destination. A successful export replaces its contents.
   constraints with named branch currents. Conflicting constraints are errors.
   F and H now take positive current into the controlling source's positive
   terminal. This reverses the previous output sign for both devices.
+- `JFETModel` includes `polarity` with NChannel as the default. For a P-channel
+  device select `JFETPolarity::PChannel`. Match `SubcircuitBodyKind::Jfet` for
+  nested instances. The `DifferentialTransfer` variants of `AnalysisDirective`,
+  `AnalysisSpec` and `AnalysisRequest` keep both voltage terminals.
 - `NetlistDocument` literals now include `temperature_c: Option<f64>`. Use `None`
   for device defaults. Match `SubcircuitBodyKind::Diode` for nested diodes.
 - Construct diodes with `Diode::new` or `Diode::with_params`. Update exhaustive matches
