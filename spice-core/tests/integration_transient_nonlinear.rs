@@ -108,6 +108,9 @@ fn rejected_switch_cycle_does_not_charge_the_capacitor() {
     let out = circuit.get_node_index("out").unwrap() - 1;
     let mut analysis =
         TransientAnalysis::new(1.0, 1.0).with_method(IntegrationMethod::BackwardEuler);
+    // Allow the full PWL ramp in one trial. Otherwise the source change
+    // limit would select a half-step before the Newton retry is exercised.
+    analysis.timestep_controller.reltol = 1.0;
     analysis.timestep_controller.min_timestep = 1.0;
     let failure = analysis.run(&circuit).unwrap_err().to_string();
     assert!(failure.contains("Convergence failed"), "{failure}");

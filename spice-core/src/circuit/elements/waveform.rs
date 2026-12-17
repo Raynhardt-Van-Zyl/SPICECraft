@@ -18,6 +18,9 @@ pub enum SourceWaveform {
         period: f64,
     },
     Pwl {
+        /// Finite (time, value) pairs in nondecreasing time order. At
+        /// repeated knots the first value is the left limit and the last
+        /// value starts the following segment.
         points: Vec<(f64, f64)>,
     },
 }
@@ -172,15 +175,24 @@ impl SourceWaveform {
                     return points[0].1;
                 }
 
-                for window in points.windows(2) {
-                    let (t0, v0) = window[0];
-                    let (t1, v1) = window[1];
-                    if time <= t1 {
-                        return interpolate(time, t0, t1, v0, v1);
-                    }
+                // A strict partition selects the first value at a repeated
+                // knot, and the last value just after it. This lookup runs for
+                // every trial step, including each Newton iteration.
+                let right = points.partition_point(|&(t, _)| t < time);
+                let Some(&(t1, v1)) = points.get(right) else {
+                    return points[points.len() - 1].1;
+                };
+                if right == 0 || time == t1 {
+                    return v1;
                 }
-
-                points.last().map(|(_, value)| *value).unwrap_or(0.0)
+                let (t0, v0) = points[right - 1];
+                // Evaluate from the nearer endpoint. Otherwise a fraction
+                // rounded to one can erase a short remaining interval.
+                if time - t0 <= t1 - time {
+                    interpolate(time, t0, t1, v0, v1)
+                } else {
+                    interpolate(time, t1, t0, v1, v0)
+                }
             }
         }
     }

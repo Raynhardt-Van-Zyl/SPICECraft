@@ -19,9 +19,118 @@ struct SourceEvents {
     // Sorted latest first. Each cap is activated exactly once, at its
     // source delay. A future high-frequency source must not limit earlier steps.
     sine_limits: Vec<(f64, f64)>,
+    // One-shot step bounds after a PWL startup or a discontinuity.
+    pwl_restarts: Vec<(f64, f64)>,
+    // Future ramps sorted by start, latest first. At most one active
+    // ramp per source, even for long tables of imported samples.
+    pwl_ramps: Vec<(f64, f64, f64)>,
+    active_ramps: Vec<(f64, f64)>,
 }
 
 impl SourceEvents {
+    fn schedule_pwl(&mut self, points: &[(f64, f64)], initial: f64, stop: f64, reltol: f64) {
+        let mut knots = points
+            .chunk_by(|a, b| a.0 == b.0)
+            .filter(|group| group[0].0 >= 0.0)
+            .peekable();
+        // At t = 0 the stored circuit state is zero. The source driving
+        // the first interval is the *right* limit if zero is repeated.
+        let initial = knots
+            .next_if(|group| group[0].0 == 0.0)
+            .map_or(initial, |group| group[group.len() - 1].1);
+        if initial != 0.0 {
+            let duration = knots.peek().map_or(stop, |next| next[0].0.min(stop));
+            // An offset introduces an O(h) area error in the linear
+            // reconstruction from the stored zero sample.
+            self.pwl_restarts.push((0.0, duration * reltol));
+        }
+
+        while let Some(group) = knots.next() {
+            let (time, left) = group[0];
+            if time >= stop {
+                break;
+            }
+            if left != group[group.len() - 1].1 {
+                let end = knots.peek().map_or(stop, |next| next[0].0.min(stop));
+                self.pwl_restarts.push((time, (end - time) * reltol));
+            }
+        }
+    }
+
+    fn schedule_ramps(
+        &mut self,
+        points: &[(f64, f64)],
+        initial: f64,
+        final_value: f64,
+        stop: f64,
+        reltol: f64,
+    ) {
+        // A small input can remain below the voltage error floor throughout
+        // an entire ramp. For reactive loads, limit its change per step to
+        // sqrt(reltol) of the source excursion. For i = a*t driving a
+        // capacitor, the startup Euler step adds a*h²/2 excess charge, a
+        // fraction (h/duration)² of a single ramp's total. Dense smooth
+        // traces already resolve this at their actual knots.
+        let mut low = initial.min(final_value);
+        let mut high = initial.max(final_value);
+        for &(time, value) in points {
+            if time >= 0.0 && time < stop {
+                low = low.min(value);
+                high = high.max(value);
+            }
+        }
+        if low == high {
+            return;
+        }
+        let scale = if (high - low).is_finite() { 1.0 } else { 0.5 };
+        let change = (high * scale - low * scale) * reltol.sqrt();
+        for pair in points.windows(2) {
+            let (t0, v0) = pair[0];
+            let (t1, v1) = pair[1];
+            if t0 >= stop || t1 <= 0.0 || t0 == t1 {
+                continue;
+            }
+            let a = if t0 < 0.0 { initial } else { v0 };
+            let b = if t1 > stop { final_value } else { v1 };
+            let delta = (a * scale - b * scale).abs();
+            if delta > change {
+                let start = t0.max(0.0);
+                let end = t1.min(stop);
+                let limit = (end - start) * (change / delta);
+                self.pwl_ramps.push((start, end, limit));
+            }
+        }
+    }
+
+    fn ramp_limit(&mut self, time: f64) -> f64 {
+        self.active_ramps.retain(|&(end, _)| time < end);
+        while self
+            .pwl_ramps
+            .last()
+            .is_some_and(|&(start, _, _)| start <= time)
+        {
+            let (_, end, limit) = self.pwl_ramps.pop().unwrap();
+            self.active_ramps.push((end, limit));
+        }
+        self.active_ramps
+            .iter()
+            .map(|&(_, h)| h)
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    fn take_restart(&mut self, time: f64) -> Option<f64> {
+        let mut limit = None;
+        while self
+            .pwl_restarts
+            .last()
+            .is_some_and(|&(start, _)| start <= time)
+        {
+            let (_, step) = self.pwl_restarts.pop().unwrap();
+            limit = Some(step.min(limit.unwrap_or(f64::INFINITY)));
+        }
+        limit
+    }
+
     fn activate(&mut self, time: f64, mut limit: f64) -> f64 {
         while self
             .sine_limits
@@ -150,6 +259,15 @@ impl TransientAnalysis {
             // would grow retries and could send them straight back to a failed edge.
             active_limit = events.activate(t, active_limit);
             dt = dt.min(active_limit);
+            let mut pwl_limit = events.ramp_limit(t);
+            if let Some(limit) = events.take_restart(t) {
+                // The accepted derivative at a jump belongs to its left
+                // limit. Restart with Euler on the right without resetting
+                // capacitor voltages or inductor currents.
+                state.integration.previous_step = None;
+                pwl_limit = pwl_limit.min(limit);
+            }
+            dt = dt.min(clamp_step(pwl_limit.max(t.next_up() - t)));
             let event = events.breakpoints.next_breakpoint(t);
             let mut boundary = event.unwrap_or(self.stop_time);
             if t < start_time {
@@ -255,7 +373,10 @@ impl TransientAnalysis {
 
     fn source_events(&self, circuit: &Circuit) -> Result<SourceEvents> {
         let mut events = SourceEvents::default();
-        let bp = &mut events.breakpoints;
+        let reactive = circuit
+            .elements()
+            .iter()
+            .any(|element| element.as_any().is::<Capacitor>() || element.as_any().is::<Inductor>());
         for element in circuit.elements() {
             let waveform = element
                 .as_any()
@@ -304,6 +425,30 @@ impl TransientAnalysis {
                         element.get_name()
                     )));
                 }
+                if let SourceWaveform::Pwl { points } = waveform {
+                    if points.is_empty()
+                        || points.iter().any(|(t, v)| !t.is_finite() || !v.is_finite())
+                        || points.windows(2).any(|w| w[0].0 > w[1].0)
+                    {
+                        return Err(SpicError::Analysis(format!(
+                            "PWL source {} requires finite points in nondecreasing time order",
+                            element.get_name()
+                        )));
+                    }
+                    let initial = waveform.value_at(0.0);
+                    let reltol = self.timestep_controller.reltol;
+                    events.schedule_pwl(points, initial, self.stop_time, reltol);
+                    if reactive {
+                        events.schedule_ramps(
+                            points,
+                            initial,
+                            waveform.value_at(self.stop_time),
+                            self.stop_time,
+                            reltol,
+                        );
+                    }
+                }
+                let bp = &mut events.breakpoints;
                 bp.add_breakpoints(&waveform.breakpoints_until(self.stop_time));
                 if bp.len() > MAX_STEPS {
                     bp.finalize();
@@ -315,7 +460,9 @@ impl TransientAnalysis {
                 }
             }
         }
-        bp.finalize();
+        events.breakpoints.finalize();
+        events.pwl_ramps.sort_by(|a, b| b.0.total_cmp(&a.0));
+        events.pwl_restarts.sort_by(|a, b| b.0.total_cmp(&a.0));
         events.sine_limits.sort_by(|a, b| b.0.total_cmp(&a.0));
         Ok(events)
     }

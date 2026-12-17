@@ -164,6 +164,14 @@ to `sqrt(8 × reltol) / (2πf)` when smaller, to bound the piecewise-linear
 interpolation error for an undamped sine. This cap can override the usual
 minimum step. A run that would exceed the step budget returns an error.
 
+[Piecewise-linear inputs](spice-core/tests/integration_pwl.rs) use the left
+value at repeated timestamps and the right value for the following segment.
+After a jump the solver restarts with backward Euler and retains stored charge
+and flux. For reactive circuits the controller limits a ramp's change per step
+to `sqrt(reltol)` times the source range over the run, subject to the minimum
+time step. This improves sampling of small ramps that fall below the ordinary
+voltage tolerance.
+
 `.TRAN step stop [start [max_step]]` and `.TRANS` integrate from zero. A nonzero
 start keeps only the requested [output window](spice-core/tests/integration_transient_window.rs)
 with the original absolute times, including both ends. A maximum step applies before
