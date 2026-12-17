@@ -46,6 +46,7 @@ fn invalid_supply_specs_keep_the_source_name_and_error() {
         "V1 in 0 AC 1e999",
         "I1 in 0 1m bogus",
         "V1 in 0 SIN(0 1)",
+        "V1 in 0 SIN(1e308 1e308 1k 1u 0 90)",
         "V1 in 0 PWL(0 3 1m)",
         "I1 in 0 PULSE(0 1",
     ] {
@@ -91,4 +92,23 @@ fn implicit_pwl_bias_uses_the_first_voltage_instead_of_the_timestamp() {
         .unwrap();
     assert_eq!(source.value, 4.);
     assert_eq!(source.ac_magnitude, 2.);
+}
+
+#[test]
+fn sine_bias_tracks_elapsed_time_for_zero_and_negative_delays() {
+    let circuit =
+        parse_netlist("V1 now 0 AC 3 45 SIN(2 3 1k 0 1k 30)\nI1 0 early SIN(2 3 1k -100u 1k 30)")
+            .unwrap();
+    let v = circuit.elements()[0]
+        .as_any()
+        .downcast_ref::<VoltageSource>()
+        .unwrap();
+    let i = circuit.elements()[1]
+        .as_any()
+        .downcast_ref::<CurrentSource>()
+        .unwrap();
+    assert_eq!((v.ac_magnitude, v.ac_phase), (3., 45.));
+    assert!((v.value - 3.5).abs() < 1e-14);
+    let expected = 2. + 3. * (-0.1_f64).exp() * 66_f64.to_radians().sin();
+    assert!((i.value - expected).abs() < 1e-14);
 }

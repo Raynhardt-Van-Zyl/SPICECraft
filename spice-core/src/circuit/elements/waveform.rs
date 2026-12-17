@@ -114,11 +114,9 @@ impl SourceWaveform {
                 damping,
                 phase_deg,
             } => {
-                if time < delay {
-                    return offset;
-                }
-
-                let elapsed = time - delay;
+                // Hold the phase-shifted initial value through TD. Both the
+                // oscillation and the damping clock start at the delay.
+                let elapsed = if time < delay { 0.0 } else { time - delay };
                 // Discard complete turns before adding the phase. The fused
                 // residual retains fractional turns lost by rounding f * t.
                 let turns = frequency * elapsed;

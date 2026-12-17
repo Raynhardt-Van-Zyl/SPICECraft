@@ -93,7 +93,7 @@ fn sine_keeps_delayed_phase_after_many_cycles_and_at_high_frequency() {
         phase_deg: 90.0,
     };
     let wave = sine(2.0_f64.powi(52) + 1.0, 1.0);
-    assert_eq!(wave.value_at(0.5), 2.0);
+    assert_eq!(wave.value_at(0.5), 5.0);
     assert_eq!(wave.value_at(1.0), 5.0);
     // 1.5 times an odd integer is a whole number of turns plus a half.
     assert_eq!(wave.value_at(2.5), -1.0);
@@ -101,4 +101,22 @@ fn sine_keeps_delayed_phase_after_many_cycles_and_at_high_frequency() {
     assert_eq!(fast.value_at(0.0), 5.0);
     assert_eq!(fast.value_at(f64::MIN_POSITIVE), 5.0);
     assert_eq!(fast.value_at(2.0), 5.0);
+}
+
+#[test]
+fn delayed_damped_sine_is_continuous_and_damping_starts_at_the_delay() {
+    let delay = 100e-6_f64;
+    let wave = SourceWaveform::Sin {
+        offset: 2.,
+        amplitude: 3.,
+        frequency: 1e3,
+        delay,
+        damping: 1e3,
+        phase_deg: -30.,
+    };
+    for t in [0., delay * 0.5, delay.next_down(), delay, delay.next_up()] {
+        assert!((wave.value_at(t) - 0.5).abs() < 1e-14, "{t}");
+    }
+    let expected = 2. + 3. * (-0.25_f64).exp() * 60_f64.to_radians().sin();
+    assert!((wave.value_at(delay + 250e-6) - expected).abs() < 1e-14);
 }

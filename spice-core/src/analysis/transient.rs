@@ -36,28 +36,20 @@ struct SourceEvents {
 
 impl SourceEvents {
     fn schedule_jumps(&mut self, waveform: &SourceWaveform, times: &[f64]) {
-        match waveform {
-            SourceWaveform::Sin {
-                amplitude,
-                phase_deg,
-                ..
-            } if *amplitude != 0.0 && phase_deg % 180.0 != 0.0 => {
-                self.jumps.add_breakpoints(times);
+        let SourceWaveform::Pulse { rise, fall, .. } = waveform else {
+            return;
+        };
+        if *rise != 0.0 && *fall != 0.0 {
+            return;
+        }
+        // Before deduplication a zero-duration edge contributes two
+        // identical times. Reuse the pulse clock's exact rounded times
+        // on every cycle. Ignore e.g. a zero-width pulse with no jump.
+        for pair in times.windows(2) {
+            let time = pair[0];
+            if time == pair[1] && waveform.value_at(time.next_down()) != waveform.value_at(time) {
+                self.jumps.add_breakpoint(time);
             }
-            SourceWaveform::Pulse { rise, fall, .. } if *rise == 0.0 || *fall == 0.0 => {
-                // Before deduplication a zero-duration edge contributes two
-                // identical times. Reuse the pulse clock's exact rounded times
-                // on every cycle. Ignore e.g. a zero-width pulse with no jump.
-                for pair in times.windows(2) {
-                    let time = pair[0];
-                    if time == pair[1]
-                        && waveform.value_at(time.next_down()) != waveform.value_at(time)
-                    {
-                        self.jumps.add_breakpoint(time);
-                    }
-                }
-            }
-            _ => {}
         }
     }
 

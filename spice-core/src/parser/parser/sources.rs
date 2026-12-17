@@ -76,15 +76,7 @@ impl<'a> super::NetlistParser<'a> {
                         .position(|part| part.ends_with(')'))
                         .map(|n| i + n + 1)
                         .ok_or_else(|| SpicError::Parse("unterminated source waveform".into()))?;
-                    let wave = Self::parse_source_waveform(&parts[i..end], params)?;
-                    if !saw_dc {
-                        spec.dc_value = match &wave {
-                            SourceWaveform::Sin { offset, .. } => *offset,
-                            SourceWaveform::Pulse { initial, .. } => *initial,
-                            SourceWaveform::Pwl { .. } => wave.value_at(0.0),
-                        };
-                    }
-                    spec.waveform = Some(wave);
+                    spec.waveform = Some(Self::parse_source_waveform(&parts[i..end], params)?);
                     i = end;
                 }
                 _ if i == 0 => {
@@ -101,6 +93,17 @@ impl<'a> super::NetlistParser<'a> {
             }
         }
 
+        if !saw_dc {
+            if let Some(wave) = &spec.waveform {
+                spec.dc_value = match wave {
+                    SourceWaveform::Pulse { initial, .. } => *initial,
+                    SourceWaveform::Sin { .. } | SourceWaveform::Pwl { .. } => wave.value_at(0.0),
+                };
+                if !spec.dc_value.is_finite() {
+                    return Err(SpicError::Parse("non-finite initial source value".into()));
+                }
+            }
+        }
         Ok(spec)
     }
 

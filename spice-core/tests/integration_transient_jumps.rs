@@ -69,27 +69,31 @@ fn repeated_ideal_current_pulses_deliver_only_their_specified_charge() {
 }
 
 #[test]
-fn a_delayed_cosine_preserves_inductor_current_at_the_phase_jump() {
+fn a_delayed_cosine_preserves_the_current_established_before_oscillation() {
     let circuit =
         parse_netlist("V1 in 0 SIN(0 1 1k 100u 0 90)\nL1 in out 10m\nR1 out 0 1k\n").unwrap();
     let input = circuit.get_node_index("in").unwrap() - 1;
     let out = circuit.get_node_index("out").unwrap() - 1;
-    let trace = TransientAnalysis::new(102e-6, 50e-9).run(&circuit).unwrap();
+    let trace = TransientAnalysis::new(102e-6, 50e-9)
+        .run_window(&circuit, 0., Some(50e-9))
+        .unwrap();
     let edge = at(&trace, 100e-6);
-    assert_eq!(trace.voltages[edge - 1][input], 0.0);
+    assert_eq!(trace.voltages[edge - 1][input], 1.0);
     assert_eq!(trace.voltages[edge][input], 1.0);
-    assert!(trace.voltages[edge][out].abs() < 1e-8);
-    // tau dy/dt + y = cos(omega*t), with y = I(L1)*R1 and y(0) = 0.
+    // With zero startup, 1 V drives the RL circuit throughout the delay.
+    // At TD the resistor voltage is 1 - exp(-TD/tau). The cosine's
+    // particular solution at that instant is 1 / (1 + (omega*tau)^2).
     let tau = 10e-6;
     let omega = std::f64::consts::TAU * 1e3;
+    let gain = 1.0 / (1.0 + (omega * tau).powi(2));
+    let initial = -(-100e-6 / tau).exp_m1();
     for (&t, v) in trace.time_points[edge..]
         .iter()
         .zip(&trace.voltages[edge..])
     {
         let elapsed = t - 100e-6;
         let (sin, cos) = (omega * elapsed).sin_cos();
-        let expected =
-            (cos + omega * tau * sin - (-elapsed / tau).exp()) / (1.0 + (omega * tau).powi(2));
+        let expected = gain * (cos + omega * tau * sin) + (initial - gain) * (-elapsed / tau).exp();
         assert!(
             (v[out] - expected).abs() < 1e-7,
             "at {t}: {} vs {expected}",
