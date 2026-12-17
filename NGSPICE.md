@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 66 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,159 scalar
+The 69 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,371 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -30,6 +30,9 @@ control commands or output conventions.
 | NPN base-emitter and PNP base-collector depletion capacitance at 1 MHz | 1e−8 relative at each bias |
 | NPN and PNP transit times, capacitance from each terminal current at 1 MHz | Larger of 1e−21 F and 10 ppm relative |
 | NPN and PNP forward and reverse operation, nine base voltage samples per current ramp | 2 µV absolute |
+| NPN and PNP Early effect, 24 loaded operating points | 25 µV absolute |
+| BJT Early effect with transit times at 10 MHz, 144 terminal current components | Larger of 5 pA and 15 ppm relative |
+| BJT collector ramps, 44 changes in filtered base current readout | 2 µV absolute |
 | NJF and PJF amplifier output and signed AC supply current in saturation and the linear region | 1 µV absolute on DC bias and 1 ppm per AC component at 1 kHz |
 | NJF and PJF gate-source and gate-drain capacitances at −40, 27 and 85 °C | 1e−7 relative at 1 MHz |
 | NJF and PJF common-source amplifiers with gate-drain feedback at 27 and 85 °C | 1 ppm per gate and drain voltage component at 1 MHz |
@@ -222,6 +225,30 @@ base received a 1 mV peak drive at 10 MHz. Changing `TR` from zero to 10 ns
 changed the AC base current from 31.72 µA to 50.94 µA. The second and third
 harmonics in `.DISTO` stayed unchanged, suggesting that this calculation
 omits the nonlinear reverse transit charge.
+
+## BJT Early effect
+
+The DC tests connect a 1 kΩ load to the collector or emitter, hold the base
+at 0.65 V and use a 4 V supply. For PNP devices the voltages change sign.
+The tests omit both Early voltages, set both to zero, set either alone,
+then set both to positive or negative values. The 25 µV allowance covers
+the effect of thermal voltage on the load current.
+
+At 10 MHz, three separate unit drives give the full complex terminal
+admittance matrix. Each drive measures the current into all three voltage
+sources. Both polarities use `TF=2n TR=5n` at four bias points, including
+forward and reverse operation and two cases with both junctions conducting.
+Driving the collector changes the forward charge at fixed base-emitter
+voltage. The imaginary part of the emitter current isolates that coupling.
+
+The transient test holds the base-emitter voltage at 0.65 V in the forward
+direction and ramps the collector voltage magnitude from 1.2 V to 2.2 V
+and back. Each ramp takes 10 ns. The base-collector junction stays reverse
+biased. The resulting change in base current is
+`TF × IF × (dVc/dt) / VAF`, where `IF` is the forward transport current.
+A controlled source copies the current into a 1 kΩ resistor in parallel with
+2 pF. Both simulators must match the analytic 2 ns response to the two
+current pulses. Changing `VAF` from 35 V to −35 V reverses the response.
 
 ## Level 1 JFETs
 

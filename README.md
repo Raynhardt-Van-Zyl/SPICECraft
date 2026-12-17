@@ -72,6 +72,15 @@ zero at 110 ns.
 cargo run --locked --quiet --bin spicecraft -- spice-core/examples/bjt_turnoff.cir
 ```
 
+The [Early-effect example](spice-core/examples/bjt_early.cir) sweeps the
+supply from 1 V to 5 V with a fixed base voltage. At 5 V the collector
+reads 4.530 V with `VAF=10 VAR=20` and 4.662 V with both parameters omitted.
+Their difference shows the change in collector current through the 10 kΩ loads.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/bjt_early.cir
+```
+
 ## Measure weak-signal distortion
 
 Run the [biased diode](spice-core/examples/diode_distortion.cir) with a 1 mV

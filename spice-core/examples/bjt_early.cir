@@ -1,0 +1,11 @@
+.TITLE Collector voltage with and without base-width modulation
+Vb b 0 0.42
+Vcc rail 0 5
+Rc rail out 10k
+Rref rail ref 10k
+Q1 out b 0 early
+Q2 ref b 0 ideal
+.MODEL early NPN(IS=3p BF=17 BR=4 VAF=10 VAR=20)
+.MODEL ideal NPN(IS=3p BF=17 BR=4)
+.DC Vcc 1 5 1
+.END

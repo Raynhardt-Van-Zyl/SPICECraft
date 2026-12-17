@@ -1461,6 +1461,137 @@ fn bjt_transit_time_discharge_after_base_current_ramp() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn bjt_early_effect_loaded_operating_point() {
+    for (kind, sign) in [("NPN", 1.0), ("PNP", -1.0)] {
+        for pins in ["out b 0", "0 b out"] {
+            for model in [
+                "",
+                "VAF=0 VAR=0",
+                "VAF=35",
+                "VAR=9",
+                "VAF=35 VAR=9",
+                "VAF=-35 VAR=-9",
+            ] {
+                let deck = format!(
+                    "* Loaded BJT\nVB b 0 {}\nVS rail 0 {}\nRL rail out 1k\nQ1 {pins} 0 QM\n\
+                     .MODEL QM {kind}(IS=2e-14 BF=5 BR=2 {model})\n.OP\n",
+                    sign * 0.65,
+                    sign * 4.0
+                );
+                let mut session = SimulationSession::from_netlist(&deck).unwrap();
+                let RunOutput::OperatingPoint { voltages, .. } =
+                    session.run(AnalysisRequest::Infer).unwrap()
+                else {
+                    panic!("expected operating point")
+                };
+                let [sample] = ngspice(&deck, "run", ["v(out)"]);
+                let actual = real_node_value(session.circuit(), &voltages, "out").unwrap();
+                compare(
+                    &format!("{kind} Q1 {pins} {model} DC output (V)"),
+                    actual,
+                    sample,
+                    25e-6,
+                    0.0,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn bjt_early_effect_complex_terminal_matrix() {
+    // Excite each terminal separately. In particular, driving the collector
+    // changes forward charge at fixed Vbe. This appears in Im(I(VE)).
+    for (kind, sign) in [("NPN", 1.0), ("PNP", -1.0)] {
+        for (be, bc, vaf, var) in [
+            (0.65, -1.2, 35, 9),
+            (0.65, 0.60, 35, 9),
+            (0.60, 0.65, -35, -9),
+            (-0.60, 0.65, -20, -9),
+        ] {
+            for drive in ["vb", "vc", "ve"] {
+                let deck = format!(
+                    "* BJT terminal admittance\nVB b 0 DC 0 AC {}\nVC c 0 DC {} AC {}\n\
+                     VE e 0 DC {} AC {}\nQ1 c b e 0 QM\n\
+                     .MODEL QM {kind}(IS=2e-14 BF=5 BR=2 TF=2n TR=5n VAF={vaf} VAR={var})\n",
+                    u8::from(drive == "vb"),
+                    -sign * bc,
+                    u8::from(drive == "vc"),
+                    -sign * be,
+                    u8::from(drive == "ve")
+                );
+                let session = SimulationSession::from_netlist(&deck).unwrap();
+                let ac = ACAnalysis::new(10e6, 10e6, 1)
+                    .run(session.circuit())
+                    .unwrap();
+                let branches = ["vb", "vc", "ve"];
+                let probes: [String; 6] = std::array::from_fn(|i| {
+                    format!("{}(i({}))", ["real", "imag"][i % 2], branches[i / 2])
+                });
+                let reference = ngspice(&deck, "ac lin 1 10meg 10meg", probes);
+                for (name, &[re, im]) in branches.into_iter().zip(reference.as_chunks::<2>().0) {
+                    let current = ac[0].branch_currents[name];
+                    for (part, actual, sample) in
+                        [("real", current.re, re), ("imag", current.im, im)]
+                    {
+                        let label =
+                            format!("{kind} Vbe={be} Vbc={bc} {drive} drive, {part} I({name}) (A)");
+                        compare(&label, actual, sample, 5e-12, 1.5e-5);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn bjt_early_effect_collector_ramp_changes_base_charge() {
+    for (kind, sign) in [("NPN", 1.0), ("PNP", -1.0)] {
+        let low = sign * 1.2;
+        let high = sign * 2.2;
+        for vaf in [35, -35] {
+            let deck = format!(
+                "* Collector ramp\nVB b 0 {}\n\
+                 VC c 0 PWL(0 {low} 5n {low} 15n {high} 25n {high} 35n {low} 45n {low})\n\
+                 Q1 c b 0 0 QM\n.MODEL QM {kind}(IS=2e-14 BF=5 BR=2 TF=2n TR=5n VAF={vaf} VAR=9)\n\
+                 F1 out 0 VB 1\nR1 out 0 1k\nC1 out 0 2p\n.TRAN 100p 45n 0 10p\n",
+                sign * 0.65
+            );
+            let mut session = SimulationSession::from_netlist(&deck).unwrap();
+            let RunOutput::Transient { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+            else {
+                panic!("expected transient output")
+            };
+            let out = session.circuit().get_node_index("out").unwrap() - 1;
+            assert_eq!(result.time_points.last(), Some(&45e-9));
+            let ns = [5, 6, 10, 15, 18, 24, 26, 30, 35, 38, 45];
+            let reference = ngspice(
+                &deck,
+                "run\nlinearize v(out)",
+                ns.map(|t| format!("v(out)[{}] - v(out)[0]", t * 10)),
+            );
+            // With fixed Vbe and negligible BC current the extra base
+            // current is TF × IF × (dVc/dt) / VAF. F1 copies the base
+            // current into a 1 kΩ readout with a 2 ns time constant.
+            let forward = 2e-14 * (0.65 / VT_27C).exp_m1();
+            let amplitude = 1e3 * 2e-9 * forward * sign * 1e8 / f64::from(vaf);
+            for (tick, sample) in ns.into_iter().zip(reference) {
+                let t = f64::from(tick);
+                let step = |edge: f64| -(-(t - edge).max(0.0) / 2.0).exp_m1();
+                let exact = amplitude * (step(5.0) - step(15.0) - step(25.0) + step(35.0));
+                let actual = transient_voltage(&result, out, (t * 1e-9).min(45e-9))
+                    - result.voltages[0][out];
+                let label = format!("{kind} VAF={vaf} collector ramp readout change at {tick} ns");
+                compare_startup(&label, actual, sample, exact, 2e-6);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn bjt_base_ramp_crosses_depletion_boundary() {
     let deck = "* NPN base-emitter depletion\n\
         V1 in 0 PWL(0 0 500n -0.6 1.5u -0.6 2.5u 0.45 7u 0.45)\n\

@@ -388,8 +388,8 @@ Ebers–Moll transport model the signed charge is `s × τ × IS × expm1(sV/VT)
 where `s` is +1 for NPN and −1 for PNP. `IS` and `VT` use the operating
 temperature. The corresponding capacitance is `τ × IS × exp(sV/VT) / VT`.
 The transport current uses the full saturation current before division by
-`BF` or `BR`. This model assumes unit normalized base charge. It omits
-Early-effect and high-current corrections.
+`BF` or `BR`. The formula above applies when the Early effect is disabled.
+The model omits high-current rolloff.
 
 [AC and pole-zero tests](spice-core/tests/integration_bjt_transit_ac.rs)
 check both bias directions and the contribution of graded depletion.
@@ -399,6 +399,31 @@ in the [turn-off example](spice-core/examples/bjt_turnoff.cir).
 [Distortion tests](spice-core/tests/integration_bjt_transit_distortion.rs)
 use analytical derivatives for both junctions. The reverse contribution
 differs from [ngspice 44.2](NGSPICE.md).
+
+### Bipolar Early effect
+
+Use `VAF` (alias `VA`) for forward Early voltage and `VAR` (alias `VB`) for
+reverse Early voltage in volts. Both [default to zero](spice-core/tests/parser_bjt_early.rs),
+disabling that direction. Signed values are accepted if their reciprocals
+are finite. For multiple assignments the last spelling in the model wins.
+
+With forward-positive junction voltages `u = s × Vbe` and `v = s × Vbc`,
+the reciprocal normalized base charge is `D = 1 − v/VAF − u/VAR`.
+Omit each term with a zero denominator. The collector-to-emitter transport
+current is multiplied by D. The base recombination currents retain their
+original values. [DC and AC tests](spice-core/tests/integration_bjt_early_ac.rs)
+also check the resulting gain, output noise and transfer poles and zeros.
+
+For `u > 0`, D multiplies the forward diffusion charge. A changing
+collector voltage can therefore cause [base-emitter displacement current](spice-core/tests/integration_bjt_early_transient.rs)
+even with the base and emitter voltages held constant. Reverse diffusion
+charge is independent of D. [Distortion](spice-core/tests/integration_bjt_early_distortion.rs)
+includes mixed second- and third-order terms. With active Early modulation
+and nonzero `TF`, bias within 1 µV of the forward-charge transition at
+zero Vbe is rejected for distortion because the derivative depends on
+which side is selected.
+
+### Behavioral sources and measurements
 
 [Affine behavioral sources](spice-core/tests/integration_behavioral_transient.rs)
 can reference node voltages and branch currents during a trial, including feedback
@@ -624,5 +649,10 @@ evaluate to finite constants using the netlist parameters.
 - Unspecified `CJE` and `CJC` now default to zero. Set
   `CJE=0.5p CJC=0.5p MJE=0 MJC=0` to retain the previous AC capacitances. Negative capacitances and nonzero
   legacy leakage factors `C2` and `C4` are rejected.
+- `BJT::ebers_moll` now uses the solver's current signs and terminal order.
+  It returns collector, base and emitter currents, then the collector-current
+  slopes with respect to Vbe at fixed Vbc and Vc at fixed base and emitter.
+  The old helper used a separate calculation that ignored polarity and
+  returned the currents in a different order.
 - `BJTModel` literals now include `mje`, `mjc`, `fc`, `eg`, `xti`, `xtb` and `temperature_c`. Prefer
   `..BJTModel::default()` when using the nominal model.
