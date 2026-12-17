@@ -185,6 +185,16 @@ The output falls from 6 V to 4.5 V to 3.6 V. On the
 step with `.DC TEMP -40 85 25` to sweep the operating temperature in degrees Celsius.
 Each sweep restores the original circuit.
 
+Add a second range to repeat a sweep under several operating conditions. The
+[BJT output curves](spice-core/examples/bjt_curves.cir) example uses
+`.DC Vce 0 5 0.1 Ib 10u 30u 10u` to generate 51 collector voltages at each of
+three base currents. At 5 V the `ic_ma` column reads 1.086, 2.171 and 3.255.
+A current-controlled voltage source converts each milliampere to one volt.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/bjt_curves.cir > curves.csv
+```
+
 Use `.TITLE` when a title could also be a valid component, such as `Fgain out ref Vsense 2`.
 The parser accepts titleless decks and uses the first line's syntax to recognize a component.
 A numbered identifier or a braced value can help disambiguate an all-word first line.

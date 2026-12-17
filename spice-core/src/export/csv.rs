@@ -1,4 +1,4 @@
-use super::{chrono_lite_date, SweepAxis};
+use super::{chrono_lite_date, validate_grid, validate_nested_targets, SweepAxis};
 use crate::{
     analysis::{DistoResult, FourierResult, PZResult, SensResult},
     engine::RunOutput,
@@ -292,6 +292,21 @@ fn validate_output(output: &RunOutput) -> io::Result<()> {
             nodes,
             &result.node_voltages,
         ),
+        RunOutput::NestedDcSweep { nodes, result } => {
+            validate_nested_targets(&result.inner_name, &result.outer_name)?;
+            validate_grid(
+                [
+                    result.inner_values.as_slice(),
+                    result.outer_values.as_slice(),
+                ],
+                result.node_voltages.len(),
+            )?;
+            for (index, row) in result.node_voltages.iter().enumerate() {
+                validate_row("nested DC sweep", index, nodes, row.len())?;
+                finite("nested DC sweep", index, row.iter().copied())?;
+            }
+            Ok(())
+        }
         RunOutput::Ac {
             nodes,
             points,
@@ -382,8 +397,18 @@ fn sweep_header(axis: SweepAxis<'_>) -> String {
     match axis {
         SweepAxis::Temperature => "Temperature (degC)".into(),
         SweepAxis::Resistance(name) => format!("Resistance ({name}, ohm)"),
-        SweepAxis::Source(name) => format!("Source ({name})"),
+        SweepAxis::Voltage(name) | SweepAxis::Current(name) | SweepAxis::Source(name) => {
+            format!("Source ({name})")
+        }
         SweepAxis::Parameter(name) => format!("Parameter ({name})"),
+    }
+}
+
+fn nested_header(target: &str) -> String {
+    match SweepAxis::dc(target) {
+        SweepAxis::Voltage(name) => format!("Voltage ({name}, V)"),
+        SweepAxis::Current(name) => format!("Current ({name}, A)"),
+        other => sweep_header(other),
     }
 }
 
@@ -398,6 +423,19 @@ fn write_validated(writer: &mut impl Write, output: &RunOutput) -> io::Result<()
                 nodes,
                 &result.node_voltages,
             )?;
+        }
+        RunOutput::NestedDcSweep { nodes, result } => {
+            let inner = nested_header(&result.inner_name);
+            let outer = nested_header(&result.outer_name);
+            write_header(writer, [inner.as_str(), outer.as_str()], nodes, &[""])?;
+            let width = result.inner_values.len();
+            for (index, row) in result.node_voltages.iter().enumerate() {
+                let xy = [
+                    result.inner_values[index % width],
+                    result.outer_values[index / width],
+                ];
+                write_values(writer, xy.into_iter().chain(row.iter().copied()))?;
+            }
         }
         RunOutput::Ac { nodes, results, .. } => {
             write_ac(
@@ -557,14 +595,15 @@ fn write_text(writer: &mut impl Write, name: &str, suffix: &str) -> io::Result<(
     }
 }
 
-fn write_header(
+fn write_header<'a>(
     writer: &mut impl Write,
-    axis: Option<&str>,
+    axes: impl IntoIterator<Item = &'a str>,
     node_names: &[String],
     suffixes: &[&str],
 ) -> io::Result<()> {
     let mut separator = "";
-    if let Some(axis) = axis {
+    for axis in axes {
+        write!(writer, "{separator}")?;
         write_text(writer, axis, "")?;
         separator = ",";
     }

@@ -17,6 +17,10 @@ pub enum AnalysisDirective {
         stop: f64,
         step: f64,
     },
+    NestedDcSweep {
+        inner: crate::netlist::DcSweepRange,
+        outer: crate::netlist::DcSweepRange,
+    },
     Ac {
         sweep: AcSweep,
         points: usize,

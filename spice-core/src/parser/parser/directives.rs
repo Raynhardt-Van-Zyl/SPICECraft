@@ -1,5 +1,5 @@
 use super::{AcSweep, AnalysisDirective};
-use crate::netlist::{DistortionSweep, ParameterStep, VoltageNoiseSweep};
+use crate::netlist::{DcSweepRange, DistortionSweep, ParameterStep, VoltageNoiseSweep};
 use crate::SpicError;
 use std::collections::HashMap;
 
@@ -51,7 +51,7 @@ impl<'a> super::NetlistParser<'a> {
         Ok(match keyword.as_str() {
             "OP" => Some(AnalysisDirective::Op),
             "TF" => Some(parse_transfer_function(&parts)?),
-            "DC" => Some(parse_dc_sweep(&parts, params)?),
+            "DC" => Some(parse_dc_sweep(&parts[1..], params)?),
             "AC" => Some(parse_ac_sweep(&parts, params)?),
             "TRAN" | "TRANS" => Some(parse_transient(&parts, params)?),
             "MEASURE" | "MEAS" => Some(AnalysisDirective::Measure(line.to_string())),
@@ -158,20 +158,35 @@ fn parse_transfer_function(parts: &[&str]) -> crate::Result<AnalysisDirective> {
 }
 
 fn parse_dc_sweep(
-    parts: &[&str],
+    operands: &[&str],
     params: &HashMap<String, f64>,
 ) -> crate::Result<AnalysisDirective> {
-    let [_, source, start, stop, step] = parts else {
-        return Err(SpicError::Parse(
-            ".DC requires one target, start, stop and step".into(),
-        ));
+    let range = |fields: &[&str]| {
+        let [target, start, stop, step] = fields else {
+            return Err(SpicError::Parse(
+                ".DC requires one or two targets, each followed by start, stop and step".into(),
+            ));
+        };
+        Ok(DcSweepRange {
+            target: (*target).to_owned(),
+            start: analysis_operand(params, ".DC", "start", start)?,
+            stop: analysis_operand(params, ".DC", "stop", stop)?,
+            step: analysis_operand(params, ".DC", "step", step)?,
+        })
     };
-
+    if operands.len() == 8 {
+        let (inner, outer) = operands.split_at(4);
+        return Ok(AnalysisDirective::NestedDcSweep {
+            inner: range(inner)?,
+            outer: range(outer)?,
+        });
+    }
+    let single = range(operands)?;
     Ok(AnalysisDirective::Dc {
-        source: (*source).to_owned(),
-        start: analysis_operand(params, ".DC", "start", start)?,
-        stop: analysis_operand(params, ".DC", "stop", stop)?,
-        step: analysis_operand(params, ".DC", "step", step)?,
+        source: single.target,
+        start: single.start,
+        stop: single.stop,
+        step: single.step,
     })
 }
 

@@ -17,7 +17,14 @@ of positive current delivered by the sensing voltage source.
   the decimal representations of the resulting values. A stop between samples is excluded.
 - `AnalysisRequest::DcSweep` takes a point count. It includes both endpoints for two or
   more points. A single point uses the start value.
-- Both forms accept independent voltage and current sources, resistors in ohms
+- Supply two ranges to [sweep two distinct targets](spice-core/tests/nested_dc_sweep.rs).
+  For example, `.DC V1 0 1 0.1 R1 3k 1k -1k` produces 33 samples. The voltage runs
+  from 0 to 1 V at each resistance, first 3 kΩ, then 2 kΩ and finally 1 kΩ.
+  `DCSweepAnalysis::sweep_2d` accepts two `DcSweepRange` values by reference.
+  `NestedDCSweepResult` stores the grids once each. Read a voltage row at
+  `node_voltages[outer_index * inner_values.len() + inner_index]`.
+  The sample limit applies to the product of the two grid lengths.
+- All forms accept independent voltage and current sources, resistors in ohms
   and `TEMP` in °C. Element names are case-insensitive. Use a full name such as
   `X1.Rload` to sweep a single subcircuit instance. Resistance must be positive
   with finite conductance, and temperatures must exceed −273.15 °C. Both bounds
@@ -563,7 +570,9 @@ underlying transient or AC data.
 `SimulationSession::export` supports operating points, AC sweeps, transient
 traces and [DC sweeps](spice-core/tests/export_raw_sweeps.rs) in CSV and RAW
 format. Source, resistance, parameter and temperature sweeps retain their original
-order and signed values. The RAW axes for `.DC R1` and `.DC TEMP` are
+order and signed values. [Nested sweeps](spice-core/tests/nested_dc_export.rs)
+include both coordinates on each row in directive order, with the first varying fastest.
+The RAW axes for `.DC R1` and `.DC TEMP` are
 `res-sweep` and `temp-sweep`. CSV also supports DC sensitivity, measurement and Fourier reports, transfer
 functions, distortion sweeps, total output noise and pole-zero results. Use `export::write_csv` to
 send a `RunOutput` to a Rust writer or `CsvExporter::write_output` to create a file. [CSV files](spice-core/tests/export_csv.rs) retain round-trip numeric
@@ -633,6 +642,8 @@ evaluate to finite constants using the netlist parameters.
   device select `JFETPolarity::PChannel`. Match `SubcircuitBodyKind::Jfet` for
   nested instances. The `DifferentialTransfer` variants of `AnalysisDirective`,
   `AnalysisSpec` and `AnalysisRequest` keep both voltage terminals.
+- Match `NestedDcSweep` on `AnalysisDirective`, `AnalysisSpec`, `AnalysisRequest`
+  and `RunOutput` for two-target DC sweeps. The one-target variants are unchanged.
 - `NetlistDocument` literals now include `temperature_c: Option<f64>`. Use `None`
   for device defaults. Match `SubcircuitBodyKind::Diode` for nested diodes.
 - Set the `Diode` fields `cjo`, `vj`, `m`, `fc` and `tt` for junction storage.

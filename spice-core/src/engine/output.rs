@@ -1,7 +1,8 @@
 use super::{AnalysisRequest, TransientMeasurementResult};
 use crate::analysis::{
     ACResult, ACSweepMode, DCSweepResult, DistoResult, FourierResult, MonteCarloResult,
-    NoiseResult, PZResult, SensResult, StepResult, TFResult, TransientResult, WorstCaseResult,
+    NestedDCSweepResult, NoiseResult, PZResult, SensResult, StepResult, TFResult, TransientResult,
+    WorstCaseResult,
 };
 use nalgebra::DVector;
 
@@ -14,6 +15,10 @@ pub enum RunOutput {
     DcSweep {
         nodes: Vec<String>,
         result: DCSweepResult,
+    },
+    NestedDcSweep {
+        nodes: Vec<String>,
+        result: NestedDCSweepResult,
     },
     Ac {
         nodes: Vec<String>,
@@ -93,6 +98,7 @@ impl RunOutput {
         match self {
             Self::OperatingPoint { .. } => "dc",
             Self::DcSweep { .. } => "dc_sweep",
+            Self::NestedDcSweep { .. } => "nested_dc_sweep",
             Self::Ac { .. } => "ac",
             Self::Transient { .. } => "tran",
             Self::Noise { .. } => "noise",
@@ -112,6 +118,7 @@ impl RunOutput {
         match self {
             Self::OperatingPoint { nodes, .. }
             | Self::DcSweep { nodes, .. }
+            | Self::NestedDcSweep { nodes, .. }
             | Self::Ac { nodes, .. }
             | Self::Transient { nodes, .. }
             | Self::ParameterSweep { nodes, .. } => nodes,

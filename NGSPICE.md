@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 69 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,371 scalar
+The 71 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,455 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -22,6 +22,8 @@ control commands or output conventions.
 | 0 to 1 V source sweep with 0.3 V steps | Larger of 1 pV and 1e−8 relative |
 | Divider `.DC R1` sweeps in both directions | Exact resistance grid and 1e−8 relative on voltage |
 | Diode `.DC TEMP` sweeps in both directions | Exact temperature grid and 2 µV absolute on voltage and changes from the first sample |
+| Nested `.DC` divider sweep, 12 resistance and voltage pairs | Exact grids and 1e−8 relative on output voltage |
+| Nested `.DC` NPN collector curves, 12 voltage and current pairs | Exact collector voltage grid, 1e−18 A on base drive, 2 µV on base voltage, larger of 10 pA and 2 ppm on collector current |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
 | Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |
 | Diode complex admittance at 1, 10 and 100 MHz with 0 or 22 Ω series resistance | Larger of 2 pS and 20 ppm per component |
@@ -93,6 +95,23 @@ the last full step before the specified bound.
 The divider uses a 9 V supply and a fixed 2 kΩ lower resistor. The diode
 receives 1 mA and has `TNOM=20`. After each sweep, SPICECraft must reproduce
 the original operating point with `R1=1k` or `.TEMP 37` respectively.
+
+## Nested DC sweeps
+
+The first target in each `.DC` card varies fastest. Both tests check the
+coordinates and output at every row, count all 12 rows and confirm that
+SPICECraft restores the original operating point.
+
+- `.DC R1 3k 200 -800 V1 5 1 -2` sweeps the upper divider resistor through
+  3000, 2200, 1400 and 600 Ω at each of 5, 3 and 1 V. The next step would
+  cross the 200 Ω bound. Each output must also match the ideal divider
+  voltage within 10 nV.
+- `.DC Vce 0 1.6 .5 Ibase 10u 30u 10u` traces an NPN transistor at base
+  currents of 10, 20 and 30 µA. Each curve covers 0, 0.5, 1 and 1.5 V.
+  A zero-volt sensor measures the base drive in ngspice. A current-controlled
+  voltage source in SPICECraft converts collector current to 1 V per mA for
+  comparison with ngspice's `−I(Vce)`, including the negative current at
+  zero collector voltage.
 
 ## DC sensitivity
 

@@ -382,6 +382,15 @@ pub struct VoltageNoiseSweep {
     pub stop: f64,
 }
 
+/// One .DC target and its signed sweep increment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DcSweepRange {
+    pub target: String,
+    pub start: f64,
+    pub stop: f64,
+    pub step: f64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum AnalysisSpec {
     OperatingPoint,
@@ -390,6 +399,11 @@ pub enum AnalysisSpec {
         start: f64,
         stop: f64,
         step: f64,
+    },
+    /// The first target sweeps through its range at every value of the second.
+    NestedDcSweep {
+        inner: DcSweepRange,
+        outer: DcSweepRange,
     },
     AcSweep {
         sweep: AcSweep,
@@ -452,6 +466,9 @@ impl From<AnalysisDirective> for AnalysisSpec {
                 stop,
                 step,
             },
+            AnalysisDirective::NestedDcSweep { inner, outer } => {
+                Self::NestedDcSweep { inner, outer }
+            }
             AnalysisDirective::Ac {
                 sweep,
                 points,
@@ -530,6 +547,7 @@ impl From<AnalysisSpec> for AnalysisDirective {
                 stop,
                 step,
             },
+            AnalysisSpec::NestedDcSweep { inner, outer } => Self::NestedDcSweep { inner, outer },
             AnalysisSpec::AcSweep {
                 sweep,
                 points,

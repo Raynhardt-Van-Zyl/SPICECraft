@@ -218,7 +218,9 @@ pub(crate) struct TemperatureChange<'a> {
 }
 
 impl TemperatureChange<'_> {
-    pub(crate) fn apply(&mut self, celsius: f64) -> Result<&Circuit> {
+    /// A nested sweep may vary another element's value, but must leave
+    /// the element list and its ordering intact for temperature restoration.
+    pub(crate) fn apply(&mut self, celsius: f64) -> Result<&mut Circuit> {
         validate_temperature(celsius)?;
         self.restore = true;
         for element in &mut self.circuit.elements {

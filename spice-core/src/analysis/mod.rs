@@ -13,7 +13,10 @@ pub mod transient;
 
 pub use ac::{ACAnalysis, ACSweepMode};
 pub use control::{parse_control_block, ControlBlock, ControlCommand, NutmegParser};
-pub use dc::{DCAnalysis, DCSweepAnalysis, DCSweepResult, TFResult, TransferFunctionAnalysis};
+pub use dc::{
+    DCAnalysis, DCSweepAnalysis, DCSweepResult, NestedDCSweepResult, TFResult,
+    TransferFunctionAnalysis,
+};
 pub use disto::{
     compute_intermodulation_distortion, parse_disto_directive, DistoResult, DistortionAnalysis,
     IMDResult,

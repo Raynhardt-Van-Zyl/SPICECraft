@@ -6,6 +6,7 @@ use crate::circuit::{
     validate_temperature, Circuit, CurrentControlledSwitch, Element, ElementState,
     VoltageControlledSwitch,
 };
+use crate::netlist::{DcSweepRange, ParameterStep};
 use crate::solver::mna::first_live_source_name;
 use crate::solver::{MNAMatrix, NewtonRaphson};
 use crate::{Result, SpicError};
@@ -383,6 +384,18 @@ pub struct DCSweepResult {
     pub source_name: String,
 }
 
+/// Two independent grids with the first .DC target varying fastest.
+#[derive(Debug, Clone)]
+pub struct NestedDCSweepResult {
+    pub inner_name: String,
+    pub outer_name: String,
+    pub inner_values: Vec<f64>,
+    pub outer_values: Vec<f64>,
+    /// Row `outer_index * inner_values.len() + inner_index`, excluding ground.
+    pub node_voltages: Vec<DVector<f64>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum DcTarget {
     Source(usize),
     Resistor(usize),
@@ -416,6 +429,58 @@ impl DcTarget {
             )))
         }
     }
+
+    // Check both bounds, including a stop that falls between samples.
+    fn validate_bounds(self, circuit: &Circuit, start: f64, stop: f64) -> Result<()> {
+        for value in [start, stop] {
+            match self {
+                Self::Temperature => validate_temperature(value)?,
+                Self::Resistor(index) | Self::Source(index) => {
+                    validate_dc_trial_value(circuit.elements()[index].as_ref(), value)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // A nested sweep changes only the value of a second, distinct target.
+    // Unwind each axis independently, including errors from the inner solve.
+    fn for_each(
+        self,
+        circuit: &mut Circuit,
+        values: &[f64],
+        mut sample: impl FnMut(&mut Circuit) -> Result<()>,
+    ) -> Result<()> {
+        match self {
+            Self::Temperature => {
+                let mut change = circuit.temperature_change()?;
+                for &value in values {
+                    sample(change.apply(value)?)?;
+                }
+                Ok(())
+            }
+            Self::Source(index) | Self::Resistor(index) => {
+                let original = circuit.elements()[index].get_value();
+                let result = values.iter().try_for_each(|&value| {
+                    circuit.elements_mut()[index].set_value(value);
+                    sample(circuit)
+                });
+                circuit.elements_mut()[index].set_value(original);
+                result
+            }
+        }
+    }
+}
+
+fn dc_grid(name: &str, start: f64, stop: f64, step: f64) -> Result<Vec<f64>> {
+    ParameterStep::from_literals(
+        name,
+        &start.to_string(),
+        &stop.to_string(),
+        &step.to_string(),
+    )
+    .and_then(|grid| grid.increment_grid())
+    .map_err(|error| SpicError::Analysis(format!("invalid .DC grid for '{name}': {error}")))
 }
 
 pub struct DCSweepAnalysis {
@@ -471,16 +536,7 @@ impl DCSweepAnalysis {
         end: f64,
         step: f64,
     ) -> Result<DCSweepResult> {
-        let values = crate::netlist::ParameterStep::from_literals(
-            source_name,
-            &start.to_string(),
-            &end.to_string(),
-            &step.to_string(),
-        )
-        .and_then(|grid| grid.increment_grid())
-        .map_err(|error| {
-            SpicError::Analysis(format!("invalid .DC grid for '{source_name}': {error}"))
-        })?;
+        let values = dc_grid(source_name, start, end, step)?;
         self.sweep_values(circuit, source_name, end, values)
     }
 
@@ -493,46 +549,75 @@ impl DCSweepAnalysis {
     ) -> Result<DCSweepResult> {
         let target = DcTarget::resolve(circuit, source_name)?;
         MNAMatrix::validate_dc_references(circuit)?;
-        // Both grids include the start. The stop can be off-grid, or
-        // omitted by a one-point request, but must still be admissible.
-        let start = source_values[0];
-        let index = match target {
-            DcTarget::Temperature => {
-                validate_temperature(start)?;
-                validate_temperature(stop)?;
-                let result = super::ParamSweepAnalysis { inner: self.newton }
-                    .solve_temperature_trials(circuit, source_values)?;
-                return Ok(DCSweepResult {
-                    source_name: source_name.to_owned(),
-                    source_values: result.step_values,
-                    node_voltages: result.node_voltages,
-                });
-            }
-            DcTarget::Resistor(index) => {
-                let resistor = circuit.elements()[index].as_ref();
-                validate_dc_trial_value(resistor, start)?;
-                validate_dc_trial_value(resistor, stop)?;
-                index
-            }
-            DcTarget::Source(index) => index,
-        };
-        let original = circuit.elements()[index].get_value();
+        target.validate_bounds(circuit, source_values[0], stop)?;
+        if target == DcTarget::Temperature {
+            let result = super::ParamSweepAnalysis { inner: self.newton }
+                .solve_temperature_trials(circuit, source_values)?;
+            return Ok(DCSweepResult {
+                source_name: source_name.to_owned(),
+                source_values: result.step_values,
+                node_voltages: result.node_voltages,
+            });
+        }
+        let mut node_voltages = super::param_sweep::sweep_buffer(source_values.len())?;
         let analysis = DCAnalysis {
             newton: self.newton,
         };
-        let samples = source_values
-            .iter()
-            .map(|&value| {
-                circuit.elements_mut()[index].set_value(value);
-                analysis.run(circuit)
-            })
-            .collect::<Result<Vec<_>>>();
-        circuit.elements_mut()[index].set_value(original);
-
+        target.for_each(circuit, &source_values, |trial| {
+            node_voltages.push(analysis.run(trial)?);
+            Ok(())
+        })?;
         Ok(DCSweepResult {
             source_values,
-            node_voltages: samples?,
+            node_voltages,
             source_name: source_name.to_string(),
+        })
+    }
+
+    /// Sweep the first target for each value of the second. Both targets are
+    /// restored to their original values even when a trial fails.
+    pub fn sweep_2d(
+        &self,
+        circuit: &mut Circuit,
+        inner: &DcSweepRange,
+        outer: &DcSweepRange,
+    ) -> Result<NestedDCSweepResult> {
+        let inner_target = DcTarget::resolve(circuit, &inner.target)?;
+        let outer_target = DcTarget::resolve(circuit, &outer.target)?;
+        if inner_target == outer_target {
+            return Err(SpicError::Analysis(format!(
+                "nested .DC requires distinct targets, got '{}' twice",
+                inner.target
+            )));
+        }
+        MNAMatrix::validate_dc_references(circuit)?;
+        inner_target.validate_bounds(circuit, inner.start, inner.stop)?;
+        outer_target.validate_bounds(circuit, outer.start, outer.stop)?;
+        let inner_values = dc_grid(&inner.target, inner.start, inner.stop, inner.step)?;
+        let outer_values = dc_grid(&outer.target, outer.start, outer.stop, outer.step)?;
+        let count = inner_values
+            .len()
+            .checked_mul(outer_values.len())
+            .filter(|&count| count <= 1_000_000)
+            .ok_or_else(|| {
+                SpicError::Analysis("nested .DC sweep exceeds 1000000 samples".into())
+            })?;
+        let mut node_voltages = super::param_sweep::sweep_buffer(count)?;
+        let analysis = DCAnalysis {
+            newton: self.newton,
+        };
+        outer_target.for_each(circuit, &outer_values, |row| {
+            inner_target.for_each(row, &inner_values, |trial| {
+                node_voltages.push(analysis.run(trial)?);
+                Ok(())
+            })
+        })?;
+        Ok(NestedDCSweepResult {
+            inner_name: inner.target.clone(),
+            outer_name: outer.target.clone(),
+            inner_values,
+            outer_values,
+            node_voltages,
         })
     }
 }

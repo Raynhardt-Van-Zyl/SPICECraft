@@ -1,7 +1,7 @@
 use super::{ac_sweep_mode, ParameterSweepKind, TransientMeasurementRequest};
 use crate::{
     analysis::{ACSweepMode, WindowType},
-    netlist::{AnalysisSpec, DistortionSweep, VoltageNoiseSweep},
+    netlist::{AnalysisSpec, DcSweepRange, DistortionSweep, VoltageNoiseSweep},
     parser::AcSweep,
 };
 
@@ -22,6 +22,11 @@ pub enum AnalysisRequest {
         start: f64,
         stop: f64,
         step: f64,
+    },
+    /// Repeat the first .DC range at each value in the second range.
+    NestedDcSweep {
+        inner: DcSweepRange,
+        outer: DcSweepRange,
     },
     /// A fixed total number of frequencies, including both bounds for points > 1.
     Ac {
@@ -196,6 +201,12 @@ impl AnalysisRequest {
                         start: *start,
                         stop: *stop,
                         step: *step,
+                    };
+                }
+                AnalysisSpec::NestedDcSweep { inner, outer } => {
+                    return Self::NestedDcSweep {
+                        inner: inner.clone(),
+                        outer: outer.clone(),
                     };
                 }
                 AnalysisSpec::DifferentialTransfer {

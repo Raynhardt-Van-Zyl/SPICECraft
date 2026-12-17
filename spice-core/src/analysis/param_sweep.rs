@@ -291,7 +291,7 @@ fn grid_size_error() -> SpicError {
     SpicError::Analysis("parameter sweep grid has too many representable points".into())
 }
 
-fn sweep_buffer<T>(count: usize) -> Result<Vec<T>> {
+pub(super) fn sweep_buffer<T>(count: usize) -> Result<Vec<T>> {
     if count.saturating_sub(1) as u128 > u128::from(MAX_EXACT_GRID_INDEX) {
         return Err(grid_size_error());
     }

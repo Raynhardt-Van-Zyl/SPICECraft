@@ -353,6 +353,122 @@ fn dc_temperature_sweep_in_both_directions() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn nested_dc_descending_resistance_and_supply() {
+    let deck = format!("{DIVIDER}.DC R1 3k 200 -800 V1 5 1 -2\n");
+    let rows = nested_dc_trace(
+        &deck,
+        ("R1", [3000., 2200., 1400., 600.]),
+        ("V1", [5., 3., 1.]),
+        ["out"],
+    );
+    let [count, samples @ ..] = ngspice(
+        &deck,
+        "run\nlet axis = \"res-sweep\"",
+        nested_dc_probes::<{ 1 + 12 * 3 }>(&["axis", "v(in)", "v(out)"]),
+    );
+    assert_eq!(count, rows.len() as f64);
+    for ((r, v, [out]), &[r1, supply, voltage]) in rows.into_iter().zip(samples.as_chunks::<3>().0)
+    {
+        compare("inner R1 (Ω)", r, r1, 0., 0.);
+        compare("outer V1 (V)", v, supply, 0., 0.);
+        compare(
+            &format!("divider V at R1={r} Ω, V1={v} V"),
+            out,
+            voltage,
+            0.,
+            1e-8,
+        );
+        assert!((out - v * 2000. / (r + 2000.)).abs() < 1e-8);
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn nested_dc_bjt_collector_curves() {
+    // The 0 V sensor exposes the outer drive in ngspice. Hsample converts
+    // the signed supply current to a node voltage at 1 V/mA in SPICECraft.
+    let deck = "* Common-emitter curves\nVce c 0 2\nIbase 0 feed 25u\nVsense feed b 0\n\
+        Q1 c b 0 QM\n.model QM NPN(IS=2e-14 BF=40 BR=1 VAF=50 VAR=20)\n\
+        Hsample out 0 Vce -1k\n.DC Vce 0 1.6 .5 Ibase 10u 30u 10u\n";
+    let rows = nested_dc_trace(
+        deck,
+        ("Vce", [0., 0.5, 1., 1.5]),
+        ("Ibase", [10e-6, 20e-6, 30e-6]),
+        ["b", "out"],
+    );
+    let [count, samples @ ..] = ngspice(
+        deck,
+        "run\nlet axis = \"v-sweep\"",
+        nested_dc_probes::<{ 1 + 12 * 4 }>(&["axis", "i(Vsense)", "v(b)", "-i(Vce)"]),
+    );
+    assert_eq!(count, rows.len() as f64);
+    for ((v, i, [base, out]), &[vce, ib, vb, ic]) in
+        rows.into_iter().zip(samples.as_chunks::<4>().0)
+    {
+        compare("inner Vce (V)", v, vce, 0., 0.);
+        compare("outer Ibase (A)", i, ib, 1e-18, 0.);
+        let label = format!("at Vce={v} V, Ibase={i} A");
+        compare(&format!("base V {label}"), base, vb, 2e-6, 0.);
+        compare(
+            &format!("collector A {label}"),
+            out / 1000.,
+            ic,
+            1e-11,
+            2e-6,
+        );
+    }
+}
+
+fn nested_dc_trace<const N: usize>(
+    deck: &str,
+    inner: (&str, [f64; 4]),
+    outer: (&str, [f64; 3]),
+    nodes: [&str; N],
+) -> Vec<(f64, f64, [f64; N])> {
+    let mut session = SimulationSession::from_netlist(deck).unwrap();
+    let nominal = DCAnalysis::new().run(session.circuit()).unwrap();
+    let RunOutput::NestedDcSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+    else {
+        panic!("expected nested DC sweep for {deck}")
+    };
+    assert_eq!(result.inner_name, inner.0);
+    assert_eq!(result.outer_name, outer.0);
+    assert_eq!(result.inner_values, inner.1);
+    assert_eq!(result.outer_values, outer.1);
+    assert_eq!(DCAnalysis::new().run(session.circuit()).unwrap(), nominal);
+
+    // The first target runs through its entire grid for each outer setting.
+    let width = result.inner_values.len();
+    assert_eq!(
+        result.node_voltages.len(),
+        width * result.outer_values.len()
+    );
+    result
+        .node_voltages
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let samples = nodes.map(|name| real_node_value(session.circuit(), row, name).unwrap());
+            (
+                result.inner_values[i % width],
+                result.outer_values[i / width],
+                samples,
+            )
+        })
+        .collect()
+}
+
+// Query the length as well as the individual rows so an extra point at
+// either bound cannot silently pass the comparison.
+fn nested_dc_probes<const N: usize>(columns: &[&str]) -> [String; N] {
+    std::array::from_fn(|i| match i.checked_sub(1) {
+        None => "length(axis)".to_owned(),
+        Some(j) => format!("{}[{}]", columns[j % columns.len()], j / columns.len()),
+    })
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn diode_operating_point_and_temperature() {
     let mut session = SimulationSession::from_netlist(DIODE).unwrap();
     let RunOutput::OperatingPoint { voltages, .. } =

@@ -245,6 +245,13 @@ impl SimulationSession {
                     result,
                 })
             }
+            AnalysisRequest::NestedDcSweep { inner, outer } => {
+                let result = DCSweepAnalysis::new().sweep_2d(&mut self.circuit, &inner, &outer)?;
+                Ok(RunOutput::NestedDcSweep {
+                    nodes: self.node_names(),
+                    result,
+                })
+            }
             AnalysisRequest::Ac {
                 start,
                 stop,
@@ -605,6 +612,9 @@ impl SimulationSession {
             }
             (ExportFormat::Raw, RunOutput::DcSweep { nodes, result }) => {
                 RawFileWriter::new(&output_path).write_dc_sweep_results(&nodes, &result)
+            }
+            (ExportFormat::Raw, RunOutput::NestedDcSweep { nodes, result }) => {
+                RawFileWriter::new(&output_path).write_nested_dc_sweep_results(&nodes, &result)
             }
             (ExportFormat::Raw, RunOutput::ParameterSweep { nodes, result, .. }) => {
                 RawFileWriter::new(&output_path).write_parameter_sweep_results(&nodes, &result)
