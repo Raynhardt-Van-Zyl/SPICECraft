@@ -33,10 +33,11 @@ impl<'a> NetlistParser<'a> {
         flattened.get_or_create_node("0");
         let mut default_ac_applied = false;
         let mut voltage_sources: HashMap<String, SenseSourceSpec> = HashMap::new();
-        let voltage_source_defs = self.collect_voltage_source_defs(&params)?;
-        let inductor_values = self.collect_inductor_values(&params);
+        let (_, body) = self.title_and_body(&params);
+        let voltage_source_defs = Self::collect_voltage_source_defs(body, &params)?;
+        let inductor_values = Self::collect_inductor_values(body, &params);
 
-        for line in self.lines() {
+        for line in body {
             let trimmed = line.trim();
             if Self::should_skip_assembly_line(trimmed, &params) {
                 continue;

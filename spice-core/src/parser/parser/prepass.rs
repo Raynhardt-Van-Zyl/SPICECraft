@@ -5,12 +5,12 @@ use std::collections::HashMap;
 
 impl<'a> NetlistParser<'a> {
     pub(crate) fn collect_voltage_source_defs(
-        &self,
+        lines: &[&str],
         params: &HashMap<String, f64>,
     ) -> Result<HashMap<String, VoltageSourceDefinition>> {
         let mut voltage_source_defs: HashMap<String, VoltageSourceDefinition> = HashMap::new();
 
-        for line in self.lines() {
+        for line in lines {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('*') || trimmed.starts_with('.') {
                 continue;
@@ -38,12 +38,12 @@ impl<'a> NetlistParser<'a> {
     }
 
     pub(crate) fn collect_inductor_values(
-        &self,
+        lines: &[&str],
         params: &HashMap<String, f64>,
     ) -> HashMap<String, f64> {
         let mut inductor_values: HashMap<String, f64> = HashMap::new();
 
-        for line in self.lines() {
+        for line in lines {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('*') || trimmed.starts_with('.') {
                 continue;

@@ -30,8 +30,29 @@ impl<'a> NetlistParser<'a> {
         Self { lines }
     }
 
-    pub(crate) fn lines(&self) -> &[&'a str] {
-        &self.lines
+    // Share the title decision with the legacy assembler and its source prepasses.
+    pub(crate) fn title_and_body(&self, params: &HashMap<String, f64>) -> (&'a str, &[&'a str]) {
+        for (index, line) in self.lines.iter().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with(['*', ';']) {
+                continue;
+            }
+            if line
+                .get(..6)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(".TITLE"))
+            {
+                let title = line[6..].trim();
+                return (
+                    if title.is_empty() { "untitled" } else { title },
+                    &self.lines[index + 1..],
+                );
+            }
+            if looks_like_title_line(line, params) {
+                return (line, &self.lines[index + 1..]);
+            }
+            break;
+        }
+        ("untitled", &self.lines)
     }
 
     pub fn parse(&mut self) -> Result<Circuit> {
@@ -64,43 +85,13 @@ impl<'a> NetlistParser<'a> {
 
     fn build_document(&self, catalog: catalog::NetlistCatalog) -> NetlistDocument {
         let source_text = self.lines.join("\n");
-        let title_line_index = self
-            .lines
-            .iter()
-            .enumerate()
-            .find_map(|(index, line)| {
-                let line = line.trim();
-                if line.is_empty() || line.starts_with('*') {
-                    None
-                } else {
-                    Some((index, line))
-                }
-            })
-            .and_then(|(index, line)| {
-                let upper = line.to_uppercase();
-                if upper.starts_with(".TITLE") {
-                    Some((index, line[6..].trim().to_string()))
-                } else if looks_like_title_line(line) {
-                    Some((index, line.to_string()))
-                } else {
-                    None
-                }
-            });
-        let title = title_line_index
-            .as_ref()
-            .map(|(_, title)| title)
-            .filter(|value| !value.is_empty())
-            .cloned()
-            .unwrap_or_else(|| "untitled".to_string());
+        let (title, body) = self.title_and_body(&catalog.params);
 
         let mut in_control_block = false;
         let mut in_subcircuit = false;
-        let mut components: Vec<ComponentSpec> = self
-            .lines
+        let mut components: Vec<ComponentSpec> = body
             .iter()
-            .enumerate()
             .filter_map(|line| {
-                let (index, line) = line;
                 let trimmed = line.trim();
                 let upper = trimmed.to_uppercase();
                 if upper.starts_with(".CONTROL") {
@@ -123,13 +114,6 @@ impl<'a> NetlistParser<'a> {
                     return None;
                 }
                 if in_subcircuit {
-                    return None;
-                }
-                if title_line_index
-                    .as_ref()
-                    .is_some_and(|(title_index, _)| *title_index == index)
-                    && !upper.starts_with(".TITLE")
-                {
                     return None;
                 }
                 if Self::should_skip_assembly_line(trimmed, &catalog.params) {
@@ -177,7 +161,7 @@ impl<'a> NetlistParser<'a> {
             .collect();
 
         NetlistDocument {
-            title,
+            title: title.to_string(),
             components,
             models,
             subcircuits: catalog.subcircuit_defs,
@@ -205,8 +189,10 @@ impl<'a> NetlistParser<'a> {
     }
 }
 
-fn looks_like_title_line(line: &str) -> bool {
-    let fields = NetlistParser::split_line(line);
+fn looks_like_title_line(line: &str, params: &HashMap<String, f64>) -> bool {
+    use ComponentKind::*;
+
+    let fields = NetlistParser::split_line_before_comment(line);
     let Some(name) = fields.first() else {
         return false;
     };
@@ -214,11 +200,64 @@ fn looks_like_title_line(line: &str) -> bool {
         return false;
     }
     let kind = ComponentKind::from_designator(name);
-    let pin_count = kind.pin_count_hint();
-    if pin_count == usize::MAX {
-        return matches!(kind, ComponentKind::Unknown(_));
+    // A model or subcircuit name may be any word. Prefer a possible device in
+    // those ambiguous cases. Three-terminal BJTs omit the substrate pin.
+    let operand = match kind {
+        Unknown(_) => return true,
+        SubcircuitInstance => return false,
+        Bjt => return fields.len() < 5,
+        Jfet => return fields.len() < 4,
+        LossyTransmissionLine => return fields.len() < 5,
+        CurrentControlledCurrentSource | CurrentControlledVoltageSource => 4,
+        VoltageControlledVoltageSource | VoltageControlledCurrentSource => 5,
+        Resistor | Capacitor | Inductor | MutualInductor | BehavioralSource | VoltageSource
+        | CurrentSource => 3,
+        _ => return fields.len() < kind.pin_count_hint() + 2,
+    };
+
+    // Explicit identifiers and numbered nodes are strong evidence of a card,
+    // even with a malformed value. Leave the diagnostic to the assembler.
+    let Some(value) = fields.get(operand) else {
+        return !name.contains(|c: char| c.is_ascii_digit()) && !fields.contains(&"0");
+    };
+    if fields[..operand]
+        .iter()
+        .any(|field| field.contains(|c: char| c.is_ascii_digit()))
+    {
+        return false;
     }
-    fields.len() < pin_count + 2
+    let keywords: &[&str] = match kind {
+        BehavioralSource => &["DC", "V", "I"],
+        VoltageSource | CurrentSource => &["DC", "AC", "SIN", "PULSE", "PWL", "EXP"],
+        _ => &[],
+    };
+    if keywords
+        .iter()
+        .any(|keyword| value.eq_ignore_ascii_case(keyword))
+    {
+        return false;
+    }
+
+    // An expression can span several fields (e.g. "ABS (1)" or "GAIN + V(in)").
+    // Even malformed expressions should reach the behavioral parser.
+    if kind == BehavioralSource
+        && fields[operand..]
+            .iter()
+            .any(|part| part.contains(['(', ')', '{', '}', '=', '+', '-', '*', '/', '^']))
+    {
+        return false;
+    }
+
+    // Preserve literals, expressions, globals (including forward declarations)
+    // and the optional extra field before a passive's value.
+    let is_value = |token: &str| {
+        !token.trim_end_matches('.').chars().all(char::is_alphabetic)
+            || token.eq_ignore_ascii_case("TIME")
+            || params.contains_key(&token.to_uppercase())
+    };
+    !is_value(value)
+        && !(matches!(kind, Resistor | Capacitor | Inductor)
+            && fields.last().is_some_and(|last| is_value(last)))
 }
 
 fn component_pins(kind: &ComponentKind, fields: &[&str]) -> Vec<String> {
