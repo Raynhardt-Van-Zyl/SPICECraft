@@ -1,9 +1,13 @@
+mod fet;
 mod globals;
 mod grid;
+mod models;
 
 pub use grid::ParameterStep;
 
+use fet::FetBinding;
 use globals::GlobalBindings;
+use models::ModelBindings;
 
 use super::{
     assembler::{assemble_with_trial, behavioral::BehavioralSignal},
@@ -147,7 +151,7 @@ impl PreparedNetlist {
                 binding.index,
                 ComponentPayload::TemperatureResistor(ResistorSpec {
                     value,
-                    model: None,
+                    model: binding.model.clone(),
                     tc1: binding.tc1.as_ref().map(evaluate).transpose()?,
                     tc2: binding.tc2.as_ref().map(evaluate).transpose()?,
                 }),
@@ -168,6 +172,10 @@ impl PreparedNetlist {
             overrides.insert(*index, payload);
         }
 
+        for binding in &bindings.fets {
+            binding.evaluate(&context, &mut overrides)?;
+        }
+
         let mut behavioral = HashMap::new();
         for (index, signal) in &bindings.behavioral {
             let name = &self.document.components[*index].name;
@@ -186,6 +194,7 @@ impl PreparedNetlist {
         }
 
         let values = TrialValues {
+            models: bindings.models.evaluate(&self.document.models, &context)?,
             params: context.params,
             temperature_c,
             overrides,
@@ -215,6 +224,7 @@ impl PreparedNetlist {
 }
 
 pub(super) struct TrialValues {
+    pub(super) models: Option<Vec<super::ModelSpec>>,
     pub(super) params: HashMap<String, f64>,
     pub(super) temperature_c: Option<f64>,
     pub(super) overrides: HashMap<usize, ComponentPayload>,
@@ -223,6 +233,7 @@ pub(super) struct TrialValues {
 
 #[derive(Clone, Debug)]
 struct ResistorBinding {
+    model: Option<String>,
     index: usize,
     value: Expr,
     tc1: Option<Expr>,
@@ -232,6 +243,8 @@ struct ResistorBinding {
 #[derive(Clone, Debug, Default)]
 struct Bindings {
     globals: GlobalBindings,
+    models: ModelBindings,
+    fets: Vec<FetBinding>,
     temperature: Option<Expr>,
     drives: Vec<(usize, Expr)>,
     resistors: Vec<ResistorBinding>,
@@ -246,8 +259,8 @@ impl Bindings {
         declarations: Vec<Vec<String>>,
         temperature_operand: Option<&str>,
     ) -> std::result::Result<Self, String> {
-        if !document.models.is_empty() || !document.subcircuits.is_empty() {
-            return Err("parameter sweep does not support models or subcircuits".into());
+        if !document.subcircuits.is_empty() {
+            return Err("parameter sweep does not support subcircuits".into());
         }
 
         let mut bindings = Self {
@@ -286,10 +299,7 @@ impl Bindings {
             };
             match (&component.kind, &component.payload) {
                 (ComponentKind::Resistor, ComponentPayload::TemperatureResistor(spec)) => {
-                    if spec.model.is_some() {
-                        return Err(unsupported());
-                    }
-                    let fields = NetlistParser::resistor_operands(&fields)
+                    let fields = NetlistParser::resistor_operands(&fields, spec.model.as_deref())
                         .map_err(|error| error.to_string())?;
                     let value = compile(&fields.value, spec.value)?;
                     let mut coefficient =
@@ -299,6 +309,7 @@ impl Bindings {
                             _ => Err(unsupported()),
                         };
                     bindings.resistors.push(ResistorBinding {
+                        model: spec.model.clone(),
                         index,
                         value,
                         tc1: coefficient(fields.tc1.as_deref(), spec.tc1)?,
@@ -362,6 +373,21 @@ impl Bindings {
                     let expression = compile(&operand, *gain)?;
                     bindings.drives.push((index, expression));
                 }
+                // Unparsed trailing instance options could contain hidden
+                // dependencies. Only accept cards with fully bound operands.
+                (ComponentKind::Diode, ComponentPayload::Diode { model: Some(_) })
+                    if fields.len() == 4 => {}
+                (ComponentKind::Bjt, ComponentPayload::Bjt { model: Some(_), .. })
+                    if matches!(fields.len(), 5 | 6) => {}
+                (ComponentKind::Jfet | ComponentKind::Mosfet, _) => {
+                    bindings.fets.push(FetBinding::compile(
+                        index,
+                        component,
+                        &fields,
+                        &context,
+                        &mut bindings.targets,
+                    )?);
+                }
                 (ComponentKind::BehavioralSource, ComponentPayload::Raw) => {
                     let [_, _, _, specification @ ..] = fields.as_slice() else {
                         return Err(unsupported());
@@ -376,6 +402,7 @@ impl Bindings {
                 _ => return Err(unsupported()),
             }
         }
+        bindings.models = ModelBindings::compile(document, &context, &mut bindings.targets)?;
         bindings.globals.include_dependencies(&mut bindings.targets);
         Ok(bindings)
     }

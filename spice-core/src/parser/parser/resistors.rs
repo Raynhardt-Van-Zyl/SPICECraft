@@ -56,14 +56,33 @@ impl NetlistParser<'_> {
         })
     }
 
-    /// Parameter sweeps bind only flat cards without a model declaration.
-    pub(crate) fn resistor_operands(parts: &[&str]) -> Result<ResistorOperands> {
+    /// Use the nominal parser's model choice to disambiguate parameter names.
+    pub(crate) fn resistor_operands(
+        parts: &[&str],
+        model: Option<&str>,
+    ) -> Result<ResistorOperands> {
         let (value, tc1, tc2) = resistor_fields(parts, |_, text| Ok(text.to_owned()))?;
-        Ok(ResistorOperands {
-            value: value.into_owned(),
-            tc1,
-            tc2,
-        })
+        let value = match model {
+            Some(model) => value
+                .rsplit_once(' ')
+                .filter(|(_, last)| last.eq_ignore_ascii_case(model))
+                .map(|(operand, _)| operand)
+                .or_else(|| {
+                    value
+                        .split_once(' ')
+                        .filter(|(first, _)| first.eq_ignore_ascii_case(model))
+                        .map(|(_, operand)| operand)
+                })
+                .ok_or_else(|| {
+                    SpicError::Parse(format!(
+                        "missing model '{model}' in resistor '{}'",
+                        parts[0]
+                    ))
+                })?
+                .to_owned(),
+            None => value.into_owned(),
+        };
+        Ok(ResistorOperands { value, tc1, tc2 })
     }
 }
 

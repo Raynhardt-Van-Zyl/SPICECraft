@@ -47,7 +47,10 @@ pub(super) fn assemble_typed_document(
     node_map.insert("0".to_string(), 0);
     circuit.get_or_create_node("0");
     let temperature_c = trial.map_or(document.temperature_c, |values| values.temperature_c);
-    let model_registry = ModelRegistry::from_specs(&document.models, temperature_c);
+    let models = trial
+        .and_then(|values| values.models.as_deref())
+        .unwrap_or(&document.models);
+    let model_registry = ModelRegistry::from_specs(models, temperature_c);
     let subcircuit_library = match SubcircuitLibrary::from_specs(&document.subcircuits) {
         Ok(library) => library,
         Err(error) => return Some(Err(error)),
