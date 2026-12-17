@@ -1,0 +1,35 @@
+# Comparing SPICECraft with ngspice
+
+The [reference tests](spice-core/tests/ngspice_reference.rs) use the Rust
+`SimulationSession` API and run the same circuits through a separate ngspice process.
+They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
+path of a trusted executable. From the repository root, run
+
+```sh
+cargo test --locked -p spice-core --test ngspice_reference -- --ignored --nocapture --test-threads=1
+```
+
+The tests send fixed decks on standard input with `ngspice -n -b` and read named
+scalars in the C locale. They use no intermediate files or network services.
+The reference run used ngspice 44.2 on Linux. Other versions may differ in their
+control commands or output conventions.
+
+| Circuit and measurement | Allowed difference |
+|---|---|
+| 9 V divider operating point, transfer gain and port resistances | 1e−8 relative |
+| 0 to 1 V source sweep with 0.3 V steps | Larger of 1 pV and 1e−8 relative |
+| 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
+| Diode-connected NPN at 1 mA and 20, 60 and 100 °C | 2 µV absolute and on changes from 20 °C |
+| RC output voltage at 10, 100 and 1000 Hz | 1e−8 relative on each real and imaginary component |
+| RC output noise at the same frequencies and 300 K | 20 ppm relative in V/√Hz |
+| RC voltage after charging for 1 ms | 0.1 mV absolute |
+
+The linear tests allow for SPICECraft's 1 pS node shunts. The semiconductor tests
+allow for solver convergence tolerances and small differences in the physical
+constants used for thermal voltage. The noise test sets ngspice to 26.85 °C to match
+SPICECraft's 300 K resistor noise model. The charging test starts with a discharged
+1 µF capacitor, uses ngspice's `uic` option and compares the endpoint despite the
+two integrators choosing different time grids.
+
+These thresholds apply to the specified fixtures. A passing run only checks the
+quantities and operating points in the table.
