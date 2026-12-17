@@ -40,6 +40,16 @@ see the junction voltage fall from 0.692888 V at 27 °C to 0.596611 V at 85 °C.
 cargo run --locked --quiet --bin spicecraft -- spice-core/examples/diode_temperature.cir
 ```
 
+## Measure capacitive coupling
+
+In the [bipolar transistor example](spice-core/examples/bjt_capacitive_coupling.cir),
+a 100 mV ramp at the collector couples through 4 pF to the base. The base
+voltage peaks at 38.1 mV and falls to 14.0 mV one time constant later.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/bjt_capacitive_coupling.cir
+```
+
 ## Measure weak-signal distortion
 
 Run the [biased diode](spice-core/examples/diode_distortion.cir) with a 1 mV

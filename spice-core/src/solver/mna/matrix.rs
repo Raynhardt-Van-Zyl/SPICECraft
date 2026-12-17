@@ -138,7 +138,7 @@ impl MNAMatrix {
     ) -> Result<Self> {
         let mut matrix = Self::stamp_real(circuit, Some(state.time), |id, elem, eq| {
             if uses_nonlinear_bias(elem) {
-                elem.stamp_operating_point(eq, bias, id);
+                elem.stamp_transient_operating_point(eq, dt, state, bias, id);
             } else {
                 elem.stamp_transient_for_element(eq, dt, state, id);
             }

@@ -1,3 +1,4 @@
+use crate::circuit::elements::CapacitorKey;
 use nalgebra::DVector;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -17,7 +18,7 @@ pub enum IntegrationMethod {
 pub(crate) struct IntegrationHistory {
     pub method: IntegrationMethod,
     pub previous_step: Option<f64>,
-    capacitors: std::collections::HashMap<usize, Sample>,
+    capacitors: std::collections::HashMap<CapacitorKey, Sample>,
     inductors: std::collections::HashMap<String, Sample>,
 }
 
@@ -72,7 +73,7 @@ impl IntegrationHistory {
         }
     }
 
-    pub fn capacitor(&self, id: usize, c: f64, dt: f64, voltage: f64) -> Companion {
+    pub fn capacitor(&self, id: CapacitorKey, c: f64, dt: f64, voltage: f64) -> Companion {
         let old = self.capacitors.get(&id).copied().unwrap_or(Sample {
             previous: voltage,
             ..Sample::default()
@@ -97,7 +98,7 @@ impl IntegrationHistory {
         self.companion(l, dt, old)
     }
 
-    pub fn accept_capacitor(&mut self, id: usize, c: f64, dt: f64, voltage: f64) {
+    pub fn accept_capacitor(&mut self, id: CapacitorKey, c: f64, dt: f64, voltage: f64) {
         let model = self.capacitor(id, c, dt, voltage);
         self.capacitors.insert(
             id,

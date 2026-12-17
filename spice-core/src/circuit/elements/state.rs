@@ -1,5 +1,14 @@
 use std::collections::HashMap;
 
+/// Separate histories for branches of a single device, even when their
+/// terminals coincide or their capacitances happen to be identical.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum CapacitorKey {
+    Discrete(usize),
+    BaseEmitter(usize),
+    BaseCollector(usize),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ElementStateKey {
     pub element_id: usize,

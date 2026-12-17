@@ -141,6 +141,19 @@ pub trait Element: Any {
         state: &ElementState,
     );
 
+    /// Linearize a nonlinear device at the current Newton iterate. Device
+    /// storage must use the last accepted state throughout the trial step.
+    fn stamp_transient_operating_point(
+        &self,
+        eq: &mut crate::stamping::EquationSystem,
+        _dt: f64,
+        _accepted: &ElementState,
+        bias: &ElementState,
+        element_id: usize,
+    ) {
+        self.stamp_operating_point(eq, bias, element_id);
+    }
+
     fn stamp_transient_for_element(
         &self,
         eq: &mut crate::stamping::EquationSystem,

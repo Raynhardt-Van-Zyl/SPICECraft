@@ -157,36 +157,9 @@ impl Element for Capacitor {
         dt: f64,
         state: &ElementState,
     ) {
-        let n = eq.num_nodes;
-        let g_eq = self.value / dt;
-
+        let g = self.value / dt;
         if let Some(v_old) = state.capacitor_voltage_by_node(self.node_p) {
-            let v_cap = v_old;
-            let i_eq = g_eq * v_cap;
-
-            if self.node_p > 0 && self.node_p <= n {
-                let idx_p = self.node_p - 1;
-                eq.add_matrix(idx_p, idx_p, g_eq);
-            }
-            if self.node_n > 0 && self.node_n <= n {
-                let idx_n = self.node_n - 1;
-                eq.add_matrix(idx_n, idx_n, g_eq);
-            }
-            if self.node_p > 0 && self.node_n > 0 && self.node_p <= n && self.node_n <= n {
-                let idx_p = self.node_p - 1;
-                let idx_n = self.node_n - 1;
-                eq.add_matrix(idx_p, idx_n, -(g_eq));
-                eq.add_matrix(idx_n, idx_p, -(g_eq));
-            }
-
-            if self.node_p > 0 && self.node_p <= n {
-                let idx_p = self.node_p - 1;
-                eq.add_rhs(idx_p, i_eq);
-            }
-            if self.node_n > 0 && self.node_n <= n {
-                let idx_n = self.node_n - 1;
-                eq.add_rhs(idx_n, -(i_eq));
-            }
+            eq.stamp_capacitor(self.node_p, self.node_n, g, g * v_old);
         }
     }
 
@@ -197,35 +170,17 @@ impl Element for Capacitor {
         state: &ElementState,
         element_id: usize,
     ) {
-        let n = eq.num_nodes;
         let Some(v_cap) = state.scalar_slot(ElementStateKey::new(
             element_id,
             ElementStateSlot::CapacitorVoltage,
         )) else {
             return;
         };
-        let model = state
-            .integration
-            .capacitor(element_id, self.value, dt, v_cap);
-        let g_eq = model.slope;
-        let i_eq = model.history();
-
-        if self.node_p > 0 && self.node_p <= n {
-            let idx_p = self.node_p - 1;
-            eq.add_matrix(idx_p, idx_p, g_eq);
-            eq.add_rhs(idx_p, i_eq);
-        }
-        if self.node_n > 0 && self.node_n <= n {
-            let idx_n = self.node_n - 1;
-            eq.add_matrix(idx_n, idx_n, g_eq);
-            eq.add_rhs(idx_n, -i_eq);
-        }
-        if self.node_p > 0 && self.node_n > 0 && self.node_p <= n && self.node_n <= n {
-            let idx_p = self.node_p - 1;
-            let idx_n = self.node_n - 1;
-            eq.add_matrix(idx_p, idx_n, -g_eq);
-            eq.add_matrix(idx_n, idx_p, -g_eq);
-        }
+        let model =
+            state
+                .integration
+                .capacitor(CapacitorKey::Discrete(element_id), self.value, dt, v_cap);
+        eq.stamp_capacitor(self.node_p, self.node_n, model.slope, model.history());
     }
 
     fn as_any(&self) -> &dyn Any {

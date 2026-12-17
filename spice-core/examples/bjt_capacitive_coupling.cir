@@ -1,0 +1,9 @@
+.TITLE Collector ramp coupled into the base through CJC
+V1 collector 0 PWL(0 0 100n 100m 3u 100m)
+RB base 0 100k
+Q1 collector base 0 QN
+.MODEL QN NPN(IS=1e-15 CJE=6p CJC=4p MJE=0 MJC=0 TF=0 TR=0)
+.TRAN 1n 3u
+.MEAS TRAN peak MAX V(base)
+.MEAS TRAN after_tau FIND V(base) AT=1.1u
+.END

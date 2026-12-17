@@ -143,7 +143,7 @@ Decade and octave sweeps require positive frequencies. AC returns all samples or
 error. Real and complex matrix solutions undergo scaled per-equation residual checks
 with a relative tolerance of 1e−8. Nonlinear devices require a successful DC bias.
 The basic MOSFET model includes gate and body transconductance and drain output conductance.
-The AC response omits parasitic capacitances. See the [AC tests](spice-core/tests/integration_ac_verification.rs).
+The basic MOSFET AC response omits parasitic capacitances. See the [AC tests](spice-core/tests/integration_ac_verification.rs).
 
 [Affine behavioral sources](spice-core/tests/integration_behavioral_ac.rs) contribute
 their linear coefficients to the AC matrix. DC offsets affect the bias but contribute
@@ -253,10 +253,20 @@ growth above 2×. The [integration tests](spice-core/tests/integration_methods.r
 check step-size changes, coupled windings, rejected steps and convergence order.
 
 The [nonlinear solver](spice-core/tests/integration_transient_nonlinear.rs) iterates
-diodes, basic MOSFETs, BJTs and threshold switches at each trial time, with a
+diodes, basic MOSFETs, JFETs, BJTs and threshold switches at each trial time, with a
 1 nV voltage update tolerance and a 200-iteration budget. The last accepted
-reactive state remains fixed during iteration and retries. This model omits
-semiconductor charge storage. [Affine behavioral sources](spice-core/tests/integration_behavioral_transient.rs)
+reactive state remains fixed during iteration and retries.
+
+For NPN and PNP transistors, `CJE` and `CJC` act as constant capacitances
+between base and emitter and between base and collector. AC, pole-zero and
+transient analyses use the same values. In transient analysis each junction
+stores its own voltage and current history, even when the collector and
+emitter share a node. [Tests](spice-core/tests/integration_bjt_capacitances.rs)
+compare all three integrators against equivalent external capacitors. The
+model omits voltage-dependent depletion capacitance and transit-time charge.
+Use `MJE=0 MJC=0 TF=0 TR=0` for comparisons in other simulators.
+
+[Affine behavioral sources](spice-core/tests/integration_behavioral_transient.rs)
 can reference node voltages and branch currents during a trial, including feedback
 and time-dependent gains. Voltage branches include independent sources, inductors
 and behavioral voltage sources. A scalar behavioral voltage retains its 1 µΩ series resistance.
@@ -356,7 +366,7 @@ underlying transient or AC data.
 traces and [DC sweeps](spice-core/tests/export_raw_sweeps.rs) in CSV and RAW
 format. Source, parameter and temperature sweeps retain their original order and
 signed values. CSV also supports DC sensitivity, measurement and Fourier reports, transfer
-functions, total output noise and pole-zero results. Use `export::write_csv` to
+functions, distortion sweeps, total output noise and pole-zero results. Use `export::write_csv` to
 send a `RunOutput` to a Rust writer or `CsvExporter::write_output` to create a file. [CSV files](spice-core/tests/export_csv.rs) retain round-trip numeric
 precision and quote headers when needed. Standalone AC columns hold magnitudes
 and phases in degrees. The separate combined report uses real and imaginary parts.
@@ -408,5 +418,8 @@ before opening the destination. A successful export replaces its contents.
   `AnalysisDirective` and `AnalysisSpec`. Source and temperature sweep voltage rows
   contain only non-ground node voltages, in node order.
 - `MosfetModel` literals now include `tnom` and `temperature_c` in °C. Both default to 27.
+- Unspecified `CJE` and `CJC` now default to zero. Set `CJE=0.5p CJC=0.5p` to
+  retain the previous AC capacitances. Negative capacitances and nonzero
+  legacy leakage factors `C2` and `C4` are rejected.
 - `BJTModel` literals now include `eg`, `xti`, `xtb` and `temperature_c`. Prefer
   `..BJTModel::default()` when using the nominal model.

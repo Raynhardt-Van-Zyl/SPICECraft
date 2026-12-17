@@ -1,7 +1,7 @@
 use crate::analysis::{DCAnalysis, TransientResult};
 use crate::circuit::elements::{
-    uses_nonlinear_bias, Capacitor, CurrentSource, ElementState, ElementStateKey, ElementStateSlot,
-    Inductor, MosfetState, SourceWaveform, VoltageSource, BSIM3, VDMOS,
+    uses_nonlinear_bias, Capacitor, CapacitorKey, CurrentSource, ElementState, ElementStateKey,
+    ElementStateSlot, Inductor, MosfetState, SourceWaveform, VoltageSource, BJT, BSIM3, VDMOS,
 };
 use crate::circuit::Circuit;
 use crate::solver::integration::BreakpointTable;
@@ -373,10 +373,14 @@ impl TransientAnalysis {
 
     fn source_events(&self, circuit: &Circuit) -> Result<SourceEvents> {
         let mut events = SourceEvents::default();
-        let reactive = circuit
-            .elements()
-            .iter()
-            .any(|element| element.as_any().is::<Capacitor>() || element.as_any().is::<Inductor>());
+        let reactive = circuit.elements().iter().enumerate().any(|(id, element)| {
+            let device = element.as_any();
+            device.is::<Capacitor>()
+                || device.is::<Inductor>()
+                || device
+                    .downcast_ref::<BJT>()
+                    .is_some_and(|q| q.junction_capacitors(id).next().is_some())
+        });
         for element in circuit.elements() {
             let waveform = element
                 .as_any()
@@ -494,13 +498,21 @@ impl TransientAnalysis {
             if let Some(capacitor) = element.as_any().downcast_ref::<Capacitor>() {
                 let voltage = Self::node_voltage(solution, capacitor.node_p)
                     - Self::node_voltage(solution, capacitor.node_n);
-                state
-                    .integration
-                    .accept_capacitor(element_id, capacitor.value, dt, voltage);
+                state.integration.accept_capacitor(
+                    CapacitorKey::Discrete(element_id),
+                    capacitor.value,
+                    dt,
+                    voltage,
+                );
                 state.set_scalar_slot(
                     ElementStateKey::new(element_id, ElementStateSlot::CapacitorVoltage),
                     voltage,
                 );
+            } else if let Some(q) = element.as_any().downcast_ref::<BJT>() {
+                for (key, p, n, c) in q.junction_capacitors(element_id) {
+                    let voltage = Self::node_voltage(solution, p) - Self::node_voltage(solution, n);
+                    state.integration.accept_capacitor(key, c, dt, voltage);
+                }
             } else if let Some(inductor) = element.as_any().downcast_ref::<Inductor>() {
                 let current = state
                     .branch_currents

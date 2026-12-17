@@ -82,6 +82,25 @@ impl EquationSystem {
         }
     }
 
+    /// Stamp a capacitor companion with current G * (Vp - Vn) - history.
+    pub(crate) fn stamp_capacitor(&mut self, p: usize, n: usize, g: f64, history: f64) {
+        if p == n {
+            return;
+        }
+        if p > 0 {
+            self.add_matrix(p - 1, p - 1, g);
+            self.add_rhs(p - 1, history);
+        }
+        if n > 0 {
+            self.add_matrix(n - 1, n - 1, g);
+            self.add_rhs(n - 1, -history);
+        }
+        if p > 0 && n > 0 {
+            self.add_matrix(p - 1, n - 1, -g);
+            self.add_matrix(n - 1, p - 1, -g);
+        }
+    }
+
     pub fn add_gmin_shunts(&mut self) {
         for idx in 0..self.node_unknowns {
             self.add_matrix(idx, idx, Self::GMIN);

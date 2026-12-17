@@ -148,12 +148,26 @@ impl<'a> ModelRegistry<'a> {
         if let Some(value) = model_parameter(model, &["VJC", "PC"]) {
             bjt_model.vjc = value.abs().max(1e-12);
         }
-        if let Some(value) = model_parameter(model, &["CJE", "C2"]) {
-            bjt_model.cje = value.abs();
+        // C2 and C4 are legacy leakage factors, not capacitances in farads.
+        for name in ["C2", "C4"] {
+            if model_parameter(model, &[name]).is_some_and(|v| v != 0.0) {
+                return Err(SpicError::Circuit(format!(
+                    "unsupported BJT leakage parameter {name} in model '{model_name}'"
+                )));
+            }
         }
-        if let Some(value) = model_parameter(model, &["CJC", "C4"]) {
-            bjt_model.cjc = value.abs();
-        }
+        let capacitance = |name: &str| {
+            let value = model_parameter(model, &[name]).unwrap_or(0.0);
+            if value.is_finite() && value >= 0.0 {
+                Ok(value)
+            } else {
+                Err(SpicError::Circuit(format!(
+                    "BJT {name} must be finite and nonnegative in model '{model_name}'"
+                )))
+            }
+        };
+        bjt_model.cje = capacitance("CJE")?;
+        bjt_model.cjc = capacitance("CJC")?;
         if let Some(value) = model_parameter(model, &["TF"]) {
             bjt_model.tf = value.abs();
         }

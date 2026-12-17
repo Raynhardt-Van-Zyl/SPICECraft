@@ -17,13 +17,14 @@ pub use semiconductor::{
     MosfetModel, MosfetPolarity, VDMOSModel, BJT, BSIM3, FNOM, JFET, VDMOS,
 };
 pub use sources::{BehavioralCurrentSource, BehavioralVoltageSource, CurrentSource, VoltageSource};
+pub(crate) use state::CapacitorKey;
 pub use state::{
     BJTState, DiodeState, ElementState, ElementStateKey, ElementStateSlot, MosfetState,
 };
 pub use transmission::{LosslessTransmissionLine, LossyTransmissionLine};
 pub use waveform::SourceWaveform;
 
-/// Memoryless device models whose transient conductance must be updated
+/// Device models whose transient conductance must be updated
 /// during the same nonlinear iteration as their operating-point stamp.
 pub(crate) fn uses_nonlinear_bias(element: &dyn Element) -> bool {
     let device = element.as_any();

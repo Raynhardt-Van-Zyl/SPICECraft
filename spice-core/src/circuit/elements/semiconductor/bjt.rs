@@ -19,7 +19,9 @@ pub struct BJTModel {
     pub br: f64,
     pub vje: f64,
     pub vjc: f64,
+    /// Constant base-emitter capacitance in farads.
     pub cje: f64,
+    /// Constant base-collector capacitance in farads.
     pub cjc: f64,
     pub tf: f64,
     pub tr: f64,
@@ -52,8 +54,8 @@ impl Default for BJTModel {
             br: 1.0,
             vje: 0.75,
             vjc: 0.75,
-            cje: 0.5e-12,
-            cjc: 0.5e-12,
+            cje: 0.0,
+            cjc: 0.0,
             tf: 0.1e-9,
             tr: 5.0e-9,
             vaf: 100.0,
@@ -116,6 +118,29 @@ impl BJTModel {
 }
 
 impl BJT {
+    /// Signed terminal voltages Vb - Ve and Vb - Vc apply to both polarities.
+    pub(crate) fn junction_capacitors(
+        &self,
+        id: usize,
+    ) -> impl Iterator<Item = (CapacitorKey, usize, usize, f64)> {
+        [
+            (
+                CapacitorKey::BaseEmitter(id),
+                self.node_b,
+                self.node_e,
+                self.model.cje,
+            ),
+            (
+                CapacitorKey::BaseCollector(id),
+                self.node_b,
+                self.node_c,
+                self.model.cjc,
+            ),
+        ]
+        .into_iter()
+        .filter(|&(_, p, n, value)| p != n && value != 0.0)
+    }
+
     pub fn new(
         name: impl Into<String>,
         node_c: usize,
@@ -270,7 +295,7 @@ impl BJT {
             .small_signal_jacobian(vbe, vbc)
             .map(|row| row.map(|value| Complex64::new(value, 0.0)));
 
-        let ybe = Complex64::new(0.0, omega * (self.model.cje + self.model.tf.max(0.0) * 0.0));
+        let ybe = Complex64::new(0.0, omega * self.model.cje);
         let ybc = Complex64::new(0.0, omega * self.model.cjc);
         jacobian[1][1] += ybe + ybc;
         jacobian[1][2] -= ybe;
@@ -352,13 +377,27 @@ impl Element for BJT {
         self.stamp_small_signal(eq, bjt_state.vbe, bjt_state.vbc, omega);
     }
 
+    fn stamp_transient_operating_point(
+        &self,
+        eq: &mut crate::stamping::EquationSystem,
+        dt: f64,
+        accepted: &ElementState,
+        bias: &ElementState,
+        element_id: usize,
+    ) {
+        self.stamp_operating_point(eq, bias, element_id);
+        for (key, p, n, c) in self.junction_capacitors(element_id) {
+            let model = accepted.integration.capacitor(key, c, dt, 0.0);
+            eq.stamp_capacitor(p, n, model.slope, model.history());
+        }
+    }
+
     fn stamp_transient(
         &self,
         eq: &mut crate::stamping::EquationSystem,
         dt: f64,
         state: &ElementState,
     ) {
-        let _ = dt;
         let vc = state
             .node_voltages
             .get(&self.node_c)
@@ -375,6 +414,12 @@ impl Element for BJT {
             .copied()
             .unwrap_or(0.0);
         self.stamp_linearized(eq, vb - ve, vb - vc);
+        // The unindexed element API has only previous terminal voltages.
+        let previous = |node| state.node_voltages.get(&node).copied().unwrap_or_default();
+        for (_, p, n, c) in self.junction_capacitors(0) {
+            let g = c / dt;
+            eq.stamp_capacitor(p, n, g, g * (previous(p) - previous(n)));
+        }
     }
 
     fn as_any(&self) -> &dyn Any {
