@@ -53,19 +53,25 @@ pub(super) fn prepare_dc_stamps(
         .collect()
 }
 
-pub(crate) fn first_live_source_name(circuit: &Circuit) -> Option<&str> {
+fn first_live_source(circuit: &Circuit) -> Option<LiveSource<'_>> {
     circuit
         .elements()
         .iter()
         .find_map(|element| LiveSource::from_element(element.as_ref()))
-        .map(|source| source.name)
+}
+
+pub(crate) fn first_live_source_name(circuit: &Circuit) -> Option<&str> {
+    first_live_source(circuit).map(|source| source.name)
 }
 
 pub(super) fn unsupported_live_references(circuit: &Circuit, analysis: &str) -> Option<String> {
-    first_live_source_name(circuit).map(|name| {
-        format!(
-            "behavioral source '{name}': live voltage and current references are unsupported in {analysis} analysis"
-        )
+    first_live_source(circuit).map(|source| {
+        if let Err(limit) = source.expression.check_limits() {
+            return source.error(limit);
+        }
+        source.error(format!(
+            "live voltage and current references are unsupported in {analysis} analysis"
+        ))
     })
 }
 
@@ -111,7 +117,10 @@ impl<'a> LiveSource<'a> {
                 }
             };
 
-        uses_circuit_references(source.expression).then_some(source)
+        // An invalid programmatic expression must reach validation even if
+        // it has no live references. Never descend into it to find out.
+        (source.expression.check_limits().is_err() || uses_circuit_references(source.expression))
+            .then_some(source)
     }
 
     fn error(&self, description: impl std::fmt::Display) -> String {

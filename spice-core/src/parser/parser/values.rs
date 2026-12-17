@@ -5,7 +5,7 @@ impl<'a> super::NetlistParser<'a> {
     pub(crate) fn finite_literal(operand: &str) -> Option<f64> {
         let value = match parse_behavioral_expr(operand)? {
             Expr::Number(value) => value,
-            Expr::Neg(value) => match *value {
+            Expr::Neg(ref value) => match **value {
                 Expr::Number(value) => -value,
                 _ => return None,
             },

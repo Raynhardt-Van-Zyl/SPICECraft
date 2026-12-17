@@ -264,7 +264,7 @@ fn check_declarations(
             })?;
             let name = name.to_uppercase();
             if name == "TIME"
-                || !matches!(parse_behavioral_expr(&name), Some(Expr::Parameter(id)) if id == name)
+                || !matches!(parse_behavioral_expr(&name), Some(Expr::Parameter(ref id)) if id == &name)
             {
                 return Err(format!(
                     "parameter sweep does not support .PARAM name '{name}'"

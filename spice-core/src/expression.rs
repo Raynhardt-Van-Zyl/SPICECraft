@@ -1,9 +1,12 @@
 pub(crate) mod affine;
+mod limits;
+
+pub use limits::{ExpressionLimit, MAX_EXPRESSION_DEPTH, MAX_EXPRESSION_NODES};
 
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum Expr {
     Number(f64),
     Parameter(String),
@@ -57,6 +60,7 @@ impl EvalContext {
 
 impl Expr {
     pub(crate) fn validate_behavioral(&self, params: &HashMap<String, f64>) -> Result<(), String> {
+        self.check_limits().map_err(|error| error.to_string())?;
         let ctx = EvalContext {
             params: params.clone(),
             ..EvalContext::default()
@@ -164,6 +168,11 @@ impl Expr {
     }
 
     pub fn evaluate(&self, ctx: &EvalContext) -> Option<f64> {
+        self.check_limits().ok()?;
+        self.evaluate_bounded(ctx)
+    }
+
+    fn evaluate_bounded(&self, ctx: &EvalContext) -> Option<f64> {
         match self {
             Expr::Number(n) => Some(*n),
             Expr::Parameter(name) => {
@@ -176,37 +185,37 @@ impl Expr {
                     ctx.node_voltages.get(&n).copied()
                 }
             }
-            Expr::Neg(e) => e.evaluate(ctx).map(|v| -v),
+            Expr::Neg(e) => e.evaluate_bounded(ctx).map(|v| -v),
             Expr::Add(a, b) => {
-                let a_val = a.evaluate(ctx)?;
-                let b_val = b.evaluate(ctx)?;
+                let a_val = a.evaluate_bounded(ctx)?;
+                let b_val = b.evaluate_bounded(ctx)?;
                 Some(a_val + b_val)
             }
             Expr::Sub(a, b) => {
-                let a_val = a.evaluate(ctx)?;
-                let b_val = b.evaluate(ctx)?;
+                let a_val = a.evaluate_bounded(ctx)?;
+                let b_val = b.evaluate_bounded(ctx)?;
                 Some(a_val - b_val)
             }
             Expr::Mul(a, b) => {
-                let a_val = a.evaluate(ctx)?;
-                let b_val = b.evaluate(ctx)?;
+                let a_val = a.evaluate_bounded(ctx)?;
+                let b_val = b.evaluate_bounded(ctx)?;
                 Some(a_val * b_val)
             }
             Expr::Div(a, b) => {
-                let a_val = a.evaluate(ctx)?;
-                let b_val = b.evaluate(ctx)?;
+                let a_val = a.evaluate_bounded(ctx)?;
+                let b_val = b.evaluate_bounded(ctx)?;
                 if b_val.abs() < 1e-30 {
                     return None;
                 }
                 Some(a_val / b_val)
             }
             Expr::Pow(a, b) => {
-                let a_val = a.evaluate(ctx)?;
-                let b_val = b.evaluate(ctx)?;
+                let a_val = a.evaluate_bounded(ctx)?;
+                let b_val = b.evaluate_bounded(ctx)?;
                 Some(a_val.powf(b_val))
             }
             Expr::Func(name, arg) => {
-                let arg_val = arg.evaluate(ctx)?;
+                let arg_val = arg.evaluate_bounded(ctx)?;
                 match name.to_uppercase().as_str() {
                     "SIN" => Some(arg_val.sin()),
                     "COS" => Some(arg_val.cos()),
@@ -246,8 +255,8 @@ impl Expr {
             Expr::VoltageAt(node) => ctx.node_voltages.get(&node.to_uppercase()).copied(),
             Expr::CurrentAt(source) => ctx.branch_currents.get(&source.to_uppercase()).copied(),
             Expr::Func2(name, arg1, arg2) => {
-                let arg1_val = arg1.evaluate(ctx)?;
-                let arg2_val = arg2.evaluate(ctx)?;
+                let arg1_val = arg1.evaluate_bounded(ctx)?;
+                let arg2_val = arg2.evaluate_bounded(ctx)?;
                 match name.to_uppercase().as_str() {
                     "MIN" => Some(arg1_val.min(arg2_val)),
                     "MAX" => Some(arg1_val.max(arg2_val)),
@@ -258,9 +267,9 @@ impl Expr {
                 }
             }
             Expr::Func3(name, arg1, arg2, arg3) => {
-                let arg1_val = arg1.evaluate(ctx)?;
-                let arg2_val = arg2.evaluate(ctx)?;
-                let arg3_val = arg3.evaluate(ctx)?;
+                let arg1_val = arg1.evaluate_bounded(ctx)?;
+                let arg2_val = arg2.evaluate_bounded(ctx)?;
+                let arg3_val = arg3.evaluate_bounded(ctx)?;
                 match name.to_uppercase().as_str() {
                     "IF" => Some(if arg1_val != 0.0 { arg2_val } else { arg3_val }),
                     "TABLE" => Some(arg2_val),
@@ -301,6 +310,9 @@ pub struct ExpressionParser {
     pos: usize,
     input: Vec<char>,
     behavioral: bool,
+    nesting: usize,
+    nodes: usize,
+    limit: Option<ExpressionLimit>,
 }
 
 impl ExpressionParser {
@@ -309,6 +321,9 @@ impl ExpressionParser {
             pos: 0,
             input: expr.chars().collect(),
             behavioral: false,
+            nesting: 0,
+            nodes: 0,
+            limit: None,
         }
     }
 
@@ -317,7 +332,37 @@ impl ExpressionParser {
         if self.pos >= self.input.len() {
             return None;
         }
-        self.parse_additive()
+        self.nodes = 0;
+        self.limit = None;
+        let expression = self.parse_additive()?;
+        // Iterative left-associative parsing can create deep trees without
+        // increasing the recursive syntax depth.
+        if let Err(limit) = expression.check_limits() {
+            self.limit = Some(limit);
+            return None;
+        }
+        Some(expression)
+    }
+
+    fn nested(&mut self, parse: fn(&mut Self) -> Option<Expr>) -> Option<Expr> {
+        if self.nesting == MAX_EXPRESSION_DEPTH {
+            self.limit = Some(ExpressionLimit::Depth);
+            return None;
+        }
+        self.nesting += 1;
+        let result = parse(self);
+        self.nesting -= 1;
+        result
+    }
+
+    // Bound allocation even for malformed inputs that never yield a complete tree.
+    fn count_node(&mut self) -> Option<()> {
+        self.nodes += 1;
+        if self.nodes > MAX_EXPRESSION_NODES {
+            self.limit = Some(ExpressionLimit::Size);
+            return None;
+        }
+        Some(())
     }
 
     fn skip_whitespace(&mut self) {
@@ -349,11 +394,13 @@ impl ExpressionParser {
                 Some('+') => {
                     self.advance();
                     let right = self.parse_multiplicative()?;
+                    self.count_node()?;
                     left = Expr::Add(Box::new(left), Box::new(right));
                 }
                 Some('-') => {
                     self.advance();
                     let right = self.parse_multiplicative()?;
+                    self.count_node()?;
                     left = Expr::Sub(Box::new(left), Box::new(right));
                 }
                 _ => break,
@@ -372,11 +419,13 @@ impl ExpressionParser {
                 Some('*') => {
                     self.advance();
                     let right = self.parse_power()?;
+                    self.count_node()?;
                     left = Expr::Mul(Box::new(left), Box::new(right));
                 }
                 Some('/') => {
                     self.advance();
                     let right = self.parse_power()?;
+                    self.count_node()?;
                     left = Expr::Div(Box::new(left), Box::new(right));
                 }
                 _ => break,
@@ -392,7 +441,8 @@ impl ExpressionParser {
         self.skip_whitespace();
         if self.peek() == Some('^') {
             self.advance();
-            let right = self.parse_power()?;
+            self.count_node()?;
+            let right = self.nested(Self::parse_power)?;
             return Some(Expr::Pow(Box::new(left), Box::new(right)));
         }
 
@@ -403,12 +453,13 @@ impl ExpressionParser {
         self.skip_whitespace();
         if self.peek() == Some('-') {
             self.advance();
-            let expr = self.parse_unary()?;
+            self.count_node()?;
+            let expr = self.nested(Self::parse_unary)?;
             return Some(Expr::Neg(Box::new(expr)));
         }
         if self.peek() == Some('+') {
             self.advance();
-            return self.parse_unary();
+            return self.nested(Self::parse_unary);
         }
         self.parse_primary()
     }
@@ -419,7 +470,7 @@ impl ExpressionParser {
         match self.peek() {
             Some('(') => {
                 self.advance();
-                let expr = self.parse_additive()?;
+                let expr = self.nested(Self::parse_additive)?;
                 self.skip_whitespace();
                 if self.peek() == Some(')') {
                     self.advance();
@@ -430,7 +481,7 @@ impl ExpressionParser {
             }
             Some('{') => {
                 self.advance();
-                let expr = self.parse_additive()?;
+                let expr = self.nested(Self::parse_additive)?;
                 self.skip_whitespace();
                 if self.peek() == Some('}') {
                     self.advance();
@@ -449,6 +500,7 @@ impl ExpressionParser {
     }
 
     fn parse_number(&mut self) -> Option<Expr> {
+        self.count_node()?;
         let start = self.pos;
         let mut has_dot = false;
         let mut has_exp = false;
@@ -501,6 +553,7 @@ impl ExpressionParser {
     }
 
     fn parse_identifier_or_func(&mut self) -> Option<Expr> {
+        self.count_node()?;
         let mut name = String::new();
 
         while let Some(c) = self.peek() {
@@ -523,7 +576,7 @@ impl ExpressionParser {
                     _ => {}
                 }
             }
-            let arg1 = self.parse_additive()?;
+            let arg1 = self.nested(Self::parse_additive)?;
             self.skip_whitespace();
             if self.peek() == Some(')') {
                 self.advance();
@@ -531,7 +584,7 @@ impl ExpressionParser {
             }
             if self.peek() == Some(',') {
                 self.advance();
-                let arg2 = self.parse_additive()?;
+                let arg2 = self.nested(Self::parse_additive)?;
                 self.skip_whitespace();
                 if self.peek() == Some(')') {
                     self.advance();
@@ -543,7 +596,7 @@ impl ExpressionParser {
                 }
                 if self.peek() == Some(',') {
                     self.advance();
-                    let arg3 = self.parse_additive()?;
+                    let arg3 = self.nested(Self::parse_additive)?;
                     self.skip_whitespace();
                     if self.peek() == Some(')') {
                         self.advance();
@@ -576,6 +629,9 @@ impl ExpressionParser {
         let positive = Expr::VoltageAt(self.parse_reference_name()?);
         let expression = if self.peek() == Some(',') {
             self.advance();
+            // V(a,b) expands to two references and a subtraction.
+            self.count_node()?;
+            self.count_node()?;
             let negative = Expr::VoltageAt(self.parse_reference_name()?);
             Expr::Sub(Box::new(positive), Box::new(negative))
         } else {
@@ -613,11 +669,18 @@ impl ExpressionParser {
 }
 
 pub fn parse_behavioral_expr(s: &str) -> Option<Expr> {
+    parse_behavioral_checked(s).ok().flatten()
+}
+
+pub(crate) fn parse_behavioral_checked(s: &str) -> Result<Option<Expr>, ExpressionLimit> {
     let mut parser = ExpressionParser::new(s);
     parser.behavioral = true;
-    let expression = parser.parse()?;
+    let expression = parser.parse();
+    if let Some(limit) = parser.limit {
+        return Err(limit);
+    }
     parser.skip_whitespace();
-    parser.peek().is_none().then_some(expression)
+    Ok(expression.filter(|_| parser.peek().is_none()))
 }
 
 pub fn parse_parameter_value(s: &str) -> Option<f64> {
@@ -632,8 +695,10 @@ pub fn parse_parameter_value(s: &str) -> Option<f64> {
 pub fn evaluate_with_params(s: &str, params: &HashMap<String, f64>) -> Option<f64> {
     let parser = &mut ExpressionParser::new(s);
     if let Some(expr) = parser.parse() {
-        let mut ctx = EvalContext::default();
-        ctx.params = params.clone();
+        let ctx = EvalContext {
+            params: params.clone(),
+            ..EvalContext::default()
+        };
         expr.evaluate(&ctx)
     } else {
         None
@@ -687,15 +752,15 @@ mod tests {
     fn behavioral_references_preserve_names_and_type() {
         assert!(matches!(
             parse_behavioral_expr("v(08)"),
-            Some(Expr::VoltageAt(name)) if name == "08"
+            Some(Expr::VoltageAt(ref name)) if name == "08"
         ));
         assert!(matches!(
             parse_behavioral_expr("I(Xload.Vsense)"),
-            Some(Expr::CurrentAt(name)) if name == "Xload.Vsense"
+            Some(Expr::CurrentAt(ref name)) if name == "Xload.Vsense"
         ));
         assert!(matches!(
             parse_behavioral_expr("V( 0 )"),
-            Some(Expr::VoltageAt(name)) if name == "0"
+            Some(Expr::VoltageAt(ref name)) if name == "0"
         ));
     }
 

@@ -21,7 +21,7 @@ impl JitOptimizer {
     }
 
     pub fn optimize(&self, expr: &Expr) -> Expr {
-        if self.enable_constant_folding {
+        if self.enable_constant_folding && expr.check_limits().is_ok() {
             Self::constant_fold(expr)
         } else {
             expr.clone()
@@ -36,10 +36,11 @@ impl JitOptimizer {
             Expr::VoltageAt(_) => expr.clone(),
             Expr::CurrentAt(_) => expr.clone(),
             Expr::Neg(e) => {
-                if let Expr::Number(n) = Self::constant_fold(e) {
+                let folded = Self::constant_fold(e);
+                if let Expr::Number(n) = folded {
                     Expr::Number(-n)
                 } else {
-                    Expr::Neg(Box::new(Self::constant_fold(e)))
+                    Expr::Neg(Box::new(folded))
                 }
             }
             Expr::Add(a, b) => {

@@ -153,6 +153,9 @@ pub(crate) fn lower<'a>(
     expression: &'a Expr,
     params: &HashMap<String, f64>,
 ) -> Result<AffineExpression<'a>, String> {
+    expression
+        .check_limits()
+        .map_err(|error| error.to_string())?;
     let context = EvalContext {
         params: params
             .iter()

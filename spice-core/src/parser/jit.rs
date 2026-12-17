@@ -43,6 +43,7 @@ pub enum JitOp {
     Swap,
 }
 
+#[derive(Default)]
 pub struct JitCompiledExpr {
     ops: Vec<JitOp>,
     var_indices: HashMap<String, usize>,
@@ -50,7 +51,11 @@ pub struct JitCompiledExpr {
 }
 
 impl JitCompiledExpr {
+    /// Oversized expressions compile to an empty program whose evaluation returns None.
     pub fn compile(expr: &Expr) -> Self {
+        if expr.check_limits().is_err() {
+            return Self::default();
+        }
         let mut ops = Vec::new();
         let mut var_indices = HashMap::new();
         let mut param_indices = HashMap::new();
@@ -350,11 +355,8 @@ impl JitCompiledExpr {
                     }
                 }
                 JitOp::Neg => {
-                    if let Some(v) = stack.pop() {
-                        stack.push(-v);
-                    } else {
-                        return None;
-                    }
+                    let v = stack.pop()?;
+                    stack.push(-v);
                 }
                 JitOp::Pow => {
                     if let (Some(b), Some(a)) = (stack.pop(), stack.pop()) {
@@ -364,88 +366,52 @@ impl JitCompiledExpr {
                     }
                 }
                 JitOp::Sin => {
-                    if let Some(v) = stack.pop() {
-                        stack.push(v.sin());
-                    } else {
-                        return None;
-                    }
+                    let v = stack.pop()?;
+                    stack.push(v.sin());
                 }
                 JitOp::Cos => {
-                    if let Some(v) = stack.pop() {
-                        stack.push(v.cos());
-                    } else {
-                        return None;
-                    }
+                    let v = stack.pop()?;
+                    stack.push(v.cos());
                 }
                 JitOp::Tan => {
-                    if let Some(v) = stack.pop() {
-                        stack.push(v.tan());
-                    } else {
-                        return None;
-                    }
+                    let v = stack.pop()?;
+                    stack.push(v.tan());
                 }
                 JitOp::Exp => {
-                    if let Some(v) = stack.pop() {
-                        stack.push(v.exp());
-                    } else {
-                        return None;
-                    }
+                    let v = stack.pop()?;
+                    stack.push(v.exp());
                 }
                 JitOp::Ln => {
-                    if let Some(v) = stack.pop() {
-                        stack.push(v.ln());
-                    } else {
-                        return None;
-                    }
+                    let v = stack.pop()?;
+                    stack.push(v.ln());
                 }
                 JitOp::Log10 => {
-                    if let Some(v) = stack.pop() {
-                        stack.push(v.log10());
-                    } else {
-                        return None;
-                    }
+                    let v = stack.pop()?;
+                    stack.push(v.log10());
                 }
                 JitOp::Sqrt => {
-                    if let Some(v) = stack.pop() {
-                        stack.push(v.sqrt());
-                    } else {
-                        return None;
-                    }
+                    let v = stack.pop()?;
+                    stack.push(v.sqrt());
                 }
                 JitOp::Abs => {
-                    if let Some(v) = stack.pop() {
-                        stack.push(v.abs());
-                    } else {
-                        return None;
-                    }
+                    let v = stack.pop()?;
+                    stack.push(v.abs());
                 }
                 JitOp::Atan => {
-                    if let Some(v) = stack.pop() {
-                        stack.push(v.atan());
-                    } else {
-                        return None;
-                    }
+                    let v = stack.pop()?;
+                    stack.push(v.atan());
                 }
                 JitOp::Sinh => {
-                    if let Some(v) = stack.pop() {
-                        stack.push(v.sinh());
-                    } else {
-                        return None;
-                    }
+                    let v = stack.pop()?;
+                    stack.push(v.sinh());
                 }
                 JitOp::Cosh => {
-                    if let Some(v) = stack.pop() {
-                        stack.push(v.cosh());
-                    } else {
-                        return None;
-                    }
+                    let v = stack.pop()?;
+                    stack.push(v.cosh());
                 }
                 JitOp::Tanh => {
-                    if let Some(v) = stack.pop() {
-                        stack.push(v.tanh());
-                    } else {
-                        return None;
-                    }
+                    let v = stack.pop()?;
+                    stack.push(v.tanh());
                 }
                 JitOp::Min => {
                     if let (Some(b), Some(a)) = (stack.pop(), stack.pop()) {
@@ -483,11 +449,7 @@ impl JitCompiledExpr {
                     }
                 }
                 JitOp::Dup => {
-                    if let Some(v) = stack.last().copied() {
-                        stack.push(v);
-                    } else {
-                        return None;
-                    }
+                    stack.push(*stack.last()?);
                 }
                 JitOp::Swap => {
                     if stack.len() >= 2 {
