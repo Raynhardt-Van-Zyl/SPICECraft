@@ -706,8 +706,13 @@ mod sweep_eligibility_tests {
 
             for request in [AnalysisRequest::Infer, explicit_sweep()] {
                 let error = session.run(request).unwrap_err();
+                let directive = if declaration.starts_with(".MODEL") {
+                    ".MODEL"
+                } else {
+                    ".SUBCKT"
+                };
                 assert!(
-                    matches!(error, SpicError::Analysis(message) if message.contains("models or subcircuits"))
+                    matches!(error, SpicError::Analysis(message) if message.contains(directive))
                 );
             }
             check_operating_point(&mut session, AnalysisRequest::OperatingPoint);

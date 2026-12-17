@@ -359,9 +359,7 @@ fn component_payload(
         },
         ComponentKind::Mosfet if fields.len() >= 6 => ComponentPayload::Mosfet {
             model: fields[5].to_uppercase(),
-            parameters: NetlistParser::parse_assignments(&fields[6..], parameters)
-                .into_iter()
-                .collect(),
+            parameters: NetlistParser::mosfet_instance(fields[0], &fields[6..], parameters)?,
         },
         ComponentKind::Bjt if fields.len() >= 5 => {
             let substrate = if fields.len() == 5 { "0" } else { fields[4] };

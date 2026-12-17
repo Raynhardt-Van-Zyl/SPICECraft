@@ -1,33 +1,56 @@
 use crate::{
-    expression::EvalContext,
+    expression::{EvalContext, Expr},
     netlist::{ComponentPayload, ModelSpec},
     Result, SpicError,
 };
 use std::collections::HashMap;
 
 impl<'a> super::NetlistParser<'a> {
-    pub(crate) fn parse_assignments(
-        parts: &[&str],
-        params: &HashMap<String, f64>,
-    ) -> Vec<(String, f64)> {
-        parts
-            .iter()
-            .filter_map(|part| {
-                let cleaned = part.trim_matches(|c| c == '(' || c == ')');
-                let (key, value) = cleaned.split_once('=')?;
-                Some((
-                    key.trim().to_uppercase(),
-                    Self::eval_param_value(value, params),
-                ))
-            })
-            .collect()
-    }
-
-    pub(crate) fn jfet_instance(
+    pub(crate) fn mosfet_instance(
         name: &str,
         operands: &[&str],
         params: &HashMap<String, f64>,
-    ) -> Result<ComponentPayload> {
+    ) -> Result<HashMap<String, f64>> {
+        let mut values = HashMap::new();
+        mosfet_options(name, operands, |key, operand| {
+            let value = match key {
+                "W" | "L" => positive_scalar("MOSFET", name, key, operand, params)?,
+                // Preserve the legacy metadata for unused instance options.
+                _ if operand.is_empty() => return Ok(()),
+                _ => Self::eval_param_value(operand, params),
+            };
+            values.insert(key.to_owned(), value);
+            Ok(())
+        })?;
+        Ok(values)
+    }
+
+    /// Sweeps require every instance operand to have a known binding.
+    pub(crate) fn mosfet_geometry(
+        name: &str,
+        operands: &[&str],
+    ) -> Result<(Option<String>, Option<String>)> {
+        let (mut width, mut length) = (None, None);
+        mosfet_options(name, operands, |key, operand| {
+            let slot = match key {
+                "W" => &mut width,
+                "L" => &mut length,
+                _ => {
+                    return Err(SpicError::Parse(format!(
+                        "unsupported MOSFET option '{key}' for '{name}' in parameter sweep"
+                    )))
+                }
+            };
+            *slot = Some(operand.to_owned());
+            Ok(())
+        })?;
+        Ok((width, length))
+    }
+
+    pub(crate) fn jfet_operands(
+        name: &str,
+        operands: &[&str],
+    ) -> Result<(Option<String>, Option<String>, Option<String>)> {
         // The model follows the three J pins. Older decks can include an
         // extra ground placeholder before the model, e.g. J1 d g 0 0 NJFET.
         let operands = match operands {
@@ -35,7 +58,7 @@ impl<'a> super::NetlistParser<'a> {
             _ => operands,
         };
         let Some((model, options)) = operands.split_first() else {
-            return Ok(ComponentPayload::Jfet { model: None });
+            return Ok((None, None, None));
         };
         if model.contains('=') {
             return Err(SpicError::Parse(format!(
@@ -64,18 +87,27 @@ impl<'a> super::NetlistParser<'a> {
             }
             rest = remaining;
         }
-        let positive = |key: &str, operand: Option<&str>| -> Result<f64> {
+        Ok((
+            Some(model),
+            area.map(str::to_owned),
+            multiplier.map(str::to_owned),
+        ))
+    }
+
+    pub(crate) fn jfet_instance(
+        name: &str,
+        operands: &[&str],
+        params: &HashMap<String, f64>,
+    ) -> Result<ComponentPayload> {
+        let (model, area, multiplier) = Self::jfet_operands(name, operands)?;
+        let Some(model) = model else {
+            return Ok(ComponentPayload::Jfet { model: None });
+        };
+        let positive = |key: &str, operand: Option<String>| -> Result<f64> {
             let Some(operand) = operand else {
                 return Ok(1.0);
             };
-            Self::scalar_value(operand, params)
-                .ok()
-                .filter(|value| value.is_finite() && *value > 0.0)
-                .ok_or_else(|| {
-                    SpicError::Parse(format!(
-                        "invalid JFET {key}='{operand}' for '{name}', expected a positive scalar"
-                    ))
-                })
+            positive_scalar("JFET", name, key, &operand, params)
         };
         let area = positive("AREA", area)?;
         let multiplier = positive("M", multiplier)?;
@@ -103,12 +135,84 @@ impl<'a> super::NetlistParser<'a> {
         };
         lines
             .iter()
-            .map(|line| parse_model_spec(line, &context))
+            .map(|&line| {
+                let (name, kind, assignments) = model_fields(line)?;
+                Ok(ModelSpec {
+                    name: name.to_string(),
+                    kind: kind.to_string(),
+                    parameters: model_parameters(name, kind, assignments, &context, |_, v| v)?,
+                    source_line: line.to_string(),
+                })
+            })
             .collect()
+    }
+
+    /// Bind the same final assignments as the nominal model, retaining
+    /// their expressions for reevaluation at each parameter sweep point.
+    pub(crate) fn model_expressions(
+        line: &str,
+        context: &EvalContext,
+    ) -> Result<HashMap<String, Expr>> {
+        let (name, kind, assignments) = model_fields(line)?;
+        model_parameters(name, kind, assignments, context, |expression, _| expression)
     }
 }
 
-fn parse_model_spec(line: &str, context: &EvalContext) -> Result<ModelSpec> {
+fn positive_scalar(
+    device: &str,
+    name: &str,
+    key: &str,
+    operand: &str,
+    params: &HashMap<String, f64>,
+) -> Result<f64> {
+    super::NetlistParser::scalar_value(operand, params)
+        .ok()
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .ok_or_else(|| {
+            SpicError::Parse(format!(
+                "invalid {device} {key}='{operand}' for '{name}', expected a positive scalar"
+            ))
+        })
+}
+
+// Group W and L expressions across spaces, commas and continuation lines.
+// A standalone OFF flag can precede or follow the geometry assignments.
+fn mosfet_options(
+    name: &str,
+    operands: &[&str],
+    mut visit: impl FnMut(&str, &str) -> Result<()>,
+) -> Result<()> {
+    let text = operands.join(" ");
+    let options = match text.strip_prefix('(') {
+        Some(inner) => inner
+            .strip_suffix(')')
+            .ok_or_else(|| SpicError::Parse(format!("unterminated MOSFET options for '{name}'")))?,
+        None => &text,
+    };
+    let (prefix, mut rest) = super::values::split_assignment_operand(options);
+    for flag in prefix.split_whitespace() {
+        visit(&flag.to_ascii_uppercase(), "")?;
+    }
+    while !rest.is_empty() {
+        let (key, value, next) = super::values::split_assignment(rest).ok_or_else(|| {
+            SpicError::Parse(format!("malformed MOSFET options '{rest}' for '{name}'"))
+        })?;
+        let key = key.to_ascii_uppercase();
+        if let Some((operand, _)) = value
+            .rsplit_once(char::is_whitespace)
+            .filter(|(_, tail)| tail.eq_ignore_ascii_case("OFF"))
+        {
+            visit(&key, operand.trim_end_matches(',').trim_end())?;
+            visit("OFF", "")?;
+        } else {
+            visit(&key, value)?;
+        }
+        rest = next;
+    }
+    Ok(())
+}
+
+fn model_fields(line: &str) -> Result<(&str, &str, &str)> {
     let statement = line.split_once(';').map_or(line, |(s, _)| s).trim();
     let header = statement
         .split_once(char::is_whitespace)
@@ -138,20 +242,16 @@ fn parse_model_spec(line: &str, context: &EvalContext) -> Result<ModelSpec> {
             .trim();
     }
 
-    Ok(ModelSpec {
-        name: name.to_string(),
-        kind: kind.to_string(),
-        parameters: model_parameters(name, kind, assignments, context)?,
-        source_line: line.to_string(),
-    })
+    Ok((name, kind, assignments))
 }
 
-fn model_parameters(
+fn model_parameters<T>(
     name: &str,
     kind: &str,
     mut assignments: &str,
     context: &EvalContext,
-) -> Result<HashMap<String, f64>> {
+    retain: impl Fn(Expr, f64) -> T,
+) -> Result<HashMap<String, T>> {
     let mut parameters = HashMap::new();
     let bjt = kind.eq_ignore_ascii_case("NPN") || kind.eq_ignore_ascii_case("PNP");
     let resistor = kind.eq_ignore_ascii_case("R") || kind.eq_ignore_ascii_case("RES");
@@ -171,13 +271,13 @@ fn model_parameters(
             )));
         }
 
-        let value = super::NetlistParser::constant_expression(operand)
-            .and_then(|expression| expression.evaluate_constant(context))
-            .map_err(|error| {
-                SpicError::Parse(format!(
-                    ".MODEL '{name}' parameter {key}='{operand}': {error}"
-                ))
-            })?;
+        let invalid = |error| {
+            SpicError::Parse(format!(
+                ".MODEL '{name}' parameter {key}='{operand}': {error}"
+            ))
+        };
+        let expression = super::NetlistParser::constant_expression(operand).map_err(invalid)?;
+        let value = expression.evaluate_constant(context).map_err(invalid)?;
         let key = key.to_uppercase();
         // Resolve aliases while assignment order is available. Keep the
         // final authored spelling in the typed map.
@@ -193,7 +293,7 @@ fn model_parameters(
         if let Some(other) = other {
             parameters.remove(other);
         }
-        parameters.insert(key, value);
+        parameters.insert(key, retain(expression, value));
         assignments = remaining;
     }
 

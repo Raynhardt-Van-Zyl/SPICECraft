@@ -287,9 +287,7 @@ impl<'a> NetlistParser<'a> {
                             nodes::get_or_create_node(node_b_name, &mut node_map, &mut flattened);
 
                         let mut mosfet = Mosfet::new(name, node_d, node_g, node_s, node_b);
-                        let parameters = Self::parse_assignments(&parts[6..], &params)
-                            .into_iter()
-                            .collect();
+                        let parameters = Self::mosfet_instance(name, &parts[6..], &params)?;
                         mosfet.model =
                             model_registry.mosfet_model(name, &model_name, &parameters)?;
                         flattened.add_element(Box::new(mosfet));

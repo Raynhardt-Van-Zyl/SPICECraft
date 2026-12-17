@@ -203,9 +203,8 @@ impl SubcircuitAssembler<'_, '_> {
         let [drain, gate, source, body] =
             self.bind_nodes(scope, [fields[1], fields[2], fields[3], fields[4]]);
         let mut mosfet = Mosfet::new(name, drain, gate, source, body);
-        let parameters = NetlistParser::parse_assignments(&fields[6..], self.params)
-            .into_iter()
-            .collect();
+        let parameters = NetlistParser::mosfet_instance(name, &fields[6..], self.params)
+            .map_err(|err| SpicError::Circuit(err.to_string()))?;
         mosfet.model = self
             .model_registry
             .mosfet_model(name, fields[5], &parameters)?;

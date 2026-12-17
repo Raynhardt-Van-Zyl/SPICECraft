@@ -97,9 +97,9 @@ impl<'a> NetlistParser<'a> {
             });
             if let Some(keyword) = sweep_keyword {
                 if parameter_declarations.is_ok() {
-                    if matches!(keyword, ".MODEL" | ".SUBCKT") {
+                    if keyword == ".SUBCKT" {
                         parameter_declarations = Err(format!(
-                            "parameter sweep does not support models or subcircuits (found '{keyword}')"
+                            "parameter sweep does not support subcircuits (found '{keyword}')"
                         ));
                     } else if keyword.starts_with('.')
                         && !supports_parameter_sweep_directive(keyword)
@@ -170,6 +170,10 @@ impl<'a> NetlistParser<'a> {
                 }
             }
 
+            if in_control && directive == Some(".MODEL") && parameter_declarations.is_ok() {
+                parameter_declarations =
+                    Err("parameter sweeps do not support .MODEL inside .CONTROL".into());
+            }
             if keyword == Some(".MODEL") || sweep_keyword == Some(".MODEL") {
                 model_lines.push(trimmed);
                 continue;
@@ -253,10 +257,17 @@ impl<'a> NetlistParser<'a> {
         }
 
         // A bare .MODEL in a prepared parameter deck has no model to
-        // assemble. Keep the recorded sweep rejection, while allowing the
+        // assemble. Record a sweep rejection while allowing the
         // nominal operating point. Never discard a named or malformed model.
         if prepared && (!params.is_empty() || !step_directives.is_empty()) {
-            model_lines.retain(|line| !directive_operands(line).is_empty());
+            model_lines.retain(|line| {
+                let named = !directive_operands(line).is_empty();
+                if !named && parameter_declarations.is_ok() {
+                    parameter_declarations =
+                        Err("parameter sweep requires a name and device type in .MODEL".into());
+                }
+                named
+            });
         }
         // Model values can reference globals declared later in the deck.
         // Resolve once for both the typed and source assembly paths.
@@ -318,6 +329,6 @@ fn directive_operands(line: &str) -> Vec<String> {
 fn supports_parameter_sweep_directive(keyword: &str) -> bool {
     matches!(
         keyword,
-        ".PARAM" | ".TITLE" | ".ENDS" | ".ENDE" | ".CONTROL" | ".ENDC" | ".END"
+        ".PARAM" | ".MODEL" | ".TITLE" | ".ENDS" | ".ENDE" | ".CONTROL" | ".ENDC" | ".END"
     ) || NetlistParser::is_analysis_directive(keyword)
 }
