@@ -28,9 +28,17 @@ nonzero exit status. Run `cargo build --locked --release --bin spicecraft` to bu
 `target/release/spicecraft` for repeated use.
 
 The command runs the first analysis inferred by the engine. It supports `.OP`
-(the default), `.DC`, `.AC`, `.TRAN`, `.TF`, `.NOISE` and DC `.STEP PARAM`.
+(the default), `.DC`, `.AC`, `.TRAN`, `.TF`, `.NOISE` and DC sweeps with `.STEP PARAM`
+or `.STEP TEMP`.
 Use one analysis per input file. The command does not execute `.CONTROL` blocks.
 Add `.TEMP 85` to select an operating temperature of 85 °C for bias and thermal noise.
+
+Run the [diode temperature sweep](spice-core/examples/diode_temperature.cir) to
+see the junction voltage fall from 0.692888 V at 27 °C to 0.596611 V at 85 °C.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/diode_temperature.cir
+```
 
 ## Run the Rust examples
 

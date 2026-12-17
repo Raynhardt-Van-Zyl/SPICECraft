@@ -38,6 +38,12 @@ circuit, including devices inside subcircuits. The value must be finite and abov
 such as `.TEMP {BASE + 5}` can use global parameters. Prepared `.STEP PARAM`
 sweeps require a literal temperature.
 
+Use `.STEP TEMP LIST -40 27 85` to solve DC operating points in the written
+order, including repeated temperatures. Use `.STEP TEMP 85 -40 -25` for a signed
+increment. Only points on the decimal grid are included, up to 1,000,000 samples.
+The [netlist](spice-core/examples/diode_temperature.cir) accepts one top-level
+step with an optional `.OP`. The CSV axis is in °C.
+
 Rust callers can use `Circuit::set_temperature` after adding all elements and
 `Circuit::ambient_temperature_c` to read the setting. New elements keep their own
 temperatures until the next call. Use `ParameterSweepKind::Temperature` for a
@@ -99,7 +105,13 @@ Use `.NOISE V(out) V1 DEC 10 10 1k` or `.NOISE V(out,ref) V1 LIN 100 1 1k` for
 a single-ended or differential output. The [directive](spice-core/tests/parser_noise.rs)
 uses the AC grid rules. Its named input must be an independent voltage or current
 source. The kernel suppresses all signal drives when computing output noise.
-Input-referred noise and the optional summary argument are unsupported.
+The directive reports output noise. The optional summary argument is unsupported.
+For [input-referred noise](spice-core/tests/integration_input_noise.rs), call
+`NoiseAnalysis::run_sweep_with_input` with an independent source name and AC sweep
+mode, or `run_with_input` for a fixed point count. The result includes the signed
+complex transfer for a unit drive and the equivalent input density. Divide the
+output density by the gain magnitude to get V/√Hz for voltage inputs or A/√Hz
+for current inputs. A zero gain yields `None` for the input density.
 `AnalysisRequest::NoiseSweep` accepts a `VoltageNoiseSweep`. The older Rust
 request uses a total point count.
 
@@ -215,9 +227,10 @@ and derivatives.
 
 ## Result files
 
-`SimulationSession::export` supports operating points, AC sweeps and transient
-traces in CSV and RAW format. CSV also supports DC and parameter sweeps, transfer
-functions, total output noise and pole-zero results. Use `export::write_csv` to
+`SimulationSession::export` supports operating points, AC sweeps, transient
+traces and [DC sweeps](spice-core/tests/export_raw_sweeps.rs) in CSV and RAW
+format. Source, parameter and temperature sweeps retain their original order and
+signed values. CSV also supports transfer functions, total output noise and pole-zero results. Use `export::write_csv` to
 send a `RunOutput` to a Rust writer or `CsvExporter::write_output` to create a file. [CSV files](spice-core/tests/export_csv.rs) retain round-trip numeric
 precision and quote headers when needed. Standalone AC columns hold magnitudes
 and phases in degrees. The separate combined report uses real and imaginary parts.
@@ -241,6 +254,9 @@ before opening the destination. A successful export replaces its contents.
   and 4,096 nodes. Call `Expr::check_limits` for constructed expressions. Cloning and
   destruction are iterative. Match on `&expr` when binding owned fields because `Expr`
   implements `Drop`.
+- [Nested E, G, F and H sources](spice-core/tests/integration_subcircuit_controlled.rs)
+  bind their terminals in the local instance. F and H require an independent
+  voltage source in the same definition. Forward references are supported.
 - `NetlistDocument` literals now include `temperature_c: Option<f64>`. Use `None`
   for device defaults. Match `SubcircuitBodyKind::Diode` for nested diodes.
 - Construct diodes with `Diode::new` or `Diode::with_params`. Update exhaustive matches
