@@ -7,7 +7,7 @@ use crate::circuit::elements::{Inductor, VoltageSource};
 use crate::circuit::{Circuit, ElementState};
 use crate::solver::SparseSolver;
 use crate::stamping::{ComplexEquationSystem, EquationSystem};
-use crate::Result;
+use crate::{Result, SpicError};
 use nalgebra::DVector;
 use num_complex::Complex64;
 use std::collections::HashMap;
@@ -277,48 +277,59 @@ impl MNAMatrixComplex {
     }
 
     pub fn solve_ac(&mut self) -> Result<DVector<Complex64>> {
-        if let Some(message) = &self.stamp_error {
-            return Err(crate::SpicError::Analysis(message.clone()));
-        }
-        let n = self.eq.num_nodes;
-
-        if n == 0 {
-            return Ok(DVector::zeros(0));
-        }
-
-        if self.config.should_use_sparse(n) {
-            return self.solve_ac_sparse();
-        }
-
-        let solution = self
-            .eq
-            .dense_matrix()
-            .lu()
-            .solve(&self.eq.rhs)
-            .ok_or(crate::SpicError::SingularMatrix)?;
-
-        Ok(solution)
+        self.solve_complex(self.config.should_use_sparse(self.eq.num_nodes))
     }
 
     pub fn solve_ac_sparse(&mut self) -> Result<DVector<Complex64>> {
+        self.solve_complex(true)
+    }
+
+    fn solve_complex(&mut self, sparse: bool) -> Result<DVector<Complex64>> {
         if let Some(message) = &self.stamp_error {
-            return Err(crate::SpicError::Analysis(message.clone()));
+            return Err(SpicError::Analysis(message.clone()));
         }
         let n = self.eq.num_nodes;
-
+        if self.eq.rhs.len() != n || self.eq.node_unknowns > n {
+            return Err(SpicError::Solver(
+                "inconsistent AC system dimensions".into(),
+            ));
+        }
+        if self.eq.rhs.iter().any(|value| !value.is_finite()) {
+            return Err(SpicError::Solver("non-finite AC right-hand side".into()));
+        }
+        for (row, column, value) in self.eq.sparse_entries() {
+            if row >= n || column >= n {
+                return Err(SpicError::Solver(format!(
+                    "AC matrix entry ({row}, {column}) is outside its {n} by {n} dimensions"
+                )));
+            }
+            if !value.is_finite() {
+                return Err(SpicError::Solver(format!(
+                    "non-finite AC matrix entry ({row}, {column})"
+                )));
+            }
+        }
         if n == 0 {
             return Ok(DVector::zeros(0));
         }
 
-        if self.sparse_solver.is_none() {
-            self.sparse_solver = Some(SparseSolver::new(n));
-        }
-
-        if let Some(solver) = &mut self.sparse_solver {
-            solver.solve_complex_entries(n, self.eq.sparse_entries(), &self.eq.rhs)
+        let solution = if sparse {
+            let solver = self
+                .sparse_solver
+                .get_or_insert_with(|| SparseSolver::new(n));
+            if solver.n() != n {
+                solver.invalidate();
+            }
+            solver.solve_complex_entries(n, self.eq.sparse_entries(), &self.eq.rhs)?
         } else {
-            Err(crate::SpicError::SingularMatrix)
-        }
+            self.eq
+                .dense_matrix()
+                .lu()
+                .solve(&self.eq.rhs)
+                .ok_or(SpicError::SingularMatrix)?
+        };
+        real_residual::verify_ac(&self.eq, &solution)?;
+        Ok(solution)
     }
 
     pub fn invalidate_sparse(&mut self) {

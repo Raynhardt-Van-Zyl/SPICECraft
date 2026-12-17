@@ -1,5 +1,9 @@
-use crate::{stamping::EquationSystem, Result, SpicError};
+use crate::{
+    stamping::{ComplexEquationSystem, EquationSystem},
+    Result, SpicError,
+};
 use nalgebra::DVector;
+use num_complex::Complex64;
 
 const RELATIVE_TOLERANCE: f64 = 1e-8;
 
@@ -148,9 +152,82 @@ pub(super) fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Res
     Ok(())
 }
 
+/// Check both components of each AC equation at a shared row scale. The
+/// solver has already validated the matrix entries, dimensions and RHS.
+pub(super) fn verify_ac(
+    equations: &ComplexEquationSystem,
+    solution: &DVector<Complex64>,
+) -> Result<()> {
+    if solution.len() != equations.num_nodes || solution.iter().any(|value| !value.is_finite()) {
+        return Err(SpicError::Solver(
+            "AC solve produced an incomplete or non-finite solution".into(),
+        ));
+    }
+    // Expand b - Ax into real products so even overflowing intermediate
+    // complex products can cancel before comparison. Component 0 is real.
+    let terms = || {
+        let rhs = equations
+            .rhs
+            .iter()
+            .enumerate()
+            .flat_map(|(row, b)| [(row, 0, b.re, 1.0), (row, 1, b.im, 1.0)]);
+        let products = equations.sparse_entries().flat_map(|(row, column, a)| {
+            let x = solution[column];
+            [
+                (row, 0, -a.re, x.re),
+                (row, 0, a.im, x.im),
+                (row, 1, -a.re, x.im),
+                (row, 1, -a.im, x.re),
+            ]
+        });
+        rhs.chain(products).filter_map(|(row, component, a, x)| {
+            if a == 0.0 || x == 0.0 {
+                return None;
+            }
+            let (ma, ea) = binary_parts(a);
+            let (mx, ex) = binary_parts(x);
+            Some((row, component, ma * mx, ea + ex))
+        })
+    };
+
+    let mut rows = vec![[RowResidual::default(); 2]; equations.num_nodes];
+    for (row, _, _, exponent) in terms() {
+        for component in &mut rows[row] {
+            component.exponent = component.exponent.max(exponent);
+        }
+    }
+    for (row, component, mantissa, exponent) in terms() {
+        rows[row][component].add(mantissa, exponent);
+    }
+
+    for (row, [real, imag]) in rows.iter().enumerate() {
+        let residual = (real.sum + real.correction).abs() + (imag.sum + imag.correction).abs();
+        if residual > RELATIVE_TOLERANCE * (real.magnitude + imag.magnitude) {
+            return Err(SpicError::Solver(format!(
+                "AC solution residual is too large in equation {}",
+                row + 1
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn complex_residual_checks_both_components_even_when_products_overflow() {
+        let mut equations = ComplexEquationSystem::new(2);
+        let a = Complex64::new(1e308, 1e308);
+        equations.add_matrix(0, 0, a);
+        equations.add_matrix(0, 1, -a);
+        equations.add_rhs(0, a);
+        let mut x = DVector::from_vec(vec![Complex64::new(3.0, 4.0), Complex64::new(2.0, 4.0)]);
+        verify_ac(&equations, &x).unwrap();
+        x[1].im = 3.0;
+        assert!(verify_ac(&equations, &x).is_err());
+    }
 
     #[test]
     fn binary_parts_preserve_normal_and_subnormal_significands() {

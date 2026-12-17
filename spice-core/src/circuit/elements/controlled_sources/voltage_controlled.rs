@@ -117,7 +117,6 @@ impl Element for VCVS {
         if self.node_n > 0 && self.node_n <= n && self.node_ctrl_n > 0 && self.node_ctrl_n <= n {
             eq.add_matrix(idx_n, idx_cn, -controlled_gain);
         }
-        // let _ = omega;
     }
 
     fn stamp_transient(
@@ -208,21 +207,8 @@ impl Element for VCCS {
         let gm = Complex64::new(self.transconductance, 0.0);
         let n = eq.num_nodes;
 
-        if self.node_p > 0 && self.node_p <= n {
-            let idx_p = self.node_p - 1;
-            eq.add_matrix(idx_p, idx_p, gm);
-        }
-        if self.node_n > 0 && self.node_n <= n {
-            let idx_n = self.node_n - 1;
-            eq.add_matrix(idx_n, idx_n, gm);
-        }
-        if self.node_p > 0 && self.node_n > 0 && self.node_p <= n && self.node_n <= n {
-            let idx_p = self.node_p - 1;
-            let idx_n = self.node_n - 1;
-            eq.add_matrix(idx_p, idx_n, -(gm));
-            eq.add_matrix(idx_n, idx_p, -(gm));
-        }
-
+        // An ideal VCCS has zero output admittance. Only its control
+        // voltage contributes to the two output KCL equations.
         if self.node_p > 0 && self.node_ctrl_p > 0 && self.node_p <= n && self.node_ctrl_p <= n {
             let idx_p = self.node_p - 1;
             let idx_cp = self.node_ctrl_p - 1;
@@ -243,7 +229,6 @@ impl Element for VCCS {
             let idx_cn = self.node_ctrl_n - 1;
             eq.add_matrix(idx_n, idx_cn, gm);
         }
-        // let _ = omega;
     }
 
     fn stamp_transient(

@@ -103,6 +103,34 @@ impl Mosfet {
         }
     }
 
+    fn stamp_small_signal(
+        &self,
+        eq: &mut crate::stamping::ComplexEquationSystem,
+        gm: f64,
+        gds: f64,
+    ) {
+        // Match the DC model's linearization: dId = gm * dVgs + gds * dVds.
+        let gds = if gds.is_finite() {
+            Self::finite_conductance(gds)
+        } else {
+            gds
+        };
+        for (row, sign) in [(self.node_d, 1.0), (self.node_s, -1.0)] {
+            if row == 0 {
+                continue;
+            }
+            for (col, gain) in [
+                (self.node_d, gds),
+                (self.node_g, gm),
+                (self.node_s, -(gds + gm)),
+            ] {
+                if col > 0 {
+                    eq.add_matrix(row - 1, col - 1, Complex64::new(sign * gain, 0.0));
+                }
+            }
+        }
+    }
+
     fn stamp_linearized(
         &self,
         eq: &mut crate::stamping::EquationSystem,
@@ -175,29 +203,22 @@ impl Element for Mosfet {
     }
 
     fn stamp_ac(&self, eq: &mut crate::stamping::ComplexEquationSystem, _omega: f64) {
-        let n = eq.num_nodes;
-        let vgs = 0.0;
-        let vds = 0.0;
-        let vbs = 0.0;
-        let (_, _gm, gds) = self.ids(vgs, vds, vbs);
-        let gd = Self::finite_conductance(gds);
-        let yd = Complex64::new(gd, 0.0);
+        let (_, gm, gds) = self.ids(0.0, 0.0, 0.0);
+        self.stamp_small_signal(eq, gm, gds);
+    }
 
-        if self.node_d > 0 && self.node_d <= n {
-            let idx_d = self.node_d - 1;
-            eq.add_matrix(idx_d, idx_d, yd);
+    fn stamp_ac_operating_point(
+        &self,
+        eq: &mut crate::stamping::ComplexEquationSystem,
+        omega: f64,
+        state: &ElementState,
+        element_id: usize,
+    ) {
+        if let Some(bias) = state.mosfet_state(element_id) {
+            self.stamp_small_signal(eq, bias.gm, bias.gds);
+        } else {
+            self.stamp_ac(eq, omega);
         }
-        if self.node_s > 0 && self.node_s <= n {
-            let idx_s = self.node_s - 1;
-            eq.add_matrix(idx_s, idx_s, yd);
-        }
-        if self.node_d > 0 && self.node_s > 0 && self.node_d <= n && self.node_s <= n {
-            let idx_d = self.node_d - 1;
-            let idx_s = self.node_s - 1;
-            eq.add_matrix(idx_d, idx_s, -(yd));
-            eq.add_matrix(idx_s, idx_d, -(yd));
-        }
-        // let _ = omega;
     }
 
     fn stamp_transient(

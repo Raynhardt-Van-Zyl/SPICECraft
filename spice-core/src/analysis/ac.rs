@@ -1,9 +1,9 @@
-use crate::analysis::ACResult;
-use crate::analysis::DCAnalysis;
-use crate::circuit::Circuit;
+use crate::analysis::{ACResult, DCAnalysis};
+use crate::circuit::{Circuit, ElementType};
 use crate::solver::mna::require_no_live_references;
 use crate::solver::MNAMatrixComplex;
-use crate::Result;
+use crate::{Result, SpicError};
+use std::f64::consts::TAU;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ACSweepMode {
@@ -34,51 +34,101 @@ impl ACAnalysis {
         self
     }
 
+    pub(super) fn frequencies(&self) -> Result<Vec<f64>> {
+        const MAX_POINTS: usize = 1_000_000;
+        if !(1..=MAX_POINTS).contains(&self.num_points) {
+            return Err(SpicError::Analysis(format!(
+                "AC sweep requires 1 to {MAX_POINTS} points"
+            )));
+        }
+        if !self.start_freq.is_finite()
+            || !self.end_freq.is_finite()
+            || self.start_freq < 0.0
+            || self.end_freq < self.start_freq
+            || (self.num_points > 1 && self.start_freq == self.end_freq)
+        {
+            return Err(SpicError::Analysis(
+                "AC sweep requires finite, non-negative, increasing frequency bounds".into(),
+            ));
+        }
+        if self.sweep_mode != ACSweepMode::Linear && self.start_freq == 0.0 {
+            return Err(SpicError::Analysis(
+                "logarithmic AC sweeps require positive frequencies".into(),
+            ));
+        }
+
+        let generate = match self.sweep_mode {
+            ACSweepMode::Linear => linear_freq_points,
+            ACSweepMode::Decade => log_freq_points,
+            ACSweepMode::Octave => octave_freq_points,
+        };
+        let mut frequencies = generate(self.start_freq, self.end_freq, self.num_points);
+        // Avoid endpoint roundoff from exponentiation and repeated steps.
+        frequencies[0] = self.start_freq;
+        if self.num_points > 1 {
+            frequencies[self.num_points - 1] = self.end_freq;
+        }
+        if frequencies.iter().any(|f| !(TAU * f).is_finite())
+            || frequencies
+                .windows(2)
+                .any(|pair| TAU * pair[1] <= TAU * pair[0])
+        {
+            return Err(SpicError::Analysis(
+                "AC sweep cannot represent distinct finite angular frequencies".into(),
+            ));
+        }
+        Ok(frequencies)
+    }
+
+    /// Returns one result per requested frequency or an error for the entire sweep.
     pub fn run(&self, circuit: &Circuit) -> Result<Vec<ACResult>> {
         require_no_live_references(circuit, "AC")?;
+        let frequencies = self.frequencies()?;
+
+        let bias = ac_bias(circuit)?;
         let mut results = Vec::with_capacity(self.num_points);
-        let operating_point_state = DCAnalysis::new()
-            .operating_point_state(circuit)
-            .ok()
-            .map(|(_, state)| state);
-        let frequencies = match self.sweep_mode {
-            ACSweepMode::Linear => {
-                linear_freq_points(self.start_freq, self.end_freq, self.num_points)
-            }
-            ACSweepMode::Decade => log_freq_points(self.start_freq, self.end_freq, self.num_points),
-            ACSweepMode::Octave => {
-                octave_freq_points(self.start_freq, self.end_freq, self.num_points)
-            }
-        };
-
-        for freq in frequencies {
-            let omega = 2.0 * std::f64::consts::PI * freq;
-
-            let mut mna = if let Some(state) = &operating_point_state {
+        for frequency in frequencies {
+            let omega = TAU * frequency;
+            let mut mna = if let Some(state) = &bias {
                 MNAMatrixComplex::stamp_ac_operating_point(circuit, omega, state)
             } else {
                 MNAMatrixComplex::stamp_ac(circuit, omega)
             };
-
-            match mna.solve_ac() {
-                Ok(solution) => {
-                    let voltages = mna.node_solution(&solution);
-                    let branch_currents = mna.branch_current_solution(&solution);
-                    results.push(ACResult {
-                        frequency: freq,
-                        omega,
-                        voltages,
-                        branch_currents,
-                    });
-                }
-                Err(e) => {
-                    log::warn!("AC solve failed at frequency {}: {}", freq, e);
-                }
-            }
+            let solution = mna.solve_ac().map_err(|error| {
+                SpicError::Solver(format!("AC solve failed at {frequency} Hz: {error}"))
+            })?;
+            results.push(ACResult {
+                frequency,
+                omega,
+                voltages: mna.node_solution(&solution),
+                branch_currents: mna.branch_current_solution(&solution),
+            });
         }
-
         Ok(results)
     }
+}
+
+pub(super) fn ac_bias(circuit: &Circuit) -> Result<Option<crate::circuit::ElementState>> {
+    // A linear circuit may have a singular DC system but well-defined AC
+    // behavior (e.g. a voltage source in parallel with an ideal inductor).
+    let needs_bias = circuit.elements().iter().any(|element| {
+        matches!(
+            element.element_type(),
+            ElementType::Diode
+                | ElementType::Mosfet
+                | ElementType::VDMOS
+                | ElementType::BJT
+                | ElementType::JFET
+                | ElementType::BSIM3
+                | ElementType::VoltageControlledSwitch
+                | ElementType::CurrentControlledSwitch
+        )
+    });
+    Ok(if needs_bias {
+        Some(DCAnalysis::new().operating_point_state(circuit)?.1)
+    } else {
+        None
+    })
 }
 
 pub fn linear_freq_points(start: f64, end: f64, points: usize) -> Vec<f64> {

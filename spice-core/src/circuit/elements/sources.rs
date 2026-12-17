@@ -310,6 +310,20 @@ pub struct BehavioralVoltageSource {
 }
 
 impl BehavioralVoltageSource {
+    const SERIES_RESISTANCE: f64 = 1e-6;
+
+    fn stamp_conductance(&self, n: usize, mut add: impl FnMut(usize, usize, f64)) {
+        let g = 1.0 / Self::SERIES_RESISTANCE;
+        for (node, opposite) in [(self.node_p, self.node_n), (self.node_n, self.node_p)] {
+            if node > 0 && node <= n {
+                add(node - 1, node - 1, g);
+                if opposite > 0 && opposite <= n {
+                    add(node - 1, opposite - 1, -g);
+                }
+            }
+        }
+    }
+
     pub fn new(
         name: impl Into<String>,
         node_p: usize,
@@ -346,30 +360,14 @@ impl Element for BehavioralVoltageSource {
 
     fn stamp_dc(&self, eq: &mut crate::stamping::EquationSystem) {
         let n = eq.num_nodes;
-        let r_s = 1e-6;
-        let g_s = 1.0 / r_s;
-
-        if self.node_p > 0 && self.node_p <= n {
-            let idx_p = self.node_p - 1;
-            eq.add_matrix(idx_p, idx_p, g_s);
-        }
-        if self.node_n > 0 && self.node_n <= n {
-            let idx_n = self.node_n - 1;
-            eq.add_matrix(idx_n, idx_n, g_s);
-        }
-        if self.node_p > 0 && self.node_n > 0 && self.node_p <= n && self.node_n <= n {
-            let idx_p = self.node_p - 1;
-            let idx_n = self.node_n - 1;
-            eq.add_matrix(idx_p, idx_n, -(g_s));
-            eq.add_matrix(idx_n, idx_p, -(g_s));
-        }
+        self.stamp_conductance(n, |row, col, g| eq.add_matrix(row, col, g));
 
         let mut ctx = crate::expression::EvalContext::new();
         for (k, v) in &self.params {
             ctx = ctx.with_param(k, *v);
         }
         if let Some(voltage) = self.expression.evaluate(&ctx) {
-            let i_s = voltage / r_s;
+            let i_s = voltage / Self::SERIES_RESISTANCE;
             if self.node_p > 0 && self.node_p <= n {
                 let idx_p = self.node_p - 1;
                 eq.add_rhs(idx_p, i_s);
@@ -381,9 +379,12 @@ impl Element for BehavioralVoltageSource {
         }
     }
 
-    fn stamp_ac(&self, _eq: &mut crate::stamping::ComplexEquationSystem, _omega: f64) {
-        let mut eq = crate::stamping::EquationSystem::new(_eq.num_nodes);
-        self.stamp_dc(&mut eq);
+    fn stamp_ac(&self, eq: &mut crate::stamping::ComplexEquationSystem, _omega: f64) {
+        // The constant voltage has no AC excitation. Retain the same series
+        // resistance as DC. Live references are rejected before AC stamping.
+        self.stamp_conductance(eq.num_nodes, |row, col, g| {
+            eq.add_matrix(row, col, Complex64::new(g, 0.0));
+        });
     }
 
     fn stamp_transient(
@@ -393,23 +394,7 @@ impl Element for BehavioralVoltageSource {
         state: &ElementState,
     ) {
         let n = eq.num_nodes;
-        let r_s = 1e-6;
-        let g_s = 1.0 / r_s;
-
-        if self.node_p > 0 && self.node_p <= n {
-            let idx_p = self.node_p - 1;
-            eq.add_matrix(idx_p, idx_p, g_s);
-        }
-        if self.node_n > 0 && self.node_n <= n {
-            let idx_n = self.node_n - 1;
-            eq.add_matrix(idx_n, idx_n, g_s);
-        }
-        if self.node_p > 0 && self.node_n > 0 && self.node_p <= n && self.node_n <= n {
-            let idx_p = self.node_p - 1;
-            let idx_n = self.node_n - 1;
-            eq.add_matrix(idx_p, idx_n, -(g_s));
-            eq.add_matrix(idx_n, idx_p, -(g_s));
-        }
+        self.stamp_conductance(n, |row, col, g| eq.add_matrix(row, col, g));
 
         let mut ctx = crate::expression::EvalContext::new();
         ctx = ctx.with_time(state.time);
@@ -417,7 +402,7 @@ impl Element for BehavioralVoltageSource {
             ctx = ctx.with_param(k, *v);
         }
         if let Some(voltage) = self.expression.evaluate(&ctx) {
-            let i_s = voltage / r_s;
+            let i_s = voltage / Self::SERIES_RESISTANCE;
             if self.node_p > 0 && self.node_p <= n {
                 let idx_p = self.node_p - 1;
                 eq.add_rhs(idx_p, i_s);
@@ -498,8 +483,7 @@ impl Element for BehavioralCurrentSource {
     }
 
     fn stamp_ac(&self, _eq: &mut crate::stamping::ComplexEquationSystem, _omega: f64) {
-        let mut eq = crate::stamping::EquationSystem::new(_eq.num_nodes);
-        self.stamp_dc(&mut eq);
+        // A constant current source is open in small-signal analysis.
     }
 
     fn stamp_transient(
