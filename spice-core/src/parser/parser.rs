@@ -137,8 +137,7 @@ impl<'a> NetlistParser<'a> {
             };
             let kind = ComponentKind::from_designator(name);
             let pins = component_pins(&kind, &fields);
-            let payload = component_payload(&kind, &fields, &catalog.params)
-                .map_err(|err| crate::SpicError::Parse(format!("source '{name}': {err}")))?;
+            let payload = component_payload(&kind, &fields, &catalog.params)?;
             components.push(ComponentSpec {
                 name: name.to_string(),
                 kind,
@@ -244,11 +243,20 @@ fn looks_like_title_line(line: &str, params: &HashMap<String, f64>) -> bool {
     }
 
     // An expression can span several fields (e.g. "ABS (1)" or "GAIN + V(in)").
-    // Even malformed expressions should reach the behavioral parser.
-    if kind == BehavioralSource
-        && fields[operand..]
-            .iter()
-            .any(|part| part.contains(['(', ')', '{', '}', '=', '+', '-', '*', '/', '^']))
+    // Even malformed expressions should reach the component parser.
+    if matches!(
+        kind,
+        BehavioralSource
+            | Resistor
+            | Capacitor
+            | Inductor
+            | VoltageControlledVoltageSource
+            | VoltageControlledCurrentSource
+            | CurrentControlledCurrentSource
+            | CurrentControlledVoltageSource
+    ) && fields[operand..]
+        .iter()
+        .any(|part| part.contains(['(', ')', '{', '}', '=', '+', '-', '*', '/', '^']))
     {
         return false;
     }
@@ -294,11 +302,12 @@ fn component_payload(
             if fields.len() >= 4 =>
         {
             ComponentPayload::Passive {
-                value: NetlistParser::parse_passive_value(fields, parameters),
+                value: NetlistParser::parse_passive_value(fields, parameters)?,
             }
         }
         ComponentKind::VoltageSource | ComponentKind::CurrentSource if fields.len() >= 4 => {
-            let source = NetlistParser::parse_independent_source(&fields[3..], parameters)?;
+            let source = NetlistParser::parse_independent_source(&fields[3..], parameters)
+                .map_err(|err| crate::SpicError::Parse(format!("source '{}': {err}", fields[0])))?;
             let signal = SourceSignal {
                 dc_value: source.dc_value,
                 ac_magnitude: source.ac_magnitude,
@@ -338,7 +347,7 @@ fn component_payload(
                     positive: fields[3].to_string(),
                     negative: fields[4].to_string(),
                 },
-                gain: NetlistParser::eval_param_value(fields[5], parameters),
+                gain: NetlistParser::parse_controlled_gain(fields, 5, parameters)?,
             }
         }
         ComponentKind::CurrentControlledCurrentSource
@@ -349,7 +358,7 @@ fn component_payload(
                 control: ControlSpec::Current {
                     source: fields[3].to_string(),
                 },
-                gain: NetlistParser::eval_param_value(fields[4], parameters),
+                gain: NetlistParser::parse_controlled_gain(fields, 4, parameters)?,
             }
         }
         ComponentKind::VoltageControlledSwitch if fields.len() >= 6 => ComponentPayload::Switch {

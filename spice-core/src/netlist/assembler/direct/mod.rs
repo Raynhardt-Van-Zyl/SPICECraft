@@ -74,6 +74,17 @@ pub(super) fn assemble_typed_document(
         let trial_value = trial
             .and_then(|values| values.passives.get(&index))
             .copied();
+        // Edited typed documents can bypass the netlist scalar parser.
+        if let ComponentPayload::Passive { value }
+        | ComponentPayload::ControlledSource { gain: value, .. } = &component.payload
+        {
+            if !value.is_finite() {
+                return Some(Err(SpicError::Circuit(format!(
+                    "component '{}' requires a finite value",
+                    component.name
+                ))));
+            }
+        }
         let result = match (&component.kind, &component.payload) {
             (ComponentKind::Resistor, ComponentPayload::Passive { value }) => {
                 add_two_terminal_passive(

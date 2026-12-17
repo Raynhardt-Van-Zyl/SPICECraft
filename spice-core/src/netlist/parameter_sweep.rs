@@ -189,24 +189,9 @@ impl Bindings {
                     ComponentKind::Resistor | ComponentKind::Capacitor | ComponentKind::Inductor,
                     ComponentPayload::Passive { value },
                 ) => {
-                    let operand = match fields.as_slice() {
-                        [_, _, _, value] => *value,
-                        [_, _, _, zero, value]
-                            if NetlistParser::finite_literal(zero) == Some(0.0) =>
-                        {
-                            *value
-                        }
-                        _ => return Err(unsupported()),
-                    };
-                    let raw_fields = component
-                        .raw_fields
-                        .iter()
-                        .map(String::as_str)
-                        .collect::<Vec<_>>();
-                    if NetlistParser::passive_value_token(&raw_fields, &context.params) != operand {
-                        return Err(unsupported());
-                    }
-                    let expression = parse_behavioral_expr(operand).ok_or_else(unsupported)?;
+                    let operand = NetlistParser::passive_operand(&fields);
+                    let expression = NetlistParser::constant_expression(&operand)
+                        .map_err(|error| format!("{}: {error}", unsupported()))?;
                     let mut names = HashSet::new();
                     parameter_names(&expression, &mut names);
                     if names.contains("TIME")
@@ -285,7 +270,7 @@ fn check_declarations(
                     "parameter sweep does not support repeated .PARAM '{name}'"
                 ));
             }
-            let expression = parse_behavioral_expr(operand).ok_or_else(|| {
+            let expression = NetlistParser::constant_expression(operand).map_err(|_| {
                 format!("parameter sweep does not support the .PARAM expression for '{name}'")
             })?;
             let mut dependencies = HashSet::new();

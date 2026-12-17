@@ -517,8 +517,13 @@ impl ExpressionParser {
             self.advance();
         }
         let token: String = self.input[start..self.pos].iter().collect();
-        // Preserve nonfinite values for the expression validator's diagnostics.
-        crate::decimal::legacy_value(&token).map(Expr::Number)
+        // Preserve overflow for the validator's diagnostic, but never let a
+        // nonzero literal underflow to a valid zero in a checked expression.
+        let value = crate::decimal::legacy_value(&token)?;
+        if self.behavioral && value == 0.0 && crate::decimal::literal_value(&token).is_none() {
+            return None;
+        }
+        Some(Expr::Number(value))
     }
 
     fn parse_identifier_or_func(&mut self) -> Option<Expr> {

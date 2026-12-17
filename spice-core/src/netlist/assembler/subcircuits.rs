@@ -5,6 +5,7 @@ use crate::{
     },
     netlist::{SubcircuitBodyKind, SubcircuitPassiveKind, SubcircuitSpec},
     parser::NetlistParser,
+    Result, SpicError,
 };
 use std::collections::HashMap;
 
@@ -13,10 +14,10 @@ pub(super) fn assemble_subcircuit_instance(
     subcircuit_defs: &HashMap<String, SubcircuitSpec>,
     params: &HashMap<String, f64>,
     circuit: &mut Circuit,
-) {
+) -> Result<()> {
     let parts: Vec<&str> = NetlistParser::split_line(line);
     if parts.len() < 2 {
-        return;
+        return Ok(());
     }
 
     let instance_name = parts[0].to_string();
@@ -26,7 +27,7 @@ pub(super) fn assemble_subcircuit_instance(
         Some(subckt) => subckt,
         None => {
             log::warn!("Subcircuit {} not found", subckt_name);
-            return;
+            return Ok(());
         }
     };
 
@@ -50,39 +51,15 @@ pub(super) fn assemble_subcircuit_instance(
         let prefixed_name = format!("{}.{}", instance_name, body_element.name);
 
         match body_element.kind {
-            SubcircuitBodyKind::Passive(SubcircuitPassiveKind::Resistor) => {
-                assemble_subcircuit_passive(
-                    &sub_parts,
-                    &prefixed_name,
-                    &instance_name,
-                    params,
-                    &mut instance_node_map,
-                    circuit,
-                    SubcircuitPassiveKind::Resistor,
-                )
-            }
-            SubcircuitBodyKind::Passive(SubcircuitPassiveKind::Capacitor) => {
-                assemble_subcircuit_passive(
-                    &sub_parts,
-                    &prefixed_name,
-                    &instance_name,
-                    params,
-                    &mut instance_node_map,
-                    circuit,
-                    SubcircuitPassiveKind::Capacitor,
-                )
-            }
-            SubcircuitBodyKind::Passive(SubcircuitPassiveKind::Inductor) => {
-                assemble_subcircuit_passive(
-                    &sub_parts,
-                    &prefixed_name,
-                    &instance_name,
-                    params,
-                    &mut instance_node_map,
-                    circuit,
-                    SubcircuitPassiveKind::Inductor,
-                )
-            }
+            SubcircuitBodyKind::Passive(kind) => assemble_subcircuit_passive(
+                &sub_parts,
+                &prefixed_name,
+                &instance_name,
+                params,
+                &mut instance_node_map,
+                circuit,
+                kind,
+            )?,
             SubcircuitBodyKind::VoltageSource => assemble_subcircuit_voltage_source(
                 &sub_parts,
                 &prefixed_name,
@@ -94,6 +71,7 @@ pub(super) fn assemble_subcircuit_instance(
             _ => {}
         }
     }
+    Ok(())
 }
 
 fn assemble_subcircuit_passive(
@@ -104,16 +82,18 @@ fn assemble_subcircuit_passive(
     instance_node_map: &mut HashMap<String, usize>,
     circuit: &mut Circuit,
     kind: SubcircuitPassiveKind,
-) {
+) -> Result<()> {
     if sub_parts.len() < 4 {
-        return;
+        return Ok(());
     }
 
     let node_p =
         get_or_create_subcircuit_node(sub_parts[1], instance_node_map, circuit, instance_name);
     let node_n =
         get_or_create_subcircuit_node(sub_parts[2], instance_node_map, circuit, instance_name);
-    let value = NetlistParser::eval_param_value(sub_parts[3], params);
+    let value = NetlistParser::parse_passive_value(sub_parts, params).map_err(|err| {
+        SpicError::Circuit(format!("subcircuit element '{prefixed_name}': {err}"))
+    })?;
 
     match kind {
         SubcircuitPassiveKind::Resistor => circuit.add_element(Box::new(Resistor::new(
@@ -135,6 +115,7 @@ fn assemble_subcircuit_passive(
             value,
         ))),
     };
+    Ok(())
 }
 
 fn assemble_subcircuit_voltage_source(

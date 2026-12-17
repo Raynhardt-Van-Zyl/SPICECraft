@@ -91,15 +91,15 @@ impl<'a> NetlistParser<'a> {
                          Only global parameters are supported."
                     )));
                 }
+                let operands = Self::parse_param_line(trimmed, &mut params)?;
                 if let Ok(declarations) = &mut parameter_declarations {
                     if in_control {
                         parameter_declarations =
                             Err("parameter sweeps do not support .PARAM inside .CONTROL".into());
                     } else {
-                        declarations.push(directive_operands(trimmed));
+                        declarations.push(operands);
                     }
                 }
-                Self::parse_param_line(trimmed, &mut params);
                 continue;
             }
 

@@ -40,7 +40,7 @@ impl<'a> NetlistParser<'a> {
     pub(crate) fn collect_inductor_values(
         lines: &[&str],
         params: &HashMap<String, f64>,
-    ) -> HashMap<String, f64> {
+    ) -> Result<HashMap<String, f64>> {
         let mut inductor_values: HashMap<String, f64> = HashMap::new();
 
         for line in lines {
@@ -54,10 +54,10 @@ impl<'a> NetlistParser<'a> {
             }
             let element_id = parts[0].to_uppercase();
             if element_id.starts_with('L') {
-                inductor_values.insert(element_id, Self::parse_passive_value(&parts, params));
+                inductor_values.insert(element_id, Self::parse_passive_value(&parts, params)?);
             }
         }
 
-        inductor_values
+        Ok(inductor_values)
     }
 }

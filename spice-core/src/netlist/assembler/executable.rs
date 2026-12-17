@@ -35,7 +35,7 @@ impl<'a> NetlistParser<'a> {
         let mut voltage_sources: HashMap<String, SenseSourceSpec> = HashMap::new();
         let (_, body) = self.title_and_body(&params);
         let voltage_source_defs = Self::collect_voltage_source_defs(body, &params)?;
-        let inductor_values = Self::collect_inductor_values(body, &params);
+        let inductor_values = Self::collect_inductor_values(body, &params)?;
 
         for line in body {
             let trimmed = line.trim();
@@ -49,7 +49,7 @@ impl<'a> NetlistParser<'a> {
                     &subcircuit_defs,
                     &params,
                     &mut flattened,
-                );
+                )?;
                 continue;
             }
 
@@ -67,7 +67,7 @@ impl<'a> NetlistParser<'a> {
                         let name = parts[0];
                         let node_p_name = parts[1];
                         let node_n_name = parts[2];
-                        let value = Self::parse_passive_value(&parts, &params);
+                        let value = Self::parse_passive_value(&parts, &params)?;
 
                         let node_p =
                             nodes::get_or_create_node(node_p_name, &mut node_map, &mut flattened);
@@ -83,7 +83,7 @@ impl<'a> NetlistParser<'a> {
                         let name = parts[0];
                         let node_p_name = parts[1];
                         let node_n_name = parts[2];
-                        let value = Self::parse_passive_value(&parts, &params);
+                        let value = Self::parse_passive_value(&parts, &params)?;
 
                         let node_p =
                             nodes::get_or_create_node(node_p_name, &mut node_map, &mut flattened);
@@ -99,7 +99,7 @@ impl<'a> NetlistParser<'a> {
                         let name = parts[0];
                         let node_p_name = parts[1];
                         let node_n_name = parts[2];
-                        let value = Self::parse_passive_value(&parts, &params);
+                        let value = Self::parse_passive_value(&parts, &params)?;
 
                         let node_p =
                             nodes::get_or_create_node(node_p_name, &mut node_map, &mut flattened);
@@ -200,7 +200,7 @@ impl<'a> NetlistParser<'a> {
                             nodes::get_or_create_node(parts[3], &mut node_map, &mut flattened);
                         let ctrl_n =
                             nodes::get_or_create_node(parts[4], &mut node_map, &mut flattened);
-                        let gain = Self::eval_param_value(parts[5], &params);
+                        let gain = Self::parse_controlled_gain(&parts, 5, &params)?;
                         flattened.add_element(Box::new(VCVS::new(
                             name, node_p, node_n, ctrl_p, ctrl_n, gain,
                         )));
@@ -217,7 +217,7 @@ impl<'a> NetlistParser<'a> {
                             nodes::get_or_create_node(parts[3], &mut node_map, &mut flattened);
                         let ctrl_n =
                             nodes::get_or_create_node(parts[4], &mut node_map, &mut flattened);
-                        let transconductance = Self::eval_param_value(parts[5], &params);
+                        let transconductance = Self::parse_controlled_gain(&parts, 5, &params)?;
                         flattened.add_element(Box::new(VCCS::new(
                             name,
                             node_p,
@@ -235,7 +235,7 @@ impl<'a> NetlistParser<'a> {
                             nodes::get_or_create_node(parts[1], &mut node_map, &mut flattened);
                         let node_n =
                             nodes::get_or_create_node(parts[2], &mut node_map, &mut flattened);
-                        let current_gain = Self::eval_param_value(parts[4], &params);
+                        let current_gain = Self::parse_controlled_gain(&parts, 4, &params)?;
                         let mut source = CCCS::new(name, node_p, node_n, 0, current_gain);
                         let sense_key = parts[3].to_uppercase();
                         if let Some(sense_source) = voltage_sources.get(&sense_key) {
@@ -279,7 +279,7 @@ impl<'a> NetlistParser<'a> {
                             nodes::get_or_create_node(parts[1], &mut node_map, &mut flattened);
                         let node_n =
                             nodes::get_or_create_node(parts[2], &mut node_map, &mut flattened);
-                        let transresistance = Self::eval_param_value(parts[4], &params);
+                        let transresistance = Self::parse_controlled_gain(&parts, 4, &params)?;
                         let mut source = CCVS::new(name, node_p, node_n, 0, transresistance);
                         let sense_key = parts[3].to_uppercase();
                         if let Some(sense_source) = voltage_sources.get(&sense_key) {

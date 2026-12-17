@@ -53,7 +53,10 @@ impl SubcircuitAssembler<'_, '_> {
         match element.kind {
             SubcircuitBodyKind::Passive(kind) => {
                 let [node_p, node_n] = self.bind_nodes(scope, [fields[1], fields[2]]);
-                let value = NetlistParser::parse_passive_value(&fields, self.params);
+                let value =
+                    NetlistParser::parse_passive_value(&fields, self.params).map_err(|err| {
+                        SpicError::Circuit(format!("subcircuit element '{name}': {err}"))
+                    })?;
                 let passive: Box<dyn crate::circuit::Element> = match kind {
                     SubcircuitPassiveKind::Resistor => {
                         Box::new(Resistor::new(&name, node_p, node_n, value))

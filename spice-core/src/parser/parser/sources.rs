@@ -80,21 +80,6 @@ impl<'a> super::NetlistParser<'a> {
         Ok(spec)
     }
 
-    pub(crate) fn parse_passive_value(parts: &[&str], params: &HashMap<String, f64>) -> f64 {
-        Self::eval_param_value(Self::passive_value_token(parts, params), params)
-    }
-
-    pub(crate) fn passive_value_token<'token>(
-        parts: &[&'token str],
-        params: &HashMap<String, f64>,
-    ) -> &'token str {
-        if parts.len() > 4 && Self::eval_param_value(parts[3], params) == 0.0 {
-            parts[parts.len() - 1]
-        } else {
-            parts[3]
-        }
-    }
-
     fn parse_source_waveform(
         parts: &[&str],
         params: &HashMap<String, f64>,
