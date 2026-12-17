@@ -89,6 +89,27 @@ JFET, BSIM3, VDMOS, switches and lossy lines return an unsupported-model error.
 [Noise tests](spice-core/tests/integration_noise.rs) check RC filtering, differential
 measurements, a controlled-source amplifier and a biased diode.
 
+## Poles and zeros
+
+`AnalysisRequest::PoleZero` measures the transfer from a named independent
+voltage or current source to a single node voltage. The input node must be a
+non-ground terminal of the source. Defaults are V1, in and out. Each pair of
+real and imaginary entries represents a finite root in radians per second.
+A stable pole has a negative real part. Use `.TF` for the actual DC gain.
+
+The solver extracts the conductance and energy-storage matrices from the biased
+AC equations. Replacing the output column by a unit drive gives the numerator
+of the transfer. It removes algebraic constraints from both matrices, computes
+their finite roots and checks the resulting frequency dependence against
+fresh AC solves. The [tests](spice-core/tests/integration_pole_zero.rs) include
+an RLC conjugate pair, a notch with nearly identical pole and zero frequencies,
+and a current-driven unstable circuit.
+
+The dense solver supports up to 512 unknowns. It rejects transmission lines,
+BSIM3, VDMOS, JFETs, nonlinear magnetic cores and live behavioral references.
+Rank decisions and cancellation of common roots are numerical. Ill-conditioned
+or identically zero transfers may return an error.
+
 ## Transient and spectral analyses
 
 A transient run must reach its requested stop time. It allows 100,000 accepted steps
@@ -147,6 +168,16 @@ nonlinear magnetic cores, JFETs, BSIM3, VDMOS, varying MOS body effect and MOS
 region boundaries are unsupported. The legacy analysis `temperature` field must
 remain at its default. Set operating temperatures on the devices for consistent bias
 and derivatives.
+
+## Result files
+
+`SimulationSession::export` supports operating points, AC sweeps and transient
+traces. [CSV files](spice-core/tests/export_csv.rs) retain round-trip numeric
+precision and quote headers when needed. Standalone AC columns hold magnitudes
+and phases in degrees. The separate combined report uses real and imaginary parts.
+[ASCII raw plots](spice-core/tests/export_raw.rs) use a variable table, a single
+values section and complex pairs for AC. Both writers validate row dimensions
+before opening the destination. A successful export replaces its contents.
 
 ## Parser and Rust API notes
 
