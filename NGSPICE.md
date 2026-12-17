@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 40 [reference tests](spice-core/tests/ngspice_reference.rs) compare 545 scalar
+The 43 [reference tests](spice-core/tests/ngspice_reference.rs) compare 563 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -45,6 +45,7 @@ control commands or output conventions.
 | Diode `.DISTO` with LIN, DEC and OCT sweeps and explicit `DISTOF1` sources | 1e−12 relative on frequency and 100 ppm on each harmonic peak amplitude |
 | NJF and PJF `.DISTO` in saturation and the ohmic region | 1e−12 relative on frequency and 1 ppm on each harmonic peak amplitude |
 | RC voltage after charging for 1 ms | 0.1 mV absolute |
+| NPN and PNP base voltage during and after a 100 ns ramp, six samples per circuit | 2 µV absolute |
 | Diode-clamped RC pulse, 7 samples during charging, clamping and discharge | 10 µV absolute |
 | Antiparallel diode clipper, 12 samples with ±10 V drive | 10 µV absolute |
 | Two coupled 1 mH windings with 10 Ω resistors, 6 samples | 5 µV absolute |
@@ -230,15 +231,23 @@ amplifier in the ohmic region with drain and source reversed.
 
 ## Transient comparisons
 
-The diode and coupled inductor tests use SPICECraft's adaptive transient analysis with
-initial steps of 50 ns for the RC pulse, 1 ns for the clipper and 100 ns for
-the coupled windings. The engine chooses subsequent steps. Each test starts
+The adaptive transient tests start with 1 ns steps for the BJT ramps and
+clipper, 50 ns for the RC pulse and 100 ns for the coupled windings.
+SPICECraft chooses subsequent steps. Each test starts
 from zero and compares linearly interpolated values at the same physical times.
 For a finer reference grid, ngspice's maximum internal step is one tenth of the
 initial SPICECraft step. The tolerances allow for both integration and interpolation.
 
 Each circuit also has a check independent of ngspice.
 
+- The BJT tests apply a 100 mV ramp over 100 ns. Each base sees 100 kΩ and
+  a total junction capacitance of 10 pF, giving a 1 µs time constant. Setting
+  `MJE=0 MJC=0 TF=0 TR=0` keeps the ngspice capacitances constant and
+  disables transit-time charge. The two NPN tests isolate the low-pass
+  response through `CJE` and the collector-to-base coupling through `CJC`.
+  The PNP test splits the capacitance into 6 pF and 4 pF. The base follows
+  40% of the collector's high-pass response. All 18 samples must also match
+  the ideal RC ramp solution within 2 µV.
 - The pulse test checks the ramp response before appreciable diode current and
   the exponential tail over two RC time constants. Both diode circuits check
   the settled clamp voltage against the inverse Shockley equation within 2 µV.

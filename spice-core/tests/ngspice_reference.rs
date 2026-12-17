@@ -810,6 +810,71 @@ fn transient_samples<const N: usize>(
     })
 }
 
+#[test]
+#[ignore = "requires ngspice"]
+fn bjt_base_emitter_ramp() {
+    check_bjt_ramp(
+        "V1 in 0 PWL(0 0 100n -0.1 4u -0.1)\nR1 in out 100k\nQ1 0 out 0 QT",
+        "NPN",
+        "CJE=10p CJC=0",
+        |ramp, high_pass| high_pass - ramp,
+    );
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn bjt_base_collector_ramp() {
+    check_bjt_ramp(
+        "V1 c 0 PWL(0 0 100n 0.1 4u 0.1)\nR1 out 0 100k\nQ1 c out 0 QT",
+        "NPN",
+        "CJE=0 CJC=10p",
+        |_, high_pass| high_pass,
+    );
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn bjt_collector_ramp_shares_charge_between_junctions() {
+    // The falling collector voltage couples through CJC / (CJC + CJE).
+    check_bjt_ramp(
+        "V1 c 0 PWL(0 0 100n -0.1 4u -0.1)\nR1 out 0 100k\nQ1 c out 0 QT",
+        "PNP",
+        "CJE=6p CJC=4p",
+        |_, high_pass| -0.4 * high_pass,
+    );
+}
+
+fn check_bjt_ramp(
+    circuit: &str,
+    kind: &str,
+    capacitances: &str,
+    expected: impl Fn(f64, f64) -> f64,
+) {
+    let deck = format!(
+        "* Constant BJT junction capacitances\n{circuit}\n\
+         .MODEL QT {kind}(IS=1e-15 BF=100 BR=1 {capacitances} MJE=0 MJC=0 TF=0 TR=0)\n"
+    );
+    let ticks = [20, 50, 100, 350, 1100, 3100];
+    let step = 1e-9;
+    let samples = transient_samples(&deck, step, 4e-6, ticks, 2e-6);
+    // In the limit of negligible junction conduction, all three fixtures
+    // have the same 100 kΩ × 10 pF time constant.
+    let tau = 1e-6;
+    let rise = 100e-9;
+    let slope = 0.1 / rise;
+    for (tick, actual) in ticks.into_iter().zip(samples) {
+        let t = tick as f64 * step;
+        let ramp = slope * t.min(rise);
+        let high_pass =
+            -slope * tau * (-t.min(rise) / tau).exp_m1() * (-(t - rise).max(0.0) / tau).exp();
+        let ideal = expected(ramp, high_pass);
+        assert!(
+            (actual - ideal).abs() < 2e-6,
+            "{tick} ns: {actual} vs {ideal}"
+        );
+    }
+}
+
 // At a settled plateau the resistor current flows through the conducting
 // diode. Reverse leakage from an antiparallel diode is at most 10 fA.
 fn check_clamp(drive: f64, resistance: f64, output: f64) {
