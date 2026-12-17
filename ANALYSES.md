@@ -233,12 +233,43 @@ region boundaries are unsupported. The legacy analysis `temperature` field must
 remain at its default. Set operating temperatures on the devices for consistent bias
 and derivatives.
 
+## Netlist reports
+
+With `AnalysisRequest::Infer` or the command-line runner, pair one `.TRAN` or
+`.AC` analysis with one or more `.MEAS` or `.MEASURE` directives. The solver
+runs once. The CSV output contains `Name,Value` rows in declaration order.
+Measurement names must be unique ignoring case. For example, the
+[ramp deck](spice-core/examples/ramp_measurements.cir) uses the following forms.
+
+```spice
+.MEAS TRAN mean AVG V(a,b)
+.MEAS TRAN rms RMS V(a,b)
+.MEAS TRAN sample FIND V(b,a) AT=375u
+.MEAS TRAN area INTEG V(a,b)
+```
+
+Transient reports also support `MAX`, `MIN` and `PP`. Statistics cover the
+retained time interval. `INTEG` computes signed trapezoidal area in volt-seconds.
+`FIND` interpolates at an absolute time in seconds within the interval.
+AC supports `MAX` and `MIN` of voltage magnitude. Use `V(out)` for a single
+node or `V(a,b)` for a differential probe. The session returns
+`RunOutput::Measurements` after every request succeeds.
+
+Use one `.FOUR 1k V(out)` with a `.TRAN` analysis for a Fourier report
+instead of measurements. It reports up to ten harmonics below Nyquist.
+The CSV includes peak amplitude, cosine phase in degrees, DC component,
+THD in percent, RMS of the reported harmonics and full signal RMS.
+[Report tests](spice-core/tests/parser_reports.rs) check differential inputs,
+window selection and errors. Explicit Rust plot requests still return the
+underlying transient or AC data.
+
 ## Result files
 
 `SimulationSession::export` supports operating points, AC sweeps, transient
 traces and [DC sweeps](spice-core/tests/export_raw_sweeps.rs) in CSV and RAW
 format. Source, parameter and temperature sweeps retain their original order and
-signed values. CSV also supports transfer functions, total output noise and pole-zero results. Use `export::write_csv` to
+signed values. CSV also supports measurement and Fourier reports, transfer
+functions, total output noise and pole-zero results. Use `export::write_csv` to
 send a `RunOutput` to a Rust writer or `CsvExporter::write_output` to create a file. [CSV files](spice-core/tests/export_csv.rs) retain round-trip numeric
 precision and quote headers when needed. Standalone AC columns hold magnitudes
 and phases in degrees. The separate combined report uses real and imaginary parts.
@@ -265,6 +296,8 @@ before opening the destination. A successful export replaces its contents.
 - [Nested E, G, F and H sources](spice-core/tests/integration_subcircuit_controlled.rs)
   bind their terminals in the local instance. F and H require an independent
   voltage source in the same definition. Forward references are supported.
+  F and H now take positive current into the controlling source's positive
+  terminal. This reverses the previous output sign for both devices.
 - `NetlistDocument` literals now include `temperature_c: Option<f64>`. Use `None`
   for device defaults. Match `SubcircuitBodyKind::Diode` for nested diodes.
 - Construct diodes with `Diode::new` or `Diode::with_params`. Update exhaustive matches

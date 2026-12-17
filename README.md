@@ -40,6 +40,22 @@ see the junction voltage fall from 0.692888 V at 27 °C to 0.596611 V at 85 °C.
 cargo run --locked --quiet --bin spicecraft -- spice-core/examples/diode_temperature.cir
 ```
 
+## Measure a waveform
+
+The [ramp example](spice-core/examples/ramp_measurements.cir) keeps the last
+0.8 ms of a 1 ms transient. It reports the average and RMS voltage between
+two nodes, a signed sample at 375 µs and a voltage integral.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/ramp_measurements.cir
+```
+
+The average is 1.2 V. Reversing the terminals for the sample gives −0.75 V.
+Use `.MEAS TRAN mean AVG V(a,b)` for a time-weighted average or
+`.MEAS AC peak MAX V(out)` for the largest recorded AC magnitude. For a
+harmonic report, pair a transient analysis with `.FOUR 1k V(out)`.
+See the [report syntax and limits](ANALYSES.md#netlist-reports).
+
 ## Run the Rust examples
 
 ```sh
