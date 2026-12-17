@@ -159,7 +159,7 @@ fn is_waveform(value: &str) -> bool {
 
 fn source_value(token: &str, params: &HashMap<String, f64>) -> Result<f64> {
     // Avoid allocating a copy of the parameter table for every literal PWL sample.
-    if let Some(value) = crate::netlist::ParameterStep::literal_value(token) {
+    if let Some(value) = crate::decimal::literal_value(token) {
         return Ok(value);
     }
     parse_behavioral_expr(token)

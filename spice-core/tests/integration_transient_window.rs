@@ -34,7 +34,7 @@ fn window_preserves_capacitor_history_and_uses_absolute_times() {
         panic!("expected a transient");
     };
     assert_eq!((time_step, stop_time), (10e-6, 2e-3));
-    assert_eq!(result.time_points.first(), Some(&(913. * 1e-6)));
+    assert_eq!(result.time_points.first(), Some(&913e-6));
     assert_eq!(result.time_points.last(), Some(&stop_time));
     assert_eq!(result.time_points.len(), result.voltages.len());
     for pair in result.time_points.windows(2) {

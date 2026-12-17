@@ -144,7 +144,7 @@ fn analysis_operand(
     // Scale suffixes as decimal exponents before rounding to f64. For example,
     // multiplying 3 by 1e-9 would make the third step exceed a 9n stop.
     let invalid = || SpicError::Parse(format!("invalid {directive} {role} operand '{token}'"));
-    if let Some(value) = ParameterStep::literal_value(token) {
+    if let Some(value) = crate::decimal::literal_value(token) {
         return Ok(value);
     }
     let expression = parse_behavioral_expr(token).ok_or_else(invalid)?;
@@ -155,7 +155,7 @@ fn analysis_operand(
     {
         // Grouping has already been checked by the expression parser.
         let literal = token.replace(['(', ')', '{', '}'], "");
-        return ParameterStep::literal_value(&literal).ok_or_else(invalid);
+        return crate::decimal::literal_value(&literal).ok_or_else(invalid);
     }
     expression
         .evaluate(&EvalContext {

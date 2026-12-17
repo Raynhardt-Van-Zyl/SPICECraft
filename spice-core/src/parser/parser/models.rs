@@ -1,6 +1,6 @@
 use crate::{
     expression::{parse_behavioral_checked, EvalContext},
-    netlist::{ModelSpec, ParameterStep},
+    netlist::ModelSpec,
     Result, SpicError,
 };
 use std::collections::HashMap;
@@ -133,7 +133,7 @@ fn model_value(operand: &str, context: &EvalContext) -> std::result::Result<f64,
             .trim(),
         None => operand,
     };
-    if let Some(value) = ParameterStep::literal_value(operand) {
+    if let Some(value) = crate::decimal::literal_value(operand) {
         return Ok(value);
     }
     // Preserve the literal parser's refusal of overflow and nonzero

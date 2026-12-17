@@ -1,8 +1,10 @@
-use crate::{expression::spice_scale, Result, SpicError};
+use crate::{
+    decimal::{split_literal, MAX_LITERAL_BYTES},
+    Result, SpicError,
+};
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 
-const MAX_LITERAL_BYTES: usize = 1024;
 const MAX_DECIMAL_EXPONENT: i32 = 2048;
 const MAX_INCREMENT_SAMPLES: usize = 1_000_000;
 
@@ -45,11 +47,6 @@ impl ParameterStep {
             stop: parse("stop", stop)?,
             increment: parse("increment", increment)?,
         })
-    }
-
-    /// Reuse the exact suffix conversion when a .DC sweep mixes literals and expressions.
-    pub(crate) fn literal_value(input: &str) -> Option<f64> {
-        Decimal::parse(input).map(|literal| literal.value)
     }
 
     pub fn start(&self) -> f64 {
@@ -148,25 +145,12 @@ struct Decimal {
 
 impl Decimal {
     fn parse(input: &str) -> Option<Self> {
-        if input.len() > MAX_LITERAL_BYTES {
-            return None;
-        }
-        let input = input.trim();
-        let negative = input.starts_with('-');
-        let unsigned = input.strip_prefix(['+', '-']).unwrap_or(input);
-        let mantissa_end = unsigned
-            .bytes()
-            .take_while(|byte| byte.is_ascii_digit() || *byte == b'.')
-            .count();
-        let (mantissa, tail) = unsigned.split_at(mantissa_end);
+        let (mantissa, exponent) = split_literal(input)?;
+        let negative = mantissa.starts_with('-');
+        let mantissa = mantissa.strip_prefix(['+', '-']).unwrap_or(mantissa);
         let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-        let (exponent, suffix) = exponent_and_suffix(tail)?;
-
         let digits = format!("{integer}{fraction}");
-        if digits.is_empty()
-            || !digits.bytes().all(|byte| byte.is_ascii_digit())
-            || !suffix.bytes().all(|byte| byte.is_ascii_alphabetic())
-        {
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
         let significant = digits.trim_matches('0');
@@ -179,9 +163,7 @@ impl Decimal {
         }
 
         let trailing_zeros = digits.len() - digits.trim_end_matches('0').len();
-        let scale = spice_scale(suffix.chars()).1;
-        let exponent =
-            exponent.checked_add(scale + trailing_zeros as i32 - fraction.len() as i32)?;
+        let exponent = exponent.checked_add(trailing_zeros as i32 - fraction.len() as i32)?;
         if !(-MAX_DECIMAL_EXPONENT..=MAX_DECIMAL_EXPONENT).contains(&exponent) {
             return None;
         }
@@ -200,19 +182,6 @@ impl Decimal {
     fn at_exponent(&self, exponent: i32) -> BigInt {
         &self.coefficient * BigInt::from(10u8).pow((self.exponent - exponent) as u32)
     }
-}
-
-fn exponent_and_suffix(tail: &str) -> Option<(i32, &str)> {
-    let Some(after_marker) = tail.strip_prefix(['e', 'E']) else {
-        return Some((0, tail));
-    };
-    let digits = after_marker
-        .strip_prefix(['+', '-'])
-        .unwrap_or(after_marker);
-    let mantissa_end =
-        after_marker.len() - digits.len() + digits.bytes().take_while(u8::is_ascii_digit).count();
-    let (exponent, suffix) = after_marker.split_at(mantissa_end);
-    Some((exponent.parse().ok()?, suffix))
 }
 
 fn decimal_value(coefficient: &BigInt, exponent: i32) -> Option<f64> {

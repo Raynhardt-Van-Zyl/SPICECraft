@@ -298,24 +298,6 @@ impl Expr {
     }
 }
 
-/// Returns the suffix's floating-point factor and exact base-10 exponent.
-pub(crate) fn spice_scale(suffix: impl Iterator<Item = char>) -> (f64, i32) {
-    // SPICE ignores unit letters that follow the scale suffix.
-    let mut suffix = suffix.map(|letter| letter.to_ascii_lowercase());
-    match (suffix.next(), suffix.next(), suffix.next()) {
-        (Some('m'), Some('e'), Some('g')) => (1e6, 6),
-        (Some('t'), _, _) => (1e12, 12),
-        (Some('g'), _, _) => (1e9, 9),
-        (Some('k'), _, _) => (1e3, 3),
-        (Some('m'), _, _) => (1e-3, -3),
-        (Some('u'), _, _) => (1e-6, -6),
-        (Some('n'), _, _) => (1e-9, -9),
-        (Some('p'), _, _) => (1e-12, -12),
-        (Some('f'), _, _) => (1e-15, -15),
-        _ => (1.0, 0),
-    }
-}
-
 pub struct ExpressionParser {
     pos: usize,
     input: Vec<char>,
@@ -500,8 +482,7 @@ impl ExpressionParser {
                 }
                 Some(expr)
             }
-            Some(c) if c.is_ascii_digit() => self.parse_number(),
-            Some('.') if self.behavioral => self.parse_number(),
+            Some(c) if c.is_ascii_digit() || c == '.' => self.parse_number(),
             Some(c) if c.is_alphabetic() || c == '_' || c == '\'' || c == '[' || c == ']' => {
                 self.parse_identifier_or_func()
             }
@@ -532,34 +513,12 @@ impl ExpressionParser {
             }
         }
 
-        let number = self.input[start..self.pos]
-            .iter()
-            .collect::<String>()
-            .parse::<f64>()
-            .ok()?;
-        let scale = if self.behavioral {
-            self.parse_spice_scale()
-        } else if let Some(
-            suffix @ ('k' | 'K' | 'm' | 'u' | 'U' | 'n' | 'N' | 'p' | 'P' | 'f' | 'F' | 'g' | 'G'),
-        ) = self.peek()
-        {
-            self.advance();
-            spice_scale(std::iter::once(suffix)).0
-        } else {
-            1.0
-        };
-        Some(Expr::Number(number * scale))
-    }
-
-    fn parse_spice_scale(&mut self) -> f64 {
-        let start = self.pos;
-        while self
-            .peek()
-            .is_some_and(|character| character.is_ascii_alphabetic())
-        {
+        while self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
             self.advance();
         }
-        spice_scale(self.input[start..self.pos].iter().copied()).0
+        let token: String = self.input[start..self.pos].iter().collect();
+        // Preserve nonfinite values for the expression validator's diagnostics.
+        crate::decimal::legacy_value(&token).map(Expr::Number)
     }
 
     fn parse_identifier_or_func(&mut self) -> Option<Expr> {

@@ -27,37 +27,9 @@ impl<'a> super::NetlistParser<'a> {
 
     pub fn parse_value(s: &str) -> f64 {
         let s = s.trim();
-        let upper = s.to_uppercase();
-
-        if upper.ends_with("MEG") {
-            let num_part = &s[..s.len() - 3];
-            if let Ok(num) = num_part.parse::<f64>() {
-                return num * 1e6;
-            }
-        }
-
-        let mut multiplier = 1.0;
-        let mut num_part = s;
-
-        if let Some(last) = s.chars().last() {
-            multiplier = match last {
-                'T' | 't' => 1e12,
-                'G' | 'g' => 1e9,
-                'K' | 'k' => 1e3,
-                'M' | 'm' => 1e-3,
-                'U' | 'u' => 1e-6,
-                'N' | 'n' => 1e-9,
-                'P' | 'p' => 1e-12,
-                'F' | 'f' => 1e-15,
-                _ => 1.0,
-            };
-
-            if last.is_ascii_alphabetic() {
-                num_part = &s[..s.len() - last.len_utf8()];
-            }
-        }
-
-        num_part.parse::<f64>().unwrap_or(0.0) * multiplier
+        crate::decimal::legacy_value(s)
+            .or_else(|| s.parse().ok())
+            .unwrap_or_default()
     }
 
     pub(crate) fn eval_param_value(s: &str, params: &HashMap<String, f64>) -> f64 {
@@ -89,7 +61,9 @@ impl<'a> super::NetlistParser<'a> {
                 let key = key.trim().to_uppercase();
                 let value_str = value_str.trim();
 
-                if let Some(value) = evaluate_with_params(value_str, params) {
+                if let Some(value) = crate::decimal::literal_value(value_str)
+                    .or_else(|| evaluate_with_params(value_str, params))
+                {
                     params.insert(key, value);
                 } else if let Ok(value) = value_str.parse::<f64>() {
                     params.insert(key, value);
