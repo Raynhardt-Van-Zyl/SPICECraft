@@ -398,10 +398,17 @@ Measurement names must be unique ignoring case. For example, the
 .MEAS TRAN rms RMS V(a,b)
 .MEAS TRAN sample FIND V(b,a) AT=375u
 .MEAS TRAN area INTEG V(a,b)
+.MEAS TRAN middle AVG V(a,b) FROM=375u TO=750u
 ```
 
-Transient reports also support `MAX`, `MIN` and `PP`. Statistics cover the
-retained time interval. `INTEG` computes signed trapezoidal area in volt-seconds.
+Transient reports also support `MAX`, `MIN` and `PP`. The six statistics
+`AVG`, `RMS`, `INTEG`, `MAX`, `MIN` and `PP` accept `FROM` and `TO` in
+absolute seconds. Each omitted bound defaults to the corresponding end
+of the retained interval. Both endpoints are included and interpolated
+linearly between samples. The window must have positive duration and fit
+inside the retained interval. In this example, the differential ramp rises
+from 0.75 V to 1.5 V during the window, giving a mean of 1.125 V.
+`INTEG` computes signed trapezoidal area in volt-seconds.
 `FIND` interpolates at an absolute time in seconds within the interval.
 AC supports `MAX` and `MIN` of voltage magnitude. Use `V(out)` for a single
 node or `V(a,b)` for a differential probe. The session returns

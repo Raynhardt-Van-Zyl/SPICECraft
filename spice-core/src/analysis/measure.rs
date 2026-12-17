@@ -1,8 +1,10 @@
 mod crossing;
 mod directive;
+mod window;
 
 pub use crossing::{Crossing, TimingEvent};
 pub(crate) use directive::voltage_probe;
+pub use window::WindowStatistic;
 
 use crate::analysis::{ACResult, TransientResult};
 use crate::circuit::Circuit;
@@ -20,6 +22,13 @@ pub enum MeasureType {
     Peak,
     Sum,
     Integr,
+    /// A transient statistic on a nonempty interval, in absolute seconds.
+    /// Omitted endpoints default to the first or last recorded sample.
+    Window {
+        statistic: WindowStatistic,
+        from: Option<f64>,
+        to: Option<f64>,
+    },
     FindWhen {
         expr: String,
         condition: String,
@@ -537,8 +546,16 @@ impl Samples<'_> {
     fn measure(&self, probe: &VoltageProbe<'_>, kind: &MeasureType) -> Result<f64> {
         match self {
             Self::Transient(result) => {
-                let values = probe.trace(result)?;
-                measure_trace(kind, Some(&result.time_points), &values)
+                let mut values = probe.trace(result)?;
+                let times = &result.time_points;
+                match kind {
+                    MeasureType::Window {
+                        statistic,
+                        from,
+                        to,
+                    } => statistic.measure(times, &mut values, *from, *to),
+                    _ => measure_trace(kind, Some(times), &values),
+                }
             }
             Self::Ac(results) => {
                 if !matches!(kind, MeasureType::Max | MeasureType::Min) {

@@ -84,7 +84,7 @@ fn rejects_unsupported_analyses_operations_and_trailing_options() {
         ".MEAS TRAN x MAX",
         ".MEAS TRAN x SUM V(out)",
         ".MEAS TRAN x TRIG V(in) TARG V(out)",
-        ".MEAS TRAN x RMS V(out) FROM=1n TO=3n",
+        ".MEAS TRAN x RMS V(out) FROM=3n TO=1n",
         ".MEAS TRAN x MAX V(out) AT=1n",
         ".MEAS TRAN x MAX V(out) ; comment\n.MEAS AC y MAX V(out)",
         ".MEAS AC x PP V(out)",

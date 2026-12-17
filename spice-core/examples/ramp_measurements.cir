@@ -6,4 +6,5 @@ VB b 0 PWL(0 0 1m 1)
 .MEAS TRAN rms RMS V(a,b)
 .MEAS TRAN sample FIND V(b,a) AT=375u
 .MEAS TRAN area INTEG V(a,b)
+.MEAS TRAN middle AVG V(a,b) FROM=375u TO=750u
 .END

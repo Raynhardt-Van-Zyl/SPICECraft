@@ -1,4 +1,4 @@
-use super::{AnalysisKind, Crossing, Edge, MeasureType, Measurement, TimingEvent};
+use super::{AnalysisKind, Crossing, Edge, MeasureType, Measurement, TimingEvent, WindowStatistic};
 use crate::{decimal::literal_value, parser::NetlistParser, Result, SpicError};
 
 impl Measurement {
@@ -54,12 +54,17 @@ impl Measurement {
         let (expr, options) = super::voltage_probe(&tail)?;
         let operation = operation.to_ascii_uppercase();
         let measure_type = match (analysis_type, operation.as_str()) {
-            (_, "MAX") => MeasureType::Max,
-            (_, "MIN") => MeasureType::Min,
-            (AnalysisKind::Tran, "PP") => MeasureType::Pp,
-            (AnalysisKind::Tran, "RMS") => MeasureType::Rms,
-            (AnalysisKind::Tran, "AVG") => MeasureType::Avg,
-            (AnalysisKind::Tran, "INTEG") => MeasureType::Integr,
+            (AnalysisKind::Ac, "MAX" | "MIN") if !options.is_empty() => {
+                return Err(invalid("unexpected options after AC voltage probe"));
+            }
+            (AnalysisKind::Ac, "MAX") => MeasureType::Max,
+            (AnalysisKind::Ac, "MIN") => MeasureType::Min,
+            (AnalysisKind::Tran, "MAX") => statistic(WindowStatistic::Max, options)?,
+            (AnalysisKind::Tran, "MIN") => statistic(WindowStatistic::Min, options)?,
+            (AnalysisKind::Tran, "PP") => statistic(WindowStatistic::PeakToPeak, options)?,
+            (AnalysisKind::Tran, "RMS") => statistic(WindowStatistic::Rms, options)?,
+            (AnalysisKind::Tran, "AVG") => statistic(WindowStatistic::Average, options)?,
+            (AnalysisKind::Tran, "INTEG") => statistic(WindowStatistic::Integral, options)?,
             (AnalysisKind::Tran, "WHEN") => MeasureType::When {
                 condition: crossing(expr.clone(), options)?,
                 find: None,
@@ -88,9 +93,6 @@ impl Measurement {
                 )))
             }
         };
-        if !matches!(operation.as_str(), "FIND" | "WHEN") && !options.is_empty() {
-            return Err(invalid("unexpected options after voltage probe"));
-        }
         Ok(Self {
             name: (*name).to_owned(),
             measure_type,
@@ -133,6 +135,40 @@ fn find_time(options: &str) -> Result<f64> {
 fn operand(input: &str) -> (&str, &str) {
     let input = input.trim_start();
     input.split_once(char::is_whitespace).unwrap_or((input, ""))
+}
+
+fn statistic(statistic: WindowStatistic, mut options: &str) -> Result<MeasureType> {
+    if options.is_empty() {
+        return Ok(statistic.into());
+    }
+    if !options.starts_with(' ') {
+        return Err(invalid("expected a space before FROM or TO"));
+    }
+    let mut from = None;
+    let mut to = None;
+    while !options.is_empty() {
+        let (key, tail) = options
+            .split_once('=')
+            .ok_or_else(|| invalid("expected FROM=time or TO=time"))?;
+        let (literal, rest) = operand(tail);
+        options = rest;
+        let bound = literal_value(literal)
+            .filter(|t| *t >= 0.0)
+            .ok_or_else(|| invalid("FROM and TO require nonnegative time literals"))?;
+        match key.trim().to_ascii_uppercase().as_str() {
+            "FROM" if from.is_none() => from = Some(bound),
+            "TO" if to.is_none() => to = Some(bound),
+            _ => return Err(invalid("expected at most one FROM and one TO")),
+        }
+    }
+    if to.is_some_and(|end| end <= from.unwrap_or(0.0)) {
+        return Err(invalid("TO must be later than FROM"));
+    }
+    Ok(MeasureType::Window {
+        statistic,
+        from,
+        to,
+    })
 }
 
 pub(super) fn crossing(probe: String, options: &str) -> Result<Crossing> {

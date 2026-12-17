@@ -118,7 +118,8 @@ two nodes, a signed sample at 375 µs and a voltage integral.
 cargo run --locked --quiet --bin spicecraft -- spice-core/examples/ramp_measurements.cir
 ```
 
-The average is 1.2 V. Reversing the terminals for the sample gives −0.75 V.
+The full average is 1.2 V. Adding `FROM=375u TO=750u` to the average
+measurement gives 1.125 V. Reversing the terminals for the sample gives −0.75 V.
 Use `.MEAS TRAN mean AVG V(a,b)` for a time-weighted average or
 `.MEAS AC peak MAX V(out)` for the largest recorded AC magnitude. For a
 harmonic report, pair a transient analysis with `.FOUR 1k V(out)`.
