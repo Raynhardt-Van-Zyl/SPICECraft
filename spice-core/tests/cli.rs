@@ -274,3 +274,22 @@ fn crossing_reports_interpolate_two_signals_and_abort_on_missing_edges() {
     assert!(failed.stdout.is_empty());
     assert!(!failed.stderr.is_empty());
 }
+
+#[test]
+fn reverse_recovery_example_reports_voltage_and_added_delay() {
+    let text = csv(pipe(include_str!("../examples/diode_recovery.cir")));
+    let mut rows = text.lines();
+    assert_eq!(rows.next(), Some("Name,Value"));
+    // ngspice 44.2 with a 1 ns maximum step. A 100 ns transit time
+    // holds the junction positive after the drive has reversed.
+    for (name, expected, tolerance) in [
+        ("stored_v", 0.2801808, 5e-4),
+        ("reference_v", -0.05981374, 5e-5),
+        ("added_delay", 22.07601e-9, 0.05e-9),
+    ] {
+        let (label, value) = rows.next().unwrap().split_once(',').unwrap();
+        assert_eq!(label, name);
+        assert!((value.parse::<f64>().unwrap() - expected).abs() < tolerance);
+    }
+    assert_eq!(rows.next(), None);
+}

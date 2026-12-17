@@ -984,6 +984,81 @@ fn check_depletion_tail(start: f64, stop: f64, vj: f64, m: f64, fc: f64) {
     );
 }
 
+#[test]
+#[ignore = "requires ngspice"]
+fn diode_storage_terminal_admittance() {
+    for (temp, junction) in [
+        (-40, "CJ0=10p VJ=.76 M=.38"),
+        (50, "CJ=10p PB=.76 MJ=.38"),
+        (125, "CJO=10p VJ=.76 M=.38"),
+    ] {
+        for bias in [-0.6, 0.17, 0.50, 0.75] {
+            for rs in [0, 22] {
+                let deck = format!(
+                    "* Diode storage admittance\n.TEMP {temp}\nVdrive out 0 DC {bias} AC 1\n\
+                     D1 out 0 DM\n.model DM D(IS=1e-14 N=1 TNOM=50 RS={rs} {junction} FC=.4 TT=12n)\n"
+                );
+                let session = SimulationSession::from_netlist(&deck).unwrap();
+                let ac = ACAnalysis::new(1e6, 1e8, 3).run(session.circuit()).unwrap();
+                // A unit terminal drive sees the series combination of RS
+                // and the junction's conductance and charge derivative.
+                let reference = ngspice(
+                    &deck,
+                    "ac dec 1 1meg 100meg",
+                    [
+                        "-real(i(Vdrive)[0])",
+                        "-imag(i(Vdrive)[0])",
+                        "-real(i(Vdrive)[1])",
+                        "-imag(i(Vdrive)[1])",
+                        "-real(i(Vdrive)[2])",
+                        "-imag(i(Vdrive)[2])",
+                    ],
+                );
+                assert_eq!(ac.len(), 3);
+                for (point, [g, b]) in ac.iter().zip(reference.as_chunks::<2>().0) {
+                    let y = -point.branch_currents["vdrive"];
+                    for (part, actual, expected) in [("G", y.re, *g), ("B", y.im, *b)] {
+                        compare(
+                            &format!(
+                                "D1 {part} (S) at {} Hz, {bias} V, {temp} °C, RS={rs}",
+                                point.frequency
+                            ),
+                            actual,
+                            expected,
+                            2e-12,
+                            2e-5,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn diode_storage_after_drive_reversal() {
+    for temp in [27, 85] {
+        for transit in [0, 100] {
+            let deck = format!(
+                "* Diode reverse recovery\n.TEMP {temp}\n\
+                 V1 in 0 PWL(0 0 200n 1.5 600n 1.5 700n -1 1.2u -1)\n\
+                 R1 in out 100\nD1 out 0 DM\n\
+                 .model DM D(IS=1e-14 TNOM=50 RS=22 CJO=500p VJ=.76 M=.38 FC=.4 TT={transit}n)\n"
+            );
+            let ns = [50, 100, 200, 400, 600, 650, 690, 700, 730, 800, 1050];
+            let samples = transient_samples(&deck, 0.05e-9, 1.2e-6, ns.map(|t| 20 * t), 5e-6);
+            // At 700 ns the supply has reached -1 V. With 100 ns transit
+            // time, stored diffusion charge still keeps the terminal positive.
+            if transit == 0 {
+                assert!(samples[7] < -0.05);
+            } else {
+                assert!(samples[7] > 0.25);
+            }
+        }
+    }
+}
+
 // At a settled plateau the resistor current flows through the conducting
 // diode. Reverse leakage from an antiparallel diode is at most 10 fA.
 fn check_clamp(drive: f64, resistance: f64, output: f64) {

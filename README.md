@@ -40,6 +40,18 @@ see the junction voltage fall from 0.692888 V at 27 °C to 0.596611 V at 85 °C.
 cargo run --locked --quiet --bin spicecraft -- spice-core/examples/diode_temperature.cir
 ```
 
+## Compare diode recovery times
+
+The [reverse recovery example](spice-core/examples/diode_recovery.cir) drives
+two diodes from 1.5 V to −1 V. At the end of the ramp the diode with a 100 ns
+transit time still measures +280 mV. The other measures −60 mV. The report
+uses `TRIG` and `TARG` to measure the extra 22 ns before the stored-charge
+diode crosses zero.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/diode_recovery.cir
+```
+
 ## Measure capacitive coupling
 
 In the [bipolar transistor example](spice-core/examples/bjt_capacitive_coupling.cir),

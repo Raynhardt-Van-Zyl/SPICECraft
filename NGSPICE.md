@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 49 [reference tests](spice-core/tests/ngspice_reference.rs) compare 672 scalar
+The 51 [reference tests](spice-core/tests/ngspice_reference.rs) compare 860 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -22,6 +22,8 @@ control commands or output conventions.
 | 0 to 1 V source sweep with 0.3 V steps | Larger of 1 pV and 1e−8 relative |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
 | Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |
+| Diode complex admittance at 1, 10 and 100 MHz with 0 or 22 Ω series resistance | Larger of 2 pS and 20 ppm per component |
+| Diode recovery after drive reversal at 27 and 85 °C, 11 voltage samples per circuit | 5 µV absolute |
 | Diode-connected NPN at 1 mA and 20, 60 and 100 °C | 2 µV absolute and on changes from 20 °C |
 | NPN base-emitter and PNP base-collector depletion capacitance at 1 MHz | 1e−8 relative at each bias |
 | NJF and PJF amplifier output and signed AC supply current in saturation and the linear region | 1 µV absolute on DC bias and 1 ppm per AC component at 1 kHz |
@@ -125,6 +127,22 @@ sink in parallel with 1 kΩ. The two circuits have the same output noise, but th
 sink reverses the transfer polarity. At 10 Hz the gains are about 0.5 V/V
 and −500 V/A. Dividing the output noise by the transfer magnitude gives
 approximately 9.97 nV/√Hz and 9.97 pA/√Hz at the respective inputs.
+
+## Diode charge storage
+
+The AC test measures terminal admittance from the signed current through a
+1 V source. Biases of −0.6, 0.17, 0.50 and 0.75 V exercise reverse bias and
+both sides of the depletion boundary. The model has `CJO=10p VJ=.76 M=.38`,
+`FC=.4` and `TT=12n`. Temperatures of −40, 50 and 125 °C bracket `TNOM=50`.
+The colder decks also check the equivalent names `CJ0`, `CJ`, `PB` and `MJ`.
+With 22 Ω of series resistance, the junction voltage differs from the
+terminal voltage and the resistance changes both components of admittance.
+
+The transient test drives a diode through 100 Ω. The supply rises to 1.5 V,
+holds for 400 ns and falls to −1 V in 100 ns. The diode has 22 Ω of series
+resistance and 500 pF of zero-bias depletion capacitance. At the end of the
+falling ramp, the terminal voltage is below −50 mV with `TT=0`. With
+`TT=100n`, stored diffusion charge keeps it above 250 mV.
 
 ## BJT depletion capacitance
 
