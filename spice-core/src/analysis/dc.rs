@@ -516,9 +516,45 @@ impl TransferFunctionAnalysis {
         input_source: &str,
         output_node: &str,
     ) -> Result<TFResult> {
-        let output = circuit
-            .get_node_index(output_node)
-            .ok_or_else(|| SpicError::Analysis(format!("Node '{output_node}' not found")))?;
+        self.run_output(circuit, input_source, output_node, None)
+    }
+
+    /// Compute the small-signal DC transfer to V(positive) − V(negative).
+    /// The gain is in V/V for voltage drive and V/A for current drive.
+    /// Output resistance is measured between the same two terminals in ohms.
+    pub fn run_differential(
+        &self,
+        circuit: &mut Circuit,
+        input_source: &str,
+        output_positive: &str,
+        output_negative: &str,
+    ) -> Result<TFResult> {
+        self.run_output(
+            circuit,
+            input_source,
+            output_positive,
+            Some(output_negative),
+        )
+    }
+
+    fn run_output(
+        &self,
+        circuit: &Circuit,
+        input_source: &str,
+        output_positive: &str,
+        output_negative: Option<&str>,
+    ) -> Result<TFResult> {
+        let terminal = |name: &str| {
+            circuit
+                .get_node_index(name)
+                .ok_or_else(|| SpicError::Analysis(format!("Node '{name}' not found")))
+        };
+        let positive = terminal(output_positive)?;
+        let negative = terminal(output_negative.unwrap_or("0"))?;
+        let voltage = |response: &DVector<f64>| {
+            DCAnalysis::node_voltage(response, positive)
+                - DCAnalysis::node_voltage(response, negative)
+        };
         let source = DCSweepAnalysis::find_source_index(circuit, input_source)?;
         let source = circuit.elements()[source].as_any();
 
@@ -529,12 +565,12 @@ impl TransferFunctionAnalysis {
         };
         let (_, state) = dc.operating_point_state(circuit)?;
         let mut mna = MNAMatrix::stamp_operating_point(circuit, &state);
-        mna.eq.rhs.fill(0.0);
         let (response, input_impedance) = if let Some(v) = source.downcast_ref::<VoltageSource>() {
             let branch = mna
                 .eq
                 .branch_current_index(&v.name)
                 .ok_or_else(|| SpicError::Analysis(format!("No branch for '{input_source}'")))?;
+            mna.eq.rhs.fill(0.0);
             mna.eq.rhs[branch] = 1.0;
             let response = mna.solve_dc()?;
             // Branch current is positive into the supply, opposite to load current.
@@ -542,13 +578,7 @@ impl TransferFunctionAnalysis {
             (response, impedance)
         } else if let Some(i) = source.downcast_ref::<CurrentSource>() {
             // A positive source current flows from the positive pin to the negative pin.
-            if i.node_p != 0 {
-                mna.eq.add_rhs(i.node_p - 1, -1.0);
-            }
-            if i.node_n != 0 {
-                mna.eq.add_rhs(i.node_n - 1, 1.0);
-            }
-            let response = mna.solve_dc()?;
+            let response = Self::unit_current_response(&mut mna, i.node_n, i.node_p)?;
             let impedance = DCAnalysis::node_voltage(&response, i.node_n)
                 - DCAnalysis::node_voltage(&response, i.node_p);
             (response, impedance)
@@ -562,22 +592,47 @@ impl TransferFunctionAnalysis {
                 "Non-finite input impedance at '{input_source}'"
             )));
         }
-        let gain = DCAnalysis::node_voltage(&response, output);
+        let gain = voltage(&response);
 
-        // With all drives suppressed, a 1 A test injection gives the output resistance.
-        let output_impedance = if output == 0 {
+        // Test the port as a pair. Cross-coupling between its terminals
+        // contributes to the measured voltage under equal and opposite currents.
+        let output_impedance = if positive == negative {
             0.0
         } else {
-            mna.eq.rhs.fill(0.0);
-            mna.eq.rhs[output - 1] = 1.0;
-            mna.solve_dc()?[output - 1]
+            voltage(&Self::unit_current_response(&mut mna, positive, negative)?)
         };
+        let output_node = match output_negative {
+            Some(reference) => format!("V({output_positive},{reference})"),
+            None => output_positive.to_string(),
+        };
+        if !gain.is_finite() || !output_impedance.is_finite() {
+            return Err(SpicError::Analysis(format!(
+                "Non-finite transfer result at '{output_node}'"
+            )));
+        }
         Ok(TFResult {
             gain,
             input_impedance,
             output_impedance,
             input_source: input_source.to_string(),
-            output_node: output_node.to_string(),
+            output_node,
         })
+    }
+
+    fn unit_current_response(
+        matrix: &mut MNAMatrix,
+        inject: usize,
+        withdraw: usize,
+    ) -> Result<DVector<f64>> {
+        matrix.eq.rhs.fill(0.0);
+        for (node, current) in [(inject, 1.0), (withdraw, -1.0)] {
+            if node > matrix.eq.node_unknowns {
+                return Err(SpicError::Analysis(format!("Invalid node index {node}")));
+            }
+            if node != 0 {
+                matrix.eq.add_rhs(node - 1, current);
+            }
+        }
+        matrix.solve_dc()
     }
 }
