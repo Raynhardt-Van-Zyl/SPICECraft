@@ -21,6 +21,10 @@ pub enum MeasureType {
     Pp,
     Max,
     Min,
+    /// Coordinate of the last maximum in sweep order.
+    MaxAt,
+    /// Coordinate of the last minimum in sweep order.
+    MinAt,
     Peak,
     Sum,
     Integr,
@@ -202,6 +206,17 @@ pub(crate) fn measure_trace(
     times: Option<&[f64]>,
     values: &[f64],
 ) -> Result<f64> {
+    measure_ordered_trace(kind, times, values, false)
+}
+
+// Callers normalize all axes to increasing order for interpolation. Keep
+// the original direction when selecting among equal extrema.
+fn measure_ordered_trace(
+    kind: &MeasureType,
+    times: Option<&[f64]>,
+    values: &[f64],
+    descending: bool,
+) -> Result<f64> {
     validate_trace(times, values)?;
     if let Some(t) = times {
         if t.len() < 2 && matches!(kind, MeasureType::Avg | MeasureType::Rms) {
@@ -220,6 +235,24 @@ pub(crate) fn measure_trace(
         ));
     }
 
+    if matches!(kind, MeasureType::MaxAt | MeasureType::MinAt) {
+        let axis = times.ok_or_else(|| {
+            SpicError::Analysis("MAX_AT and MIN_AT require sample coordinates".into())
+        })?;
+        let maximum = matches!(kind, MeasureType::MaxAt);
+        let mut extreme = 0;
+        for index in 1..values.len() {
+            let better = if maximum {
+                values[index] > values[extreme]
+            } else {
+                values[index] < values[extreme]
+            };
+            if better || (!descending && values[index] == values[extreme]) {
+                extreme = index;
+            }
+        }
+        return Ok(axis[extreme]);
+    }
     let min = values.iter().copied().fold(f64::INFINITY, f64::min);
     let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     match kind {

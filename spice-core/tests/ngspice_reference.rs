@@ -392,6 +392,69 @@ fn meas_ac_first_interval_against_raw_samples() {
     );
 }
 
+#[test]
+#[ignore = "requires ngspice"]
+fn meas_dc_extrema_coordinates_and_exact_ties() {
+    for (range, last) in [("-4 4 .5", 3.0), ("4 -4 -.5", -2.0)] {
+        // The divider extrema are unique. Both extrema of the constant
+        // reference occur at the last sample traversed inside the window.
+        let deck = format!("{MEAS_DIVIDER}Vref ref 0 2\n.DC V1 {range}\n");
+        let values = compare_measures(
+            &deck,
+            AnalysisKind::Dc,
+            [
+                "MAX_AT V(out)",
+                "MIN_AT V(out)",
+                "MAX_AT V(out) FROM=-2 TO=3",
+                "MIN_AT V(out) FROM=-2 TO=3",
+                "MAX_AT V(ref) FROM=-2 TO=3",
+                "MIN_AT V(ref) FROM=-2 TO=3",
+            ],
+        );
+        assert_eq!(values, [4.0, -4.0, 3.0, -2.0, last, last]);
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn meas_ac_extrema_frequencies() {
+    let values = compare_measures(
+        &format!("{RC}.AC LIN 1001 100 1100\n"),
+        AnalysisKind::Ac,
+        [
+            "MAX_AT V(out)",
+            "MIN_AT V(out)",
+            "MAX_AT VM(out) FROM=200 TO=1k",
+            "MIN_AT VM(out) FROM=200 TO=1k",
+            "MAX_AT VI(out)",
+            "MIN_AT VI(out)",
+        ],
+    );
+    // Im(1 / (1 + jωRC)) has its minimum at 1/(2πRC) ≈ 159.155 Hz.
+    // The sampled minimum occurs at 159 Hz on the 1 Hz grid.
+    assert_eq!(values, [100.0, 1100.0, 200.0, 1000.0, 1100.0, 159.0]);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn meas_tran_extrema_times_at_waveform_breakpoints() {
+    let deck = "* PWL extrema\nV1 in 0 PWL(0 0 1m 2 2m -1 3m 3 4m -2 5m 0)\n\
+                R1 in out 1k\nR2 out 0 1k\n.TRAN 10u 5m 0 10u\n";
+    let values = compare_measures(
+        deck,
+        AnalysisKind::Tran,
+        [
+            "MAX_AT V(out)",
+            "MIN_AT V(out)",
+            "MAX_AT V(out) FROM=.5m TO=2.3m",
+            "MIN_AT V(out) FROM=.5m TO=2.3m",
+        ],
+    );
+    for (actual, exact) in values.into_iter().zip([3e-3, 4e-3, 1e-3, 2e-3]) {
+        assert!((actual - exact).abs() < 1e-15);
+    }
+}
+
 fn measure_keyword(kind: AnalysisKind) -> &'static str {
     match kind {
         AnalysisKind::Ac => "AC",

@@ -65,6 +65,8 @@ impl Measurement {
         };
         let operation = operation.to_ascii_uppercase();
         let measure_type = match operation.as_str() {
+            "MAX_AT" => statistic(WindowStatistic::MaxAt, options, analysis_type)?,
+            "MIN_AT" => statistic(WindowStatistic::MinAt, options, analysis_type)?,
             "MAX" => statistic(WindowStatistic::Max, options, analysis_type)?,
             "MIN" => statistic(WindowStatistic::Min, options, analysis_type)?,
             "PP" => statistic(WindowStatistic::PeakToPeak, options, analysis_type)?,

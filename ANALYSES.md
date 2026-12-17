@@ -586,8 +586,8 @@ Measurement names must be unique ignoring case. For example, the
 .MEAS TRAN middle AVG V(a,b) FROM=375u TO=750u
 ```
 
-Transient reports also support `MAX`, `MIN` and `PP`. The six statistics
-`AVG`, `RMS`, `INTEG`, `MAX`, `MIN` and `PP` accept `FROM` and `TO` in
+Transient reports also support `MAX`, `MIN`, `MAX_AT`, `MIN_AT` and `PP`. All
+eight statistics accept `FROM` and `TO` in
 absolute seconds. Each omitted bound defaults to the corresponding end
 of the retained interval. Both endpoints are included and interpolated
 linearly between samples. The window must have positive duration and fit
@@ -598,6 +598,14 @@ from 0.75 V to 1.5 V during the window, giving a mean of 1.125 V.
 Use `V(out)` for a single node or `V(a,b)` for a differential probe.
 The session returns
 `RunOutput::Measurements` after every request succeeds.
+
+Use `MAX_AT` or `MIN_AT` for the coordinate of an extremum. In the
+[gate feedthrough example](spice-core/examples/mos_gate_feedthrough.cir),
+`MAX V(gate)` returns 48.507 mV and `MAX_AT V(gate)` returns 100 ns.
+The [last matching point](spice-core/tests/integration_measure_extrema.rs)
+in sweep order wins an exact tie. Window endpoints participate even if they
+fall between recorded samples. On a descending DC plateau, the last point
+has the lowest coordinate. AC extrema return the frequency in hertz.
 
 Use [threshold measurements](spice-core/examples/rc_crossings.cir) to record
 a crossing time or the voltage of another signal at that instant.
@@ -619,7 +627,7 @@ Missing edges fail the report. Differential probes work on both sides of
 
 ### Measuring DC and AC sweeps
 
-Both sweep types support the six statistics, optional `FROM` and `TO` windows,
+Both sweep types support the eight statistics, optional `FROM` and `TO` windows,
 `FIND … AT`, `WHEN` and `FIND … WHEN`. Averages and RMS weight each interval
 by its width on the sweep axis. `INTEG` integrates over that axis. `TD`,
 `TRIG` and `TARG` are specific to transient reports. The following examples

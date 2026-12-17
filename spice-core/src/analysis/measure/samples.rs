@@ -1,8 +1,8 @@
 //! Turn a recorded sweep into scalar traces on its physical coordinate axis.
 
 use super::{
-    directive, measure_trace, ACResult, Circuit, Crossing, DCSweepResult, Edge, MeasureType,
-    Measurement, Result, SpicError, TransientResult, VoltageProbe, WindowStatistic,
+    directive, measure_ordered_trace, ACResult, Circuit, Crossing, DCSweepResult, Edge,
+    MeasureType, Measurement, Result, SpicError, TransientResult, VoltageProbe, WindowStatistic,
 };
 use num_complex::Complex64;
 
@@ -185,12 +185,12 @@ impl<'a> Samples<'a> {
                     std::mem::swap(&mut low, &mut high);
                 }
                 (
-                    statistic.measure(axis, &mut values, low, high)?,
+                    statistic.measure(axis, &mut values, low, high, descending)?,
                     *statistic == WindowStatistic::Integral,
                 )
             }
             _ => (
-                measure_trace(kind, Some(axis), &values)?,
+                measure_ordered_trace(kind, Some(axis), &values, descending)?,
                 matches!(kind, MeasureType::Integr),
             ),
         };

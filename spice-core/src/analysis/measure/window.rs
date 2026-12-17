@@ -1,4 +1,4 @@
-use super::{interpolate_segment, measure_trace, validate_trace, MeasureType};
+use super::{interpolate_segment, measure_ordered_trace, validate_trace, MeasureType};
 use crate::{Result, SpicError};
 
 /// Operations that can be restricted to a FROM / TO interval.
@@ -6,6 +6,10 @@ use crate::{Result, SpicError};
 pub enum WindowStatistic {
     Min,
     Max,
+    /// Last coordinate at which the minimum occurs, in sweep order.
+    MinAt,
+    /// Last coordinate at which the maximum occurs, in sweep order.
+    MaxAt,
     PeakToPeak,
     Average,
     Rms,
@@ -17,6 +21,8 @@ impl From<WindowStatistic> for MeasureType {
         match statistic {
             WindowStatistic::Min => Self::Min,
             WindowStatistic::Max => Self::Max,
+            WindowStatistic::MinAt => Self::MinAt,
+            WindowStatistic::MaxAt => Self::MaxAt,
             WindowStatistic::PeakToPeak => Self::Pp,
             WindowStatistic::Average => Self::Avg,
             WindowStatistic::Rms => Self::Rms,
@@ -32,6 +38,7 @@ impl WindowStatistic {
         values: &mut [f64],
         from: Option<f64>,
         to: Option<f64>,
+        descending: bool,
     ) -> Result<f64> {
         validate_trace(Some(axis), values)?;
         let first = axis[0];
@@ -53,7 +60,7 @@ impl WindowStatistic {
         let last = axis.len() - 1;
         let kind = self.into();
         if axis[0] == start && axis[last] == end {
-            return measure_trace(&kind, Some(axis), values);
+            return measure_ordered_trace(&kind, Some(axis), values, descending);
         }
         // Both bounds may lie inside the same original linear segment.
         // Compute both before changing either sample.
@@ -64,6 +71,6 @@ impl WindowStatistic {
         clipped[last] = end;
         values[0] = a;
         values[last] = b;
-        measure_trace(&kind, Some(&clipped), values)
+        measure_ordered_trace(&kind, Some(&clipped), values, descending)
     }
 }

@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 90 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,810 scalar
+The 93 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,832 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -30,6 +30,7 @@ control commands or output conventions.
 | `.STEP PARAM` with derived parameters, 34 node voltages at nine operating points | 20 nV absolute |
 | `.STEP PARAM` with diode, NPN and resistor model expressions, ten node voltages per circuit | 1 µV for the diode and NPN, 20 nV for the resistor dividers |
 | Signed divider sweeps and RC frequency response, 28 DC and 25 AC `.MEAS` results | 2 ppm relative |
+| `MAX_AT` and `MIN_AT`, 12 DC coordinates, 6 AC frequencies and 4 transient times | 2 ppm relative |
 | First AC crossing frequency and phase from raw ngspice samples | 1e−7 relative |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
 | Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |
@@ -177,7 +178,7 @@ Three model tests use five integer values of `trim` from −2 to 2.
   sweep changes both coefficients. An explicit `TC1=0` on one resistor
   leaves that divider sensitive only to the quadratic term.
 
-## DC and AC measurements
+## DC, AC and transient measurements
 
 The tests run SPICECraft netlists with `.MEAS` cards and the corresponding
 ngspice `meas` control commands. The commands expose named results with
@@ -198,15 +199,27 @@ crossings. The tests interpolate magnitude, real and imaginary parts,
 principal phase in radians and decibels separately, using frequency in Hz.
 For magnitude they compare both SPICECraft `V` and `VM` with ngspice `VM`.
 
+`MAX_AT` and `MIN_AT` return the sweep coordinate, frequency or time of
+an extremum. On a constant DC reference, both simulators choose the last
+tied sample in sweep order. Within the −2 to 3 V window, this gives 3 V
+on the ascending sweep and −2 V on the descending sweep. The filter's
+imaginary voltage reaches its sampled minimum at 159 Hz, close to the
+continuous minimum at 1/(2πRC) ≈ 159.155 Hz. A piecewise-linear drive
+through an equal-resistor divider places the global maximum and minimum
+at 3 and 4 ms. Restricting the interval to 0.5–2.3 ms selects the earlier
+extrema at 1 and 2 ms.
+
 Two ngspice 44.2 behaviors affect the comparisons.
 
 - In the first AC interval, `WHEN VM(out)=.99 FALL=1` reported 26.9451 Hz.
   Linear interpolation of the raw magnitudes gives 20.0941 Hz. The test
   uses those raw samples to check crossing frequency and phase.
 - For a descending DC sweep with explicit bounds, `RMS` failed and `INTEG`
-  returned zero in the divider example. Bounds between samples also left
-  the interpolated endpoints out of the extrema. The reference statistics
-  use bounds on the grid and a full descending sweep for RMS and integral.
+  returned zero in the divider example. With 0.5 V steps and bounds of
+  −1.8 and 2.9 V, ngspice reported −1.5 and 2.5 V for `MIN_AT` and `MAX_AT`.
+  SPICECraft includes the interpolated endpoints and returns the bounds.
+  The reference statistics use bounds on the grid and a full descending
+  sweep for RMS and integral.
 
 ## Forward-biased junctions
 
