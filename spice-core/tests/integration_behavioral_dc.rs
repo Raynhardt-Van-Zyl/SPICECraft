@@ -165,23 +165,16 @@ fn differently_cased_node_names_cannot_make_reference_resolution_ambiguous() {
 }
 
 #[test]
-fn pole_zero_reports_unsupported_live_behavioral_source() {
-    let circuit = parse_netlist(
-        ".TITLE Unsupported live behavioral analysis\n\
-         V1 in 0 2\n\
-         B1 out 0 V={V(in)}\n\
-         RLOAD out 0 1k\n",
-    )
-    .unwrap();
+fn pole_zero_rejects_time_varying_feedback_before_inspecting_the_matrix() {
+    let circuit = parse_netlist("V1 in 0 2\nB1 out 0 V={TIME*V(in)}\nRLOAD out 0 1k\n").unwrap();
     let error = PoleZeroAnalysis::new()
         .run(&circuit)
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("B1") && error.contains("pole-zero"),
+        error.contains("B1") && error.to_uppercase().contains("TIME"),
         "{error}"
     );
-    assert!(error.contains("unsupported"), "{error}");
 }
 
 #[test]

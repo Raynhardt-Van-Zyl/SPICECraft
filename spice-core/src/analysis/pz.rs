@@ -47,7 +47,6 @@ impl PoleZeroAnalysis {
     /// independent source to a node voltage. Each complex root is in rad/s.
     /// The input node must be a non-ground terminal of the named source.
     pub fn run(&self, circuit: &Circuit) -> Result<PZResult> {
-        crate::solver::mna::require_no_live_references(circuit, "pole-zero")?;
         let node = |name: &str| {
             let index = circuit
                 .get_node_index(name)
@@ -109,7 +108,7 @@ impl PoleZeroAnalysis {
             Some(state) => MNAMatrixComplex::stamp_ac_operating_point(circuit, omega, state),
             None => MNAMatrixComplex::stamp_ac(circuit, omega),
         };
-        let eq = stamp(1.0).eq;
+        let eq = stamp(1.0).into_checked_equations()?;
         let n = eq.num_nodes;
         if n > 512 {
             return Err(SpicError::Analysis(
@@ -139,9 +138,6 @@ impl PoleZeroAnalysis {
         let mut g = DMatrix::zeros(n, n);
         let mut e = DMatrix::zeros(n, n);
         for (&(row, col), &value) in &eq.matrix_entries {
-            if row >= n || col >= n || !value.is_finite() {
-                return Err(SpicError::Solver("invalid pole-zero matrix entry".into()));
-            }
             g[(row, col)] = value.re;
             e[(row, col)] = value.im;
         }

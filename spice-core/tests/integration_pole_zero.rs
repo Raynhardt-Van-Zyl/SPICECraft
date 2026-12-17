@@ -238,3 +238,13 @@ fn monic_dc_magnitude_accounts_for_all_poles_and_zeros() {
     assert!((dc_gain(&[C::ZERO, pole], &[C::ZERO]) - 0.25).abs() < 1e-14);
     assert_eq!(dc_gain(&[C::from(1e200); 3], &[C::from(1e200); 3]), 1.);
 }
+
+#[test]
+fn affine_feedback_moves_a_filter_pole_without_an_extra_source_mode() {
+    // RC*dVout/dt + Vout = 2 Vin - Vout/2 + 0.125. The constant has
+    // no effect on the transfer and feedback increases the decay by 50%.
+    let result = analyze(
+        "V1 in 0 1\nB1 drive 0 V={2*V(in)-0.5*V(out)+0.125}\nR1 drive out 1k\nC1 out 0 1u\n",
+    );
+    check(&result, &[(-1500., 0.)], &[]);
+}

@@ -73,7 +73,8 @@ parasitic capacitances. See the [AC tests](spice-core/tests/integration_ac_verif
 [Affine behavioral sources](spice-core/tests/integration_behavioral_ac.rs) contribute
 their linear coefficients to the AC matrix. DC offsets affect the bias but contribute
 no AC drive. Signed current references support independent voltage sources, inductors
-and behavioral voltage sources with live references. Expressions combining time with
+and behavioral voltage sources with live references. Ideal affine sources transfer
+noise and can change poles and zeros through feedback. Expressions combining time with
 live references are unsupported in AC.
 
 Use `.NOISE V(out) V1 DEC 10 10 1k` or `.NOISE V(out,ref) V1 LIN 100 1 1k` for
@@ -114,7 +115,7 @@ an RLC conjugate pair, a notch with nearly identical pole and zero frequencies,
 and a current-driven unstable circuit.
 
 The dense solver supports up to 512 unknowns. It rejects transmission lines,
-BSIM3, VDMOS, JFETs, nonlinear magnetic cores and live behavioral references.
+BSIM3, VDMOS, JFETs, nonlinear magnetic cores and time-dependent behavioral gains.
 Rank decisions and cancellation of common roots are numerical. Ill-conditioned
 or identically zero transfers may return an error.
 

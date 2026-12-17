@@ -325,7 +325,14 @@ impl MNAMatrixComplex {
         self.solve_complex(true)
     }
 
-    fn solve_complex(&mut self, sparse: bool) -> Result<DVector<Complex64>> {
+    /// Analyses that inspect the matrix directly must also surface any
+    /// behavioral lowering error, before using a partially stamped system.
+    pub(crate) fn into_checked_equations(self) -> Result<ComplexEquationSystem> {
+        self.validate_complex()?;
+        Ok(self.eq)
+    }
+
+    fn validate_complex(&self) -> Result<()> {
         if let Some(message) = &self.stamp_error {
             return Err(SpicError::Analysis(message.clone()));
         }
@@ -350,6 +357,12 @@ impl MNAMatrixComplex {
                 )));
             }
         }
+        Ok(())
+    }
+
+    fn solve_complex(&mut self, sparse: bool) -> Result<DVector<Complex64>> {
+        self.validate_complex()?;
+        let n = self.eq.num_nodes;
         if n == 0 {
             return Ok(DVector::zeros(0));
         }
