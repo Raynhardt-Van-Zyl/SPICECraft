@@ -12,8 +12,9 @@ current switches select their resistance from the previous bias and must settle 
 the solver accepts the operating point. Current switches follow the transient convention
 of positive current delivered by the sensing voltage source.
 
-The [diode](spice-core/tests/diode_forward_bias.rs) and
-[BJT](spice-core/tests/bjt_forward_bias.rs) models limit large forward Newton
+The [diode](spice-core/tests/diode_forward_bias.rs),
+[BJT](spice-core/tests/bjt_forward_bias.rs), MOSFET body and JFET gate
+junctions limit large forward Newton
 steps using the junction thermal voltage and saturation current at the current
 temperature. The voltage convergence check includes the difference between
 the proposed and limited bias. This preserves resistance terms in the matrix
@@ -344,6 +345,16 @@ the terminal currents at each Newton trial. AC and pole-zero analysis use the
 same biased Jacobian. The model defaults to 27 °C. Use external resistors
 for nonzero source or drain resistance. The [model tests](spice-core/tests/parser_jfet_models.rs)
 cover invalid values, model selection and nested devices.
+
+The solver limits each forward gate-voltage step during Newton iteration
+and checks convergence against the proposed physical bias. This allows
+[gate voltages above 80 × N × VT](spice-core/tests/jfet_forward_bias.rs).
+At −150 °C, the [cold JFET example](spice-core/examples/jfet_gate_bias.cir)
+splits a 1 mA gate drive between two grounded diffusions. With `IS=1e-21`
+and `N=1.2`, the gate reaches 1.17355 V. Reducing the drive to 100 µA
+lowers that voltage by 29.32 mV. The same junction equation determines
+[charging currents](spice-core/tests/integration_jfet_forward_transient.rs)
+and [harmonic amplitudes](spice-core/tests/integration_jfet_forward_disto.rs).
 
 The [JFET charge tests](spice-core/tests/integration_jfet_depletion.rs) cover
 `CGS` and `CGD`, the gate-source and gate-drain capacitances at zero bias.

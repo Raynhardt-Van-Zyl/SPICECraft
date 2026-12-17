@@ -5,7 +5,7 @@ pub use transfer::{TFResult, TransferFunctionAnalysis};
 
 use crate::circuit::elements::{
     uses_nonlinear_bias, BJTState, Capacitor, CurrentSource, Diode, DiodeState, ElementType,
-    Inductor, Mosfet, MosfetState, Resistor, VoltageSource, BJT,
+    Inductor, Mosfet, MosfetState, Resistor, VoltageSource, BJT, JFET,
 };
 use crate::circuit::{
     validate_temperature, Circuit, CurrentControlledSwitch, Element, ElementState,
@@ -291,7 +291,7 @@ impl DCAnalysis {
     ) -> f64 {
         let previous_diode_states = state.diode_state_snapshot();
         let previous_mosfet_states = state.mosfet_state_snapshot();
-        let previous_body = std::mem::take(&mut state.mosfet_body_biases);
+        let previous_fet = std::mem::take(&mut state.fet_junction_biases);
         let previous_bjt_states = state.bjt_state_snapshot();
         let mut max_state_delta = 0.0_f64;
 
@@ -321,6 +321,21 @@ impl DCAnalysis {
                         );
                     }
                 }
+                ElementType::JFET => {
+                    if let Some(jfet) = element.as_any().downcast_ref::<JFET>() {
+                        let gate = Self::node_voltage(solution, jfet.node_g);
+                        let raw = [jfet.node_s, jfet.node_d]
+                            .map(|pin| gate - Self::node_voltage(solution, pin));
+                        let old = previous_fet.get(&element_id).copied().unwrap_or_default();
+                        let limited = jfet.limit_gate_bias(raw, old);
+                        for i in 0..2 {
+                            max_state_delta = max_state_delta
+                                .max((raw[i] - limited[i]).abs())
+                                .max((limited[i] - old[i]).abs());
+                        }
+                        state.fet_junction_biases.insert(element_id, limited);
+                    }
+                }
                 ElementType::Mosfet => {
                     if let Some(mosfet) = element.as_any().downcast_ref::<Mosfet>() {
                         let vd = Self::node_voltage(solution, mosfet.node_d);
@@ -329,7 +344,7 @@ impl DCAnalysis {
                         let vb = Self::node_voltage(solution, mosfet.node_b);
                         let (mut vgs, mut vds, mut vbs) = (vg - vs, vd - vs, vb - vs);
                         let body = mosfet.body_diodes().map(|diodes| {
-                            let old = previous_body.get(&element_id).copied().unwrap_or_default();
+                            let old = previous_fet.get(&element_id).copied().unwrap_or_default();
                             let raw = [vbs, vb - vd];
                             let limited = std::array::from_fn(|i| {
                                 let value = diodes[i].limit(raw[i], old[i]);
@@ -368,7 +383,7 @@ impl DCAnalysis {
                             },
                         );
                         if let Some(voltages) = body {
-                            state.mosfet_body_biases.insert(element_id, voltages);
+                            state.fet_junction_biases.insert(element_id, voltages);
                         }
                     }
                 }

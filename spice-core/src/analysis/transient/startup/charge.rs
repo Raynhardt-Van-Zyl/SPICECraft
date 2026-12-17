@@ -33,14 +33,20 @@ impl Storage<'_> {
         }
     }
 
-    // Use the same limited forward bias as the conductive stamp when
-    // evaluating exponential diffusion charge during Newton iteration.
+    // Use the same limited junction voltages for the conductive and
+    // stored-charge tangents throughout Newton iteration.
     fn limited_bias(&self, state: &ElementState) -> Option<(f64, f64)> {
         match self {
             Self::Diode(id, _) => state.diode_state(*id).map(|d| (d.voltage, 0.0)),
             Self::Junction(j) => match j.key {
                 CapacitorKey::BaseEmitter(id) => state.bjt_state(id).map(|q| (q.vbe, q.vbc)),
                 CapacitorKey::BaseCollector(id) => state.bjt_state(id).map(|q| (q.vbc, 0.0)),
+                CapacitorKey::JfetGateSource(id) | CapacitorKey::BulkSource(id) => {
+                    state.fet_junction_biases.get(&id).map(|v| (v[0], 0.0))
+                }
+                CapacitorKey::JfetGateDrain(id) | CapacitorKey::BulkDrain(id) => {
+                    state.fet_junction_biases.get(&id).map(|v| (v[1], 0.0))
+                }
                 _ => None,
             },
         }

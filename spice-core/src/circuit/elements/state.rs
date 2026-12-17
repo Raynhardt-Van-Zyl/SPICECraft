@@ -11,6 +11,8 @@ pub(crate) enum CapacitorKey {
     GateSource(usize),
     GateDrain(usize),
     GateBulk(usize),
+    JfetGateSource(usize),
+    JfetGateDrain(usize),
     BulkSource(usize),
     BulkDrain(usize),
 }
@@ -48,8 +50,9 @@ pub struct ElementState {
     inductor_currents: HashMap<usize, f64>,
     diode_states: HashMap<usize, DiodeState>,
     mosfet_states: HashMap<usize, MosfetState>,
-    // Newton-limited BS and BD biases are independent of the channel state.
-    pub(crate) mosfet_body_biases: HashMap<usize, [f64; 2]>,
+    // Newton tangents in source, drain order. The common terminal
+    // is the MOSFET bulk or the JFET gate.
+    pub(crate) fet_junction_biases: HashMap<usize, [f64; 2]>,
     bjt_states: HashMap<usize, BJTState>,
 }
 
@@ -116,7 +119,7 @@ impl ElementState {
             inductor_currents: HashMap::new(),
             diode_states: HashMap::new(),
             mosfet_states: HashMap::new(),
-            mosfet_body_biases: HashMap::new(),
+            fet_junction_biases: HashMap::new(),
             bjt_states: HashMap::new(),
         }
     }
@@ -154,7 +157,7 @@ impl ElementState {
     pub fn clear_semiconductor_states(&mut self) {
         self.diode_states.clear();
         self.mosfet_states.clear();
-        self.mosfet_body_biases.clear();
+        self.fet_junction_biases.clear();
         self.bjt_states.clear();
     }
 
@@ -167,7 +170,7 @@ impl ElementState {
     }
 
     pub(crate) fn mosfet_body_bias(&self, id: usize, channel: &MosfetState) -> [f64; 2] {
-        self.mosfet_body_biases
+        self.fet_junction_biases
             .get(&id)
             .copied()
             .unwrap_or([channel.vbs, channel.vbs - channel.vds])
@@ -182,7 +185,7 @@ impl ElementState {
     }
 
     pub fn set_mosfet_state(&mut self, element_id: usize, state: MosfetState) {
-        self.mosfet_body_biases.remove(&element_id);
+        self.fet_junction_biases.remove(&element_id);
         self.mosfet_states.insert(element_id, state);
     }
 

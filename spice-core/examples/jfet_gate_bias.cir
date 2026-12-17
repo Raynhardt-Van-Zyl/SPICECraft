@@ -1,0 +1,10 @@
+.TITLE Cold JFET gate bias under current drive
+.TEMP -150
+Ig 0 gate 0
+J1 0 gate 0 Jcold
+.MODEL Jcold NJF(IS=1e-21 N=1.2)
+.DC Ig 0 1m 10u
+.MEAS DC low_v FIND V(gate) AT=100u
+.MEAS DC high_v FIND V(gate) AT=1m
+.MEAS DC mv_per_decade PARAM='1000 * (high_v - low_v)'
+.END
