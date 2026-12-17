@@ -1,0 +1,12 @@
+.TITLE BJT collector voltage after removing the base drive
+Vcc supply 0 2
+Ib 0 base PWL(0 1u 100n 1u 110n 0 4u 0)
+Rc supply out 1k
+Q1 out base 0 slow
+.MODEL slow NPN(IS=1f BF=100 BR=1 TF=10n)
+.TRAN 1n 4u 0 2n
+.MEAS TRAN on_voltage FIND V(out) AT=0
+.MEAS TRAN half_time WHEN V(out)=1.95 RISE=1
+.MEAS TRAN after_tau FIND V(out) AT=1.105u
+.MEAS TRAN final_voltage FIND V(out) AT=4u
+.END

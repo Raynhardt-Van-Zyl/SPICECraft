@@ -16,6 +16,8 @@ const DIVIDER: &str = "* Divider\nV1 in 0 DC 9\nR1 in out 1k\nR2 out 0 2k\n";
 const RC: &str = "* RC filter\nV1 in 0 DC 5 AC 1\nR1 in out 1k\nC1 out 0 1u\n";
 const DIODE: &str = "* Diode\nV1 in 0 DC 5\nR1 in out 1k\nD1 out 0 DM\n\
     .model DM D(IS=1e-14 N=1 TNOM=27 EG=1.11 XTI=3)\n";
+// Thermal voltage at 27 °C from the SI values of k and q.
+const VT_27C: f64 = 1.380649e-23 * 300.15 / 1.602176634e-19;
 
 // Run fixed test decks with no personal startup file. Printing named scalars
 // avoids temporary files and dependence on ngspice's tabular output layout.
@@ -1163,11 +1165,10 @@ fn check_junction_startup(circuit: &str, equilibrium: f64, charging: impl Fn(f64
 fn diode_diffusion_charge_startup() {
     // With Q = TT × Ij and x = t / TT, Ij + dIj/dx = 1 mA.
     // RS always carries the full 1 mA, including the charging current.
-    let vt = 1.380649e-23 * 300.15 / 1.602176634e-19;
     check_junction_startup(
         "D1 out 0 DM\nI1 0 out 1m\n.model DM D(IS=1u RS=100 TT=1u TNOM=27)",
-        0.1 + vt * 1001_f64.ln(),
-        |x| 0.1 + vt * (-1000.0 * (-x).exp_m1()).ln_1p(),
+        0.1 + VT_27C * 1001_f64.ln(),
+        |x| 0.1 + VT_27C * (-1000.0 * (-x).exp_m1()).ln_1p(),
     );
 }
 
@@ -1363,6 +1364,103 @@ fn bjt_depletion_capacitance_at_nominal_temperature() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn bjt_transit_time_terminal_admittances() {
+    // A unit base drive probes Cbe and Cbc separately. With no base-width
+    // modulation, dQ/dV = transit time × dI_transport/dV on each junction.
+    let forward = 2e-9 * 2e-14 / VT_27C * (0.65 / VT_27C).exp();
+    let reverse = 5e-9 * 2e-14 / VT_27C * (0.60 / VT_27C).exp();
+    for (kind, sign) in [("NPN", 1.0), ("PNP", -1.0)] {
+        for (model, be, bc) in [
+            ("", 0.0, 0.0),
+            ("TF=2n", forward, 0.0),
+            ("TR=5n", 0.0, reverse),
+            ("TF=2n TR=5n", forward, reverse),
+            (
+                "TF=2n TR=5n CJE=3p CJC=4p MJE=0 MJC=0",
+                forward + 3e-12,
+                reverse + 4e-12,
+            ),
+        ] {
+            let deck = format!(
+                "* BJT transit capacitance\nVB b 0 DC 0 AC 1\nVE e 0 DC {}\nVC c 0 DC {}\n\
+                 Q1 c b e 0 QM\n.MODEL QM {kind}(IS=2e-14 BF=5 BR=2 {model})\n",
+                -sign * 0.65,
+                -sign * 0.60
+            );
+            let session = SimulationSession::from_netlist(&deck).unwrap();
+            let ac = ACAnalysis::new(1e6, 1e6, 1).run(session.circuit()).unwrap();
+            let reference = ngspice(
+                &deck,
+                "ac lin 1 1meg 1meg",
+                [
+                    "imag(i(VE))/(2*pi*1meg)",
+                    "imag(i(VC))/(2*pi*1meg)",
+                    "-imag(i(VB))/(2*pi*1meg)",
+                ],
+            );
+            let probes = [("ve", 1.0, be), ("vc", 1.0, bc), ("vb", -1.0, be + bc)];
+            for ((branch, direction, exact), sample) in probes.into_iter().zip(reference) {
+                let actual = direction * ac[0].branch_currents[branch].im / ac[0].omega;
+                let label = format!("{kind} {model} capacitance at {branch} (F)");
+                compare(&label, actual, sample, 1e-21, 1e-5);
+                assert!(
+                    (actual - exact).abs() <= (exact * 1e-7).max(1e-21),
+                    "{label} measured {actual:e}, analytic {exact:e}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn bjt_transit_time_discharge_after_base_current_ramp() {
+    for (kind, sign) in [("NPN", 1.0), ("PNP", -1.0)] {
+        // The terminal at ±1.2 V keeps one junction reverse biased. The
+        // other stores Q = T × beta × Ib, with BF × TF = BR × TR = 10 ns.
+        for (nodes, beta) in [("bias out 0", 5.0), ("0 out bias", 2.0)] {
+            let deck = format!(
+                "* BJT transit time\nVbias bias 0 {}\n\
+                 I1 0 out PWL(0 {}u 10n {}u 40n {}u)\nQ1 {nodes} 0 QM\n\
+                 .MODEL QM {kind}(IS=2e-14 BF=5 BR=2 TF=2n TR=5n)\n.TRAN 100p 40n 0 10p\n",
+                sign * 1.2,
+                sign * 200.0,
+                sign * 50.0,
+                sign * 50.0
+            );
+            let mut session = SimulationSession::from_netlist(&deck).unwrap();
+            let RunOutput::Transient { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+            else {
+                panic!("expected transient output")
+            };
+            let out = session.circuit().get_node_index("out").unwrap() - 1;
+            assert_eq!(result.time_points.last(), Some(&40e-9));
+            let ticks = [0, 20, 50, 100, 120, 150, 200, 300, 400];
+            let reference = ngspice(
+                &deck,
+                "run\nlinearize v(out)",
+                ticks.map(|i| format!("v(out)[{i}]")),
+            );
+            for (tick, sample) in ticks.into_iter().zip(reference) {
+                // In units x = t/(10 ns), the conductive base current
+                // satisfies Ib + dIb/dx = Idrive over the ramp and plateau.
+                let x = f64::from(tick) / 100.0;
+                let ib = if x <= 1.0 {
+                    200e-6 - 150e-6 * (x + (-x).exp_m1())
+                } else {
+                    50e-6 + 150e-6 * (1.0 - (-1.0_f64).exp()) * (1.0 - x).exp()
+                };
+                let exact = sign * VT_27C * (beta * ib / 2e-14).ln_1p();
+                let actual = transient_voltage(&result, out, x * 10e-9);
+                let label = format!("{kind} Q1 {nodes} base voltage at {} ns", x * 10.0);
+                compare_startup(&label, actual, sample, exact, 2e-6);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn bjt_base_ramp_crosses_depletion_boundary() {
     let deck = "* NPN base-emitter depletion\n\
         V1 in 0 PWL(0 0 500n -0.6 1.5u -0.6 2.5u 0.45 7u 0.45)\n\
@@ -1491,8 +1589,7 @@ fn diode_storage_after_drive_reversal() {
 // diode. Reverse leakage from an antiparallel diode is at most 10 fA.
 fn check_clamp(drive: f64, resistance: f64, output: f64) {
     let current = (drive - output) / resistance;
-    let vt = 1.380649e-23 * 300.15 / 1.602176634e-19;
-    let expected = current.signum() * vt * (current.abs() / 1e-14).ln_1p();
+    let expected = current.signum() * VT_27C * (current.abs() / 1e-14).ln_1p();
     assert!(
         (output - expected).abs() < 2e-6,
         "clamp: {output} vs {expected}"

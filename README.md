@@ -62,6 +62,16 @@ voltage peaks at 38.1 mV and falls to 14.0 mV one time constant later.
 cargo run --locked --quiet --bin spicecraft -- spice-core/examples/bjt_capacitive_coupling.cir
 ```
 
+The [BJT turn-off example](spice-core/examples/bjt_turnoff.cir) removes a
+1 µA base current over 10 ns. A gain of 100 and a forward transit time of
+10 ns give a 1 µs time constant for the stored charge. The collector starts
+at 1.9 V and crosses 1.95 V at about 798 ns, well after the drive reaches
+zero at 110 ns.
+
+```sh
+cargo run --locked --quiet --bin spicecraft -- spice-core/examples/bjt_turnoff.cir
+```
+
 ## Measure weak-signal distortion
 
 Run the [biased diode](spice-core/examples/diode_distortion.cir) with a 1 mV

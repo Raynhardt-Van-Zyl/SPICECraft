@@ -380,8 +380,25 @@ from their nominal values.
   the second and third charge derivatives at each harmonic frequency. A bias
   exactly at a nonlinear continuation point has no unique third derivative
   and returns an error.
-- Transit-time charge remains unsupported. Set `TF=0 TR=0` when comparing
-  this model against simulators that include it.
+
+Forward and reverse transit times `TF` and `TR` add diffusion charge to
+the base-emitter and base-collector junctions respectively. Both are in
+seconds, must be finite and nonnegative, and default to zero. In the
+Ebers–Moll transport model the signed charge is `s × τ × IS × expm1(sV/VT)`,
+where `s` is +1 for NPN and −1 for PNP. `IS` and `VT` use the operating
+temperature. The corresponding capacitance is `τ × IS × exp(sV/VT) / VT`.
+The transport current uses the full saturation current before division by
+`BF` or `BR`. This model assumes unit normalized base charge. It omits
+Early-effect and high-current corrections.
+
+[AC and pole-zero tests](spice-core/tests/integration_bjt_transit_ac.rs)
+check both bias directions and the contribution of graded depletion.
+[Transient tests](spice-core/tests/integration_bjt_transit_transient.rs)
+check the base-current response, including the `BF × TF` time constant
+in the [turn-off example](spice-core/examples/bjt_turnoff.cir).
+[Distortion tests](spice-core/tests/integration_bjt_transit_distortion.rs)
+use analytical derivatives for both junctions. The reverse contribution
+differs from [ngspice 44.2](NGSPICE.md).
 
 [Affine behavioral sources](spice-core/tests/integration_behavioral_transient.rs)
 can reference node voltages and branch currents during a trial, including feedback

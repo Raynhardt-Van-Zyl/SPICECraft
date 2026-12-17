@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 64 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,093 scalar
+The 66 [reference tests](spice-core/tests/ngspice_reference.rs) compare 1,159 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -28,6 +28,8 @@ control commands or output conventions.
 | Diode recovery after drive reversal at 27 and 85 °C, 11 voltage samples per circuit | 5 µV absolute |
 | Diode-connected NPN at 1 mA and 20, 60 and 100 °C | 2 µV absolute and on changes from 20 °C |
 | NPN base-emitter and PNP base-collector depletion capacitance at 1 MHz | 1e−8 relative at each bias |
+| NPN and PNP transit times, capacitance from each terminal current at 1 MHz | Larger of 1e−21 F and 10 ppm relative |
+| NPN and PNP forward and reverse operation, nine base voltage samples per current ramp | 2 µV absolute |
 | NJF and PJF amplifier output and signed AC supply current in saturation and the linear region | 1 µV absolute on DC bias and 1 ppm per AC component at 1 kHz |
 | NJF and PJF gate-source and gate-drain capacitances at −40, 27 and 85 °C | 1e−7 relative at 1 MHz |
 | NJF and PJF common-source amplifiers with gate-drain feedback at 27 and 85 °C | 1 ppm per gate and drain voltage component at 1 MHz |
@@ -189,6 +191,37 @@ exercise those overrides with a 1 kΩ resistor, 1 nF zero-bias capacitance
 and negligible junction conduction. After the input settles at 0.45 V,
 integrating `R C(V) / (0.45 − V)` between two forward biases must recover
 their 2 µs separation within 1 ns.
+
+## BJT transit times
+
+Both polarities use `IS=2e-14 BF=5 BR=2` at 27 °C. The AC tests set
+forward-positive base-emitter and base-collector voltages of 0.65 V and
+0.60 V. A 1 V base drive at 1 MHz gives the junction capacitances from
+`Im(I(VE)) / (2πf)` and `Im(I(VC)) / (2πf)`. Their sum must equal
+`−Im(I(VB)) / (2πf)`.
+
+Each transit time multiplies the slope of its transport current. With
+`TF=2n TR=5n`, ngspice gives about 126.886 pF at the emitter and 45.900 pF
+at the collector. The tests also omit either or both transit times to
+check their zero defaults, then add 3 pF and 4 pF of constant depletion
+capacitance. The 10 ppm tolerance allows for differences in thermal voltage
+inside the exponential.
+
+For the transient tests, a 1.2 V supply magnitude keeps one junction reverse
+biased while the base drive falls from 200 µA to 50 µA in 10 ns. Swapping the
+emitter and collector isolates the other junction. In both directions, the
+gain times the transit time is 10 ns. With `x = t / 10 ns`, the conductive
+base current follows `Ib + dIb/dx = Idrive`. The tests solve this equation
+over the ramp and the following 30 ns plateau, then compare each simulator's
+base voltage to the inverse exponential current law.
+
+For the nonlinear charge derivatives, the [BJT distortion tests](spice-core/tests/integration_bjt_transit_distortion.rs)
+use analytic harmonics. In a separate ngspice 44.2 check with the NPN above,
+the emitter and base had zero DC bias, the collector was at −0.65 V and the
+base received a 1 mV peak drive at 10 MHz. Changing `TR` from zero to 10 ns
+changed the AC base current from 31.72 µA to 50.94 µA. The second and third
+harmonics in `.DISTO` stayed unchanged, suggesting that this calculation
+omits the nonlinear reverse transit charge.
 
 ## Level 1 JFETs
 
