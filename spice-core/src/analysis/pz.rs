@@ -184,7 +184,6 @@ fn transfer(
                 | ElementType::LossyTransmissionLine
                 | ElementType::BSIM3
                 | ElementType::VDMOS
-                | ElementType::JFET
         ) || element.as_any().is::<NonlinearMagneticCore>()
         {
             return Err(SpicError::Analysis(format!(
