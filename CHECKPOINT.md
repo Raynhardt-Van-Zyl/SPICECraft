@@ -40,10 +40,12 @@ should return 118.101 Ω at 1 kHz.
   component that ngspice 44.2 returns for plain `.MEAS AC I(...)`.
   For a resistor, insert a zero-volt sensor in series.
 
-## Suggested first task when development resumes
+## Finite pulse regression in v0.0.1
 
-**Resolve finite PULSE edges in reactive transient simulations.** The
-following deck reproduces a numerical discrepancy on the tested revision.
+The following deck reproduces a numerical discrepancy in the released
+v0.0.1 engine. The [regression tests](spice-core/tests/integration_pulse_ramps.rs)
+cover the fix for [#32](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/32).
+With finite pulse ramps resolved, both drives now give 4.16666213 V.
 Run from the workspace root with the default integration settings.
 
 ```sh
@@ -60,7 +62,7 @@ M1 d g 0 0 nm W=10u L=1u
 SPICE
 ```
 
-| Gate drive over the simulated interval | Drain voltage at 2 µs |
+| Gate drive over the simulated interval | v0.0.1 drain voltage at 2 µs |
 | --- | ---: |
 | PULSE as written | 2.49999991 V |
 | Replace only the waveform with `PWL(0 0 1u 0 2u 2)` | 4.16666213 V |
@@ -71,18 +73,15 @@ rises linearly from 0 to 1 V. Integrating `Id = (KP × W/L) × Vov² / 2`
 gives 83.3333 pC. Removing that charge from 100 pF lowers the drain by
 0.833333 V. Both source descriptions should converge to this result.
 
-1. Add a regression test comparing both waveforms with the analytical
-   result at the original coarse step. Use a fine maximum step as a control.
-2. Inspect `SourceEvents::schedule_pwl`, `schedule_jumps` and `ramp_limit`
-   in [transient.rs](spice-core/src/analysis/transient.rs). A likely cause
-   is that a finite pulse ramp can be crossed in one step. Investigate
-   sharing the PWL step bound for non-flat pulse rise and fall intervals.
-3. Use `PulseClock::edges` in [waveform.rs](spice-core/src/circuit/elements/waveform.rs)
-   to find intervals before clipping to the simulation window. The filtered
-   breakpoint list can omit time zero and edges after the stop time.
-4. Cover rising and falling edges, zero delay, partial and repeated cycles,
-   both transistor polarities and ideal jumps. Preserve the retry and step
-   budgets. Compare with a fine-step ngspice transient.
+The [waveform clock](spice-core/src/circuit/elements/waveform.rs)
+now emits ramp intervals before filtering individual breakpoints. In
+reactive circuits the [transient controller](spice-core/src/analysis/transient.rs)
+limits the first step inside each visible ramp, including both immediate
+and delayed transitions. The optional ngspice comparison uses a 1 ns step
+limit for its independent reference.
+
+See [the roadmap tracker](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/31)
+for current work and remaining qualification criteria.
 
 A separate limitation concerns scalar and time-only behavioral voltage
 sources. Transient analysis exposes their signed branch currents, while DC

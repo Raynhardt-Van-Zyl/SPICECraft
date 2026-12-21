@@ -512,6 +512,14 @@ to `sqrt(8 × reltol) / (2πf)` when smaller, to bound the piecewise-linear
 interpolation error for an undamped sine. This cap can override the usual
 minimum step. A run that would exceed the step budget returns an error.
 
+For [finite PULSE ramps](spice-core/tests/integration_pulse_ramps.rs) in
+circuits with energy storage, the controller caps the step at
+`sqrt(reltol)` times the visible duration of each rising or falling edge,
+subject to the minimum step. The cap applies from the first trial on that
+edge, even when the ramp starts at zero or ends beyond the stop time.
+Flat parts of the waveform have no ramp cap. Long trains of fast pulses
+can require many steps and remain subject to the run's step budget.
+
 At an [ideal pulse edge](spice-core/tests/integration_transient_jumps.rs),
 the sample at the edge carries the new drive. Circuits with energy storage
 also take a sample just before the edge to limit spurious charging over the

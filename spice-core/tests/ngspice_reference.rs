@@ -3810,3 +3810,39 @@ fn check_mos_body_charge(geometry: &str, params: &str, voltage: impl Fn(f64) -> 
         }
     }
 }
+
+#[test]
+#[ignore = "requires ngspice"]
+fn finite_pulse_gate_ramp_integrates_drain_current() {
+    for (kind, sign) in [("NMOS", 1), ("PMOS", -1)] {
+        for (delay, stop) in [("0", "1u"), ("1u", "2u")] {
+            let deck = format!(
+                "* MOS gate ramp\nVG g 0 PULSE(0 {} {delay} 1u 1u 2u 10u)\n\
+                 C1 d 0 100p\nM1 d g 0 0 m W=10u L=1u\n\
+                 .model m {kind}(LEVEL=1 KP=100u VTO={sign} LAMBDA=0 IS=0)\n\
+                 .IC V(d)={}\n",
+                2 * sign,
+                5 * sign
+            );
+            // Let SPICECraft start with a full ramp interval. Force ngspice
+            // to take at least 1,000 steps through that same transition.
+            let [actual] = measure_sweep(
+                &format!("{deck}.TRAN 1u {stop}\n"),
+                AnalysisKind::Tran,
+                [&format!("FIND V(d) AT={stop}")],
+            );
+            let [reference] = ngspice(
+                &deck,
+                &format!("tran 1n {stop} 0 1n"),
+                ["v(d)[length(v(d))-1]"],
+            );
+            compare(
+                &format!("{kind} drain after {delay} delay"),
+                actual,
+                reference,
+                20e-6,
+                0.,
+            );
+        }
+    }
+}
