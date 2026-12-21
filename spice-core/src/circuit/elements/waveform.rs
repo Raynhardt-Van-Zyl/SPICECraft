@@ -207,6 +207,17 @@ impl SourceWaveform {
     }
 
     pub fn breakpoints_until(&self, stop_time: f64) -> Vec<f64> {
+        self.breakpoints_with_pulse_ramps(stop_time, |_, _| {})
+    }
+
+    /// Report each visible, non-flat PULSE ramp before filtering its
+    /// endpoints. An edge at zero or beyond stop is absent from the public
+    /// breakpoint list, even when part of the ramp affects this run.
+    pub(crate) fn breakpoints_with_pulse_ramps(
+        &self,
+        stop_time: f64,
+        mut ramp: impl FnMut(f64, f64),
+    ) -> Vec<f64> {
         match *self {
             Self::Sin { delay, .. } => {
                 if delay > 0.0 && delay <= stop_time {
@@ -216,18 +227,36 @@ impl SourceWaveform {
                 }
             }
             Self::Pulse {
+                initial,
+                pulsed,
                 delay,
                 rise,
                 fall,
                 width,
                 period,
-                ..
             } => {
                 let clock = PulseClock::new(delay, period);
                 let mut breakpoints = Vec::new();
 
                 for cycle in 0..clock.cycles_until(stop_time) {
-                    for time in clock.edges(cycle, rise, width, fall) {
+                    let edges = clock.edges(cycle, rise, width, fall);
+                    if initial != pulsed && (rise > 0.0 || fall > 0.0) {
+                        // The next cycle supersedes any remaining tail of
+                        // the current one, just as in value_at.
+                        let until = if period.is_finite() && period > 0.0 {
+                            stop_time.min(clock.delay + (cycle + 1) as f64 * period)
+                        } else {
+                            stop_time
+                        };
+                        for pair in edges.chunks_exact(2) {
+                            let start = pair[0].max(0.0);
+                            let end = pair[1].min(until);
+                            if start < end {
+                                ramp(start, end);
+                            }
+                        }
+                    }
+                    for time in edges {
                         if time > 0.0 && time <= stop_time {
                             breakpoints.push(time);
                         }
@@ -246,5 +275,34 @@ impl SourceWaveform {
                 })
                 .collect(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pulse_ramps_clip_to_the_run_and_the_next_cycle_without_changing_breakpoints() {
+        let mut pulse = SourceWaveform::Pulse {
+            initial: 0.0,
+            pulsed: 1.0,
+            delay: -1.0,
+            rise: 2.0,
+            width: 0.0,
+            fall: 2.0,
+            period: 3.0,
+        };
+        let mut ramps = Vec::new();
+        let times = pulse.breakpoints_with_pulse_ramps(3.5, |a, b| ramps.push((a, b)));
+        assert_eq!(times, [1., 1., 3., 2.]);
+        assert_eq!(ramps, [(0., 1.), (1., 2.), (2., 3.5)]);
+        if let SourceWaveform::Pulse { pulsed, .. } = &mut pulse {
+            *pulsed = 0.0;
+        }
+        assert_eq!(
+            pulse.breakpoints_with_pulse_ramps(3.5, |_, _| panic!("flat drive")),
+            times
+        );
     }
 }

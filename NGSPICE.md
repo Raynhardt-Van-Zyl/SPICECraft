@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 120 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,772 scalar
+The 121 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,776 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -64,6 +64,7 @@ control commands or output conventions.
 | MOS1 gate and body gains at 1 Hz and 27 °C | 1 ppm relative on signed real gain |
 | MOS1 with lateral diffusion and an instance multiplier, linear region and saturation | 10 nV absolute on DC bias and 1e−8 relative on real gain at 1 kHz |
 | MOS1 overlap capacitances, imaginary currents at all four terminals from 1 kHz to 1 MHz | 1e−8 relative |
+| MOS1 drain voltage after a finite PULSE gate ramp, both polarities with immediate and delayed starts, compared to a 1 ns maximum step | 20 µV absolute |
 | MOS1 gate voltage during and after a drain ramp, eight samples per geometry and polarity | 100 nV absolute |
 | MOS1 bulk junctions, 138 DC branch currents and 138 signed conductances at 1 kHz | Larger of 10 ppm and 1e−21 A or S |
 | MOS1 substrate voltage under 1 mA DC and 1 µA AC drive | 1 µV absolute on bias and 1 ppm on the real AC voltage at 1 kHz |

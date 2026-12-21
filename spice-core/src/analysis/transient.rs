@@ -30,7 +30,7 @@ struct SourceEvents {
     pwl_restarts: Vec<(f64, f64)>,
     // Future ramps sorted by start, latest first. At most one active
     // ramp per source, even for long tables of imported samples.
-    pwl_ramps: Vec<(f64, f64, f64)>,
+    ramps: Vec<(f64, f64, f64)>,
     active_ramps: Vec<(f64, f64)>,
 }
 
@@ -104,7 +104,7 @@ impl SourceEvents {
         }
     }
 
-    fn schedule_ramps(
+    fn schedule_pwl_ramps(
         &mut self,
         points: &[(f64, f64)],
         initial: f64,
@@ -144,7 +144,7 @@ impl SourceEvents {
                 let start = t0.max(0.0);
                 let end = t1.min(stop);
                 let limit = (end - start) * (change / delta);
-                self.pwl_ramps.push((start, end, limit));
+                self.ramps.push((start, end, limit));
             }
         }
     }
@@ -152,11 +152,11 @@ impl SourceEvents {
     fn ramp_limit(&mut self, time: f64) -> f64 {
         self.active_ramps.retain(|&(end, _)| time < end);
         while self
-            .pwl_ramps
+            .ramps
             .last()
             .is_some_and(|&(start, _, _)| start <= time)
         {
-            let (_, end, limit) = self.pwl_ramps.pop().unwrap();
+            let (_, end, limit) = self.ramps.pop().unwrap();
             self.active_ramps.push((end, limit));
         }
         self.active_ramps
@@ -337,15 +337,15 @@ impl TransientAnalysis {
             // would grow retries and could send them straight back to a failed edge.
             active_limit = events.activate(t, active_limit);
             dt = dt.min(active_limit);
-            let mut pwl_limit = events.ramp_limit(t);
+            let mut ramp_limit = events.ramp_limit(t);
             if let Some(limit) = events.take_restart(t) {
                 // The accepted derivative at a jump belongs to its left
                 // limit. Restart with Euler on the right without resetting
                 // capacitor voltages or inductor currents.
                 state.integration.previous_step = None;
-                pwl_limit = pwl_limit.min(limit);
+                ramp_limit = ramp_limit.min(limit);
             }
-            dt = dt.min(clamp_step(pwl_limit.max(t.next_up() - t)));
+            dt = dt.min(clamp_step(ramp_limit.max(t.next_up() - t)));
             let event = events.breakpoints.next_breakpoint(t);
             let jump = events.jumps.next_breakpoint(t);
             let mut boundary = event.unwrap_or(self.stop_time);
@@ -542,7 +542,7 @@ impl TransientAnalysis {
                     let reltol = self.timestep_controller.reltol;
                     events.schedule_pwl(points, initial, self.stop_time, reltol);
                     if reactive {
-                        events.schedule_ramps(
+                        events.schedule_pwl_ramps(
                             points,
                             initial,
                             waveform.value_at(self.stop_time),
@@ -551,7 +551,17 @@ impl TransientAnalysis {
                         );
                     }
                 }
-                let times = waveform.breakpoints_until(self.stop_time);
+                // The first trial can cross an entire finite ramp before
+                // feedback from the step controller becomes available.
+                // Apply the PWL charge-error bound to each visible edge.
+                let times = if reactive {
+                    let fraction = self.timestep_controller.reltol.sqrt();
+                    waveform.breakpoints_with_pulse_ramps(self.stop_time, |start, end| {
+                        events.ramps.push((start, end, (end - start) * fraction));
+                    })
+                } else {
+                    waveform.breakpoints_until(self.stop_time)
+                };
                 if reactive {
                     events.schedule_jumps(waveform, &times);
                 }
@@ -570,7 +580,7 @@ impl TransientAnalysis {
         }
         events.breakpoints.finalize();
         events.jumps.finalize();
-        events.pwl_ramps.sort_by(|a, b| b.0.total_cmp(&a.0));
+        events.ramps.sort_by(|a, b| b.0.total_cmp(&a.0));
         events.pwl_restarts.sort_by(|a, b| b.0.total_cmp(&a.0));
         events.sine_limits.sort_by(|a, b| b.0.total_cmp(&a.0));
         Ok(events)
