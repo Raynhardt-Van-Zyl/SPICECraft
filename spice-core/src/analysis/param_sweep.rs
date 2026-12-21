@@ -1,4 +1,7 @@
-use super::dc::{solve_dc_node_voltages, DCAnalysis};
+use super::{
+    dc::{solve_dc_node_voltages, DCAnalysis},
+    SweepExecutor,
+};
 use crate::{
     circuit::{elements::uses_nonlinear_bias, validate_temperature, Circuit},
     netlist::{ParameterStep, PreparedNetlist},
@@ -139,7 +142,7 @@ impl ParamSweepAnalysis {
         ))
     }
 
-    /// Runs DC trials at evenly spaced points between the supplied bounds.
+    /// Runs serial DC trials at evenly spaced points between the supplied bounds.
     pub fn sweep_prepared(
         &self,
         prepared: &PreparedNetlist,
@@ -148,20 +151,54 @@ impl ParamSweepAnalysis {
         end: f64,
         points: usize,
     ) -> Result<StepResult> {
-        prepared.validate_target(param_name)?;
-        let values = fixed_sweep_grid(start, end, points)?;
-        self.solve_parameter_trials(prepared, param_name, values)
+        self.sweep_prepared_with_executor(
+            prepared,
+            param_name,
+            start,
+            end,
+            points,
+            &SweepExecutor::default(),
+        )
     }
 
-    /// Runs DC trials over a signed increment range or an explicit LIST,
+    /// Runs evenly spaced parameter trials with the supplied executor.
+    /// Each trial assembles its own circuit from the same prepared netlist.
+    /// Results and the first error follow the requested sweep order.
+    pub fn sweep_prepared_with_executor(
+        &self,
+        prepared: &PreparedNetlist,
+        param_name: &str,
+        start: f64,
+        end: f64,
+        points: usize,
+        executor: &SweepExecutor,
+    ) -> Result<StepResult> {
+        prepared.validate_target(param_name)?;
+        let values = fixed_sweep_grid(start, end, points)?;
+        self.solve_parameter_trials(prepared, param_name, values, executor)
+    }
+
+    /// Runs serial DC trials over a signed increment range or an explicit LIST,
     /// preserving the order and repetitions of list entries.
     pub fn sweep_step(
         &self,
         prepared: &PreparedNetlist,
         step: &ParameterStep,
     ) -> Result<StepResult> {
+        self.sweep_step_with_executor(prepared, step, &SweepExecutor::default())
+    }
+
+    /// Runs a signed increment range or explicit LIST with the supplied
+    /// executor. Repeated samples are retained. The first failing trial in
+    /// the requested order determines the error.
+    pub fn sweep_step_with_executor(
+        &self,
+        prepared: &PreparedNetlist,
+        step: &ParameterStep,
+        executor: &SweepExecutor,
+    ) -> Result<StepResult> {
         prepared.validate_target(&step.name)?;
-        self.solve_parameter_trials(prepared, &step.name, step.sample_values()?)
+        self.solve_parameter_trials(prepared, &step.name, step.sample_values()?, executor)
     }
 
     fn solve_parameter_trials(
@@ -169,12 +206,13 @@ impl ParamSweepAnalysis {
         prepared: &PreparedNetlist,
         param_name: &str,
         step_values: Vec<f64>,
+        executor: &SweepExecutor,
     ) -> Result<StepResult> {
         let mut node_voltages = sweep_buffer(step_values.len())?;
-        for &value in &step_values {
+        executor.map_into(step_values.iter().copied(), &mut node_voltages, |value| {
             let trial = prepared.assemble_trial(param_name, value)?;
-            node_voltages.push(self.solve_trial(&trial.circuit)?);
-        }
+            self.solve_trial(&trial.circuit)
+        })?;
         Ok(StepResult {
             step_values,
             step_type: StepType::Param {

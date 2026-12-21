@@ -2,6 +2,7 @@ pub mod ac;
 pub mod control;
 pub mod dc;
 pub mod disto;
+mod executor;
 pub mod fourier;
 pub mod measure;
 pub mod monte_carlo;
@@ -21,6 +22,7 @@ pub use disto::{
     compute_intermodulation_distortion, parse_disto_directive, DistoResult, DistortionAnalysis,
     IMDResult,
 };
+pub use executor::SweepExecutor;
 pub use fourier::{
     compute_thd, parse_fourierDirective, parse_fourier_directive, FourierAnalysis, FourierResult,
     Harmonic, WindowType,
