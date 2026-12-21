@@ -27,8 +27,8 @@ use crate::{
     analysis::{
         measure::BranchTraces, ACAnalysis, DCAnalysis, DCSweepAnalysis, DistortionAnalysis,
         FourierAnalysis, MonteCarloAnalysis, NoiseAnalysis, ParamSweepAnalysis, PoleZeroAnalysis,
-        SensitivityAnalysis, TransferFunctionAnalysis, TransientAnalysis, TransientStartup,
-        WorstCaseAnalysis,
+        SensitivityAnalysis, SweepExecutor, TransferFunctionAnalysis, TransientAnalysis,
+        TransientStartup, WorstCaseAnalysis,
     },
     circuit::Circuit,
     export::{CsvExporter, RawFileWriter},
@@ -42,6 +42,7 @@ pub struct SimulationSession {
     analyses: Vec<AnalysisSpec>,
     control_block: Option<ControlBlock>,
     prepared_origin: Option<PreparedOrigin>,
+    sweep_executor: SweepExecutor,
 }
 
 struct PreparedOrigin {
@@ -71,6 +72,7 @@ impl SimulationSession {
             analyses: assembly.analyses,
             control_block: assembly.control_block,
             prepared_origin: None,
+            sweep_executor: SweepExecutor::default(),
         })
     }
 
@@ -84,6 +86,7 @@ impl SimulationSession {
                 .collect(),
             control_block: parsed_netlist.control_block,
             prepared_origin: None,
+            sweep_executor: SweepExecutor::default(),
         })
     }
 
@@ -93,7 +96,26 @@ impl SimulationSession {
             analyses,
             control_block: None,
             prepared_origin: None,
+            sweep_executor: SweepExecutor::default(),
         }
+    }
+
+    /// Set the worker count for AC solves and prepared parameter trials.
+    ///
+    /// Sessions start with a single worker on the calling thread. Changing
+    /// this setting leaves the circuit and prepared netlist intact. Other
+    /// analyses keep their existing execution order. If pool creation fails,
+    /// the previous executor remains available.
+    pub fn set_sweep_workers(&mut self, workers: usize) -> Result<()> {
+        if workers != self.sweep_workers() {
+            self.sweep_executor = SweepExecutor::new(workers)?;
+        }
+        Ok(())
+    }
+
+    /// Return the current sweep worker count.
+    pub fn sweep_workers(&self) -> usize {
+        self.sweep_executor.workers()
     }
 
     pub fn circuit(&self) -> &Circuit {
@@ -156,7 +178,11 @@ impl SimulationSession {
                 ".STEP PARAM supports DC operating-point analysis only".into(),
             ));
         }
-        let result = ParamSweepAnalysis::new().sweep_step(prepared, step)?;
+        let result = ParamSweepAnalysis::new().sweep_step_with_executor(
+            prepared,
+            step,
+            &self.sweep_executor,
+        )?;
         Ok(Some(RunOutput::ParameterSweep {
             nodes: self.node_names(),
             start: step.start(),
@@ -276,7 +302,7 @@ impl SimulationSession {
             } => {
                 let results = ACAnalysis::new(start, stop, points)
                     .with_sweep_mode(sweep_mode)
-                    .run(&self.circuit)?;
+                    .run_with_executor(&self.circuit, &self.sweep_executor)?;
                 Ok(RunOutput::Ac {
                     nodes: self.node_names(),
                     start,
@@ -294,7 +320,7 @@ impl SimulationSession {
             } => {
                 let results = ACAnalysis::new(start, stop, points_per_interval)
                     .with_sweep_mode(sweep_mode)
-                    .run_per_interval(&self.circuit)?;
+                    .run_per_interval_with_executor(&self.circuit, &self.sweep_executor)?;
                 Ok(RunOutput::Ac {
                     nodes: self.node_names(),
                     start,
@@ -593,13 +619,15 @@ impl SimulationSession {
                     ParameterSweepKind::Temperature => {
                         analysis.sweep_temp(&mut self.circuit, start, stop, points)?
                     }
-                    ParameterSweepKind::Parameter { target } => analysis.sweep_prepared(
-                        self.prepared_for_parameter_sweep()?,
-                        &target,
-                        start,
-                        stop,
-                        points,
-                    )?,
+                    ParameterSweepKind::Parameter { target } => analysis
+                        .sweep_prepared_with_executor(
+                            self.prepared_for_parameter_sweep()?,
+                            &target,
+                            start,
+                            stop,
+                            points,
+                            &self.sweep_executor,
+                        )?,
                 };
                 Ok(RunOutput::ParameterSweep {
                     nodes: self.node_names(),
@@ -745,6 +773,36 @@ mod sweep_eligibility_tests {
         };
         let output = real_node_value(session.circuit(), &voltages, "out").unwrap();
         assert!((output - 5.0).abs() < 1e-8, "expected 5V, got {output}");
+    }
+
+    #[test]
+    fn worker_budget_preserves_prepared_trials_and_rejects_invalid_updates() {
+        let input = parse_prepared_netlist(&format!("{DIVIDER}{PARAMETER_STEP}"))
+            .unwrap()
+            .without_source_text();
+        let mut session = SimulationSession::from_prepared(input).unwrap();
+        assert_eq!(session.sweep_workers(), 1);
+        for workers in [3, 3, 1, 2] {
+            session.set_sweep_workers(workers).unwrap();
+            for invalid in [0, SweepExecutor::MAX_WORKERS + 1, usize::MAX] {
+                assert!(session.set_sweep_workers(invalid).is_err());
+                assert_eq!(session.sweep_workers(), workers);
+            }
+            for request in [AnalysisRequest::Infer, explicit_sweep()] {
+                let RunOutput::ParameterSweep { result, .. } = session.run(request).unwrap() else {
+                    panic!("expected a parameter sweep");
+                };
+                assert_eq!(result.step_values, [1_000., 2_000.]);
+                let out = session.circuit().get_node_index("out").unwrap() - 1;
+                assert!((result.node_voltages[0][out] - 5.).abs() < 1e-8);
+                assert!((result.node_voltages[1][out] - 10. / 3.).abs() < 1e-8);
+            }
+            check_operating_point(&mut session, AnalysisRequest::OperatingPoint);
+        }
+        // Reconfiguring workers must not restore a stale prepared netlist.
+        session.circuit_mut();
+        session.set_sweep_workers(1).unwrap();
+        assert!(session.run(explicit_sweep()).is_err());
     }
 
     #[test]

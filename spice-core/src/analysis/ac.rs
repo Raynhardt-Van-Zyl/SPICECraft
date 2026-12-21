@@ -1,4 +1,4 @@
-use crate::analysis::{ACResult, DCAnalysis};
+use crate::analysis::{ACResult, DCAnalysis, SweepExecutor};
 use crate::circuit::{Circuit, ElementType};
 use crate::solver::MNAMatrixComplex;
 use crate::{Result, SpicError};
@@ -149,36 +149,61 @@ impl ACAnalysis {
 
     /// Returns one result per requested frequency or an error for the entire sweep.
     pub fn run(&self, circuit: &Circuit) -> Result<Vec<ACResult>> {
-        Self::solve_frequencies(circuit, self.frequencies()?)
+        self.run_with_executor(circuit, &SweepExecutor::default())
     }
 
-    pub(crate) fn run_per_interval(&self, circuit: &Circuit) -> Result<Vec<ACResult>> {
-        Self::solve_frequencies(circuit, self.interval_frequencies()?)
+    /// Solve the frequency sweep with the supplied executor.
+    ///
+    /// Bias and device stamps run on the calling thread in frequency order.
+    /// Workers solve independent matrices. A batch may stamp frequencies
+    /// beyond the first failure, but only the earliest error is returned.
+    pub fn run_with_executor(
+        &self,
+        circuit: &Circuit,
+        executor: &SweepExecutor,
+    ) -> Result<Vec<ACResult>> {
+        Self::solve_frequencies(circuit, self.frequencies()?, executor)
     }
 
-    fn solve_frequencies(circuit: &Circuit, frequencies: Vec<f64>) -> Result<Vec<ACResult>> {
+    pub(crate) fn run_per_interval_with_executor(
+        &self,
+        circuit: &Circuit,
+        executor: &SweepExecutor,
+    ) -> Result<Vec<ACResult>> {
+        Self::solve_frequencies(circuit, self.interval_frequencies()?, executor)
+    }
+
+    fn solve_frequencies(
+        circuit: &Circuit,
+        frequencies: Vec<f64>,
+        executor: &SweepExecutor,
+    ) -> Result<Vec<ACResult>> {
         let bias = ac_bias(circuit)?;
         let mut results = Vec::with_capacity(frequencies.len());
-        for frequency in frequencies {
+        // Keep this iterator lazy so only one batch of stamped systems is live.
+        let systems = frequencies.into_iter().map(|frequency| {
             let omega = TAU * frequency;
-            let mut mna = if let Some(state) = &bias {
+            let mna = if let Some(state) = &bias {
                 MNAMatrixComplex::stamp_ac_operating_point(circuit, omega, state)
             } else {
                 MNAMatrixComplex::stamp_ac(circuit, omega)
             };
+            (frequency, omega, mna)
+        });
+        executor.map_into(systems, &mut results, |(frequency, omega, mut mna)| {
             let solution = mna.solve_ac().map_err(|error| match error {
                 SpicError::Analysis(reason) => {
                     SpicError::Analysis(format!("AC at {frequency} Hz: {reason}"))
                 }
                 other => SpicError::Solver(format!("AC solve failed at {frequency} Hz: {other}")),
             })?;
-            results.push(ACResult {
+            Ok(ACResult {
                 frequency,
                 omega,
                 voltages: mna.node_solution(&solution),
                 branch_currents: mna.branch_current_solution(&solution),
-            });
-        }
+            })
+        })?;
         Ok(results)
     }
 }

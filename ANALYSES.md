@@ -78,6 +78,36 @@ a current sink's sign, the diode differential resistance, switch feedback and so
 restoration. [Grid tests](spice-core/tests/parser_dc_sweep.rs) cover fractional steps,
 including a 3 nV step ending exactly at 9 nV.
 
+## Sweep workers
+
+`spicecraft --workers N deck.cir` and
+`SimulationSession::set_sweep_workers(N)` accept 1 through 256. Use 1
+(the default) for serial execution. Each larger budget creates a reusable
+Rayon pool local to that session. An invalid update or failure to start
+workers leaves the previous session setting intact. Independent applications
+sharing one host should divide their CPU and memory budget across sessions.
+
+| Analysis | Work sent to workers | Work kept on the caller |
+| --- | --- | --- |
+| AC including AC measurement reports | Solve owned complex matrices, extract phasors and signed currents | Generate the grid, compute at most one DC bias, stamp devices in order, evaluate reports |
+| Prepared DC parameter sweep | Assemble and solve each parameter trial with its own circuit and device state | Validate the requested parameter and grid, preserve input order and repetitions |
+| DC source, resistor and temperature sweeps, transients and other analyses | None through this setting | Existing execution and restoration behavior |
+
+Each AC call stamps batches of up to N systems. Parameter trials use
+dynamic scheduling, so a trial can run ahead of an earlier failing input.
+The first failure in input order determines the result. No later AC batch
+starts after a failure and no partial report or CSV is published. Custom
+AC elements can be stamped beyond a failing frequency within its batch.
+
+The worker count sets a pool size. Nested sparse work, concurrent API
+calls and the complete result vectors can increase peak memory. Floating-point comparisons should use
+physical tolerances, especially for ill-conditioned circuits.
+
+Low-level callers can reuse `analysis::SweepExecutor::new(N)?` with
+`ACAnalysis::run_with_executor`, `ParamSweepAnalysis::sweep_step_with_executor`
+or `ParamSweepAnalysis::sweep_prepared_with_executor`. The existing methods
+remain serial and custom devices retain the original `Element` interface.
+
 ## DC sensitivity
 
 Use `.SENS` to find how one DC output changes with each independent supply

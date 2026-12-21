@@ -7,6 +7,10 @@ analyses including DC operating point, AC frequency response, and transient simu
 clients can use `spice_core::engine::SimulationSession` to load a netlist, run an analysis, and
 read named circuit values. The API is pre-alpha and may change.
 
+Read the [simulation roadmap](ROADMAP.md) for the planned multicore runtime,
+sparse solver architecture and model qualification criteria. Follow
+[delivery on GitHub](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/31).
+
 ## Run a netlist
 
 With stable Rust, run the [RC filter](spice-core/examples/rc_lowpass.cir) from
@@ -48,6 +52,23 @@ temperature coefficients.
 ```sh
 cargo run --locked --quiet --bin spicecraft -- spice-core/examples/pt100.cir
 ```
+
+## Run independent sweep points on multiple cores
+
+A single worker is the default. For a larger AC or `.STEP PARAM` sweep, try
+a worker count that fits your CPU and memory budget. For example, to
+compute a filter's cutoff from independent AC solutions, run
+
+```sh
+cargo run --release --locked --quiet --bin spicecraft -- --workers 4 spice-core/examples/rc_cutoff.cir
+```
+
+A Rust client can call `session.set_sweep_workers(4)?` before running a
+`SimulationSession`. The pool is private to the session. Set the count back
+to 1 to execute on the caller thread. Other analyses keep their existing
+execution order. Small sweeps may finish faster with a single worker.
+See the [execution details](ANALYSES.md#sweep-workers) and
+[reproducible benchmarks](benchmarks/README.md).
 
 ## Compare diode recovery times
 
