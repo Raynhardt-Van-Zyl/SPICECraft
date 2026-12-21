@@ -109,7 +109,7 @@ def read_text(path):
         return ""
 
 
-def environment(binary):
+def environment(binary_digest):
     cpu = next((line.partition(":")[2].strip() for line in read_text("/proc/cpuinfo").splitlines()
                 if line.startswith("model name")), platform.processor() or platform.machine())
     affinity = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else "unknown"
@@ -122,7 +122,7 @@ def environment(binary):
         f"OS: {platform.system()} {platform.release()} {platform.machine()}",
         f"CPU: {cpu}, logical CPUs: {os.cpu_count()}, affinity: {affinity}, cpu.max: {quota}",
         f"Python: {platform.python_version()}, local compiler: {rust}",
-        f"Binary SHA-256: {hashlib.sha256(binary.read_bytes()).hexdigest()}",
+        f"Binary SHA-256: {binary_digest}",
     ]
 
 
@@ -132,7 +132,8 @@ def main():
     parser.add_argument("--smoke", action="store_true", help="short sweeps, parity checks only")
     args = parser.parse_args()
     binary = args.binary.resolve()
-    report = environment(binary)
+    binary_digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    report = environment(binary_digest)
     cases = [ladder("ac-small", 1, 128), ladder("ac-ladder", 128, 64 if args.smoke else 1),
              diode_bank(64 if args.smoke else 1)]
     if not args.smoke:
@@ -155,6 +156,8 @@ def main():
             mad = median(abs(value - center) for value in samples)
             speedup = median(times[1]) / center
             report.append(f"| {label} | {workers} | {center:.3f} | {mad:.3f} | {speedup:.3f}x |")
+    if binary_digest != hashlib.sha256(binary.read_bytes()).hexdigest():
+        raise SystemExit("Binary changed during benchmark. Repeat with a fixed build.")
     print("\n".join(report))
 
 

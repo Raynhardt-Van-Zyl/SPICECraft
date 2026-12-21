@@ -97,8 +97,9 @@ The executor admits at most N points at a time. With N workers, the caller
 can hold up to N active systems in addition to the complete result vectors.
 Larger sparse factors can increase memory use significantly. Within a batch
 custom AC elements may be stamped beyond a failing frequency. The first
-error in input order determines the result. No later batch starts and no
-partial report or CSV is published. Floating-point comparisons should use
+error in input order determines the result. AC stops at the failing batch.
+Parameter trials can finish out of order and write to independent row slots.
+No partial report or CSV is published. Floating-point comparisons should use
 physical tolerances, especially for ill-conditioned circuits.
 
 Low-level callers can reuse `analysis::SweepExecutor::new(N)?` with

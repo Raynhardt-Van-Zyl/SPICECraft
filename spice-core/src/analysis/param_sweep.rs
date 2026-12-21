@@ -209,7 +209,7 @@ impl ParamSweepAnalysis {
         executor: &SweepExecutor,
     ) -> Result<StepResult> {
         let mut node_voltages = sweep_buffer(step_values.len())?;
-        executor.map_into(step_values.iter().copied(), &mut node_voltages, |value| {
+        executor.fill_trials(&step_values, &mut node_voltages, |value| {
             let trial = prepared.assemble_trial(param_name, value)?;
             self.solve_trial(&trial.circuit)
         })?;

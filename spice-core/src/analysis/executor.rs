@@ -37,11 +37,44 @@ impl SweepExecutor {
         Ok(Self { pool: Some(pool) })
     }
 
-    /// Maximum number of independent points dispatched in a batch.
+    /// Maximum number of independently executing sweep points.
     pub fn workers(&self) -> usize {
         self.pool
             .as_ref()
             .map_or(1, ThreadPool::current_num_threads)
+    }
+
+    // Parameter trials start from an immutable prepared netlist, so a worker
+    // can pull a new job as soon as it finishes. Write directly to the final
+    // preallocated slots. find_map_first selects by input order even if
+    // multiple trials fail, and can stop work beyond a known failure.
+    pub(crate) fn fill_trials<T, F>(
+        &self,
+        values: &[f64],
+        rows: &mut Vec<T>,
+        compute: F,
+    ) -> Result<()>
+    where
+        T: Send + Default,
+        F: Fn(f64) -> Result<T> + Sync + Send,
+    {
+        debug_assert!(rows.is_empty());
+        let Some(pool) = &self.pool else {
+            return self.map_into(values.iter().copied(), rows, compute);
+        };
+        rows.resize_with(values.len(), T::default);
+        let failure = pool.install(|| {
+            rows.par_iter_mut().zip(values.par_iter()).find_map_first(
+                |(row, &value)| match compute(value) {
+                    Ok(result) => {
+                        *row = result;
+                        None
+                    }
+                    Err(error) => Some(error),
+                },
+            )
+        });
+        failure.map_or(Ok(()), Err)
     }
 
     // Only owned work items cross the thread boundary. The iterator stays
@@ -64,24 +97,22 @@ impl SweepExecutor {
             }
             return Ok(());
         };
-        // Reuse both buffers across batches. Collecting results with an
-        // indexed iterator preserves the first error in sweep order, even
-        // when later points fail faster. A failed sweep drops its output.
-        let workers = self.workers();
-        let mut batch = Vec::with_capacity(workers);
-        let mut completed = Vec::with_capacity(workers);
+        // Dispatch each owned system as soon as it is stamped, so workers
+        // can solve while the caller prepares later points. Each worker
+        // writes one exclusive slot. Join before reading in input order.
+        let compute = &compute;
+        let mut slots = Vec::with_capacity(self.workers());
+        slots.resize_with(self.workers(), || None);
         loop {
-            batch.extend(inputs.by_ref().take(workers));
-            if batch.is_empty() {
-                return Ok(());
-            }
-            pool.install(|| {
-                batch
-                    .par_drain(..)
-                    .map(&compute)
-                    .collect_into_vec(&mut completed);
+            pool.in_place_scope(|scope| {
+                for (slot, item) in slots.iter_mut().zip(inputs.by_ref()) {
+                    scope.spawn(move |_| *slot = Some(compute(item)));
+                }
             });
-            for result in completed.drain(..) {
+            for slot in &mut slots {
+                let Some(result) = slot.take() else {
+                    return Ok(());
+                };
                 output.push(result?);
             }
         }
