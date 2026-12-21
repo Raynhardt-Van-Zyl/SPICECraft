@@ -248,9 +248,10 @@ impl SourceWaveform {
                         } else {
                             stop_time
                         };
-                        for pair in edges.chunks_exact(2) {
-                            let start = pair[0].max(0.0);
-                            let end = pair[1].min(until);
+                        let [rising, high, falling, low] = edges;
+                        for (a, b) in [(rising, high), (falling, low)] {
+                            let start = a.max(0.0);
+                            let end = b.min(until);
                             if start < end {
                                 ramp(start, end);
                             }
