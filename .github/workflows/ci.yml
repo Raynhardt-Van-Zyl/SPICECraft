@@ -30,4 +30,6 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --all-targets
+      - name: Compare serial and parallel sweep results
+        run: python3 benchmarks/sweeps.py --smoke target/debug/spicecraft
       - run: cargo test --locked --workspace --doc
