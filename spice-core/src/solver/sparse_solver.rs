@@ -1,6 +1,8 @@
 use faer::linalg::solvers::Solve;
 use faer::sparse::linalg::solvers::{Lu, SymbolicLu};
-use faer::sparse::{CreationError, SparseColMat, Triplet};
+use faer::sparse::{
+    CreationError, SparseColMat, SymbolicSparseColMat, SymbolicSparseColMatRef, Triplet,
+};
 use faer::traits::ComplexField;
 use faer::Col;
 use nalgebra::{DMatrix, DVector};
@@ -9,19 +11,30 @@ use num_complex::Complex64;
 #[derive(Debug, Clone)]
 pub struct SparseSolver {
     n: usize,
-    pattern: Vec<usize>,
-    symbolic_real: Option<SymbolicLu<usize>>,
-    symbolic_complex: Option<SymbolicLu<usize>>,
+    symbolic: Option<CachedSymbolic>,
+}
+
+/// faer analyzes only the index structure. Real and complex solves can
+/// share this plan, while each numeric LU must use the current coefficients.
+#[derive(Debug, Clone)]
+struct CachedSymbolic {
+    pattern: SymbolicSparseColMat<usize>,
+    lu: SymbolicLu<usize>,
+}
+
+impl CachedSymbolic {
+    fn matches(&self, pattern: SymbolicSparseColMatRef<'_, usize>) -> bool {
+        // try_new_from_triplets sorts and merges coordinates into compressed columns.
+        self.pattern.nrows() == pattern.nrows()
+            && self.pattern.ncols() == pattern.ncols()
+            && self.pattern.col_ptr() == pattern.col_ptr()
+            && self.pattern.row_idx() == pattern.row_idx()
+    }
 }
 
 impl SparseSolver {
     pub fn new(n: usize) -> Self {
-        Self {
-            n,
-            pattern: Vec::new(),
-            symbolic_real: None,
-            symbolic_complex: None,
-        }
+        Self { n, symbolic: None }
     }
 
     pub fn with_capacity(n: usize) -> Self {
@@ -37,14 +50,7 @@ impl SparseSolver {
             return Err(crate::SpicError::SingularMatrix);
         }
 
-        let n = matrix.nrows();
-        self.n = n;
-
-        if n == 0 {
-            return Ok(DVector::zeros(0));
-        }
-
-        self.solve_real_entries(n, iter_dense_entries(matrix), rhs)
+        self.solve_real_entries(matrix.nrows(), iter_dense_entries(matrix), rhs)
     }
 
     pub fn solve_complex_dense(
@@ -56,21 +62,11 @@ impl SparseSolver {
             return Err(crate::SpicError::SingularMatrix);
         }
 
-        let n = matrix.nrows();
-        self.n = n;
-
-        if n == 0 {
-            return Ok(DVector::zeros(0));
-        }
-
-        self.solve_complex_entries(n, iter_dense_entries(matrix), rhs)
+        self.solve_complex_entries(matrix.nrows(), iter_dense_entries(matrix), rhs)
     }
 
     pub fn invalidate(&mut self) {
-        self.n = 0;
-        self.pattern.clear();
-        self.symbolic_real = None;
-        self.symbolic_complex = None;
+        *self = Self::default();
     }
 
     pub fn n(&self) -> usize {
@@ -86,12 +82,7 @@ impl SparseSolver {
     where
         I: IntoIterator<Item = (usize, usize, f64)>,
     {
-        if n == 0 {
-            self.n = n;
-            return Ok(DVector::zeros(0));
-        }
-        let solve = self.factor_real_entries(n, entries)?;
-        Ok(solve(rhs))
+        self.solve_entries(n, entries, rhs)
     }
 
     /// Keep the numeric LU local to a single real solve and its corrections.
@@ -103,8 +94,7 @@ impl SparseSolver {
     where
         I: IntoIterator<Item = (usize, usize, f64)>,
     {
-        self.n = n;
-        self.factor_sparse_entries(n, entries, false)
+        self.factor_sparse_entries(n, entries)
     }
 
     pub fn solve_complex_entries<I>(
@@ -116,12 +106,7 @@ impl SparseSolver {
     where
         I: IntoIterator<Item = (usize, usize, Complex64)>,
     {
-        if n == 0 {
-            self.n = n;
-            return Ok(DVector::zeros(0));
-        }
-        let solve = self.factor_complex_entries(n, entries)?;
-        Ok(solve(rhs))
+        self.solve_entries(n, entries, rhs)
     }
 
     pub(super) fn factor_complex_entries<I>(
@@ -132,49 +117,66 @@ impl SparseSolver {
     where
         I: IntoIterator<Item = (usize, usize, Complex64)>,
     {
-        self.n = n;
-        self.factor_sparse_entries(n, entries, true)
+        self.factor_sparse_entries(n, entries)
+    }
+
+    fn solve_entries<T, I>(
+        &mut self,
+        n: usize,
+        entries: I,
+        rhs: &DVector<T>,
+    ) -> crate::Result<DVector<T>>
+    where
+        T: ComplexField + num_traits::Zero + Copy + PartialEq + nalgebra::Scalar,
+        I: IntoIterator<Item = (usize, usize, T)>,
+    {
+        if rhs.len() != n {
+            return Err(crate::SpicError::Solver(format!(
+                "sparse matrix has {n} equations but {} right-hand-side values",
+                rhs.len()
+            )));
+        }
+        if n == 0 {
+            self.invalidate();
+            return Ok(DVector::zeros(0));
+        }
+        let solve = self.factor_sparse_entries(n, entries)?;
+        Ok(solve(rhs))
     }
 
     fn factor_sparse_entries<T, I>(
         &mut self,
         n: usize,
         entries: I,
-        complex: bool,
     ) -> crate::Result<impl Fn(&DVector<T>) -> DVector<T>>
     where
         T: ComplexField + num_traits::Zero + Copy + PartialEq + nalgebra::Scalar,
         I: IntoIterator<Item = (usize, usize, T)>,
     {
-        let (sparse, pattern) = build_sparse_matrix(n, n, entries)?;
-        if pattern.is_empty() {
+        let sparse = build_sparse_matrix(n, n, entries)?;
+        if sparse.val().is_empty() {
             return Err(crate::SpicError::SingularMatrix);
         }
 
-        if self.pattern != pattern {
-            self.pattern = pattern;
-            if complex {
-                self.symbolic_complex =
-                    Some(SymbolicLu::try_new(sparse.symbolic()).map_err(map_faer_error)?);
-            } else {
-                self.symbolic_real =
-                    Some(SymbolicLu::try_new(sparse.symbolic()).map_err(map_faer_error)?);
-            }
-        }
-
-        let lu = if complex {
-            let symbolic = self
-                .symbolic_complex
-                .clone()
-                .ok_or_else(|| crate::SpicError::Solver("missing symbolic LU".into()))?;
-            Lu::try_new_with_symbolic(symbolic, sparse.as_ref()).map_err(map_lu_error)?
-        } else {
-            let symbolic = self
-                .symbolic_real
-                .clone()
-                .ok_or_else(|| crate::SpicError::Solver("missing symbolic LU".into()))?;
-            Lu::try_new_with_symbolic(symbolic, sparse.as_ref()).map_err(map_lu_error)?
+        let cached = self
+            .symbolic
+            .as_ref()
+            .filter(|entry| entry.matches(sparse.symbolic()));
+        let symbolic = match cached {
+            Some(entry) => entry.lu.clone(),
+            None => SymbolicLu::try_new(sparse.symbolic()).map_err(map_faer_error)?,
         };
+        let lu =
+            Lu::try_new_with_symbolic(symbolic.clone(), sparse.as_ref()).map_err(map_lu_error)?;
+
+        // Publish a pattern together with its LU only after both factorizations succeed.
+        if cached.is_none() {
+            self.symbolic = Some(CachedSymbolic {
+                pattern: sparse.into_parts().0,
+                lu: symbolic,
+            });
+        }
+        self.n = n;
 
         Ok(move |rhs: &DVector<T>| {
             let rhs_col = Col::from_fn(rhs.len(), |i| rhs[i]);
@@ -202,12 +204,12 @@ fn build_sparse_matrix<T, I>(
     nrows: usize,
     ncols: usize,
     entries: I,
-) -> crate::Result<(SparseColMat<usize, T>, Vec<usize>)>
+) -> crate::Result<SparseColMat<usize, T>>
 where
     T: ComplexField + num_traits::Zero + Copy + PartialEq,
     I: IntoIterator<Item = (usize, usize, T)>,
 {
-    let mut triplets: Vec<Triplet<usize, usize, T>> = entries
+    let triplets: Vec<Triplet<usize, usize, T>> = entries
         .into_iter()
         .filter_map(|(row, col, value)| {
             if value == T::zero() {
@@ -218,17 +220,8 @@ where
         })
         .collect();
 
-    triplets.sort_unstable_by_key(|triplet| (triplet.col, triplet.row));
-
-    let pattern = triplets
-        .iter()
-        .map(|triplet| triplet.row * ncols + triplet.col)
-        .collect();
-
-    let sparse = SparseColMat::<usize, T>::try_new_from_triplets(nrows, ncols, &triplets)
-        .map_err(map_creation_error)?;
-
-    Ok((sparse, pattern))
+    SparseColMat::<usize, T>::try_new_from_triplets(nrows, ncols, &triplets)
+        .map_err(map_creation_error)
 }
 
 fn map_creation_error(error: CreationError) -> crate::SpicError {
@@ -258,6 +251,94 @@ fn map_lu_error(error: faer::sparse::linalg::LuError) -> crate::SpicError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alternating_scalar_types_with_the_same_pattern_refreshes_numeric_values() {
+        let mut solver = SparseSolver::default();
+        let real = DMatrix::from_row_slice(2, 2, &[2., 1., 0., 3.]);
+        let complex = real.map(|x| Complex64::new(x, -2. * x));
+        let x = DVector::from_vec(vec![1., -2.]);
+        let z = DVector::from_vec(vec![Complex64::new(2., 1.), Complex64::new(1., -3.)]);
+
+        for scale in [1.0, -0.5] {
+            let matrix = &real * scale;
+            let actual = solver.solve_dense(&matrix, &(&matrix * &x)).unwrap();
+            assert!((actual - &x).norm() < 1e-12);
+            let actual = solver
+                .solve_complex_dense(&complex, &(&complex * &z))
+                .unwrap();
+            assert!((actual - &z).norm() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn cache_matches_canonical_columns_and_rows_across_changed_patterns() {
+        let mut solver = SparseSolver::default();
+        let y = DVector::from_vec(vec![1., 2., 3.]);
+        // The second matrix moves only a column boundary. The third changes
+        // only a row index. All three have four entries in a 3 by 3 system.
+        let cases = [
+            ([(0, 0), (1, 0), (2, 1), (1, 2)], [1., 4., 2.]),
+            ([(0, 0), (1, 1), (2, 1), (1, 2)], [1., 5., 2.]),
+            ([(0, 0), (1, 1), (2, 1), (2, 2)], [1., 2., 5.]),
+        ];
+        for (positions, rhs) in cases {
+            let real = positions.map(|(i, j)| (i, j, 1.));
+            let matrix = build_sparse_matrix(3, 3, real).unwrap();
+            assert!(!solver
+                .symbolic
+                .as_ref()
+                .is_some_and(|cache| cache.matches(matrix.symbolic())));
+
+            // Reversed input and duplicate coordinates produce the same CSC
+            // layout. The complex coefficients are twice i times the real ones.
+            let imaginary = positions
+                .into_iter()
+                .rev()
+                .flat_map(|(i, j)| [(i, j, Complex64::I); 2]);
+            let rhs = DVector::from_row_slice(&rhs);
+            let actual = solver
+                .solve_complex_entries(3, imaginary, &rhs.map(|v| Complex64::new(0., 2. * v)))
+                .unwrap();
+            assert_eq!(actual, y.map(Complex64::from));
+            assert!(solver.symbolic.as_ref().unwrap().matches(matrix.symbolic()));
+            assert_eq!(solver.solve_real_entries(3, real, &rhs).unwrap(), y);
+        }
+    }
+
+    #[test]
+    fn changing_dimensions_or_failing_a_solve_cannot_poison_the_cache() {
+        let mut solver = SparseSolver::new(1);
+        let rhs = DVector::from_vec(vec![6.]);
+        let first = [(0, 0, 2.)];
+        assert_eq!(solver.solve_real_entries(1, first, &rhs).unwrap()[0], 3.);
+
+        // Identical coordinates but an empty second row and column.
+        let longer = DVector::from_vec(vec![6., 9.]);
+        assert!(matches!(
+            solver.solve_real_entries(2, first, &longer),
+            Err(crate::SpicError::SingularMatrix)
+        ));
+        assert_eq!(solver.n(), 1);
+        assert_eq!(solver.solve_real_entries(1, first, &rhs).unwrap()[0], 3.);
+
+        // Invalid coordinates must be rejected before computing any cache key.
+        assert!(solver
+            .solve_real_entries(2, [(usize::MAX, 0, 1.)], &longer)
+            .is_err());
+        let diagonal = [(0, 0, 3.), (1, 1, 9.)];
+        assert!(solver.solve_real_entries(2, diagonal, &rhs).is_err());
+        let solution = solver.solve_real_entries(2, diagonal, &longer).unwrap();
+        assert_eq!(solution.as_slice(), &[2., 1.]);
+        assert_eq!(solver.n(), 2);
+        solver.invalidate();
+        assert_eq!(solver.n(), 0);
+        assert!(solver.symbolic.is_none());
+        assert_eq!(
+            solver.solve_real_entries(2, diagonal, &longer).unwrap(),
+            solution
+        );
+    }
 
     #[test]
     fn test_sparse_solver_basic() {
