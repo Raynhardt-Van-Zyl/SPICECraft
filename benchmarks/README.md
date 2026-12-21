@@ -1,5 +1,7 @@
 # Ordered AC and parameter sweeps
 
+The [first CPU measurements](baseline.md) include wins and regressions.
+
 Use Python 3.8 or later and a release build. From the repository root, run
 
 ```sh

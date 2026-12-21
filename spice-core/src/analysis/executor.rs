@@ -6,8 +6,8 @@ use rayon::{prelude::*, ThreadPool, ThreadPoolBuilder};
 /// A reusable worker pool for AC solves and prepared DC parameter trials.
 ///
 /// The default executes on the calling thread. Larger budgets use a private
-/// Rayon pool. No global Rayon settings are changed. A budget limits the
-/// number of in-flight points, not the size of the returned result vectors.
+/// Rayon pool. No global Rayon settings are changed. The budget sets the pool
+/// size and the AC batch size per call. Result buffers still hold the full grid.
 #[derive(Default)]
 pub struct SweepExecutor {
     pool: Option<ThreadPool>,
@@ -37,7 +37,7 @@ impl SweepExecutor {
         Ok(Self { pool: Some(pool) })
     }
 
-    /// Maximum number of independently executing sweep points.
+    /// Configured pool size, or one for execution on the caller thread.
     pub fn workers(&self) -> usize {
         self.pool
             .as_ref()

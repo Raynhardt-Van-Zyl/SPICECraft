@@ -100,7 +100,7 @@ impl SimulationSession {
         }
     }
 
-    /// Set the maximum concurrent AC solves or prepared parameter trials.
+    /// Set the worker count for AC solves and prepared parameter trials.
     ///
     /// Sessions start with a single worker on the calling thread. Changing
     /// this setting leaves the circuit and prepared netlist intact. Other
@@ -113,7 +113,7 @@ impl SimulationSession {
         Ok(())
     }
 
-    /// Return the current independent sweep point budget.
+    /// Return the current sweep worker count.
     pub fn sweep_workers(&self) -> usize {
         self.sweep_executor.workers()
     }

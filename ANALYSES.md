@@ -93,13 +93,14 @@ sharing one host should divide their CPU and memory budget across sessions.
 | Prepared DC parameter sweep | Assemble and solve each parameter trial with its own circuit and device state | Validate the requested parameter and grid, preserve input order and repetitions |
 | DC source, resistor and temperature sweeps, transients and other analyses | None through this setting | Existing execution and restoration behavior |
 
-The executor admits at most N points at a time. With N workers, the caller
-can hold up to N active systems in addition to the complete result vectors.
-Larger sparse factors can increase memory use significantly. Within a batch
-custom AC elements may be stamped beyond a failing frequency. The first
-error in input order determines the result. AC stops at the failing batch.
-Parameter trials can finish out of order and write to independent row slots.
-No partial report or CSV is published. Floating-point comparisons should use
+Each AC call stamps batches of up to N systems. Parameter trials use
+dynamic scheduling, so a trial can run ahead of an earlier failing input.
+The first failure in input order determines the result. No later AC batch
+starts after a failure and no partial report or CSV is published. Custom
+AC elements can be stamped beyond a failing frequency within its batch.
+
+The worker count sets a pool size. Nested sparse work, concurrent API
+calls and the complete result vectors can increase peak memory. Floating-point comparisons should use
 physical tolerances, especially for ill-conditioned circuits.
 
 Low-level callers can reuse `analysis::SweepExecutor::new(N)?` with
