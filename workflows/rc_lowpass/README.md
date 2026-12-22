@@ -23,6 +23,12 @@ Half power  0.707107 V at -44.994°  (ideal −45°)
 Maximum sample errors  9.94e-10 V and 5.00e-10 rad
 ```
 
+![Gain and phase of the SPICECraft low-pass filter against ideal RC curves, with a half-power cutoff of 159.13 Hz](response.svg)
+
+The checked-in plot comes from the four-worker command above. Copy
+`target/rc-lowpass.svg` to `workflows/rc_lowpass/response.svg` after
+reviewing any intended change to the circuit or plot.
+
 ## What the client checks
 
 - The CLI receives `--strict --ac-probe 'V(out)' --ac-probe 'VP(out)'`.
