@@ -129,12 +129,15 @@ impl PassiveSteps {
         let mut fine = initial.clone();
         fine.integration.method = IntegrationMethod::BackwardEuler;
         fine.time = h;
+        // The two estimates may share symbolic work without evicting the
+        // main integration path's pattern.
+        let mut workspace = crate::solver::SparseSolver::default();
         counts.estimate_solves += 1;
-        let middle = TransientAnalysis::solve_step(circuit, h, &mut fine, false)?;
+        let middle = TransientAnalysis::solve_step(circuit, h, &mut fine, false, &mut workspace)?;
         TransientAnalysis::update_device_state(circuit, &middle, h, &mut fine, false)?;
         fine.time = full.time;
         counts.estimate_solves += 1;
-        let refined = TransientAnalysis::solve_step(circuit, h, &mut fine, false)?;
+        let refined = TransientAnalysis::solve_step(circuit, h, &mut fine, false, &mut workspace)?;
 
         // Compare changes in (sqrt(C) * Vc, sqrt(L) * Il). The components
         // share units and a steady, already charged device cannot mask a
