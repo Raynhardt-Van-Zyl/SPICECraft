@@ -264,6 +264,15 @@ a finite solution that fails this check, the kernel can retry with exact power-o
 scaling. A solution must pass against the original equations. A large residual identifies
 the failing equation in the solver error.
 
+## Node names
+
+In a netlist, `input` and `INPUT` connect to the same electrical node.
+SPICECraft ignores ASCII letter case when assembling and looking up these
+nodes. The first terminal spelling is retained for display. This applies
+to circuits built from parsed documents as well as sessions loaded from text.
+Callers that construct a circuit with `Circuit::new` or a table with
+`NodeTable::new` keep exact, case-sensitive names.
+
 ## Subcircuits
 
 Use `Xname pin1 pin2 definition` to instantiate a `.SUBCKT` definition. The pins bind in the
