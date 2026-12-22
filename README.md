@@ -67,14 +67,15 @@ printf 'I1 0 x 1m\nD1 x 0 Unknown\n.op\n' | cargo run --locked --quiet --bin spi
 ```
 
 Strict mode checks directives, requires declared device models, rejects
-unsupported model parameters such as diode breakdown voltage `BV`, and
+unsupported model parameters such as diode `TCV`, and
 stops at the first `.END`. Put a title on a `.TITLE` or comment line.
 The CLI reads only the requested input. Combine `--strict` with
 `--workers N` in either order before the path or `-`.
 
 The default parser still accepts some undeclared models, skips unrecognized
-directives and can read cards after `.END`. See [strict input](ANALYSES.md#strict-input)
-for the Rust API, scope and limits.
+directives and can read cards after `.END`. Both modes support
+[diode breakdown](ANALYSES.md#reverse-diode-breakdown) with `BV`, `IBV` and
+`NBV`. See [strict input](ANALYSES.md#strict-input) for the Rust API, scope and limits.
 
 ## Run independent sweep points on multiple cores
 

@@ -1,4 +1,4 @@
-* 6 V through 1 kOhm supplies 1 mA near the 5 V reverse knee
+* 6 V through 1 kOhm supplies 1 mA at the nominal 5 V breakdown point
 V1 in 0 6
 R1 in n 1k
 D1 0 n Dm
