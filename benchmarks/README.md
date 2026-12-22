@@ -11,6 +11,8 @@ The [JFET and MOS1 study](fet_ac.md) checks the gain of every amplifier
 and the signed currents of all three shared voltage sources.
 The [controlled-source study](controlled_ac.md) checks E, F, G and H
 amplifier stages with reactive loads and forward current references.
+The [temperature study](temperature.md) checks divider and diode bank
+operating points at one, two and four workers.
 Use [dc_source.py](dc_source.py) to compare fixed-matrix sweeps against
 independent operating points. The [probe comparison](#selected-ac-probes)
 checks output fidelity and process memory on a long AC grid.

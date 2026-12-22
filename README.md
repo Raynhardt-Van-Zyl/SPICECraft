@@ -79,8 +79,8 @@ directives and can read cards after `.END`. Both modes support
 
 ## Run independent sweep points on multiple cores
 
-A single worker is the default. For a larger AC or `.STEP PARAM` sweep, try
-a worker count that fits your CPU and memory budget. For example, to
+A single worker is the default. For a larger AC, `.STEP PARAM` or `.STEP TEMP`
+sweep, try a worker count that fits your CPU and memory budget. For example, to
 compute a filter's cutoff from independent AC solutions, run
 
 ```sh
@@ -89,8 +89,10 @@ cargo run --release --locked --quiet --bin spicecraft -- --workers 4 spice-core/
 
 A Rust client can call `session.set_sweep_workers(4)?` before running a
 `SimulationSession`. The pool is private to the session. Set the count back
-to 1 to execute on the caller thread. Other analyses keep their existing
-execution order. Small sweeps may finish faster with a single worker.
+to 1 to execute on the caller thread. Temperature steps can use multiple
+workers on an unchanged prepared session. After mutable circuit access
+they use the live circuit on the caller. Small sweeps may finish faster
+with a single worker. See the [temperature measurements](benchmarks/temperature.md).
 For a large frequency sweep, [visit AC results](ANALYSES.md#incremental-ac-results)
 on the caller thread and stop when a probe crosses a threshold.
 See the [execution details](ANALYSES.md#sweep-workers) and
