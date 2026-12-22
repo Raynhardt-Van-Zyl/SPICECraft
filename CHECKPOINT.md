@@ -19,23 +19,28 @@ cargo build --locked --release --bin spicecraft
 target/release/spicecraft --strict --workers 4 spice-core/examples/sensor_charge.cir
 python3 benchmarks/sweeps.py --smoke
 python3 workflows/rc_lowpass/rc_lowpass.py --workers 4 --svg target/rc-lowpass.svg
+python3 workflows/divider_yield/divider_yield.py --workers 4
 ```
 
 In an existing checkout, inspect local changes and any newer commits first.
 The sensor example should return 2 mA peak, 500 µs at 1 mA, 1 V at that
 crossing and 1 µC total charge. The [RL example](spice-core/examples/rl_impedance.cir)
-should return 118.101 Ω at 1 kHz.
+should return 118.101 Ω at 1 kHz. The seeded [divider study](workflows/divider_yield)
+should count 723 of 1,024 trials at or below 5.1 V.
 
 ## Verified integration checkpoint
 
-At [206970b](https://github.com/Raynhardt-Van-Zyl/SPICECraft/tree/206970ba9b89df30c1f9ce6f293838051c5f9bf2)
-the complete local run passed 1,296 ordinary checks including doctests
-and 127 ngspice tests with 2,810 scalar comparisons. The 31 bundled decks
+At [0096eca](https://github.com/Raynhardt-Van-Zyl/SPICECraft/tree/0096eca963e1527900b3243bad6c6dde6ce8a82b)
+the complete local run passed 1,343 ordinary checks including doctests
+and 128 ngspice tests with 2,812 scalar comparisons. The 31 bundled decks
 produced identical CSV under default settings, strict serial execution and
 strict execution with four workers. The Python RC client reproduced the
 [checked response plot](workflows/rc_lowpass/response.svg) with one and four
 workers. The counts here describe that commit. Use [NGSPICE.md](NGSPICE.md)
-for current reference totals.
+for current reference totals. This snapshot predates the CLI divider
+workflow, exact transient numeric reuse, the sine startup refinements
+and the manual factor fill measurements. Use the current preview branch
+for those features.
 
 To isolate an experiment in an existing clone, start with a clean worktree.
 
@@ -51,9 +56,11 @@ git log --first-parent --oneline -8
 | Area | Current boundary | Next evidence |
 | --- | --- | --- |
 | [Strict import](DIALECT.md) | Opt in with `--strict`. The versioned matrix lists the qualified construct and rejection cases. | Add a runnable deck to the matrix when changing model or hierarchy behavior. Compare typed and text input. |
-| [Sparse AC](benchmarks/ac_layout.md) | The caller builds a plan once for eligible circuits. Workers share columns and symbolic analysis, with private numeric state. Custom stamps stay on the caller. | Compare fresh, compiled and parallel phasors and branch currents, including DC where active entries disappear. Profile factor fill separately from temporary workspace. |
+| [Sparse AC](benchmarks/ac_layout.md) | The caller builds a plan once for eligible circuits. Workers share columns and symbolic analysis, with private numeric state. Custom stamps stay on the caller. | Compare fresh, compiled and parallel phasors and branch currents, including DC where active entries disappear. Extend the checked factor fill replay to meshes and different sparse orderings. |
 | [DC and transfer](ANALYSES.md#dc-operating-point-and-sweeps) | Reuse factors only when the matrix stays fixed. Limited MOS continuation checks both nonlinear current balance and signed constraints. | Keep cold-solve, singularity and source-restoration tests alongside optimizations. |
-| [Transient integration](ANALYSES.md#transient-and-spectral-analyses) | Breakpoints, damped drives and some single-storage UIC decks have specific step limits. | Qualify general local error rejection and rollback with coupled storage and stiff switching. |
+| [Transient integration](ANALYSES.md#transient-and-spectral-analyses) | The adaptive UIC controller checks the first Euler trial on eligible passive networks. [Step counts](benchmarks/transient.md) expose private work and rejection. | Qualify local error rejection for coupled windings and stiff switching. Keep exact phase, energy and step count comparisons. |
+| [Sparse transient reuse](benchmarks/transient_sparse.md) | Stamp every trial. Reuse numeric LU only for identical coordinates and coefficient bits. | Measure the cost of comparing changed matrices. Check rollback, scaled solves and peak live factors. |
+| [Seeded Monte Carlo](ANALYSES.md#seeded-monte-carlo) | Prepared sessions reuse private circuits per worker job. Draws, summary statistics and earliest errors follow input order. | Check replay when adding device types, distributions or a different scheduler. Preserve unsigned seed precision and signed voltage thresholds. |
 | [Ordered outputs](ANALYSES.md#sweep-workers) | AC and transient visitors can stop early. Previous callbacks remain observable on cancellation or error. | Check long sweeps for memory growth, partial output and deterministic failure order. |
 
 The preview includes merge-specific wiring in
@@ -145,6 +152,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --all-targets --no-fail-fast
 cargo test --locked --workspace --doc
+cargo run --locked --quiet --example monte_carlo_bench -- --smoke
 RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --workspace
 log="${CARGO_TARGET_DIR:-target}/reference.log"
 cargo test --locked --test ngspice_reference -- --ignored --nocapture --test-threads=1 > "$log" 2>&1
