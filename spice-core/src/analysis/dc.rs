@@ -225,8 +225,8 @@ impl DCAnalysis {
     }
 
     /// Leave an initial state without a solution. Newton iterates select
-    /// states that have one, but may overshoot a band on the way. Undo each
-    /// change that the circuit can do without, then settle as usual.
+    /// states that have one, but may overshoot a band on the way. Undo one
+    /// change at a time while the circuit settles with fewer of them.
     fn settle_released(
         &self,
         circuit: &Circuit,
@@ -235,27 +235,38 @@ impl DCAnalysis {
         mut stamp: impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
     ) -> Option<(DVector<f64>, ElementState)> {
         let first = latches.held(&initial);
-        let mut solved = self
+        let mut settled = self
             .solve_released(circuit, initial.clone(), Some(latches), &mut stamp)
             .ok()?;
-        let mut states = latches.held(&solved.1);
-        for i in 0..states.len() {
-            if states[i] == first[i] {
-                continue;
+        let changed = |states: &[bool]| -> Vec<usize> {
+            (0..first.len())
+                .filter(|&i| states[i] != first[i])
+                .collect()
+        };
+        'fewer: loop {
+            let states = latches.held(&settled.1);
+            let changes = changed(&states);
+            // Undoing the only change would return to the unsolvable state.
+            if changes.len() < 2 {
+                return Some(settled);
             }
-            let mut trial = states.clone();
-            trial[i] = first[i];
-            if trial == first {
-                continue;
+            for &i in &changes {
+                let mut trial = states.clone();
+                trial[i] = first[i];
+                let mut start = initial.clone();
+                latches.set(&mut start, &trial);
+                let bias = self
+                    .solve_held(circuit, start, &mut stamp)
+                    .and_then(|bias| self.settle_latches(circuit, bias, &mut stamp));
+                if let Ok(bias) = bias {
+                    if changed(&latches.held(&bias.1)).len() < changes.len() {
+                        settled = bias;
+                        continue 'fewer;
+                    }
+                }
             }
-            let mut start = initial.clone();
-            latches.set(&mut start, &trial);
-            if let Ok(bias) = self.solve_held(circuit, start, &mut stamp) {
-                solved = bias;
-                states = trial;
-            }
+            return Some(settled);
         }
-        self.settle_latches(circuit, solved, stamp).ok()
     }
 
     /// Move each hysteretic switch to the state its control selects and

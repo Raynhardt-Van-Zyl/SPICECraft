@@ -836,3 +836,38 @@ fn a_decayed_sine_burst_does_not_clip_the_rest_of_the_run() {
         assert!(last > 2e-6, "{deck} {last:e}");
     }
 }
+
+#[test]
+fn an_enable_chain_settles_with_every_switch_its_controls_require() {
+    // SB drives the enable of SA. Opening SB alone still has a solution,
+    // but its 5 V control closes it again.
+    let deck = "Vdd p 0 5\nSA p x en 0 M @\nSB p en p 0 M @\nRe en 0 10k\nRc x cc 100\n\
+                Rb cc b 100k\nQ1 cc b e Q\nIe e 0 1m\n.model Q NPN(IS=1e-15 BF=100)\n\
+                .model M SW(RON=1 VT=2.5 VH=.5)\n";
+    for flag in ["", "ON"] {
+        let circuit = parse_netlist(&deck.replace('@', flag)).unwrap();
+        let bias = DCAnalysis::new().run(&circuit).unwrap();
+        assert!((bias[node(&circuit, "en")] - 5. * 1e4 / 10001.).abs() < 1e-7);
+        assert!((bias[node(&circuit, "x")] - 4.999).abs() < 1e-7);
+    }
+}
+
+#[test]
+fn restored_flags_do_not_depend_on_the_order_of_the_cards() {
+    // All controls end at 4 V, inside their bands. SA can stay open only
+    // while SB, flagged ON, carries the current of the second follower.
+    let sa = "SA p x2 s 0 M\n";
+    let sb = "SB e2 0 0 s MN ON\n";
+    for switches in [format!("{sa}{sb}"), format!("{sb}{sa}")] {
+        let deck = format!(
+            "Vdd p 0 5\nRs p s 1k\nS1 s x s 0 M\nRc x cc 100\nRb cc b 100k\nQ1 cc b e Q\n\
+             Ie e 0 1m\n{switches}Rc2 x2 cc2 100\nRb2 cc2 b2 100k\nQ2 cc2 b2 e2 Q\nIe2 e2 0 1m\n\
+             .model Q NPN(IS=1e-15 BF=100)\n.model M SW(RON=1 VT=4 VH=.5)\n\
+             .model MN SW(RON=1 VT=-4 VH=.5)\n"
+        );
+        let circuit = parse_netlist(&deck).unwrap();
+        let bias = DCAnalysis::new().run(&circuit).unwrap();
+        assert!((bias[node(&circuit, "s")] - 4.).abs() < 1e-5);
+        assert!(bias[node(&circuit, "x2")].abs() < 0.5, "{deck}");
+    }
+}
