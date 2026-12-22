@@ -136,7 +136,7 @@ impl FixedDc<'_> {
             .matrix
             .config
             .should_use_sparse(self.matrix.eq.num_nodes);
-        self.matrix.solve_real(sparse, &mut self.factor)
+        self.matrix.solve_real(sparse, &mut self.factor, None)
     }
 }
 
@@ -300,13 +300,24 @@ impl MNAMatrix {
 
     /// Solve and verify the real DC equations with the sparse backend.
     pub fn solve_dc_sparse(&mut self) -> Result<DVector<f64>> {
-        self.solve_real(true, &mut None)
+        self.solve_real(true, &mut None, None)
+    }
+
+    /// Reuse the symbolic pattern across freshly stamped real systems.
+    /// A changed timestep can change coefficients even on the same pattern.
+    pub(crate) fn solve_dc_with_workspace(
+        &mut self,
+        workspace: &mut SparseSolver,
+    ) -> Result<DVector<f64>> {
+        let sparse = self.config.should_use_sparse(self.eq.num_nodes);
+        self.solve_real(sparse, &mut None, Some(workspace))
     }
 
     fn solve_real(
         &mut self,
         sparse: bool,
         factor: &mut Option<RealFactor>,
+        workspace: Option<&mut SparseSolver>,
     ) -> Result<DVector<f64>> {
         if let Some(message) = &self.stamp_error {
             return Err(crate::SpicError::Analysis(message.clone()));
@@ -321,9 +332,10 @@ impl MNAMatrix {
         #[cfg(test)]
         fixed_dc_tests::count_drive();
         let mut solver = if sparse {
-            let solver = self
-                .sparse_solver
-                .get_or_insert_with(|| SparseSolver::new(size));
+            let solver = workspace.unwrap_or_else(|| {
+                self.sparse_solver
+                    .get_or_insert_with(|| SparseSolver::new(size))
+            });
             // The public equation system can be replaced between solves.
             if solver.n() != size {
                 solver.invalidate();

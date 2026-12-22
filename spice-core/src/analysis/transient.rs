@@ -9,7 +9,7 @@ use crate::circuit::elements::{
 };
 use crate::circuit::Circuit;
 use crate::solver::integration::BreakpointTable;
-use crate::solver::{IntegrationMethod, MNAMatrix, TimestepController};
+use crate::solver::{IntegrationMethod, MNAMatrix, SparseSolver, TimestepController};
 use crate::{Result, SpicError};
 use nalgebra::DVector;
 use std::{collections::HashMap, f64::consts::TAU, ops::ControlFlow};
@@ -406,6 +406,9 @@ impl TransientAnalysis {
             return Ok(ControlFlow::Break(()));
         }
 
+        // Only symbolic sparse analysis survives a trial. Device stamps,
+        // numeric factors and verification remain local to each attempt.
+        let mut workspace = SparseSolver::default();
         while t < self.stop_time {
             if accepted_steps >= MAX_STEPS {
                 return Err(SpicError::Analysis(format!(
@@ -461,7 +464,7 @@ impl TransientAnalysis {
             // Only the source evaluation time changes during a trial.
             // Failed solves leave the accepted device histories untouched.
             state.time = t_next;
-            match Self::solve_step(circuit, step_dt, &mut state, nonlinear) {
+            match Self::solve_step(circuit, step_dt, &mut state, nonlinear, &mut workspace) {
                 Ok(sol) => {
                     let error = controller.compute_error(&sol, &solution_old, step_dt);
                     // Only a genuine clip should change the controller's dt.
@@ -524,6 +527,7 @@ impl TransientAnalysis {
         step: f64,
         state: &mut ElementState,
         nonlinear: bool,
+        workspace: &mut SparseSolver,
     ) -> Result<DVector<f64>> {
         let stamp = |bias: &ElementState| MNAMatrix::stamp_transient(circuit, step, state, bias);
         if nonlinear {
@@ -537,7 +541,7 @@ impl TransientAnalysis {
             Ok(solution)
         } else {
             let mut mna = stamp(state)?;
-            let solution = mna.solve_dc()?;
+            let solution = mna.solve_dc_with_workspace(workspace)?;
             state.branch_currents = mna.branch_current_solution(&solution);
             Ok(mna.node_solution(&solution))
         }
@@ -833,6 +837,8 @@ impl TransientResult {
     }
 }
 
+#[cfg(test)]
+mod sparse;
 #[cfg(test)]
 mod tests {
     use super::*;

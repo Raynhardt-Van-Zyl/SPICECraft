@@ -87,6 +87,9 @@ between runs, so this comparison makes no claim about solver speed.
 
 ## Transient memory and current balance
 
+The [sparse transient comparison](transient_sparse.md) measures symbolic
+reuse on RLC filters with changing step sizes and checks factorization counts.
+
 Run `python3 -B benchmarks/transient_stream.py target/release/spicecraft`
 after building the release CLI. A 1 V linear ramp drives a 1 kΩ, 10 nF
 filter and 28 equal-resistance divider loads. Each run uses a 1 µs initial
