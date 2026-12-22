@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     analysis::{TransientAnalysis, TransientStepCounts},
-    solver::{IntegrationMethod, TimestepController},
+    solver::{mna::TransientWorkspace, IntegrationMethod, TimestepController},
 };
 use std::any::Any;
 
@@ -101,14 +101,14 @@ impl PassiveSteps {
         &self,
         circuit: &Circuit,
         initial: &ElementState,
-        full: &ElementState,
-        full_voltages: &DVector<f64>,
+        trial: (&DVector<f64>, &ElementState),
         reltol: f64,
         counts: &mut TransientStepCounts,
+        workspace: &mut TransientWorkspace,
     ) -> bool {
         // An optional half-step stamp may overflow even when the actual full
         // step solved and passed the equation checks. Preserve that valid trial.
-        self.estimate(circuit, initial, full, full_voltages, reltol, counts)
+        self.estimate(circuit, initial, trial, reltol, counts, workspace)
             .unwrap_or_else(|error| {
                 counts.unavailable_estimates += 1;
                 log::debug!("Skipping unavailable passive startup estimate: {error}");
@@ -120,24 +120,25 @@ impl PassiveSteps {
         &self,
         circuit: &Circuit,
         initial: &ElementState,
-        full: &ElementState,
-        full_voltages: &DVector<f64>,
+        trial: (&DVector<f64>, &ElementState),
         reltol: f64,
         counts: &mut TransientStepCounts,
+        workspace: &mut TransientWorkspace,
     ) -> Result<bool> {
+        let (full_voltages, full) = trial;
         let h = full.time * 0.5;
         let mut fine = initial.clone();
         fine.integration.method = IntegrationMethod::BackwardEuler;
         fine.time = h;
-        // The two estimates may share symbolic work without evicting the
-        // main integration path's pattern.
-        let mut workspace = crate::solver::SparseSolver::default();
+        // Keep the history private but borrow the main solver. An unequal
+        // half-step stamp releases the full-step LU before factoring. The
+        // second Euler half-step can then use the first half-step's LU.
         counts.estimate_solves += 1;
-        let middle = TransientAnalysis::solve_step(circuit, h, &mut fine, false, &mut workspace)?;
+        let middle = TransientAnalysis::solve_step(circuit, h, &mut fine, false, workspace)?;
         TransientAnalysis::update_device_state(circuit, &middle, h, &mut fine, false)?;
         fine.time = full.time;
         counts.estimate_solves += 1;
-        let refined = TransientAnalysis::solve_step(circuit, h, &mut fine, false, &mut workspace)?;
+        let refined = TransientAnalysis::solve_step(circuit, h, &mut fine, false, workspace)?;
 
         // Compare changes in (sqrt(C) * Vc, sqrt(L) * Il). The components
         // share units and a steady, already charged device cannot mask a

@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     circuit::{elements::Resistor, Element, ElementType},
-    solver::sparse_solver::take_factorization_counts,
+    solver::sparse_solver::{take_factorization_counts, take_peak_factors},
     stamping::{ComplexEquationSystem, EquationSystem},
 };
 use std::{any::Any, cell::RefCell, rc::Rc, time::Instant};
@@ -39,12 +39,15 @@ fn replay(circuit: &Circuit, method: IntegrationMethod, grid: &[f64], reuse: boo
     let (initial, mut state) = TransientStartup::Zero.initialize(circuit, false).unwrap();
     state.integration.method = method;
     TransientAnalysis::update_device_state(circuit, &initial, grid[0], &mut state, false).unwrap();
-    let mut workspace = SparseSolver::default();
+    let mut workspace = TransientWorkspace::default();
     let mut samples = Vec::with_capacity(grid.len());
     for &time in grid {
         let dt = time - state.time;
         state.time = time;
         let nodes = if reuse {
+            // The manual profile isolates symbolic reuse, even when a change
+            // in integration order happens to cancel a change in timestep.
+            workspace.forget_numeric();
             TransientAnalysis::solve_step(circuit, dt, &mut state, false, &mut workspace).unwrap()
         } else {
             let mut matrix = MNAMatrix::stamp_transient(circuit, dt, &state, &state).unwrap();
@@ -56,6 +59,26 @@ fn replay(circuit: &Circuit, method: IntegrationMethod, grid: &[f64], reuse: boo
         samples.push((nodes, state.branch_currents.clone()));
     }
     samples
+}
+
+// For these linear filters, history affects the RHS, but only the
+// method, interval and previous interval can change the coefficients.
+fn stamped_changes(circuit: &Circuit, method: IntegrationMethod, grid: &[f64]) -> usize {
+    let mut state = ElementState::default();
+    state.integration.method = method;
+    let mut previous = None;
+    let mut changes = 0;
+    for &time in grid {
+        let dt = time - state.time;
+        state.time = time;
+        let matrix = MNAMatrix::stamp_transient(circuit, dt, &state, &state).unwrap();
+        if previous.as_ref() != Some(&matrix.eq.matrix_entries) {
+            changes += 1;
+        }
+        previous = Some(matrix.eq.matrix_entries);
+        state.integration.previous_step = Some(dt);
+    }
+    changes
 }
 
 #[test]
@@ -90,7 +113,11 @@ fn changing_rlc_timesteps_keep_one_symbolic_analysis_per_sparse_run() {
             let count = grid.len();
             assert_eq!(
                 take_factorization_counts(),
-                if n >= 100 { (1, count) } else { (0, 0) }
+                if n >= 100 {
+                    (1, stamped_changes(&circuit, method, &grid))
+                } else {
+                    (0, 0)
+                }
             );
             assert_eq!(actual, replay(&circuit, method, &grid, false));
             assert_eq!(
@@ -99,6 +126,156 @@ fn changing_rlc_timesteps_keep_one_symbolic_analysis_per_sparse_run() {
             );
         }
     }
+}
+
+#[test]
+fn exact_steps_reuse_the_numeric_lu_after_startup() {
+    let circuit = filters(100);
+    let dt = 2f64.powi(-22);
+    let grid: Vec<_> = (1..=8).map(|i| i as f64 * dt).collect();
+    for (method, factors) in [
+        (IntegrationMethod::BackwardEuler, 1),
+        (IntegrationMethod::Trapezoidal, 2),
+        (IntegrationMethod::Gear, 2),
+    ] {
+        let mut analysis = TransientAnalysis::new(8.0 * dt, dt).with_method(method);
+        analysis.timestep_controller.min_timestep = dt;
+        let mut actual = Vec::new();
+        take_factorization_counts();
+        let flow = analysis
+            .visit_window(&circuit, 0., Some(dt), TransientStartup::Zero, |row| {
+                if row.time > 0. {
+                    assert_eq!(row.time, grid[actual.len()]);
+                    actual.push((
+                        DVector::from_column_slice(row.voltages),
+                        row.branch_currents.clone(),
+                    ));
+                }
+                Ok(ControlFlow::Continue(()))
+            })
+            .unwrap();
+        assert!(flow.is_continue());
+        assert_eq!(take_factorization_counts(), (1, factors));
+        assert_ne!(actual[1], actual[2]);
+        assert_eq!(actual, replay(&circuit, method, &grid, false));
+    }
+}
+
+#[test]
+fn private_estimates_share_one_workspace_on_acceptance_and_rejection() {
+    let circuit = filters(100);
+    let uic = TransientStartup::UseInitialConditions;
+    for (dt, rejected) in [(2f64.powi(-32), false), (2f64.powi(-22), true)] {
+        let analysis = TransientAnalysis::new(dt, dt);
+        let mut counts = TransientStepCounts::default();
+        let mut accepted = None;
+        let flow = analysis
+            .visit_window_with_counts(&circuit, 0., None, uic, &mut counts, |row| {
+                if row.time == 0. {
+                    take_factorization_counts(); // Exclude the UIC bias solve.
+                    take_peak_factors();
+                    return Ok(ControlFlow::Continue(()));
+                }
+                accepted = Some((row.time, row.voltages.to_vec(), row.branch_currents.clone()));
+                Ok(ControlFlow::Break(()))
+            })
+            .unwrap();
+        assert!(flow.is_break());
+        assert_eq!(counts.accepted, 1);
+        assert_eq!(counts.startup_rejections > 0, rejected);
+        assert_eq!(counts.attempted, 1 + counts.startup_rejections);
+        assert_eq!(counts.estimate_solves, 2 * counts.attempted);
+        assert_eq!(counts.unavailable_estimates, 0);
+        // Just one symbolic plan. Each pair of private Euler steps
+        // replaces the full-step LU once. A retry at half the original
+        // interval reuses that same LU for its full step.
+        assert_eq!(take_factorization_counts(), (1, 1 + counts.attempted));
+        assert_eq!(take_peak_factors(), 1);
+        let (time, nodes, currents) = accepted.unwrap();
+        // Solve the accepted interval alone without private estimates.
+        let flow = TransientAnalysis::new(time, time)
+            .visit_window(&circuit, 0., Some(time), uic, |row| {
+                if row.time > 0. {
+                    assert_eq!(row.time, time);
+                    assert_eq!(row.voltages, nodes);
+                    assert_eq!(row.branch_currents, &currents);
+                }
+                Ok(ControlFlow::Continue(()))
+            })
+            .unwrap();
+        assert!(flow.is_continue());
+    }
+}
+
+#[test]
+fn sparse_switches_keep_their_nonlinear_iterations() {
+    for switch in [
+        "S1 in out ctrl 0 SM\n.MODEL SM SW RON=1 ROFF=1Meg VT=0.5",
+        "W1 in out VC WM\n.MODEL WM CSW RON=1 ROFF=1Meg IT=0.5m",
+    ] {
+        let mut circuit = crate::parser::parse_netlist(&format!(
+            "V1 in 0 5\nVC ctrl 0 PULSE(0 1 2 0 0 2 6)\nRC ctrl 0 1k\n{switch}\nR1 out 0 1k\n"
+        ))
+        .unwrap();
+        for i in 0..95 {
+            let node = circuit.get_or_create_node(&format!("n{i}"));
+            circuit.add_element(Box::new(Resistor::new(format!("Rpad{i}"), node, 0, 1.)));
+        }
+        let out = circuit.get_node_index("out").unwrap() - 1;
+        let mut analysis = TransientAnalysis::new(5., 1.);
+        analysis.timestep_controller.min_timestep = 1.;
+        analysis.timestep_controller.max_timestep = 1.;
+        take_factorization_counts();
+        let trace = analysis.run(&circuit).unwrap();
+        let (symbolic, numeric) = take_factorization_counts();
+        // The switch must still be rebiasable, including multiple
+        // iterations at each control edge, with its own Newton matrices.
+        assert_eq!(symbolic, numeric);
+        assert!(numeric > 5);
+        assert_eq!(trace.time_points, [0., 1., 2., 3., 4., 5.]);
+        for (i, volts) in trace.voltages.iter().enumerate().skip(1) {
+            let resistance = if (2..4).contains(&i) { 1. } else { 1e6 };
+            assert!((volts[out] - 5000. / (1000. + resistance)).abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
+fn matching_requires_every_coefficient_bit_and_fresh_rhs_verification() {
+    let stamp = |coefficient: f64, drive: f64, zero: f64| {
+        let mut matrix = MNAMatrix::new(100);
+        for i in 1..100 {
+            matrix.eq.add_matrix(i, i, 1.);
+        }
+        matrix.eq.add_matrix(0, 0, coefficient);
+        matrix.eq.add_rhs(0, drive);
+        matrix.eq.matrix_entries.insert((0, 1), zero);
+        matrix
+    };
+    let mut workspace = TransientWorkspace::default();
+    take_factorization_counts();
+    for (coefficient, drive, zero) in [
+        (1., 1., 0.),
+        (1., 2., 0.),
+        (1f64.next_up(), 2., 0.),
+        (1f64.next_up(), 2., -0.),
+        (1e30, 1., 0.),
+    ] {
+        let (nodes, _) = workspace.solve(stamp(coefficient, drive, zero)).unwrap();
+        assert_eq!(nodes[0], drive / coefficient);
+    }
+    assert_eq!(take_factorization_counts(), (1, 4));
+    // This cached LU yields an unrepresentable x[0] = 1e-330. The
+    // original equations must still reject the rounded zero and discard
+    // both the previous LU and any RHS-dependent scaled retry.
+    let error = workspace.solve(stamp(1e30, 1e-300, 0.)).unwrap_err();
+    assert!(error.to_string().contains("residual"), "{error}");
+    take_factorization_counts();
+    workspace.solve(stamp(1e30, 1., 0.)).unwrap();
+    assert_eq!(take_factorization_counts(), (0, 1));
+    assert!(workspace.solve(stamp(1e30, f64::NAN, 0.)).is_err());
+    workspace.solve(stamp(1e30, 1., 0.)).unwrap();
+    assert_eq!(take_factorization_counts(), (0, 1));
 }
 
 // Report a familiar device type while stamping time-dependent entries and
@@ -138,7 +315,7 @@ impl Element for ChangingStamp {
             2 | 3 => eq.add_matrix(1, 0, t),
             4 => eq.add_matrix(2, 0, t),
             7 | 8 => {
-                let row = eq.register_branch_current("extra");
+                let row = eq.register_branch_current(if t == 7. { "first" } else { "second" });
                 eq.add_matrix(row, row, 2.);
                 eq.add_rhs(row, t);
             }
@@ -179,10 +356,14 @@ fn retries_restamp_custom_devices_and_changed_patterns_invalidate_the_cache() {
                 let expected = if active { driven } else { 0. };
                 assert!((row.voltages[i] - expected).abs() < 1e-12);
             }
-            assert_eq!(
-                row.branch_currents.get("extra").copied(),
-                (t == 7. || t == 8.).then_some(t * 0.5)
-            );
+            // Renaming an otherwise identical branch must use the fresh
+            // label, even when the actual coefficient matrix is unchanged.
+            for (name, at) in [("first", 7.), ("second", 8.)] {
+                assert_eq!(
+                    row.branch_currents.get(name).copied(),
+                    (t == at).then_some(t * 0.5)
+                );
+            }
             Ok(ControlFlow::Continue(()))
         })
         .unwrap();
@@ -204,7 +385,8 @@ fn retries_restamp_custom_devices_and_changed_patterns_invalidate_the_cache() {
     );
     // The failed RHS never reaches LU. The remaining patterns are
     // A A B C C D D C, including a moved entry, cancellation and resize.
-    assert_eq!(take_factorization_counts(), (5, 8));
+    // Only the consecutive identical C and D pairs reuse numeric LU.
+    assert_eq!(take_factorization_counts(), (5, 6));
 }
 
 #[test]

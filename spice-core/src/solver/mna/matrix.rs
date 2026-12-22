@@ -89,6 +89,68 @@ pub struct MNAMatrix {
 
 type SparseSolve = Box<dyn Fn(&DVector<f64>) -> DVector<f64>>;
 
+/// One integration run owns at most one previous sparse factorization.
+#[derive(Default)]
+pub(crate) struct TransientWorkspace {
+    symbolic: SparseSolver,
+    previous: Option<StampedFactor>,
+}
+
+struct StampedFactor {
+    size: usize,
+    entries: HashMap<(usize, usize), f64>,
+    solve: SparseSolve,
+}
+
+impl StampedFactor {
+    fn matches(&self, system: &EquationSystem) -> bool {
+        self.size == system.num_nodes
+            && self.entries.len() == system.matrix_entries.len()
+            && self.entries.iter().all(|(key, value)| {
+                system
+                    .matrix_entries
+                    .get(key)
+                    .is_some_and(|v| v.to_bits() == value.to_bits())
+            })
+    }
+}
+
+impl TransientWorkspace {
+    /// Every device has already stamped this trial. Even equal requested
+    /// timesteps can produce different actual intervals and coefficients.
+    pub(crate) fn solve(
+        &mut self,
+        mut matrix: MNAMatrix,
+    ) -> Result<(DVector<f64>, HashMap<String, f64>)> {
+        let sparse = matrix.config.should_use_sparse(matrix.eq.num_nodes);
+        // Drop the old factor before a replacement can be allocated.
+        let mut factor = self
+            .previous
+            .take()
+            .filter(|old| sparse && old.matches(&matrix.eq))
+            .map(|old| RealFactor::Sparse(old.solve));
+        let solution = matrix.solve_real(sparse, &mut factor, Some(&mut self.symbolic))?;
+        let nodes = matrix.node_solution(&solution);
+        let currents = matrix.branch_current_solution(&solution);
+        // Only a verified, unscaled LU is reusable. The scaled retry depends
+        // on the RHS and clears the factor before it runs. Take ownership of
+        // the finished stamp without copying its coefficient table.
+        if let Some(RealFactor::Sparse(solve)) = factor {
+            self.previous = Some(StampedFactor {
+                size: matrix.eq.num_nodes,
+                entries: matrix.eq.matrix_entries,
+                solve,
+            });
+        }
+        Ok((nodes, currents))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_numeric(&mut self) {
+        self.previous = None;
+    }
+}
+
 enum RealFactor {
     Dense(LU<f64, Dyn, Dyn>),
     Sparse(SparseSolve),
@@ -301,16 +363,6 @@ impl MNAMatrix {
     /// Solve and verify the real DC equations with the sparse backend.
     pub fn solve_dc_sparse(&mut self) -> Result<DVector<f64>> {
         self.solve_real(true, &mut None, None)
-    }
-
-    /// Reuse the symbolic pattern across freshly stamped real systems.
-    /// A changed timestep can change coefficients even on the same pattern.
-    pub(crate) fn solve_dc_with_workspace(
-        &mut self,
-        workspace: &mut SparseSolver,
-    ) -> Result<DVector<f64>> {
-        let sparse = self.config.should_use_sparse(self.eq.num_nodes);
-        self.solve_real(sparse, &mut None, Some(workspace))
     }
 
     fn solve_real(

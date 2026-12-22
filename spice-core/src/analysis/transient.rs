@@ -9,7 +9,7 @@ use crate::circuit::elements::{
 };
 use crate::circuit::Circuit;
 use crate::solver::integration::BreakpointTable;
-use crate::solver::{IntegrationMethod, MNAMatrix, SparseSolver, TimestepController};
+use crate::solver::{mna::TransientWorkspace, IntegrationMethod, MNAMatrix, TimestepController};
 use crate::{Result, SpicError};
 use nalgebra::DVector;
 use std::{collections::HashMap, f64::consts::TAU, ops::ControlFlow};
@@ -522,9 +522,10 @@ impl TransientAnalysis {
             return Ok(ControlFlow::Break(()));
         }
 
-        // Only symbolic sparse analysis survives a trial. Device stamps,
-        // numeric factors and verification remain local to each attempt.
-        let mut workspace = SparseSolver::default();
+        // A single sparse workspace serves full steps, retries and private
+        // startup estimates. Each solve stamps and verifies its own system.
+        // A numeric LU survives only for bit-identical coefficient tables.
+        let mut workspace = TransientWorkspace::default();
         while t < self.stop_time {
             if counts.accepted >= MAX_STEPS {
                 return Err(SpicError::Analysis(format!(
@@ -592,7 +593,14 @@ impl TransientAnalysis {
             match Self::solve_step(circuit, step_dt, &mut state, nonlinear, &mut workspace) {
                 Ok(sol) => {
                     if let Some((steps, initial)) = initial {
-                        if steps.needs_retry(circuit, &initial, &state, &sol, reltol, counts) {
+                        if steps.needs_retry(
+                            circuit,
+                            &initial,
+                            (&sol, &state),
+                            reltol,
+                            counts,
+                            &mut workspace,
+                        ) {
                             counts.startup_rejections += 1;
                             let reduced = clamp_step(step_dt * controller.shrink_factor);
                             if retries >= MAX_RETRIES || reduced >= step_dt {
@@ -672,7 +680,7 @@ impl TransientAnalysis {
         step: f64,
         state: &mut ElementState,
         nonlinear: bool,
-        workspace: &mut SparseSolver,
+        workspace: &mut TransientWorkspace,
     ) -> Result<DVector<f64>> {
         let stamp = |bias: &ElementState| MNAMatrix::stamp_transient(circuit, step, state, bias);
         if nonlinear {
@@ -685,10 +693,9 @@ impl TransientAnalysis {
             *state = bias;
             Ok(solution)
         } else {
-            let mut mna = stamp(state)?;
-            let solution = mna.solve_dc_with_workspace(workspace)?;
-            state.branch_currents = mna.branch_current_solution(&solution);
-            Ok(mna.node_solution(&solution))
+            let (nodes, currents) = workspace.solve(stamp(state)?)?;
+            state.branch_currents = currents;
+            Ok(nodes)
         }
     }
 
