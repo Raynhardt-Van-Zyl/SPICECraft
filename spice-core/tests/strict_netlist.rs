@@ -156,3 +156,53 @@ fn nested_model_errors_name_a_reachable_instance_even_if_the_definition_is_share
     let cycle = ".subckt Unit i\nXloop i Unit\nD1 i 0 absent\n.ends";
     rejected(cycle, 3, &[".SUBCKT Unit", "D1", "absent"]);
 }
+
+#[test]
+fn device_names_are_unique_ignoring_case_within_each_scope() {
+    let duplicate = "V1 in 0 1\nRload out 0 1k\nR1 in out 1k\nr1 in out 1k";
+    rejected(duplicate, 4, &["duplicate", "r1"]);
+    assert!(parse_prepared_netlist(duplicate).is_ok());
+    rejected(
+        ".subckt Cell p\nR1 p 0 1k\nR1 p 0 2k\n.ends",
+        3,
+        &[".SUBCKT Cell", "duplicate", "R1"],
+    );
+    rejected(
+        "X1 a Cell\nx1 b Cell\n.subckt Cell p\nR1 p 0 1k\n.ends",
+        2,
+        &["duplicate", "x1"],
+    );
+
+    let deck = "V1 in 0 1\nR1 in x 1k\nX1 x Cell\nX2 x Cell\nX3 x Load\n\
+                .subckt Cell p\nr1 p 0 1k\n.ends\n.subckt Load p\nR1 p 0 1k\n.ends";
+    let session = SimulationSession::from_netlist_strict(deck, FILE).unwrap();
+    assert!((voltage(session, "x") - 0.25).abs() < 1e-8);
+}
+
+#[test]
+fn lossy_lines_require_recognized_inline_assignments() {
+    let line = "O1 in 0 out 0";
+    rejected(line, 1, &["O1", "inline"]);
+    for operand in ["missing", "Z0=50", "R=", "L={unknown}", "C=1p*2"] {
+        rejected(&format!("{line} R=10\n+ {operand}"), 2, &["O1", operand]);
+    }
+    assert!(parse_prepared_netlist(&format!("{line} missing")).is_ok());
+    for length in ["LEN=2", "td=2n"] {
+        let deck = format!(".param rl=10\n{line} r={{rl}} L=1u g=1n C=1p {length}");
+        SimulationSession::from_netlist_strict(&deck, FILE).unwrap();
+    }
+}
+
+#[test]
+fn failed_model_expressions_point_to_the_authored_assignment() {
+    rejected(
+        " .model DM D(IS=1p ; TT irrelevant\n* note\n+ TT={missing})\nI1 0 x 1m\nD1 x 0 DM",
+        3,
+        &["DM", "TT", "missing"],
+    );
+    rejected(
+        ".model Z D(\n + IS=1p\n + IS={missing}\n + IS=1n)",
+        3,
+        &["Z", "IS", "missing"],
+    );
+}

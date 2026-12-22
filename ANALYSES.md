@@ -30,6 +30,9 @@ deck, so a refusal never reaches the CLI's CSV writer.
 
 - Use an explicit `.TITLE` or a `*` comment for a title. Keep subcircuit
   definitions at top level and use `Xname pins... definition` for calls.
+  Device names must be unique within each definition and at top level,
+  ignoring case. Use inline assignments for lossy line parameters. A named
+  lossy line model is unsupported.
 - Supply model definitions in the same input at top level. Forward references
   work. Model names must be unique ignoring case. Diodes, BJTs, MOSFETs,
   JFETs and switches must name a compatible declaration. The parser checks

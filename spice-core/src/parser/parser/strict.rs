@@ -33,6 +33,13 @@ impl Card<'_> {
         self.at(0, message)
     }
 
+    // Fields borrow slices of the card. Use the exact occurrence even
+    // if a node shares the same spelling as the offending operand.
+    fn field_error(&self, field: &str, message: impl std::fmt::Display) -> SpicError {
+        let offset = self.text.substr_range(field).map_or(0, |range| range.start);
+        self.at(offset, message)
+    }
+
     fn at(&self, offset: usize, message: impl std::fmt::Display) -> SpicError {
         let scope = self
             .scope
@@ -101,6 +108,7 @@ pub(in crate::parser) fn prepare(input: &str, source: &str) -> Result<PreparedNe
     let mut models = Vec::new();
     let mut definitions = HashMap::new();
     let mut devices = Vec::new();
+    let mut device_names = HashMap::new();
     for (index, (raw, location)) in lines.iter().zip(&locations).enumerate() {
         let text = raw.split_once(';').map_or(raw.as_ref(), |(s, _)| s);
         let mut parts = text.split_whitespace();
@@ -115,6 +123,13 @@ pub(in crate::parser) fn prepare(input: &str, source: &str) -> Result<PreparedNe
             scope,
         };
         if !name.starts_with('.') {
+            // The scope is borrowed from the opening .SUBCKT card, so
+            // repeated instances share one definition and one name table.
+            if let Some(first) = device_names.insert((scope, name.to_uppercase()), location.first) {
+                return Err(card.error(format!(
+                    "duplicate device '{name}' first declared on line {first}"
+                )));
+            }
             devices.push((index, card));
             continue;
         }
@@ -183,8 +198,8 @@ pub(in crate::parser) fn prepare(input: &str, source: &str) -> Result<PreparedNe
     let mut kinds = HashMap::new();
     let catalog = parser.collect_catalog_impl(true, |index, parsed| {
         let card = &models[index];
-        let model = parsed.map_err(|e| match e {
-            SpicError::Parse(message) => card.error(message),
+        let model = parsed.map_err(|(fragment, e)| match e {
+            SpicError::Parse(message) => card.field_error(fragment, message),
             other => other,
         })?;
         let key = model.name.to_uppercase();
@@ -206,7 +221,7 @@ pub(in crate::parser) fn prepare(input: &str, source: &str) -> Result<PreparedNe
                 card.text.trim()
             )));
         }
-        card.validate_device(&kinds, &definitions)
+        card.validate_device(&kinds, &definitions, &catalog.params)
             .map_err(|mut error| {
                 if let (Some(scope), SpicError::Parse(message)) = (card.scope, &mut error) {
                     if let Some(path) = instance_path(scope, &devices) {
@@ -266,6 +281,7 @@ impl Card<'_> {
         &self,
         models: &HashMap<String, String>,
         definitions: &HashMap<String, usize>,
+        params: &HashMap<String, f64>,
     ) -> Result<()> {
         use ComponentKind::*;
         let fields = NetlistParser::split_line(self.text);
@@ -285,6 +301,7 @@ impl Card<'_> {
             }
             VoltageControlledSwitch => (5, &["SW"]),
             CurrentControlledSwitch => (4, &["CSW"]),
+            LossyTransmissionLine => return self.validate_lossy_line(&fields, params),
             SubcircuitInstance => {
                 let sub = fields.last().unwrap();
                 if !definitions.contains_key(&sub.to_uppercase()) {
@@ -300,12 +317,9 @@ impl Card<'_> {
         let Some(&model) = fields.get(index) else {
             return Err(self.error(format!("'{name}' requires a declared model")));
         };
-        // Fields borrow slices of the card. Use the exact occurrence even
-        // if a node shares the model name.
-        let offset = model.as_ptr() as usize - self.text.as_ptr() as usize;
         let Some(kind) = models.get(&model.to_uppercase()) else {
-            return Err(self.at(
-                offset,
+            return Err(self.field_error(
+                model,
                 format!("'{name}' references undefined model '{model}'"),
             ));
         };
@@ -318,10 +332,43 @@ impl Card<'_> {
             }
         }
         if !allowed.contains(&kind.as_str()) {
-            return Err(self.at(
-                offset,
+            return Err(self.field_error(
+                model,
                 format!("'{name}' cannot use model '{model}' of type '{kind}'"),
             ));
+        }
+        Ok(())
+    }
+
+    fn validate_lossy_line(&self, fields: &[&str], params: &HashMap<String, f64>) -> Result<()> {
+        let name = fields[0];
+        if fields.len() < 6 {
+            return Err(self.error(format!(
+                "'{name}' requires four nodes and inline lossy line parameters"
+            )));
+        }
+        for &operand in &fields[5..] {
+            // parse_lossy_line_params only consumes single-token assignments.
+            // It silently drops model names and can substitute zero when the
+            // legacy scalar reader cannot interpret an expression.
+            let upper = operand.to_uppercase();
+            let Some(("R" | "L" | "G" | "C" | "TD" | "LEN", value)) = upper.split_once('=') else {
+                return Err(self.field_error(
+                    operand,
+                    format!(
+                        "unsupported operand '{operand}' on '{name}', \
+                         expected an inline R, L, G, C, TD or LEN assignment"
+                    ),
+                ));
+            };
+            if !NetlistParser::scalar_value(value, params)
+                .is_ok_and(|v| v == NetlistParser::eval_param_value(value, params))
+            {
+                return Err(self.field_error(
+                    operand,
+                    format!("invalid or unsupported value in '{operand}' on '{name}'"),
+                ));
+            }
         }
         Ok(())
     }
