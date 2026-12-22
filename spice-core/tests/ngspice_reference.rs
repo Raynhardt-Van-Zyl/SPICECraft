@@ -2106,6 +2106,68 @@ fn coupled_rlc_uic_matches_fine_grid_voltage_and_current_at_stop() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn coupled_windings_resolve_the_fast_mode_before_the_first_requested_interval() {
+    use std::ops::ControlFlow::Continue;
+
+    for k in [0.99, -0.99] {
+        for (load, stop) in [("R2 s 0 1k", "20n"), ("V2 s 0 0", "40n")] {
+            let deck = format!(
+                "* Coupled windings\nV1 in 0 1\nR1 in p 1k\nL1 p 0 1m\n\
+                 {load}\nL2 s 0 1m\nK1 L1 L2 {k}\n"
+            );
+            // End exactly at the old first step to avoid interpolation.
+            // The independent simulator takes at least 10,000 intervals.
+            let reference = ngspice(
+                &deck,
+                &format!("tran 2p {stop} 0 2p UIC\nlet last = length(time) - 1"),
+                [
+                    "time[last]",
+                    "v(p)[last]",
+                    "v(s)[last]",
+                    "i(L1)[last]",
+                    "i(L2)[last]",
+                ],
+            );
+            let session = SimulationSession::from_netlist_strict(
+                &format!("{deck}.tran {stop} {stop} UIC\n"),
+                "windings.cir",
+            )
+            .unwrap();
+            let [p, s] = ["p", "s"].map(|node| session.circuit().get_node_index(node).unwrap() - 1);
+            let mut endpoint = None;
+            let status = session
+                .visit_transient(
+                    AnalysisRequest::infer_from_specs(session.analyses()),
+                    |sample| {
+                        endpoint = Some([
+                            sample.time,
+                            sample.voltages[p],
+                            sample.voltages[s],
+                            sample.branch_currents["l1"],
+                            sample.branch_currents["l2"],
+                        ]);
+                        Ok(Continue(()))
+                    },
+                )
+                .unwrap();
+            assert_eq!(status, Continue(()));
+            let sample = endpoint.unwrap();
+            assert!((sample[0] - reference[0]).abs() <= 1e-20);
+            for (i, probe) in ["V(p)", "V(s)", "I(L1)", "I(L2)"].iter().enumerate() {
+                compare(
+                    &format!("K={k} {load} {probe} at {stop} s"),
+                    sample[i + 1],
+                    reference[i + 1],
+                    if i < 2 { 5e-6 } else { 5e-9 },
+                    0.,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn damped_sine_resolves_the_envelope_before_the_first_cycle() {
     // The 1 µs decay is much shorter than either the 1 ms period or
     // SPICECraft's initial 10 µs step. Give ngspice 1 ns as its maximum.
