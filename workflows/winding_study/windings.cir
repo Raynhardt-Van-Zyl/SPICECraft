@@ -1,0 +1,10 @@
+* Matched windings with zero initial current
+.param coupling=0.9999 step=20n
+V1 in 0 1
+R1 in p 1k
+L1 p 0 1m
+R2 s 0 1k
+L2 s 0 1m
+K1 L1 L2 {coupling}
+.tran {step} 20n UIC
+.end
