@@ -17,7 +17,7 @@ pub struct EquationSystem {
 }
 
 impl EquationSystem {
-    const GMIN: f64 = 1e-12;
+    pub(crate) const GMIN: f64 = 1e-12;
 
     pub fn new(num_nodes: usize) -> Self {
         Self {

@@ -1,4 +1,5 @@
 mod port;
+mod stepping;
 mod transfer;
 pub(super) use port::Port;
 pub use transfer::{TFResult, TransferFunctionAnalysis};
@@ -169,9 +170,19 @@ impl DCAnalysis {
         &self,
         circuit: &Circuit,
     ) -> Result<(DVector<f64>, ElementState)> {
-        self.solve_bias(circuit, ElementState::new(), |bias, _| {
+        let mut advanced = false;
+        let result = self.solve_bias(circuit, ElementState::new(), |bias, previous| {
+            advanced = previous.is_some();
             Ok(MNAMatrix::stamp_operating_point(circuit, bias))
-        })
+        });
+        // A full-rank first solve can drive a cutoff channel so far that
+        // its next tangent loses smaller conductances to roundoff.
+        match result {
+            Err(SpicError::SingularMatrix) if advanced => {
+                stepping::recover(self, circuit).ok_or(SpicError::SingularMatrix)
+            }
+            result => result,
+        }
     }
 
     /// Solve a sequence of linearizations. Transient callers supply the
