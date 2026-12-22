@@ -66,7 +66,7 @@ jobs:
         run: |
           cargo test --locked -p spice-core --features experimental-ac-scalar --lib \
             --test compiled_ac --test compiled_fet_ac --test compiled_diode_ac \
-            --test compiled_bjt_ac --test compiled_controlled_ac
+            --test compiled_bjt_ac --test compiled_controlled_ac --test compiled_behavioral_ac
           python3 -B -m unittest discover -s benchmarks -p test_ac_compare.py
       - name: Exercise the optional sparse DC block solve
         run: cargo test --locked -p spice-core --features experimental-dc-batch --test integration_dc_source_reuse

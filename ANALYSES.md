@@ -750,8 +750,9 @@ and parameter sweeps of coupling coefficients remain unsupported.
 
 A sparse AC sweep with more than one point can compile its matrix layout
 once for built-in resistors, capacitors, inductors, disjoint winding pairs,
-diodes, BJTs, JFETs, MOS1 devices, independent sources and linear controlled
-sources. At least one device must contribute a frequency-dependent term.
+diodes, BJTs, JFETs, MOS1 devices, independent sources, linear controlled
+sources and stationary affine behavioral sources. At least one device
+must contribute a frequency-dependent term.
 The default threshold is 100 unknowns
 including independent and controlled voltage source currents, inductor
 currents and private diode anodes.
@@ -801,6 +802,12 @@ and H controls can refer to a later voltage branch or inductor. Each new
 frequency still solves for the actual control current, including at DC.
 Programmatic F and H devices with unnamed resistive sensing use ordinary
 stamping. See the [controlled-source comparison](benchmarks/controlled_ac.md).
+
+For stationary behavioral sources the checked AC stamp resolves names and
+loads constant coefficients once. B voltage sources add a branch current.
+B current sources add no unknowns. Time-dependent expressions stay on the
+ordinary path, which rejects time mixed with live circuit references.
+See the [affine amplifier comparison](benchmarks/behavioral_ac.md).
 
 For [K cards](#mutual-inductance), the plan reserves both `−jωM` entries
 of each pair with nonzero mutual inductance. Shared windings and custom
