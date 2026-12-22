@@ -334,6 +334,8 @@ pub fn octave_freq_points(start: f64, end: f64, points: usize) -> Vec<f64> {
 }
 
 #[cfg(test)]
+mod couplings;
+#[cfg(test)]
 mod inductors;
 #[cfg(test)]
 mod profile;
