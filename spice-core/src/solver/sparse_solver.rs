@@ -9,6 +9,8 @@ use faer::Col;
 use nalgebra::{DMatrix, DVector};
 use num_complex::Complex64;
 
+#[cfg(test)]
+pub(crate) mod blocks;
 mod structural_rank;
 
 // Keep counts local to each test thread or private sweep pool.
