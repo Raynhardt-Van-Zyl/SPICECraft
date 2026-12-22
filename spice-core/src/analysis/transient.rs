@@ -634,6 +634,10 @@ impl TransientAnalysis {
             startup == TransientStartup::UseInitialConditions,
         )?;
 
+        if startup != TransientStartup::UseInitialConditions {
+            state.integration.forget_initial_charge();
+        }
+
         let reltol = controller.reltol;
         let mut passive = None;
         // Preserve explicit TMAX startup intervals and fixed-grid runs.
@@ -690,6 +694,9 @@ impl TransientAnalysis {
                 // capacitor voltages or inductor currents.
                 state.integration.previous_step = None;
                 step_limit = step_limit.min(limit);
+            }
+            if state.integration.initial_charge_overshoots(dt) {
+                state.integration.previous_step = None;
             }
             dt = dt.min(clamp_step(step_limit.max(t.next_up() - t)));
             let event = events.breakpoints.next_breakpoint(t);

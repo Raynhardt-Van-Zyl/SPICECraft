@@ -11,6 +11,7 @@ struct Trial {
     current: f64,
     slope: f64,
     charge: f64,
+    diffusion: f64,
 }
 
 impl Diode {
@@ -30,6 +31,7 @@ impl Diode {
                 current: current + derivative.evaluate(charge),
                 slope: derivative.slope.mul_add(self.tt.mul_add(g, c), g),
                 charge,
+                diffusion: self.tt * current,
             }
         };
         let error = || {
@@ -135,7 +137,7 @@ impl Diode {
         junction_ic: Option<f64>,
     ) -> Result<()> {
         let key = CapacitorKey::Diode(id);
-        let charge = if state.time == 0.0 {
+        let (charge, diffusion) = if state.time == 0.0 {
             // There is no displacement current at equilibrium. A trial step
             // from zero charge would introduce an artificial drop across Rs
             // that depends on the first timestep.
@@ -156,12 +158,13 @@ impl Diode {
                     self.name
                 )));
             }
-            charge
+            (charge, self.tt * current)
         } else {
             let derivative = state.integration.capacitor(key, 1.0, dt, 0.0);
-            self.trial(vd, &derivative)?.charge
+            let trial = self.trial(vd, &derivative)?;
+            (trial.charge, trial.diffusion)
         };
-        state.integration.accept_charge(key, dt, charge);
+        state.integration.accept_charge(key, dt, charge, diffusion);
         Ok(())
     }
 }

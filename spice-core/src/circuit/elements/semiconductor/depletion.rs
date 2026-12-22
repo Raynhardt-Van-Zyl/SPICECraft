@@ -163,8 +163,15 @@ impl JunctionBranch {
     }
 
     pub fn accept(&self, state: &mut ElementState, dt: f64) {
-        let (charge, _, _) = self.linearize(self.voltage(state), self.control_voltage(state));
-        state.integration.accept_charge(self.key, dt, charge);
+        let voltage = self.voltage(state);
+        let (charge, _, _) = self.linearize(voltage, self.control_voltage(state));
+        let diffusion = match self.extra {
+            Some(AdditionalCharge::Diffusion(_)) => charge - self.model.charge_and_slope(voltage).0,
+            _ => 0.0,
+        };
+        state
+            .integration
+            .accept_charge(self.key, dt, charge, diffusion);
     }
 }
 

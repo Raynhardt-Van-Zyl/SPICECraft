@@ -170,7 +170,7 @@ fn a_stationary_sample_does_not_silence_voltage_or_charge_history() {
     assert!(!history.passive_storage_unchanged());
     history.accept_capacitor(CapacitorKey::Discrete(1), 1., 1., f64::MIN_POSITIVE);
     assert!(history.passive_storage_unchanged());
-    history.accept_charge(CapacitorKey::Diode(2), 1., 0.);
+    history.accept_charge(CapacitorKey::Diode(2), 1., 0., 0.);
     assert!(!history.passive_storage_unchanged());
 }
 

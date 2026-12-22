@@ -1359,6 +1359,13 @@ method. Gear uses variable-step BDF2 and restarts with backward Euler after step
 growth above 2×. The [integration tests](spice-core/tests/integration_methods.rs)
 check step-size changes, coupled windings, rejected steps and convergence order.
 
+With `UIC`, a capacitor can force a junction far into conduction. A
+[5 V step into a base](spice-core/tests/integration_uic_discharge.rs) through a
+capacitor with zero initial voltage starts that junction at 5 V. Its diffusion charge
+then drops by a large factor in one step, and a second-order method would reverse it.
+Such a step uses backward Euler, for as long as diffusion has dominated the charge of
+that junction since time zero. Other starts are unaffected.
+
 For [single RC and RL circuits](spice-core/tests/integration_uic_passive.rs)
 with `UIC`, constant independent drives and no explicit maximum step, the
 adaptive controller can shorten the first step before it sees a voltage

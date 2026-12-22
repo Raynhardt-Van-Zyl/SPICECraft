@@ -19,6 +19,8 @@ pub(crate) struct IntegrationHistory {
     pub method: IntegrationMethod,
     pub previous_step: Option<f64>,
     capacitors: std::collections::HashMap<CapacitorKey, Sample>,
+    // Junctions whose diffusion charge has dominated since time zero.
+    flooded: std::collections::HashSet<CapacitorKey>,
     inductors: std::collections::HashMap<String, Sample>,
 }
 
@@ -57,6 +59,25 @@ impl IntegrationHistory {
             .iter()
             .all(|(key, s)| matches!(key, CapacitorKey::Discrete(_)) && idle(s))
             && self.inductors.values().all(idle)
+    }
+
+    /// A bias found by an operating-point solve has no excess charge.
+    pub fn forget_initial_charge(&mut self) {
+        self.flooded.clear();
+    }
+
+    /// Decide whether the history of a second-order step would reverse the
+    /// charge of a junction that conducted at time zero. Initial conditions
+    /// can force it to any voltage, and its charge then drops by a large
+    /// factor in one step. The next trial would need a charge that no
+    /// voltage provides.
+    pub fn initial_charge_overshoots(&self, dt: f64) -> bool {
+        self.flooded.iter().any(|key| {
+            self.capacitors.get(key).is_some_and(|&old| {
+                let next = self.companion(1.0, dt, old);
+                (next.previous + next.offset / next.slope) * old.previous < 0.0
+            })
+        })
     }
 
     fn companion(&self, value: f64, dt: f64, old: Sample) -> Companion {
@@ -112,7 +133,13 @@ impl IntegrationHistory {
         )
     }
 
-    pub fn accept_charge(&mut self, id: CapacitorKey, dt: f64, charge: f64) {
+    /// `diffusion` is the part of the charge that conduction maintains.
+    pub fn accept_charge(&mut self, id: CapacitorKey, dt: f64, charge: f64, diffusion: f64) {
+        if diffusion.abs() <= (charge - diffusion).abs() {
+            self.flooded.remove(&id);
+        } else if !self.capacitors.contains_key(&id) {
+            self.flooded.insert(id);
+        }
         self.accept_capacitor(id, 1.0, dt, charge);
     }
 
