@@ -1972,6 +1972,43 @@ fn node_ic_sets_the_diode_junction_voltage_behind_series_resistance() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn damped_sine_resolves_the_envelope_before_the_first_cycle() {
+    // The 1 µs decay is much shorter than either the 1 ms period or
+    // SPICECraft's initial 10 µs step. Give ngspice 1 ns as its maximum.
+    for (drive, delay, mode) in [
+        ("I1 0 out SIN(0 1m 1k 0 1Meg 90)", 0, "UIC"),
+        ("V1 in 0 SIN(0 1 1k 10u 1Meg 90)\nR1 in out 1k", 10, ""),
+    ] {
+        let deck = format!("* Damped sine\n{drive}\nC1 out 0 1n\n");
+        let stop = delay + 10;
+        let mut session =
+            SimulationSession::from_netlist(&format!("{deck}.tran 10u {stop}u {mode}\n")).unwrap();
+        let RunOutput::Transient { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected transient output")
+        };
+        let out = session.circuit().get_node_index("out").unwrap() - 1;
+        let ticks = [1, 2, 5, 10].map(|i| delay + i);
+        let reference = ngspice(
+            &deck,
+            &format!("tran 1u {stop}u 0 1n {mode}\nlinearize v(out)"),
+            ticks.map(|i| format!("v(out)[{i}]")),
+        );
+        for (tick, sample) in ticks.into_iter().zip(reference) {
+            let actual = transient_voltage(&result, out, f64::from(tick) / 1e6);
+            compare(
+                &format!("damped sine TD={delay} µs at {tick} µs"),
+                actual,
+                sample,
+                1e-5,
+                0.,
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn delayed_sine_startup_preserves_phase_until_oscillation() {
     let deck = "* Delayed sine\nV1 out 0 DC 4 SIN(2 3 1k 100u 1k 30)\nR1 out 0 1k\n\
         .TRAN 1u 1.1m 0 100n\n";

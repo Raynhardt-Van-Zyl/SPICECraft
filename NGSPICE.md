@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 121 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,776 scalar
+The 122 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,784 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -90,6 +90,7 @@ control commands or output conventions.
 | Node voltages specified by `.IC`, two `.OP` and 40 transient samples | 10 nV for `.OP`, 5 µV for `.TRAN` |
 | Reverse-biased diode with `.IC`, `UIC` and 500 Ω series resistance, four terminal voltages | 10 nV absolute |
 | Delayed sine with 30° initial phase, one `.OP` and ten transient samples | 10 nV for `.OP`, 1 µV for `.TRAN` |
+| Damped sine with a 1 µs decay time, four capacitor voltages each for current drive and a delayed RC response | 10 µV absolute |
 | Diode, NPN and NJF startup with and without `UIC`, 42 voltage samples | 2 µV absolute |
 | MOS1 drain, JFET gate and BJT base charge sharing with `UIC`, 54 voltage samples | 100 nV absolute |
 | NPN and PNP base voltage during and after a 100 ns ramp, six samples per circuit | 2 µV absolute |
@@ -758,6 +759,13 @@ voltage holds at 3.5 V until oscillation and damping begin at 100 µs. The
 test compares samples at 99 and 101 µs and checks the exact delay against
 the formula to avoid interpolating across the change in slope. A subsequent
 operating point still gives 4 V.
+
+The damped sine tests use a 1 kHz carrier with a 90° phase and a damping rate
+of 10⁶ s⁻¹. A 1 mA source charges a 1 nF capacitor from zero with `UIC`.
+A second circuit applies a 1 V source to a 1 kΩ, 1 nF low-pass filter after
+a 10 µs delay. SPICECraft starts with a requested 10 µs interval. The
+ngspice maximum step is 1 ns. The tests compare the output 1, 2, 5 and
+10 µs after the decay begins.
 
 The zero-charge startup tests use `.TRAN 10n 3u 0 1n` at 27 °C and sample
 each voltage seven times from 50 ns through 3 µs. Ordinary startup keeps each

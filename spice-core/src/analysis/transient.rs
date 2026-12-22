@@ -12,6 +12,7 @@ use crate::solver::integration::BreakpointTable;
 use crate::solver::{IntegrationMethod, MNAMatrix, TimestepController};
 use crate::{Result, SpicError};
 use nalgebra::DVector;
+use std::f64::consts::TAU;
 
 // The initial state at t=0 does not count as an accepted step.
 const MAX_STEPS: usize = 100_000;
@@ -23,15 +24,47 @@ struct SourceEvents {
     // Right-continuous source jumps need a sample on each side in a
     // reactive circuit. Repeated PWL knots already sample the left limit.
     jumps: BreakpointTable,
-    // Sorted latest first. Each cap is activated exactly once, at its
-    // source delay. A future high-frequency source must not limit earlier steps.
-    sine_limits: Vec<(f64, f64)>,
+    // Sines may need a shorter step than the controller floor. Ramps
+    // retain the ordinary minimum step.
+    sines: StepLimits,
+    ramps: StepLimits,
     // One-shot step bounds after a PWL startup or a discontinuity.
     pwl_restarts: Vec<(f64, f64)>,
-    // Future ramps sorted by start, latest first. At most one active
-    // ramp per source, even for long tables of imported samples.
-    ramps: Vec<(f64, f64, f64)>,
-    active_ramps: Vec<(f64, f64)>,
+}
+
+/// Keep only the currently visible limits in the inner loop. Delays and
+/// ramp starts are already breakpoints. Neither a future burst nor a
+/// completed decay should restrict the whole transient.
+#[derive(Default)]
+struct StepLimits {
+    future: Vec<(f64, f64, f64)>,
+    active: Vec<(f64, f64)>,
+}
+
+impl StepLimits {
+    fn add(&mut self, start: f64, end: f64, step: f64) {
+        self.future.push((start, end, step));
+    }
+
+    fn finalize(&mut self) {
+        self.future.sort_by(|a, b| b.0.total_cmp(&a.0));
+    }
+
+    fn at(&mut self, time: f64) -> f64 {
+        self.active.retain(|&(end, _)| time < end);
+        while self
+            .future
+            .last()
+            .is_some_and(|&(start, _, _)| start <= time)
+        {
+            let (_, end, limit) = self.future.pop().unwrap();
+            self.active.push((end, limit));
+        }
+        self.active
+            .iter()
+            .map(|&(_, h)| h)
+            .fold(f64::INFINITY, f64::min)
+    }
 }
 
 impl SourceEvents {
@@ -144,25 +177,9 @@ impl SourceEvents {
                 let start = t0.max(0.0);
                 let end = t1.min(stop);
                 let limit = (end - start) * (change / delta);
-                self.ramps.push((start, end, limit));
+                self.ramps.add(start, end, limit);
             }
         }
-    }
-
-    fn ramp_limit(&mut self, time: f64) -> f64 {
-        self.active_ramps.retain(|&(end, _)| time < end);
-        while self
-            .ramps
-            .last()
-            .is_some_and(|&(start, _, _)| start <= time)
-        {
-            let (_, end, limit) = self.ramps.pop().unwrap();
-            self.active_ramps.push((end, limit));
-        }
-        self.active_ramps
-            .iter()
-            .map(|&(_, h)| h)
-            .fold(f64::INFINITY, f64::min)
     }
 
     fn take_restart(&mut self, time: f64) -> Option<f64> {
@@ -174,18 +191,6 @@ impl SourceEvents {
         {
             let (_, step) = self.pwl_restarts.pop().unwrap();
             limit = Some(step.min(limit.unwrap_or(f64::INFINITY)));
-        }
-        limit
-    }
-
-    fn activate(&mut self, time: f64, mut limit: f64) -> f64 {
-        while self
-            .sine_limits
-            .last()
-            .is_some_and(|&(delay, _)| delay <= time)
-        {
-            let (_, step) = self.sine_limits.pop().unwrap();
-            limit = limit.min(step);
         }
         limit
     }
@@ -317,7 +322,6 @@ impl TransientAnalysis {
         )?;
 
         let mut events = self.source_events(circuit)?;
-        let mut active_limit = max_step;
         let mut previous_event = 0.0;
 
         if start_time == 0.0 {
@@ -335,9 +339,8 @@ impl TransientAnalysis {
             }
             // Clip once to the next event. Applying the controller twice here
             // would grow retries and could send them straight back to a failed edge.
-            active_limit = events.activate(t, active_limit);
-            dt = dt.min(active_limit);
-            let mut ramp_limit = events.ramp_limit(t);
+            dt = dt.min(events.sines.at(t));
+            let mut ramp_limit = events.ramps.at(t);
             if let Some(limit) = events.take_restart(t) {
                 // The accepted derivative at a jump belongs to its left
                 // limit. Restart with Euler on the right without resetting
@@ -469,6 +472,81 @@ impl TransientAnalysis {
         }
     }
 
+    fn schedule_sine(
+        &self,
+        limits: &mut StepLimits,
+        waveform: &SourceWaveform,
+        name: &str,
+        reactive: bool,
+    ) -> Result<()> {
+        let SourceWaveform::Sin {
+            offset,
+            amplitude,
+            frequency,
+            delay,
+            damping,
+            phase_deg,
+        } = *waveform
+        else {
+            return Ok(());
+        };
+        let start = delay.max(0.0);
+        if amplitude == 0.0
+            || start >= self.stop_time
+            || (frequency == 0.0 && (damping == 0.0 || phase_deg % 180.0 == 0.0))
+        {
+            return Ok(());
+        }
+        if damping > 0.0 {
+            // A burst that began before zero can already have decayed
+            // below the resolution of its DC offset.
+            let peak = amplitude * (damping * delay.min(0.0)).exp();
+            if offset + peak == offset && offset - peak == offset {
+                return Ok(());
+            }
+        }
+
+        // Bound linear interpolation error by h²(ω² + α²)/8 relative
+        // to the local envelope. Retain at least 16 steps per cycle.
+        let reltol = self.timestep_controller.reltol;
+        let rate = frequency.hypot(damping / TAU);
+        let mut step = ((8.0 * reltol).sqrt() / TAU / rate).min((1.0 / 16.0) / frequency.abs());
+        let mut end = self.stop_time;
+        if damping != 0.0 {
+            // Resolve the decay itself even if the first trial spans its
+            // entire duration. The first Euler step also samples the source
+            // only at the right endpoint, giving a first-order area error.
+            step = step.min(reltol.sqrt() / damping.abs());
+            if reactive {
+                // A run ending partway through the first decay can see only
+                // a small rising lobe. Resolve the visible part of that
+                // ramp even if it lies below the voltage tolerance.
+                let visible_step = reltol.sqrt() * (self.stop_time - start);
+                step = step.min(visible_step.max(start.next_up() - start));
+                if start == 0.0 {
+                    let first = (reltol / TAU / rate).min(reltol * self.stop_time);
+                    let first = first.max(0.0_f64.next_up());
+                    limits.add(0.0, first, first);
+                }
+            }
+            if damping > 0.0 {
+                // Even if the next step spans the rest of the run, the
+                // residual envelope times that interval is at most ε times
+                // one time constant of drive. exp(-746) rounds to zero.
+                let span = ((self.stop_time - start) * damping).max(1.0);
+                let visible = (span.ln() - f64::EPSILON.ln()).min(746.0);
+                end = end.min(start + visible / damping);
+            }
+        }
+        if !(step > 0.0 && end > start && (end - start) / step <= MAX_STEPS as f64) {
+            return Err(SpicError::Analysis(format!(
+                "transient sine {name} cannot be resolved within the {MAX_STEPS} step limit"
+            )));
+        }
+        limits.add(start, end, step);
+        Ok(())
+    }
+
     fn source_events(&self, circuit: &Circuit) -> Result<SourceEvents> {
         let mut events = SourceEvents::default();
         let reactive = circuit.elements().iter().enumerate().any(|(id, element)| {
@@ -493,33 +571,7 @@ impl TransientAnalysis {
                 });
 
             if let Some(waveform) = waveform {
-                // A voltage-change estimate alone can miss whole cycles
-                // when both sample times land on zero crossings. For a sine,
-                // linear interpolation error relative to amplitude is bounded
-                // by (ωh)²/8. Resolve at least 16 intervals per period, even
-                // when users choose a loose controller tolerance.
-                if let SourceWaveform::Sin {
-                    amplitude,
-                    frequency,
-                    delay,
-                    ..
-                } = *waveform
-                {
-                    if amplitude != 0.0 && frequency != 0.0 && delay < self.stop_time {
-                        let fraction =
-                            (8.0 * self.timestep_controller.reltol).sqrt() / std::f64::consts::TAU;
-                        let step = fraction.min(1.0 / 16.0) / frequency.abs();
-                        if !(step > 0.0
-                            && (self.stop_time - delay.max(0.0)) / step <= MAX_STEPS as f64)
-                        {
-                            return Err(SpicError::Analysis(format!(
-                                "transient sine {} cannot be resolved within the {MAX_STEPS} step limit",
-                                element.get_name()
-                            )));
-                        }
-                        events.sine_limits.push((delay, step));
-                    }
-                }
+                self.schedule_sine(&mut events.sines, waveform, element.get_name(), reactive)?;
                 // Each pulse cycle needs at least one step. Refuse excessive
                 // requests before expanding the periodic source into a vector.
                 if waveform.pulse_cycles_until(self.stop_time) > MAX_STEPS + 1 {
@@ -557,7 +609,7 @@ impl TransientAnalysis {
                 let times = if reactive {
                     let fraction = self.timestep_controller.reltol.sqrt();
                     waveform.breakpoints_with_pulse_ramps(self.stop_time, |start, end| {
-                        events.ramps.push((start, end, (end - start) * fraction));
+                        events.ramps.add(start, end, (end - start) * fraction);
                     })
                 } else {
                     waveform.breakpoints_until(self.stop_time)
@@ -580,9 +632,9 @@ impl TransientAnalysis {
         }
         events.breakpoints.finalize();
         events.jumps.finalize();
-        events.ramps.sort_by(|a, b| b.0.total_cmp(&a.0));
+        events.ramps.finalize();
         events.pwl_restarts.sort_by(|a, b| b.0.total_cmp(&a.0));
-        events.sine_limits.sort_by(|a, b| b.0.total_cmp(&a.0));
+        events.sines.finalize();
         Ok(events)
     }
 

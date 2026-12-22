@@ -505,12 +505,22 @@ or identically zero transfers may return an error.
 
 A transient run must reach its requested stop time. It allows 100,000 accepted steps
 after the initial sample and up to 32 retries per step. A failed solve must make a
-strictly smaller retry possible. The requested step initializes the adaptive controller. A source corner limits the next step to at most the initial
-step, subject to the controller bounds. A nonzero sine drive limits the interval
-from its delay onward to at most 1/16 of the period. The controller tightens this
-to `sqrt(8 × reltol) / (2πf)` when smaller, to bound the piecewise-linear
-interpolation error for an undamped sine. This cap can override the usual
-minimum step. A run that would exceed the step budget returns an error.
+strictly smaller retry possible. The requested step initializes the adaptive
+controller. A source corner limits the next step to at most the initial step,
+subject to the controller bounds. A run that would exceed the step budget
+returns an error.
+
+An active sine drive limits each interval to 1/16 of a cycle and to
+`sqrt(8 × reltol) / hypot(2πf, α)`, where `α` is the damping rate in s⁻¹.
+For [damped sines](spice-core/tests/integration_damped_sine.rs), the controller
+also caps the step at `sqrt(reltol) / |α|`, even at zero frequency when the
+phase produces a changing voltage or current. Reactive circuits also limit
+the step to `sqrt(reltol)` times the visible duration if the run ends before
+one decay time. A shorter first step limits the charge or flux error from
+backward Euler at startup. These bounds can override the usual
+minimum step. They apply from the source delay until the stop time or until
+the decaying envelope falls below machine precision relative to its starting
+amplitude, with an allowance for the duration of the remaining run.
 
 For [finite PULSE ramps](spice-core/tests/integration_pulse_ramps.rs) in
 circuits with energy storage, the controller caps the step at
