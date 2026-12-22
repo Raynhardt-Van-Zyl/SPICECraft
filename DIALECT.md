@@ -1,0 +1,58 @@
+# SPICECraft strict dialect profile v1
+
+Use this matrix to check a self-contained discrete analog deck before
+migration. It covers the strict parser, one inferred analysis and CSV
+output. Each link opens an executable input. The profile version identifies
+the cases and their expected behavior, independent of the crate version.
+
+**Supported** means the named operation passes the listed check.
+**Partial** means one form works and a related form fails during strict
+import. **Rejected** means strict import must identify the offending card
+and the CLI must emit no CSV. Unlisted forms are unqualified.
+
+| Construct | Status | Runs | Refused | Evidence |
+| --- | --- | --- | --- | --- |
+| Operating point and `.END` | Supported | [divider](spice-core/tests/dialect/v1/divider.cir) | — | `Tap` and `tap` share a node. The 6 V divider gives 4 V and ignores a resistor after `.END`. |
+| Global scalar expressions | Supported | [expressions](spice-core/tests/dialect/v1/expressions.cir) | — | A derived `.PARAM` and braced arithmetic give 1.5 mA through 3 kΩ, or 4.5 V. |
+| Hierarchy and model scope | Partial | [hierarchy](spice-core/tests/dialect/v1/hierarchy.cir) | [local-model](spice-core/tests/dialect/v1/local-model.cir) | The nested divider matches the flat one at `Xload.Xcell.Tap` with a top-level model. A declaration inside `.SUBCKT` fails. |
+| Diode model | Partial | [diode](spice-core/tests/dialect/v1/diode.cir) | [breakdown](spice-core/tests/dialect/v1/breakdown.cir) | At 27 °C, 1 mA with `IS=1p N=1` gives 0.536006 V from the Shockley equation. A breakdown request with `BV` and `IBV` fails at `BV`. |
+| NMOS model levels | Partial | [mos1](spice-core/tests/dialect/v1/mos1.cir) | [mos3](spice-core/tests/dialect/v1/mos3.cir) | At level 1, unit width-to-length ratio and 1 V overdrive give 1 mA in saturation, so the drain sits at 4 V. Level 3 fails. |
+| Linear AC sweep | Supported | [lowpass](spice-core/tests/dialect/v1/lowpass.cir) | — | Check magnitude in volts and phase in degrees against `2 / (1 + j 2π f RC)` at 100 and 200 Hz. |
+| Capacitor startup | Supported | [charge](spice-core/tests/dialect/v1/charge.cir) | — | `.IC` with `.TRAN ... UIC` starts at 1.5 V. Adding `I Δt / C` yields 2 V at 1 µs. |
+| Descending DC sweep and CSV | Supported | [resistance](spice-core/tests/dialect/v1/resistance.cir) | — | Check ordered 2 kΩ and 1 kΩ rows, 1 V and 1.5 V outputs and the quoted axis `"Resistance (Rtrim, ohm)"`. |
+| External deck | Rejected | — | [include](spice-core/tests/dialect/v1/include.cir) | `.include missing.lib` fails at the file directive. |
+| Library section | Rejected | — | [library](spice-core/tests/dialect/v1/library.cir) | `.lib missing.lib tt` fails at the library directive. |
+| Command block | Rejected | — | [control](spice-core/tests/dialect/v1/control.cir) | `.control` fails before any command executes. |
+| Conditional cards | Rejected | — | [conditional](spice-core/tests/dialect/v1/conditional.cir) | `.if` fails before either branch can supply a load. |
+
+## Reproduce the checks
+
+Run the [matrix test](spice-core/tests/dialect_matrix.rs) from the repository
+root or inspect one case with the CLI.
+
+```sh
+cargo test --locked -p spice-core --test dialect_matrix -- --nocapture
+cargo run --locked --quiet --bin spicecraft -- --strict spice-core/tests/dialect/v1/lowpass.cir
+```
+
+The test reads this table and runs each deck through
+`SimulationSession::from_netlist_strict` and `spicecraft --strict`. It
+reports imported decks, completed analyses, agreement with analytical
+expectations and expected refusals separately. These cases use hand-derived
+targets. See the [ngspice comparisons](NGSPICE.md) for external simulator
+evidence and the [analysis guide](ANALYSES.md) for wider model limits.
+
+## Case format
+
+Keep each input in [the v1 directory](spice-core/tests/dialect/v1) and link
+its file stem exactly once in the table. The test checks both columns for
+partial support. Use one of these annotations on comment lines after the
+deck, keeping each file runnable as ordinary SPICE input.
+
+- `* CSV ` precedes the exact header and each expected numeric row. The
+  runner compares every finite value within `1e-12 + 1e-8 × abs(expected)`
+  in the displayed units, allowing for rounding and 1 pS node shunts.
+  It checks the CLI and library output byte for byte.
+- `* REJECT 3 external disabled .include missing.lib` requires a strict
+  parse error naming the file, physical line 3 and all four tokens.
+  The CLI must exit with code 1 and leave standard output empty.

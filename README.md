@@ -55,6 +55,9 @@ cargo run --locked --quiet --bin spicecraft -- spice-core/examples/pt100.cir
 
 ## Check a deck before simulation
 
+The [strict dialect matrix](DIALECT.md) pairs supported and rejected forms
+with runnable decks, expected CSV values and diagnostics.
+
 Use `--strict` when bringing a self-contained circuit into SPICECraft. For
 example, the following command reports the missing model on line 2 and
 writes no CSV.

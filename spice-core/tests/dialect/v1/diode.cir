@@ -1,0 +1,9 @@
+* Forward bias at 27 degrees Celsius
+I1 0 n 1m
+D1 n 0 Dm
+.model Dm D(IS=1p N=1)
+.temp 27
+.op
+.end
+* CSV n
+* CSV 0.5360057329488458

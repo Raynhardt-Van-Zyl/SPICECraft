@@ -1,0 +1,10 @@
+* Level 1 NMOS carrying 1 mA in saturation
+VDD vdd 0 5
+Vg gate 0 2
+R1 vdd out 1k
+M1 out gate 0 0 N W=10u L=10u
+.model N NMOS(LEVEL=1 VTO=1 KP=2m)
+.op
+.end
+* CSV vdd,gate,out
+* CSV 5,2,4
