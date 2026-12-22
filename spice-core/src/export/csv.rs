@@ -1,5 +1,8 @@
 mod probes;
-pub use probes::{write_ac_probe_csv, write_transient_probe_csv};
+pub use probes::{
+    write_ac_probe_csv, write_transient_csv_with_counts, write_transient_probe_csv,
+    write_transient_probe_csv_with_counts,
+};
 
 use super::{chrono_lite_date, validate_grid, validate_nested_targets, SweepAxis};
 use crate::{
