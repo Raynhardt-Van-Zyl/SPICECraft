@@ -1,5 +1,5 @@
 //! One immutable sparse AC layout per sweep of native RLC networks and
-//! fixed-bias diodes. Each run builds a fresh layout at its own bias.
+//! fixed-bias diodes, JFETs and MOS1 devices. Each run owns its layout.
 
 #[cfg(test)]
 mod diodes;
@@ -10,7 +10,8 @@ use super::{matrix::solve_ac_verified, real_residual::AcSystem, MNAMatrixComplex
 use crate::{
     circuit::{
         elements::{
-            Capacitor, CurrentSource, Diode, Inductor, MutualInductor, Resistor, VoltageSource,
+            Capacitor, CurrentSource, Diode, Inductor, Mosfet, MutualInductor, Resistor,
+            VoltageSource, JFET,
         },
         Circuit, ElementState,
     },
@@ -41,14 +42,37 @@ impl AcPlan {
         bias: Option<&ElementState>,
     ) -> Option<Self> {
         enum Reactive<'a> {
-            Cap(&'a Capacitor),
+            Cap(usize, usize, f64),
             Coil(&'a Inductor),
             Pair(&'a MutualInductor),
             Junction(usize),
         }
+        // Keep every physical branch separate. Even within one transistor
+        // several branches can reach the same slot when terminals are tied.
+        fn add_storage(
+            reactive: &mut Vec<Reactive<'_>>,
+            branches: impl Iterator<Item = (usize, usize, f64)>,
+        ) -> Option<()> {
+            for (p, n, c) in branches {
+                if !c.is_finite() || c < 0. {
+                    return None;
+                }
+                if c != 0. {
+                    reactive.push(Reactive::Cap(p, n, c));
+                }
+            }
+            Some(())
+        }
+
         // Check concrete types before doing any stamping. A custom element
         // can identify itself as a resistor and still depend on frequency.
         let mut nodes = circuit.node_count().saturating_sub(1);
+        // Eligible devices add at most one branch or private anode each.
+        // Skip the model evaluations when even that bound is dense.
+        let config = SolverConfig::default();
+        if !config.should_use_sparse(nodes.saturating_add(circuit.elements().len())) {
+            return None;
+        }
         let mut reactive = Vec::new();
         let mut coupled = false;
         for (id, element) in circuit.elements().iter().enumerate() {
@@ -58,7 +82,7 @@ impl AcPlan {
             } else if kind == TypeId::of::<Capacitor>() {
                 let cap = element.as_any().downcast_ref::<Capacitor>()?;
                 if cap.value != 0. && cap.node_p != cap.node_n {
-                    reactive.push(Reactive::Cap(cap));
+                    reactive.push(Reactive::Cap(cap.node_p, cap.node_n, cap.value));
                 }
             } else if kind == TypeId::of::<Inductor>() {
                 let coil = element.as_any().downcast_ref::<Inductor>()?;
@@ -88,11 +112,38 @@ impl AcPlan {
                     nodes += usize::from(diode.rs > 0.);
                     reactive.push(Reactive::Junction(id));
                 }
+            } else if kind == TypeId::of::<JFET>() {
+                let j = element.as_any().downcast_ref::<JFET>()?;
+                // DC records the limited gate voltages in physical GS, GD
+                // order, including when the channel is reversed.
+                let gate = *bias?.fet_junction_biases.get(&id)?;
+                if !gate.into_iter().all(f64::is_finite)
+                    || j.model.rd != 0.
+                    || j.model.rs != 0.
+                    || !j.model.valid_temperature_model()
+                {
+                    return None;
+                }
+                add_storage(&mut reactive, j.ac_capacitances(gate))?;
+            } else if kind == TypeId::of::<Mosfet>() {
+                let m = element.as_any().downcast_ref::<Mosfet>()?;
+                let state = bias?;
+                let channel = state.mosfet_state(id)?;
+                let body = state.mosfet_body_bias(id, channel);
+                if ![channel.vgs, channel.vds, channel.vbs]
+                    .into_iter()
+                    .chain(body)
+                    .all(f64::is_finite)
+                    || !m.model.valid_temperature_model()
+                {
+                    return None;
+                }
+                add_storage(&mut reactive, m.ac_capacitances(body))?;
             } else if kind != TypeId::of::<Resistor>() && kind != TypeId::of::<CurrentSource>() {
                 return None;
             }
         }
-        if reactive.is_empty() || !SolverConfig::default().should_use_sparse(nodes) {
+        if reactive.is_empty() || !config.should_use_sparse(nodes) {
             return None;
         }
 
@@ -123,10 +174,10 @@ impl AcPlan {
         let mut contributions = Vec::new();
         for device in reactive {
             let value = match device {
-                Reactive::Cap(cap) => {
+                Reactive::Cap(p, n, c) => {
                     // Use the ordinary pin and ground rules to reserve slots.
-                    equations.stamp_capacitor(cap.node_p, cap.node_n, 1.);
-                    cap.value
+                    equations.stamp_capacitor(p, n, 1.);
+                    c
                 }
                 Reactive::Junction(id) => {
                     // The static stamp already includes Rs and the intrinsic
