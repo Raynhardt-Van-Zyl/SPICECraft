@@ -106,3 +106,36 @@ fn an_omitted_off_resistance_is_the_reciprocal_of_gmin() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires ngspice"]
+fn switches_inside_subcircuits_keep_separate_models_and_states() {
+    let deck = "* Two switched cells\nVin top 0 2\nVa ca 0 1.2\nVb cb 0 0\n\
+                X1 top oa ca cell\nX2 top ob cb wrap\n.model Meter CSW(RON=100 ROFF=1Meg IT=1.7m IH=.1m)\n\
+                .subckt wrap p q c\nX3 p q c cell\n.ends\n.subckt cell in out ctl\nR1 in out 1k\n\
+                S1 out s ctl 0 Local ON\nW1 out 0 Vsense Meter\nRb ctl b 1k\nVsense b 0 0\nRs s 0 500\n\
+                .model Local SW(RON=500 ROFF=1Meg VT=1 VH=.5)\n.ends\n";
+    for sweep in ["dc Vb 0 2 .25", "dc Vb 2 0 -.25"] {
+        let probes: [String; 18] =
+            std::array::from_fn(|i| format!("v({})[{}]", if i < 9 { "oa" } else { "ob" }, i % 9));
+        let expected = ngspice(deck, sweep, probes);
+        let input = format!("{deck}.{sweep}\n");
+        let mut session = SimulationSession::from_netlist_strict(&input, "cells.cir").unwrap();
+        let RunOutput::DcSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap() else {
+            panic!("expected a DC sweep")
+        };
+        assert_eq!(result.node_voltages.len(), 9);
+        for (i, reference) in expected.into_iter().enumerate() {
+            let name = if i < 9 { "oa" } else { "ob" };
+            let row = &result.node_voltages[i % 9];
+            let actual = real_node_value(session.circuit(), row, name).unwrap();
+            compare(
+                &format!("{sweep} {name}[{}] V", i % 9),
+                actual,
+                reference,
+                2e-8,
+                0.,
+            );
+        }
+    }
+}

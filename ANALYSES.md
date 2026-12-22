@@ -123,6 +123,12 @@ overrides on calls, physically nested definitions and `.STEP PARAM` over
 hierarchical circuits remain unsupported. A nested call between separate
 definitions is supported.
 
+`S` and `W` switches follow the same scope, with `VH`, `IH` and the `ON` and
+`OFF` flags. Each instance holds its own state. A nested `W` senses a voltage
+source or an E, H or B voltage branch of its own definition, as F and H do.
+[Tests](spice-core/tests/integration_subcircuit_switches.rs) compare nested
+switches bit for bit with the flat circuit.
+
 ## DC operating point and sweeps
 
 The opt-in [sparse DC experiment](benchmarks/dc_batch.md) groups up to

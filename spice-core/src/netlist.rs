@@ -435,6 +435,8 @@ impl SubcircuitBodyKind {
             | Self::VoltageControlledVoltageSource
             | Self::VoltageControlledCurrentSource => 6,
             Self::SubcircuitInstance => 2,
+            Self::Unsupported { designator: 'S' } => 6,
+            Self::Unsupported { designator: 'W' } => 5,
             Self::Unsupported { .. } => 1,
         }
     }

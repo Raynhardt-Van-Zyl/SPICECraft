@@ -539,6 +539,44 @@ pub(super) struct SwitchModel {
 }
 
 impl SwitchModel {
+    pub(super) fn voltage_controlled(
+        &self,
+        name: &str,
+        [node_p, node_n, control_p, control_n]: [usize; 4],
+        initially_on: bool,
+    ) -> Result<Box<dyn Element>> {
+        let switch = VoltageControlledSwitch::new(
+            name,
+            node_p,
+            node_n,
+            control_p,
+            control_n,
+            self.on_resistance,
+            self.off_resistance,
+            self.threshold,
+        );
+        self.voltage_switch(switch, initially_on)
+    }
+
+    pub(super) fn current_controlled(
+        &self,
+        name: &str,
+        [node_p, node_n]: [usize; 2],
+        source_name: &str,
+        initially_on: bool,
+    ) -> Result<Box<dyn Element>> {
+        let switch = CurrentControlledSwitch::new(
+            name,
+            node_p,
+            node_n,
+            source_name,
+            self.on_resistance,
+            self.off_resistance,
+            self.threshold,
+        );
+        self.current_switch(switch, initially_on)
+    }
+
     // A switch without a band keeps its memoryless model.
     pub(super) fn voltage_switch(
         &self,
