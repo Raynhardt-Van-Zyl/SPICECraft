@@ -83,10 +83,10 @@ limit for its independent reference.
 See [the roadmap tracker](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/31)
 for current work and remaining qualification criteria.
 
-A separate limitation concerns scalar and time-only behavioral voltage
-sources. Transient analysis exposes their signed branch currents, while DC
-and AC use an unnamed equivalent. See [behavioral stamps](spice-core/src/solver/mna/behavioral.rs).
-Keep the 1 µΩ series resistance if investigating this later.
+The [behavioral stamps](spice-core/src/solver/mna/behavioral.rs) retain
+the 1 µΩ series resistance of a scalar voltage source and expose its
+signed current in DC and transient analysis. AC supports the branch
+for stationary expressions. Time-only sources keep their passive AC stamp.
 
 ## Verification baseline
 

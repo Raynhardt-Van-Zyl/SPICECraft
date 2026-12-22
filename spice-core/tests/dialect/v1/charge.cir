@@ -1,0 +1,9 @@
+* Constant-current charging from an assigned initial voltage
+C1 out 0 1u
+I1 0 out 500m
+.ic V(out)=1.5
+.tran 1u 1u uic
+.end
+* CSV Time (s),out
+* CSV 0,1.5
+* CSV 1e-6,2

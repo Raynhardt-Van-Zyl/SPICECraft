@@ -1,0 +1,11 @@
+* Local declaration of the resistor model
+V1 Supply 0 6
+.subckt cell p n
+.model Fixed R(TC1=0)
+Rtop p Tap 1k Fixed
+Rlow tap n 2k Fixed
+.ends
+Xload Supply 0 cell
+.op
+.end
+* REJECT 4 .SUBCKT cell .model

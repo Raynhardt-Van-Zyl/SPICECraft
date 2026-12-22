@@ -55,6 +55,9 @@ cargo run --locked --quiet --bin spicecraft -- spice-core/examples/pt100.cir
 
 ## Check a deck before simulation
 
+The [strict dialect matrix](DIALECT.md) pairs supported and rejected forms
+with runnable decks, expected CSV values and diagnostics.
+
 Use `--strict` when bringing a self-contained circuit into SPICECraft. For
 example, the following command reports the missing model on line 2 and
 writes no CSV.
@@ -106,8 +109,12 @@ target/release/spicecraft --strict --workers 4 \
 
 Use a deck with one `.AC` and no reports. A calculation error can leave
 earlier rows on standard output. Check the exit status before using a CSV
-as a complete sweep. See [probe syntax and units](ANALYSES.md#incremental-ac-results)
+as a complete sweep. See [probe syntax and units](ANALYSES.md#selected-ac-columns)
 and the [memory comparison](benchmarks/README.md#selected-ac-probes).
+
+A [Python example](workflows/rc_lowpass/README.md) compares all 21 samples
+with the ideal RC response and plots gain and phase. It estimates a cutoff
+of 159.126 Hz from the sweep, compared with 159.155 Hz analytically.
 
 ## Stream selected transient probes
 
@@ -124,7 +131,8 @@ printf 'V1 in 0 1\nR1 in out 1k\nC1 out 0 1n\n.TRAN 100n 3u UIC\n' | \
 Time is in seconds. The initial supply current is about −1 mA because
 the source delivers current. Use one `.TRAN` with no reports and keep AC
 probes in a separate run. Check the exit status before using the full
-trace. See [transient CSV](ANALYSES.md#selected-transient-columns).
+trace. See [transient CSV](ANALYSES.md#selected-transient-columns) and the
+[long ramp comparison](benchmarks/README.md#transient-memory-and-current-balance).
 
 ## Compare diode recovery times
 
@@ -362,7 +370,9 @@ Behavioral sources can use constants, global `.PARAM` values, and affine voltage
 references in DC operating points, source sweeps and transient analysis. For example, `BGAIN out 0 V={2*V(in)}`
 drives `out` to twice the voltage at `in`. `V(a,b)` is the voltage at `a` minus the voltage
 at `b`. `I(source)` uses the signed branch current of an independent voltage source,
-inductor, or behavioral voltage source with live references. Subcircuits bind these references
+inductor, or behavioral voltage source. Scalar behavioral voltages keep their
+1 µΩ series resistance and expose the signed current in DC and transient
+analysis, and in AC for time-independent expressions. Subcircuits bind these references
 to their instance-local nodes and branches. Expressions with products of two circuit-dependent
 terms, such as `V(in)*V(in)`, report an error. In a transient analysis `TIME` is the
 trial time in seconds. A gain like `B1 out 0 V={(1+TIME)*V(in)}` uses the current

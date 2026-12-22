@@ -5,7 +5,7 @@ use crate::{
     },
     expression::{
         affine::{lower, uses_circuit_references, uses_time, CircuitReference},
-        Expr,
+        EvalContext, Expr,
     },
     stamping::{ComplexEquationSystem, EquationSystem},
 };
@@ -61,13 +61,12 @@ fn prepare_stamps(
     circuit: &Circuit,
     mut system: StampSystem<'_>,
 ) -> Result<HashMap<usize, BehavioralStamp>, String> {
-    let include_scalar = matches!(system, StampSystem::Real(_, Some(_)));
     let sources = circuit
         .elements()
         .iter()
         .enumerate()
         .filter_map(|(index, element)| {
-            BehavioralSource::from_element(element.as_ref(), include_scalar)
+            BehavioralSource::from_element(element.as_ref(), Some(&system))
                 .map(|source| (index, source))
         })
         .collect::<Vec<_>>();
@@ -82,10 +81,15 @@ fn prepare_stamps(
     // references and feedback through a behavioral voltage source's own branch possible.
     for (index, source) in sources {
         let branch = match source.kind {
-            SourceKind::Voltage { series_resistance } => {
+            SourceKind::Voltage { scalar } => {
                 if names.element_count(source.name) > 1 {
                     return Err(source.error("the voltage source's branch name is ambiguous"));
                 }
+                let series_resistance = if scalar {
+                    BehavioralVoltageSource::SERIES_RESISTANCE
+                } else {
+                    0.0
+                };
                 Some((system.register_branch(source.name), series_resistance))
             }
             SourceKind::Current => None,
@@ -105,7 +109,7 @@ fn first_live_source(circuit: &Circuit) -> Option<BehavioralSource<'_>> {
     circuit
         .elements()
         .iter()
-        .find_map(|element| BehavioralSource::from_element(element.as_ref(), false))
+        .find_map(|element| BehavioralSource::from_element(element.as_ref(), None))
 }
 
 pub(crate) fn first_live_source_name(circuit: &Circuit) -> Option<&str> {
@@ -131,7 +135,7 @@ pub(crate) fn require_no_live_references(circuit: &Circuit, analysis: &str) -> c
 }
 
 enum SourceKind {
-    Voltage { series_resistance: f64 },
+    Voltage { scalar: bool },
     Current,
 }
 
@@ -144,7 +148,7 @@ struct BehavioralSource<'a> {
 }
 
 impl<'a> BehavioralSource<'a> {
-    fn from_element(element: &'a dyn Element, include_scalar: bool) -> Option<Self> {
+    fn from_element(element: &'a dyn Element, system: Option<&StampSystem<'_>>) -> Option<Self> {
         let mut source =
             if let Some(source) = element.as_any().downcast_ref::<BehavioralVoltageSource>() {
                 Self {
@@ -152,9 +156,7 @@ impl<'a> BehavioralSource<'a> {
                     terminals: [source.node_p, source.node_n],
                     expression: &source.expression,
                     params: &source.params,
-                    kind: SourceKind::Voltage {
-                        series_resistance: 0.0,
-                    },
+                    kind: SourceKind::Voltage { scalar: false },
                 }
             } else {
                 let source = element.as_any().downcast_ref::<BehavioralCurrentSource>()?;
@@ -172,13 +174,23 @@ impl<'a> BehavioralSource<'a> {
         if source.expression.check_limits().is_err() || uses_circuit_references(source.expression) {
             return Some(source);
         }
-        if !include_scalar {
-            return None;
+        // A query for live references must still ignore all scalar sources.
+        // Transient trials lower every scalar at the trial time. In DC and
+        // AC, allocate a named branch for the built-in voltage model only.
+        // Its Thevenin form preserves the original Norton series resistance.
+        // Leave time-only AC drives on their existing passive stamp.
+        match system? {
+            StampSystem::Real(_, Some(_)) => {}
+            _ if !matches!(source.kind, SourceKind::Voltage { .. })
+                || !(element as &dyn std::any::Any).is::<BehavioralVoltageSource>() =>
+            {
+                return None
+            }
+            StampSystem::Ac(_) if uses_time(source.expression) => return None,
+            _ => {}
         }
-        // A time-only source may become undefined on a later trial. Include it
-        // in checked lowering, retaining the scalar voltage model's series R.
-        if let SourceKind::Voltage { series_resistance } = &mut source.kind {
-            *series_resistance = BehavioralVoltageSource::SERIES_RESISTANCE;
+        if let SourceKind::Voltage { scalar } = &mut source.kind {
+            *scalar = true;
         }
         Some(source)
     }
@@ -274,6 +286,34 @@ impl BehavioralStamp {
             return Err(source.error("a terminal refers to a node outside the circuit"));
         }
 
+        let terminals = source.terminals.map(|node| node.checked_sub(1));
+        if matches!(source.kind, SourceKind::Voltage { scalar: true })
+            && !matches!(system, StampSystem::Real(_, Some(_)))
+        {
+            // Preserve scalar evaluation at DC, including IF with an invalid
+            // unselected operand. Affine lowering checks every intermediate.
+            // AC suppresses the offset and keeps only the series resistance.
+            let constant = if matches!(system, StampSystem::Ac(_)) {
+                0.0
+            } else {
+                let mut context = EvalContext::new();
+                for (key, value) in source.params {
+                    context = context.with_param(key, *value);
+                }
+                source
+                    .expression
+                    .evaluate(&context)
+                    .filter(|value| value.is_finite())
+                    .ok_or_else(|| source.error("invalid or non-finite scalar DC voltage"))?
+            };
+            return Ok(Self {
+                terminals,
+                branch,
+                constant,
+                coefficients: BTreeMap::new(),
+            });
+        }
+
         let time = match system {
             StampSystem::Real(_, time) => time.unwrap_or(0.0),
             StampSystem::Ac(_) => {
@@ -309,7 +349,7 @@ impl BehavioralStamp {
         }
 
         Ok(Self {
-            terminals: source.terminals.map(|node| node.checked_sub(1)),
+            terminals,
             branch,
             constant: affine.constant,
             coefficients,

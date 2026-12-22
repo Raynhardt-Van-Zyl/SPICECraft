@@ -113,6 +113,39 @@ with four workers. These measurements compare dispatch costs within the AC
 solver and exclude CSV output. Remeasure on the target machine, particularly
 when other workloads compete for CPU time.
 
+## Sparse AC workspace requirements
+
+Run the opt-in profile from the repository root.
+
+```sh
+cargo test --release --locked --lib profile_ac_workspace -- --ignored --nocapture --test-threads=1
+```
+
+The profile adds a 1 pF capacitor between the first and last resistor outputs
+of each grounded ladder. Its two off-diagonal entries vanish at DC. The
+compiled solve then factors a filtered matrix. At 1 kHz it uses the full
+plan. At both frequencies the test checks the complete complex solution,
+matrix shape, column offsets and row indices against a fresh sparse solve.
+
+The `csc_bytes` column counts the active compressed-column input arrays
+(column offsets, row indices and complex values). For both paths the profile
+repeats symbolic analysis with faer 0.24.0's default settings on those exact
+columns. It checks that faer requests identical buffer sizes and alignments
+for numeric LU and for a solve with one right-hand side. These temporary
+buffers have separate lifetimes. Their sizes exclude the factors, other
+solver state, spare capacity and allocator overhead. The high-level LU API
+hides factor fill. For process memory samples see the CLI comparison above.
+
+On Linux x86-64 with rustc 1.100.1, both paths requested 64-byte alignment
+and the same scratch sizes at both frequencies. All table sizes are bytes.
+
+| Unknowns | Active CSC at DC | Active CSC at 1 kHz | Numeric LU scratch | Solve scratch |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 7,936 | 7,984 | 4,096 | 1,600 |
+| 512 | 40,896 | 40,944 | 20,480 | 8,192 |
+| 1,024 | 81,856 | 81,904 | 40,960 | 16,384 |
+| 4,096 | 327,616 | 327,664 | 163,840 | 65,536 |
+
 ## Timing the solver stages
 
 Run the manual release test on an idle machine.

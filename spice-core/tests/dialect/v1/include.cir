@@ -1,0 +1,6 @@
+* File references must be refused before opening any external deck
+V1 in 0 1
+.include missing.lib
+.op
+.end
+* REJECT 3 external disabled .include missing.lib
