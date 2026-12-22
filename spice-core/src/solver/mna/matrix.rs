@@ -366,12 +366,12 @@ fn solve_real_verified(
     )
 }
 
-fn solve_ac_verified(
-    original: &ComplexEquationSystem,
+pub(super) fn solve_ac_verified(
+    original: &impl real_residual::AcSystem,
     solve: impl Fn(&DVector<Complex64>) -> Result<DVector<Complex64>>,
 ) -> Result<DVector<Complex64>> {
     solve_verified(
-        &original.rhs,
+        original.rhs(),
         &mut Some(solve),
         |solve, rhs| solve(rhs),
         |x| real_residual::verify_ac_candidate(original, x),

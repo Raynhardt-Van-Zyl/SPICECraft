@@ -1,0 +1,149 @@
+//! One immutable AC layout per sparse linear RC sweep. The layout only lives
+//! while the circuit is borrowed. Device edits between runs cannot stale it.
+
+use super::{matrix::solve_ac_verified, real_residual::AcSystem, MNAMatrixComplex, SolverConfig};
+use crate::{
+    circuit::{
+        elements::{Capacitor, CurrentSource, Resistor, VoltageSource},
+        Circuit,
+    },
+    solver::{sparse_solver::CachedSymbolic, SparseSolver},
+    stamping::ComplexEquationSystem,
+    Result, SpicError,
+};
+use nalgebra::DVector;
+use num_complex::Complex64;
+use std::any::TypeId;
+
+pub(crate) struct AcPlan {
+    pub(crate) equations: ComplexEquationSystem,
+    columns: CachedSymbolic,
+    base: Vec<Complex64>,
+    capacitors: Vec<(usize, f64)>,
+}
+
+impl AcPlan {
+    pub(crate) fn compile(circuit: &Circuit) -> Option<Self> {
+        // Check concrete types before doing any stamping. A custom element
+        // can identify itself as a resistor and still depend on frequency.
+        let mut nodes = circuit.node_count().saturating_sub(1);
+        let mut caps = Vec::new();
+        for element in circuit.elements() {
+            let kind = element.as_ref().type_id();
+            if kind == TypeId::of::<VoltageSource>() {
+                nodes += 1;
+            } else if kind == TypeId::of::<Capacitor>() {
+                let cap = element.as_any().downcast_ref::<Capacitor>()?;
+                if cap.value != 0. && cap.node_p != cap.node_n {
+                    caps.push(cap);
+                }
+            } else if kind != TypeId::of::<Resistor>() && kind != TypeId::of::<CurrentSource>() {
+                return None;
+            }
+        }
+        if caps.is_empty() || !SolverConfig::default().should_use_sparse(nodes) {
+            return None;
+        }
+
+        // At zero frequency all dynamic terms vanish. Use the existing
+        // stamper for the static system, including temperature, source
+        // phases, branch registration, device validation and gmin.
+        let mut equations = MNAMatrixComplex::stamp_ac(circuit, 0.)
+            .into_checked_equations()
+            .ok()?;
+        let mut fixed = std::mem::take(&mut equations.matrix_entries);
+        let mut contributions = Vec::new();
+        for cap in caps {
+            // Use the existing pin and ground rules to reserve capacitor
+            // slots even when the sweep starts with zero susceptance.
+            equations.stamp_capacitor(cap.node_p, cap.node_n, 1.);
+            for (coordinate, unit) in equations.matrix_entries.drain() {
+                fixed.entry(coordinate).or_insert(Complex64::ZERO);
+                contributions.push((coordinate, unit.im * cap.value));
+            }
+        }
+        let mut coordinates: Vec<_> = fixed.keys().copied().collect();
+        coordinates.sort_unstable_by_key(|&(row, col)| (col, row));
+        let mut starts = vec![0; nodes + 1];
+        let mut rows = Vec::with_capacity(coordinates.len());
+        let mut base = Vec::with_capacity(coordinates.len());
+        for &(row, col) in &coordinates {
+            starts[col + 1] += 1;
+            rows.push(row);
+            base.push(fixed[&(row, col)]);
+        }
+        for col in 0..nodes {
+            starts[col + 1] += starts[col];
+        }
+        let mut capacitors = Vec::with_capacity(contributions.len());
+        for ((row, col), c) in contributions {
+            let index = starts[col]
+                + rows[starts[col]..starts[col + 1]]
+                    .binary_search(&row)
+                    .ok()?;
+            capacitors.push((index, c));
+        }
+        let columns = CachedSymbolic::for_columns(nodes, starts, rows).ok()?;
+        Some(Self {
+            equations,
+            columns,
+            base,
+            capacitors,
+        })
+    }
+
+    pub(crate) fn solve(
+        &self,
+        omega: f64,
+        workspace: &mut SparseSolver,
+    ) -> Result<DVector<Complex64>> {
+        let mut values = self.base.clone();
+        // Keep the original device order when several capacitors contribute
+        // to one slot. Pre-summing capacitances changes floating point results.
+        for &(slot, c) in &self.capacitors {
+            values[slot].im += omega * c;
+        }
+        if values.iter().any(|v| !v.is_finite()) {
+            if let Some((row, col, _)) = self
+                .columns
+                .ac_entries(&values)
+                .find(|(_, _, v)| !v.is_finite())
+            {
+                return Err(SpicError::Solver(format!(
+                    "non-finite AC matrix entry ({row}, {col})"
+                )));
+            }
+        }
+        let point = Point {
+            plan: self,
+            values: &values,
+        };
+        // The structural pattern includes capacitors even at DC. Factoring
+        // explicit zeros can change the ordering and move a floating common
+        // mode. Match the ordinary solver's active coordinates exactly when
+        // a slot vanishes (DC, cancellation, underflow), retaining the full
+        // plan for subsequent frequencies.
+        if values.contains(&Complex64::ZERO) {
+            let solve = workspace
+                .factor_complex_entries(self.equations.num_nodes, point.sparse_entries())?;
+            return solve_ac_verified(&point, |rhs| Ok(solve(rhs)));
+        }
+        let solve = self.columns.factor_ac(&values)?;
+        solve_ac_verified(&point, |rhs| Ok(solve(rhs)))
+    }
+}
+
+struct Point<'a> {
+    plan: &'a AcPlan,
+    values: &'a [Complex64],
+}
+
+impl AcSystem for Point<'_> {
+    fn rhs(&self) -> &DVector<Complex64> {
+        &self.plan.equations.rhs
+    }
+
+    fn sparse_entries(&self) -> impl Iterator<Item = (usize, usize, Complex64)> + '_ {
+        self.plan.columns.ac_entries(self.values)
+    }
+}

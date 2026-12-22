@@ -116,18 +116,34 @@ pub(super) fn verify_candidate(
     }
 }
 
+/// Both dynamic stamps and compiled columns must verify the same equations.
+pub(super) trait AcSystem {
+    fn rhs(&self) -> &DVector<Complex64>;
+    fn sparse_entries(&self) -> impl Iterator<Item = (usize, usize, Complex64)> + '_;
+}
+
+impl AcSystem for ComplexEquationSystem {
+    fn rhs(&self) -> &DVector<Complex64> {
+        &self.rhs
+    }
+
+    fn sparse_entries(&self) -> impl Iterator<Item = (usize, usize, Complex64)> + '_ {
+        self.sparse_entries()
+    }
+}
+
 pub(super) fn verify_ac_candidate(
-    equations: &ComplexEquationSystem,
+    equations: &impl AcSystem,
     solution: &mut DVector<Complex64>,
 ) -> Result<()> {
     let Err(error) = verify_ac(equations, solution) else {
         return Ok(());
     };
-    if solution.len() != equations.num_nodes || solution.iter().any(|value| !value.is_finite()) {
+    if solution.len() != equations.rhs().len() || solution.iter().any(|value| !value.is_finite()) {
         return Err(error);
     }
     if recover_constraints(
-        equations.rhs.as_slice(),
+        equations.rhs().as_slice(),
         equations.sparse_entries(),
         solution.as_mut_slice(),
         Complex64::ZERO,
@@ -291,10 +307,10 @@ fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Result<()> {
 /// Accumulate both components of each AC equation at a shared row scale. The
 /// solver has already validated the matrix entries, dimensions and RHS.
 fn ac_residual_rows(
-    equations: &ComplexEquationSystem,
+    equations: &impl AcSystem,
     solution: &DVector<Complex64>,
 ) -> Result<Vec<[RowResidual; 2]>> {
-    if solution.len() != equations.num_nodes || solution.iter().any(|value| !value.is_finite()) {
+    if solution.len() != equations.rhs().len() || solution.iter().any(|value| !value.is_finite()) {
         return Err(SpicError::Solver(
             "AC solve produced an incomplete or non-finite solution".into(),
         ));
@@ -303,7 +319,7 @@ fn ac_residual_rows(
     // complex products can cancel before comparison. Component 0 is real.
     let terms = || {
         let rhs = equations
-            .rhs
+            .rhs()
             .iter()
             .enumerate()
             .flat_map(|(row, b)| [(row, 0, b.re, 1.0), (row, 1, b.im, 1.0)]);
@@ -326,7 +342,7 @@ fn ac_residual_rows(
         })
     };
 
-    let mut rows = vec![[RowResidual::default(); 2]; equations.num_nodes];
+    let mut rows = vec![[RowResidual::default(); 2]; equations.rhs().len()];
     for (row, _, _, exponent) in terms() {
         for component in &mut rows[row] {
             component.exponent = component.exponent.max(exponent);
@@ -339,7 +355,7 @@ fn ac_residual_rows(
 }
 
 pub(super) fn ac_correction_rhs(
-    equations: &ComplexEquationSystem,
+    equations: &impl AcSystem,
     solution: &DVector<Complex64>,
 ) -> Option<DVector<Complex64>> {
     let rows = ac_residual_rows(equations, solution).ok()?;
@@ -350,7 +366,7 @@ pub(super) fn ac_correction_rhs(
     Some(rhs)
 }
 
-fn verify_ac(equations: &ComplexEquationSystem, solution: &DVector<Complex64>) -> Result<()> {
+fn verify_ac(equations: &impl AcSystem, solution: &DVector<Complex64>) -> Result<()> {
     let rows = ac_residual_rows(equations, solution)?;
     for (row, [real, imag]) in rows.iter().enumerate() {
         let residual = (real.sum + real.correction).abs() + (imag.sum + imag.correction).abs();

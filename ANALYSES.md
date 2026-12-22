@@ -146,7 +146,12 @@ The first failure in input order determines the result. No later AC batch
 starts after a failure and no partial report or CSV is published. Custom
 AC elements can be stamped beyond a failing frequency within its batch.
 
-Each position in an AC batch keeps a private sparse solver for that sweep.
+For [compiled RC circuits](#ac-and-noise), all workers share one immutable
+column layout and symbolic analysis. The caller compiles it before dispatch.
+Each frequency has private values and numeric factors. Zero entries can
+require a separate active pattern, for example at DC.
+
+For general circuits, each batch position keeps its own sparse solver.
 The next batch reuses the symbolic LU analysis at that position when the
 matrix dimensions and nonzero locations match. Every frequency still gets
 fresh numeric factors and a residual check. For example, eight frequencies
@@ -491,6 +496,19 @@ diodes with the same series resistance and zero-bias junction capacitance.
   the local charge derivatives and rejects a nonlinear bias at `FC × VJ`.
 
 ## AC and noise
+
+A sparse AC sweep with more than one point can compile its matrix layout
+once when the circuit contains only built-in resistors, capacitors and
+independent sources, including at least one active capacitor. At the default
+threshold this starts at 100 unknowns including source branches. The plan
+retains a constant right-hand side, branch indices and capacitor slots in
+compressed columns. Each frequency receives its own values and numerical LU.
+The solver checks every original equation. At DC or exact cancellation it
+factors only the active positions to preserve pivot ordering. A later sweep
+builds a fresh plan so edits are visible.
+
+Other circuits use ordinary device stamps. See the [RC layout benchmark](benchmarks/ac_layout.md)
+for measurements, controls and reproduction instructions.
 
 Use `.AC DEC n start stop` for n intervals per decade or `.AC OCT n start stop`
 for n intervals per octave. Both include the start and stop at the last point on

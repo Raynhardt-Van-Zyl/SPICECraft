@@ -1,7 +1,8 @@
 use faer::linalg::solvers::Solve;
 use faer::sparse::linalg::solvers::{Lu, SymbolicLu};
 use faer::sparse::{
-    CreationError, SparseColMat, SymbolicSparseColMat, SymbolicSparseColMatRef, Triplet,
+    CreationError, SparseColMat, SparseColMatRef, SymbolicSparseColMat, SymbolicSparseColMatRef,
+    Triplet,
 };
 use faer::traits::ComplexField;
 use faer::Col;
@@ -29,12 +30,44 @@ pub struct SparseSolver {
 /// faer analyzes only the index structure. Real and complex solves can
 /// share this plan, while each numeric LU must use the current coefficients.
 #[derive(Debug, Clone)]
-struct CachedSymbolic {
+pub(super) struct CachedSymbolic {
     pattern: SymbolicSparseColMat<usize>,
     lu: SymbolicLu<usize>,
 }
 
 impl CachedSymbolic {
+    /// Compile a sorted, unique set of coordinates, including structural zeros.
+    pub(super) fn for_columns(
+        n: usize,
+        columns: Vec<usize>,
+        rows: Vec<usize>,
+    ) -> crate::Result<Self> {
+        let pattern = SymbolicSparseColMat::new_checked(n, n, columns, None, rows);
+        let lu = analyze(pattern.as_ref())?;
+        Ok(Self { pattern, lu })
+    }
+
+    pub(super) fn factor_ac(
+        &self,
+        values: &[Complex64],
+    ) -> crate::Result<impl Fn(&DVector<Complex64>) -> DVector<Complex64>> {
+        factor_values(
+            self.lu.clone(),
+            SparseColMatRef::new(self.pattern.as_ref(), values),
+        )
+    }
+
+    pub(super) fn ac_entries<'a>(
+        &'a self,
+        values: &'a [Complex64],
+    ) -> impl Iterator<Item = (usize, usize, Complex64)> + 'a {
+        (0..self.pattern.ncols()).flat_map(move |col| {
+            self.pattern
+                .col_range(col)
+                .map(move |i| (self.pattern.row_idx()[i], col, values[i]))
+        })
+    }
+
     fn matches(&self, pattern: SymbolicSparseColMatRef<'_, usize>) -> bool {
         // try_new_from_triplets sorts and merges coordinates into compressed columns.
         self.pattern.nrows() == pattern.nrows()
@@ -176,16 +209,9 @@ impl SparseSolver {
             .filter(|entry| entry.matches(sparse.symbolic()));
         let symbolic = match cached {
             Some(entry) => entry.lu.clone(),
-            None => {
-                #[cfg(test)]
-                SYMBOLIC_CALLS.set(SYMBOLIC_CALLS.get() + 1);
-                SymbolicLu::try_new(sparse.symbolic()).map_err(map_faer_error)?
-            }
+            None => analyze(sparse.symbolic())?,
         };
-        #[cfg(test)]
-        NUMERIC_CALLS.set(NUMERIC_CALLS.get() + 1);
-        let lu =
-            Lu::try_new_with_symbolic(symbolic.clone(), sparse.as_ref()).map_err(map_lu_error)?;
+        let solve = factor_values(symbolic.clone(), sparse.as_ref())?;
 
         // Publish a pattern together with its LU only after both factorizations succeed.
         if cached.is_none() {
@@ -196,12 +222,31 @@ impl SparseSolver {
         }
         self.n = n;
 
-        Ok(move |rhs: &DVector<T>| {
-            let rhs_col = Col::from_fn(rhs.len(), |i| rhs[i]);
-            let solution = lu.solve(rhs_col.as_ref());
-            DVector::from_iterator(solution.nrows(), (0..solution.nrows()).map(|i| solution[i]))
-        })
+        Ok(solve)
     }
+}
+
+fn analyze(pattern: SymbolicSparseColMatRef<'_, usize>) -> crate::Result<SymbolicLu<usize>> {
+    #[cfg(test)]
+    SYMBOLIC_CALLS.set(SYMBOLIC_CALLS.get() + 1);
+    SymbolicLu::try_new(pattern).map_err(map_faer_error)
+}
+
+fn factor_values<T>(
+    symbolic: SymbolicLu<usize>,
+    sparse: SparseColMatRef<'_, usize, T>,
+) -> crate::Result<impl Fn(&DVector<T>) -> DVector<T>>
+where
+    T: ComplexField + Copy + nalgebra::Scalar,
+{
+    #[cfg(test)]
+    NUMERIC_CALLS.set(NUMERIC_CALLS.get() + 1);
+    let lu = Lu::try_new_with_symbolic(symbolic, sparse).map_err(map_lu_error)?;
+    Ok(move |rhs: &DVector<T>| {
+        let rhs_col = Col::from_fn(rhs.len(), |i| rhs[i]);
+        let solution = lu.solve(rhs_col.as_ref());
+        DVector::from_iterator(solution.nrows(), (0..solution.nrows()).map(|i| solution[i]))
+    })
 }
 
 impl Default for SparseSolver {
