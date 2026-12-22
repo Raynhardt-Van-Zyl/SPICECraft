@@ -216,4 +216,9 @@ impl AcSystem for Point<'_> {
     fn sparse_entries(&self) -> impl Iterator<Item = (usize, usize, Complex64)> + '_ {
         self.plan.columns.ac_entries(self.values)
     }
+
+    fn correction_entries(&self) -> impl Iterator<Item = (usize, usize, Complex64)> + '_ {
+        // The compiled layout already traverses columns in order.
+        self.sparse_entries()
+    }
 }
