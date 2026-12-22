@@ -323,8 +323,8 @@ fn dc_and_small_signal_analyses_follow_switch_bias() {
             "S1 in out ctl 0 SM\n.MODEL SM SW RON=1 ROFF=1Meg VT=0.5",
         ),
         (
-            "VC ctl 0 1\nRC ctl 0 1k",
-            "W1 in out VC WM\n.MODEL WM CSW RON=1 ROFF=1Meg IT=0.5m",
+            "VC ctl 0 1\nRC ctl s 1k\nVs s 0 0",
+            "W1 in out Vs WM\n.MODEL WM CSW RON=1 ROFF=1Meg IT=0.5m",
         ),
     ] {
         let mut circuit = parse_netlist(&format!(

@@ -80,8 +80,9 @@ fn a_voltage_controlled_switch_preserves_charge_on_both_sides_of_the_threshold()
 
 #[test]
 fn a_current_controlled_switch_uses_the_signed_sense_current() {
-    // W senses current delivered by the zero-volt source, i.e. -I(Vsense).
-    for (pins, it, falling) in [("sense 0", "525u", false), ("0 sense", "-525u", true)] {
+    // Igate draws its current out of the sense node, so I(Vsense) is
+    // positive when the source's positive terminal is at ground.
+    for (pins, it, falling) in [("0 sense", "525u", false), ("sense 0", "-525u", true)] {
         check_ramp(
             &format!(
                 "Igate sense 0 PWL(0 0 200n 1m)\nVsense {pins} 0\nW1 vdd out Vsense M\n\

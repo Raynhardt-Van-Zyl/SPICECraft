@@ -3,10 +3,10 @@ use crate::parser::parse_netlist;
 
 #[test]
 fn rejected_switch_trials_never_advance_the_sense_current_or_reach_visitors() {
-    // A 1 V source ramps a 1 mH inductor at 1000 A/s. W1 senses
-    // the source current with reversed sign, including the node shunt.
+    // A 1 V source ramps a 1 mH inductor at 1000 A/s. W1 senses the
+    // inductor current at its grounded end. The drive also feeds a shunt.
     let circuit = parse_netlist(
-        "Vs vdd 0 1\nVctrl g 0 1\nLgate g 0 1m\nW1 vdd out Vctrl SW1\n\
+        "Vs vdd 0 1\nVctrl g 0 1\nLgate g s 1m\nVsense s 0 0\nW1 vdd out Vsense SW1\n\
          .model SW1 CSW(RON=1 ROFF=1e12 IT=.5253m)\nR1 out 0 100k\nC1 out 0 1n",
     )
     .unwrap();
@@ -25,6 +25,7 @@ fn rejected_switch_trials_never_advance_the_sense_current_or_reach_visitors() {
                 let current = p.branch_currents["lgate"];
                 assert!((current - 1e3 * p.time).abs() < 1e-14);
                 assert!((current + p.branch_currents["vctrl"] + 1e-12).abs() < 1e-14);
+                assert!((current - p.branch_currents["vsense"]).abs() < 1e-14);
                 samples.push((p.time, p.voltages[out]));
                 Ok(ControlFlow::Continue(()))
             },
@@ -53,7 +54,7 @@ fn rejected_switch_trials_never_advance_the_sense_current_or_reach_visitors() {
             |p| {
                 assert_eq!((p.time, p.voltages[out]), samples[cursor]);
                 cursor += 1;
-                Ok(if p.branch_currents["vctrl"] < -0.5253e-3 {
+                Ok(if p.branch_currents["vsense"] > 0.5253e-3 {
                     ControlFlow::Break(())
                 } else {
                     ControlFlow::Continue(())

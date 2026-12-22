@@ -79,10 +79,10 @@ fn capacitor_history_is_fixed_through_each_diode_iteration() {
 fn voltage_and_current_switches_change_at_the_control_edge() {
     for switch in [
         "S1 in out control 0 SM\n.MODEL SM SW RON=1 ROFF=1Meg VT=0.5",
-        "W1 in out VC WM\n.MODEL WM CSW RON=1 ROFF=1Meg IT=0.5m",
+        "W1 in out Vs WM\n.MODEL WM CSW RON=1 ROFF=1Meg IT=0.5m",
     ] {
         let circuit = parse_netlist(&format!(
-            "V1 in 0 5\nVC control 0 PULSE(0 1 1 0 0 1 4)\nRC control 0 1k\n{switch}\nR1 out 0 1k\n"
+            "V1 in 0 5\nVC control 0 PULSE(0 1 1 0 0 1 4)\nRC control s 1k\nVs s 0 0\n{switch}\nR1 out 0 1k\n"
         ))
         .unwrap();
         let out = circuit.get_node_index("out").unwrap() - 1;

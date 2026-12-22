@@ -87,8 +87,10 @@ The default DC iteration limit is 200 and the absolute voltage tolerance is 1 µ
 Rust callers can set `newton.max_iterations` and `newton.vntol` on the DC analysis.
 Exhausting the iteration budget returns `SpicError::ConvergenceFailed`. Voltage and
 current switches select their resistance from the previous bias and must settle before
-the solver accepts the operating point. Current switches follow the transient convention
-of positive current delivered by the sensing voltage source.
+the solver accepts the operating point. A current switch compares `IT` with
+`I(V)` of its sensing source, which is positive when current enters the source's positive
+terminal. This is the direction that F and H sources and `.PRINT` use. Put a 0 V source in
+series with the branch to measure, with its positive terminal on the incoming side.
 
 When a DC operating point returns `SpicError::SingularMatrix`, the CLI checks
 for a loop of ideal independent voltage sources. It also checks for a source

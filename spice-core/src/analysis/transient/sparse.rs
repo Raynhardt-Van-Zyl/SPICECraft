@@ -211,10 +211,10 @@ fn private_estimates_share_one_workspace_on_acceptance_and_rejection() {
 fn sparse_switches_keep_their_nonlinear_iterations() {
     for switch in [
         "S1 in out ctrl 0 SM\n.MODEL SM SW RON=1 ROFF=1Meg VT=0.5",
-        "W1 in out VC WM\n.MODEL WM CSW RON=1 ROFF=1Meg IT=0.5m",
+        "W1 in out Vs WM\n.MODEL WM CSW RON=1 ROFF=1Meg IT=0.5m",
     ] {
         let mut circuit = crate::parser::parse_netlist(&format!(
-            "V1 in 0 5\nVC ctrl 0 PULSE(0 1 2 0 0 2 6)\nRC ctrl 0 1k\n{switch}\nR1 out 0 1k\n"
+            "V1 in 0 5\nVC ctrl 0 PULSE(0 1 2 0 0 2 6)\nRC ctrl s 1k\nVs s 0 0\n{switch}\nR1 out 0 1k\n"
         ))
         .unwrap();
         for i in 0..95 {
