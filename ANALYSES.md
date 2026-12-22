@@ -732,9 +732,11 @@ and parameter sweeps of coupling coefficients remain unsupported.
 
 A sparse AC sweep with more than one point can compile its matrix layout
 once for built-in resistors, capacitors, inductors, disjoint winding pairs,
-diodes, JFETs, MOS1 devices and independent sources. At least one device
+diodes, JFETs, MOS1 devices, independent sources and linear controlled
+sources. At least one device
 must contribute a frequency-dependent term. The default threshold is 100 unknowns
-including voltage source and inductor currents and private diode anodes.
+including independent and controlled voltage source currents, inductor
+currents and private diode anodes.
 The plan retains a constant right-hand side, branch indices and compressed
 columns. Each frequency gets its own values and numerical LU. Inductors
 keep their signed branch currents at DC, where their `−jωL` diagonal terms
@@ -766,9 +768,16 @@ and falls back to LU for a lost or unsafe pivot or a failed verification.
 Results can differ in the last bits. See the [measured cases and limits](benchmarks/ac_scalar.md).
 The default build keeps the existing LU solver.
 
+For linear controlled sources, the plan retains the frequency-independent
+E, F, G and H contributions. E and H add branch current unknowns. Named F
+and H controls can refer to a later voltage branch or inductor. Each new
+frequency still solves for the actual control current, including at DC.
+Programmatic F and H devices with unnamed resistive sensing use ordinary
+stamping. See the [controlled-source comparison](benchmarks/controlled_ac.md).
+
 For [K cards](#mutual-inductance), the plan reserves both `−jωM` entries
-of each pair with nonzero mutual inductance. Shared windings, controlled
-sources and custom devices use ordinary stamping. Direct edits to inductor
+of each pair with nonzero mutual inductance. Shared windings and custom
+devices use ordinary stamping. Direct edits to inductor
 values preserve the stored mutual inductance and also use ordinary stamping
 if it differs from `k × √(L1 × L2)`. Reassemble the netlist to recompute it.
 The [sparse AC benchmarks](benchmarks/ac_layout.md) show how to reproduce
