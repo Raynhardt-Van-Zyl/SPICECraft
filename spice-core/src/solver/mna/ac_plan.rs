@@ -1,6 +1,9 @@
 //! One immutable AC layout per sparse linear RC sweep. The layout only lives
 //! while the circuit is borrowed. Device edits between runs cannot stale it.
 
+#[cfg(test)]
+mod profile;
+
 use super::{matrix::solve_ac_verified, real_residual::AcSystem, MNAMatrixComplex, SolverConfig};
 use crate::{
     circuit::{
@@ -92,11 +95,7 @@ impl AcPlan {
         })
     }
 
-    pub(crate) fn solve(
-        &self,
-        omega: f64,
-        workspace: &mut SparseSolver,
-    ) -> Result<DVector<Complex64>> {
+    fn coefficients(&self, omega: f64) -> Result<Vec<Complex64>> {
         let mut values = self.base.clone();
         // Keep the original device order when several capacitors contribute
         // to one slot. Pre-summing capacitances changes floating point results.
@@ -114,6 +113,15 @@ impl AcPlan {
                 )));
             }
         }
+        Ok(values)
+    }
+
+    pub(crate) fn solve(
+        &self,
+        omega: f64,
+        workspace: &mut SparseSolver,
+    ) -> Result<DVector<Complex64>> {
+        let values = self.coefficients(omega)?;
         let point = Point {
             plan: self,
             values: &values,

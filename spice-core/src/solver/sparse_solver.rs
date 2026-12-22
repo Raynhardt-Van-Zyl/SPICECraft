@@ -48,6 +48,11 @@ impl CachedSymbolic {
         Ok(Self { pattern, lu })
     }
 
+    #[cfg(test)]
+    pub(super) fn reanalyze(&self) -> crate::Result<SymbolicLu<usize>> {
+        analyze(self.pattern.as_ref())
+    }
+
     pub(super) fn factor_ac(
         &self,
         values: &[Complex64],
