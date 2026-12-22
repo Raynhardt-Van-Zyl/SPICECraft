@@ -39,6 +39,8 @@ pub(super) struct Progress {
     refused: Option<(usize, f64)>,
     /// The search was repeated for the switch states of a solved bias.
     switched: bool,
+    /// The switches did not settle at a solved bias of the last search.
+    unsettled: bool,
 }
 
 pub(super) fn can_recover(error: &SpicError) -> bool {
@@ -78,6 +80,7 @@ pub(super) fn recover(
         switched.switch_latches = search.unsettled.take()?;
         *search.progress = Progress {
             switched: true,
+            refused: search.progress.refused,
             ..Progress::default()
         };
         search.initial = switched;
@@ -159,6 +162,7 @@ where
             Ok(bias) => bias,
             Err(_) => {
                 self.unsettled = Some(latches);
+                self.progress.unsettled = true;
                 return None;
             }
         };
@@ -359,11 +363,15 @@ pub fn convergence_failure(circuit: &Circuit) -> Option<String> {
         Some(drive) => write!(
             text,
             ", source stepping up to {:.1}% of the drive",
-            100.0 * drive
+            // Only the full drive may show as 100%.
+            (1000.0 * drive).floor() / 10.0
         ),
         None => write!(text, ", source stepping found none without drive"),
     }
     .ok()?;
+    if progress.unsettled {
+        text.push_str(". Switches with hysteresis do not settle at a solved bias");
+    }
     if let Some((node, voltage)) = progress.refused {
         write!(
             text,

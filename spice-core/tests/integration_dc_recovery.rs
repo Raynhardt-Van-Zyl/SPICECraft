@@ -242,11 +242,29 @@ fn a_transient_start_recovers_from_a_singular_iteration() {
 #[test]
 fn source_stepping_stays_within_the_full_drive() {
     // The last switch closes just below full drive and leaves no solution there.
-    let deck = "VCC vcc 0 5\nR1 vcc o 1k\nS1 o a o 0 S1\nS2 a b 0 vcc S2\nS3 b 0 vcc 0 S3\n\
-                .model S1 SW(RON=1 ROFF=1G VT=1)\n.model S2 SW(RON=1 ROFF=1G VT=-5.1)\n\
-                .model S3 SW(RON=1 ROFF=1G VT=4.9)\n";
-    let report = convergence_failure(&parse_netlist(deck).unwrap()).unwrap();
-    let (_, reach) = report.split_once("source stepping up to ").unwrap();
-    let percent: f64 = reach.split_once('%').unwrap().0.parse().unwrap();
-    assert!((90.0..100.).contains(&percent), "{report}");
+    for threshold in [4.9, 4.999] {
+        let deck = format!(
+            "VCC vcc 0 5\nR1 vcc o 1k\nS1 o a o 0 S1\nS2 a b 0 vcc S2\nS3 b 0 vcc 0 S3\n\
+             .model S1 SW(RON=1 ROFF=1G VT=1)\n.model S2 SW(RON=1 ROFF=1G VT=-5.1)\n\
+             .model S3 SW(RON=1 ROFF=1G VT={threshold})\n"
+        );
+        let report = convergence_failure(&parse_netlist(&deck).unwrap()).unwrap();
+        let (_, reach) = report.split_once("source stepping up to ").unwrap();
+        let percent: f64 = reach.split_once('%').unwrap().0.parse().unwrap();
+        let expected = 20. * threshold - 1.0..20. * threshold;
+        assert!(expected.contains(&percent), "{report}");
+    }
+}
+
+#[test]
+fn a_failure_reports_switches_that_oscillate_at_a_solved_bias() {
+    // The switch closes above 3 V and opens below 1 V, but sees 5 V when
+    // open and 5 mV when closed.
+    let deck = format!(
+        "{FOLLOWER}\nVr r 0 5\nRr r q 1k\nS1 q 0 q 0 SS\n\
+         .model SS SW(RON=1 ROFF=1T VT=2 VH=1)\n"
+    );
+    let report = convergence_failure(&parse_netlist(&deck).unwrap()).unwrap();
+    let reason = "Switches with hysteresis do not settle at a solved bias";
+    assert!(report.contains(reason), "{report}");
 }
