@@ -25,9 +25,9 @@ struct SourceEvents {
     // reactive circuit. Repeated PWL knots already sample the left limit.
     jumps: BreakpointTable,
     // Sines may need a shorter step than the controller floor. Ramps
-    // retain the ordinary minimum step.
+    // and passive UIC decay retain the ordinary minimum step.
     sines: StepLimits,
-    ramps: StepLimits,
+    bounded: StepLimits,
     // One-shot step bounds after a PWL startup or a discontinuity.
     pwl_restarts: Vec<(f64, f64)>,
 }
@@ -177,7 +177,7 @@ impl SourceEvents {
                 let start = t0.max(0.0);
                 let end = t1.min(stop);
                 let limit = (end - start) * (change / delta);
-                self.ramps.add(start, end, limit);
+                self.bounded.add(start, end, limit);
             }
         }
     }
@@ -294,10 +294,10 @@ impl TransientAnalysis {
         controller.validate()?;
         // A per-run cap may be smaller than the controller's usual minimum.
         // Keep the caller's configured bounds intact for subsequent runs.
-        let max_step = max_step
+        let step_ceiling = max_step
             .unwrap_or(controller.max_timestep)
             .min(controller.max_timestep);
-        let clamp_step = |dt| controller.clamp_timestep(dt).min(max_step);
+        let clamp_step = |dt| controller.clamp_timestep(dt).min(step_ceiling);
         let nonlinear = circuit
             .elements()
             .iter()
@@ -322,6 +322,30 @@ impl TransientAnalysis {
         )?;
 
         let mut events = self.source_events(circuit)?;
+        let reltol = controller.reltol;
+        // Preserve explicit TMAX startup intervals and fixed-grid runs.
+        if startup == TransientStartup::UseInitialConditions
+            && max_step.is_none()
+            && step_ceiling > controller.min_timestep
+            && controller.grow_factor > 1.0
+            && reltol < 1.0
+        {
+            if let Some(tau) = startup::passive_decay(circuit, &state, reltol) {
+                // For exp(−t/τ), global error scales like (h/τ)^order.
+                // Always begin with Euler, then use the selected order
+                // until the remaining excursion is below reltol².
+                dt = dt.min(clamp_step(reltol * tau));
+                let fraction = if self.method == IntegrationMethod::BackwardEuler {
+                    reltol
+                } else {
+                    reltol.sqrt()
+                };
+                events
+                    .bounded
+                    .add(0.0, -2.0 * reltol.ln() * tau, fraction * tau);
+            }
+        }
+        events.bounded.finalize();
         let mut previous_event = 0.0;
 
         if start_time == 0.0 {
@@ -340,15 +364,15 @@ impl TransientAnalysis {
             // Clip once to the next event. Applying the controller twice here
             // would grow retries and could send them straight back to a failed edge.
             dt = dt.min(events.sines.at(t));
-            let mut ramp_limit = events.ramps.at(t);
+            let mut step_limit = events.bounded.at(t);
             if let Some(limit) = events.take_restart(t) {
                 // The accepted derivative at a jump belongs to its left
                 // limit. Restart with Euler on the right without resetting
                 // capacitor voltages or inductor currents.
                 state.integration.previous_step = None;
-                ramp_limit = ramp_limit.min(limit);
+                step_limit = step_limit.min(limit);
             }
-            dt = dt.min(clamp_step(ramp_limit.max(t.next_up() - t)));
+            dt = dt.min(clamp_step(step_limit.max(t.next_up() - t)));
             let event = events.breakpoints.next_breakpoint(t);
             let jump = events.jumps.next_breakpoint(t);
             let mut boundary = event.unwrap_or(self.stop_time);
@@ -372,7 +396,7 @@ impl TransientAnalysis {
             let aligned = retries == 0
                 && target > t
                 && (target - boundary).abs() <= tolerance
-                && boundary - t <= max_step + precision;
+                && boundary - t <= step_ceiling + precision;
             let reaches_boundary = target >= boundary || aligned;
             let t_next = if reaches_boundary { boundary } else { target };
             let step_dt = t_next - t;
@@ -609,7 +633,7 @@ impl TransientAnalysis {
                 let times = if reactive {
                     let fraction = self.timestep_controller.reltol.sqrt();
                     waveform.breakpoints_with_pulse_ramps(self.stop_time, |start, end| {
-                        events.ramps.add(start, end, (end - start) * fraction);
+                        events.bounded.add(start, end, (end - start) * fraction);
                     })
                 } else {
                     waveform.breakpoints_until(self.stop_time)
@@ -632,7 +656,6 @@ impl TransientAnalysis {
         }
         events.breakpoints.finalize();
         events.jumps.finalize();
-        events.ramps.finalize();
         events.pwl_restarts.sort_by(|a, b| b.0.total_cmp(&a.0));
         events.sines.finalize();
         Ok(events)

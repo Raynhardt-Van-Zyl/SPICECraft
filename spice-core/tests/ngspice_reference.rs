@@ -1972,6 +1972,43 @@ fn node_ic_sets_the_diode_junction_voltage_behind_series_resistance() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn coarse_passive_uic_matches_fine_grid_charging_and_discharge() {
+    for (device, charging) in [
+        ("V1 in 0 1\nR1 in out 1k\nC1 out 0 1n", true),
+        ("V1 in 0 1\nL1 in out 1m\nR1 out 0 1k", true),
+        ("R1 out 0 1k\nC1 0 out 1n IC=-1", false),
+        ("R1 out 0 1k\nL1 out 0 1m IC=-1m", false),
+    ] {
+        let deck = format!("* Single-pole startup\n{device}\n");
+        let mut session =
+            SimulationSession::from_netlist(&format!("{deck}.tran 1u 10u UIC\n")).unwrap();
+        let RunOutput::Transient { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected transient output")
+        };
+        let out = session.circuit().get_node_index("out").unwrap() - 1;
+        let ticks = [1, 2, 5, 10];
+        let reference = ngspice(
+            &deck,
+            "tran 1u 10u 0 1n UIC\nlinearize v(out)",
+            ticks.map(|i| format!("v(out)[{i}]")),
+        );
+        for (tick, sample) in ticks.into_iter().zip(reference) {
+            let actual = transient_voltage(&result, out, f64::from(tick) / 1e6);
+            let decay = (-f64::from(tick)).exp();
+            compare_startup(
+                &format!("{} at {tick} µs", device.replace('\n', ", ")),
+                actual,
+                sample,
+                if charging { 1. - decay } else { decay },
+                1e-6,
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn damped_sine_resolves_the_envelope_before_the_first_cycle() {
     // The 1 µs decay is much shorter than either the 1 ms period or
     // SPICECraft's initial 10 µs step. Give ngspice 1 ns as its maximum.
