@@ -484,12 +484,33 @@ fn solve_real_verified(
         |x| real_residual::verify_candidate(original, x),
         |x| real_residual::correction_rhs(original, x),
         || solve_scaled(&equilibrate(original)?).ok(),
+        |_| false,
     )
 }
 
 pub(super) fn solve_ac_verified(
     original: &impl real_residual::AcSystem,
     solve: impl Fn(&DVector<Complex64>) -> Result<DVector<Complex64>>,
+) -> Result<DVector<Complex64>> {
+    solve_ac_checked(original, solve, |x| {
+        real_residual::ac_residual_is_rounding(original, x)
+    })
+}
+
+/// Like [`solve_ac_verified`] for shortcuts around the pivoted LU. Those
+/// must leave a doubtful solution to it.
+#[cfg(any(test, feature = "experimental-ac-scalar"))]
+pub(super) fn solve_ac_shortcut(
+    original: &impl real_residual::AcSystem,
+    solve: impl Fn(&DVector<Complex64>) -> Result<DVector<Complex64>>,
+) -> Result<DVector<Complex64>> {
+    solve_ac_checked(original, solve, |_| false)
+}
+
+fn solve_ac_checked(
+    original: &impl real_residual::AcSystem,
+    solve: impl Fn(&DVector<Complex64>) -> Result<DVector<Complex64>>,
+    accept: impl Fn(&DVector<Complex64>) -> bool,
 ) -> Result<DVector<Complex64>> {
     solve_verified(
         original.rhs(),
@@ -498,6 +519,7 @@ pub(super) fn solve_ac_verified(
         |x| real_residual::verify_ac_candidate(original, x),
         |x| real_residual::ac_correction_rhs(original, x),
         || None,
+        accept,
     )
 }
 
@@ -508,6 +530,7 @@ fn solve_verified<T: nalgebra::ComplexField, F>(
     verify: impl Fn(&mut DVector<T>) -> Result<()>,
     correction_rhs: impl Fn(&DVector<T>) -> Option<DVector<T>>,
     fallback: impl FnOnce() -> Option<DVector<T>>,
+    accept: impl Fn(&DVector<T>) -> bool,
 ) -> Result<DVector<T>> {
     let lu = factor.as_ref().expect("factorized before verification");
     let mut solution = solve(lu, rhs)?;
@@ -549,6 +572,9 @@ fn solve_verified<T: nalgebra::ComplexField, F>(
         if verify(&mut candidate).is_ok() {
             return Ok(candidate);
         }
+    }
+    if accept(&solution) {
+        return Ok(solution);
     }
     Err(error)
 }

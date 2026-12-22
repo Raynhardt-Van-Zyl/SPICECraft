@@ -20,6 +20,8 @@ mod profile;
 #[cfg(feature = "experimental-ac-scalar")]
 mod scalar;
 
+#[cfg(any(test, feature = "experimental-ac-scalar"))]
+use super::matrix::solve_ac_shortcut;
 use super::{matrix::solve_ac_verified, real_residual::AcSystem, MNAMatrixComplex, SolverConfig};
 use crate::{
     circuit::{
@@ -478,6 +480,10 @@ struct Point<'a> {
 }
 
 impl AcSystem for Point<'_> {
+    fn node_unknowns(&self) -> usize {
+        self.plan.equations.node_unknowns
+    }
+
     fn rhs(&self) -> &DVector<Complex64> {
         &self.plan.equations.rhs
     }

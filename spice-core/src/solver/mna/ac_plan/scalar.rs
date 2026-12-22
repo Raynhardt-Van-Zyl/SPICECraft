@@ -1,6 +1,6 @@
 //! Forward substitution for compiled AC patterns with only singleton blocks.
 
-use super::{divide, solve_ac_verified, Complex64, DVector, Point, Result, SpicError};
+use super::{divide, solve_ac_shortcut, Complex64, DVector, Point, Result, SpicError};
 use faer::sparse::SymbolicSparseColMatRef;
 
 pub(super) struct ScalarPlan {
@@ -76,7 +76,7 @@ impl ScalarPlan {
 
     pub(super) fn solve(&self, point: &Point<'_>) -> Result<DVector<Complex64>> {
         let pattern = point.plan.columns.pattern();
-        solve_ac_verified(point, |rhs| {
+        solve_ac_shortcut(point, |rhs| {
             let mut remaining = rhs.clone();
             let mut solution = DVector::zeros(rhs.len());
             for &Pivot { row, column, slot } in &self.pivots {

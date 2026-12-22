@@ -145,6 +145,8 @@ pub(super) fn verify_candidate(
 
 /// Both dynamic stamps and compiled columns must verify the same equations.
 pub(super) trait AcSystem {
+    /// Unknowns before this one are node voltages, the rest branch currents.
+    fn node_unknowns(&self) -> usize;
     fn rhs(&self) -> &DVector<Complex64>;
     fn sparse_entries(&self) -> impl Iterator<Item = (usize, usize, Complex64)> + '_;
 
@@ -154,6 +156,10 @@ pub(super) trait AcSystem {
 }
 
 impl AcSystem for ComplexEquationSystem {
+    fn node_unknowns(&self) -> usize {
+        self.node_unknowns
+    }
+
     fn rhs(&self) -> &DVector<Complex64> {
         &self.rhs
     }
@@ -514,16 +520,58 @@ pub(super) fn ac_correction_rhs(
 
 fn verify_ac(equations: &impl AcSystem, solution: &DVector<Complex64>) -> Result<()> {
     let rows = ac_residual_rows(equations, solution, equations.sparse_entries())?;
-    for (row, [real, imag]) in rows.iter().enumerate() {
-        let residual = (real.sum + real.correction).abs() + (imag.sum + imag.correction).abs();
-        if residual > RELATIVE_TOLERANCE * (real.magnitude + imag.magnitude) {
-            return Err(SpicError::Solver(format!(
-                "AC solution residual is too large in equation {}",
-                row + 1
-            )));
-        }
+    if let Some(row) = rows.iter().position(|row| !ac_row_is_small(row)) {
+        return Err(SpicError::Solver(format!(
+            "AC solution residual is too large in equation {}",
+            row + 1
+        )));
     }
     Ok(())
+}
+
+/// Both components share one scale.
+fn ac_row_residual([real, imag]: &[RowResidual; 2]) -> f64 {
+    (real.sum + real.correction).abs() + (imag.sum + imag.correction).abs()
+}
+
+fn ac_row_is_small(row: &[RowResidual; 2]) -> bool {
+    ac_row_residual(row) <= RELATIVE_TOLERANCE * (row[0].magnitude + row[1].magnitude)
+}
+
+/// Decide whether every residual that fails the relative test is rounding
+/// noise of the solve. A diode in deep reverse bias can leave a node with a
+/// true current of 1e-200 A. The solve then returns a value near 1e-36 A,
+/// which no relative test of that row alone can accept.
+///
+/// Elimination loses about n ε of the largest terms that a row can have, so
+/// weigh its coefficients with the largest voltage or current of the whole
+/// solution. The absolute limit keeps a wild solution from raising its own
+/// allowance.
+pub(super) fn ac_residual_is_rounding(
+    equations: &impl AcSystem,
+    solution: &DVector<Complex64>,
+) -> bool {
+    // Amperes for a node equation, volts for a branch equation.
+    const ABSOLUTE_LIMIT: f64 = 1e-12;
+    let Ok(rows) = ac_residual_rows(equations, solution, equations.sparse_entries()) else {
+        return false;
+    };
+    let nodes = equations.node_unknowns();
+    let largest = |values: &[Complex64]| values.iter().map(|v| v.norm()).fold(0.0, f64::max);
+    let (voltages, currents) = solution.as_slice().split_at(nodes);
+    let scales = [largest(voltages), largest(currents)];
+    let mut terms: Vec<f64> = equations.rhs().iter().map(|b| b.norm()).collect();
+    for (row, column, a) in equations.sparse_entries() {
+        terms[row] += a.norm() * scales[usize::from(column >= nodes)];
+    }
+    let rounding = rows.len() as f64 * f64::EPSILON;
+    rows.iter().zip(terms).all(|(row, terms)| {
+        ac_row_is_small(row) || {
+            let [real, imag] = row;
+            let residual = ac_row_residual(row) * 2f64.powi(real.exponent.max(imag.exponent));
+            residual <= (rounding * terms).min(ABSOLUTE_LIMIT)
+        }
+    })
 }
 
 #[cfg(test)]
@@ -551,6 +599,55 @@ mod tests {
             assert_eq!(rows[0].unscaled(), Some(1e-40));
         }
         assert_eq!(correction_rhs(&equations, &x).unwrap()[0], 1e-40);
+    }
+
+    #[test]
+    fn only_rounding_noise_passes_after_the_relative_ac_test() {
+        // V1 drives node 1 and a 1 kOhm load. A clamp diode in deep reverse
+        // bias connects it to node 2, which V2 holds at 0 V. The unknowns
+        // are both voltages and both source currents.
+        let g = 1e-212;
+        let system = |drive: f64| {
+            let mut equations = ComplexEquationSystem::new(4);
+            equations.node_unknowns = 2;
+            for (row, column, value) in [
+                (0, 0, 1e-3),
+                (0, 1, -g),
+                (0, 2, 1.),
+                (1, 0, -g),
+                (1, 1, g),
+                (1, 3, 1.),
+                (2, 0, 1.),
+                (3, 1, 1.),
+            ] {
+                equations.matrix_entries.insert((row, column), value.into());
+            }
+            equations.rhs[2] = drive.into();
+            equations
+        };
+        let candidate = |values: [f64; 4]| DVector::from_iterator(4, values.map(Complex64::from));
+
+        let equations = system(1.);
+        let accepts = |values| ac_residual_is_rounding(&equations, &candidate(values));
+        let relative = |values| verify_ac(&equations, &candidate(values)).is_ok();
+        let exact = [1., 0., -1e-3, g];
+        assert!(relative(exact) && accepts(exact));
+        let noisy = [1., 0., -1e-3, 1e-28];
+        assert!(!relative(noisy) && accepts(noisy));
+        for wrong in [
+            [1., 0., -1e-3, 1e-17],
+            [1., 1e-14, -1e-3, 1e-28],
+            [1. + 1e-6, 0., -1e-3, 1e-28],
+            [1., 0., -1.001e-3, 1e-28],
+            [1., 0., -1e-3, f64::NAN],
+        ] {
+            assert!(!accepts(wrong), "{wrong:?}");
+        }
+
+        // A large solution cannot raise its own allowance above 1 pA.
+        let equations = system(1e30);
+        let accepts = |i| ac_residual_is_rounding(&equations, &candidate([1e30, 0., -1e27, i]));
+        assert!(accepts(1e-13) && !accepts(1e-11));
     }
 
     #[test]
