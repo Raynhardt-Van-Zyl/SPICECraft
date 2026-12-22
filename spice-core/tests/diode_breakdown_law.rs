@@ -2,6 +2,7 @@ use spice_core::{
     analysis::DCAnalysis,
     circuit::{elements::Diode, Circuit},
     parser::parse_netlist,
+    solver::{MNAMatrix, MNAMatrixComplex},
 };
 
 fn clamp(deck: &str, bv: f64, rs: f64, nbv: f64) -> Circuit {
@@ -41,7 +42,13 @@ fn voltage_driven_clamp_preserves_signed_branch_current() {
 fn invalid_programmatic_knee_is_not_silently_dropped() {
     for bv in [f64::NAN, 0., 0.5] {
         let c = clamp("V1 in 0 10\nR1 in out 1k", bv, 0., 1.);
-        let error = DCAnalysis::new().run(&c).unwrap_err().to_string();
-        assert!(error.contains("DZ") && error.contains("BV"), "{error}");
+        for error in [
+            DCAnalysis::new().run(&c).unwrap_err(),
+            MNAMatrix::stamp_dc(&c).solve_dc().unwrap_err(),
+            MNAMatrixComplex::stamp_ac(&c, 1e4).solve_ac().unwrap_err(),
+        ] {
+            let error = error.to_string();
+            assert!(error.contains("DZ") && error.contains("BV"), "{error}");
+        }
     }
 }

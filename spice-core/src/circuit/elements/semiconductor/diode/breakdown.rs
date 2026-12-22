@@ -22,6 +22,9 @@ impl Diode {
         let scale = nbv * vt;
         if !(bv.is_finite()
             && bv > 0.
+            && self.rs.is_finite()
+            && self.rs >= 0.
+            && self.n > 0.
             && is.is_finite()
             && is > 0.
             && self.ibv.is_finite()

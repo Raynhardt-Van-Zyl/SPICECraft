@@ -202,31 +202,18 @@ impl DCAnalysis {
                 "DC voltage tolerance must be finite and positive".into(),
             ));
         }
-        let mut has_switches = false;
-        let mut has_jfet = false;
-        for element in circuit.elements() {
-            match element.element_type() {
-                ElementType::VoltageControlledSwitch | ElementType::CurrentControlledSwitch => {
-                    has_switches = true;
-                }
-                // JFETs read their terminal biases directly from node voltages.
-                ElementType::JFET => has_jfet = true,
-                ElementType::Diode => {
-                    // Rust callers can edit the public device fields after
-                    // assembly. An invalid knee must never disable avalanche.
-                    if let Some(d) = element.as_any().downcast_ref::<Diode>() {
-                        if d.bv.is_some() && !d.valid_temperature_model() {
-                            return Err(SpicError::Analysis(format!(
-                                "invalid breakdown parameters for diode '{}' (BV, IBV, NBV)",
-                                d.name
-                            )));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        let has_switches = circuit.elements().iter().any(|e| {
+            matches!(
+                e.element_type(),
+                ElementType::VoltageControlledSwitch | ElementType::CurrentControlledSwitch
+            )
+        });
+        // JFETs read their terminal biases directly from node voltages.
         // Keep branch currents out of this map and make ground explicit.
+        let has_jfet = circuit
+            .elements()
+            .iter()
+            .any(|e| e.element_type() == ElementType::JFET);
         let set_node_bias = |state: &mut ElementState, voltages: &DVector<f64>| {
             state.node_voltages.clear();
             state.node_voltages.insert(0, 0.0);
