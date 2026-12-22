@@ -2,7 +2,7 @@
 use spice_core::{
     analysis::SweepExecutor,
     engine::{AnalysisRequest, SimulationSession},
-    export::write_csv,
+    export::{write_ac_probe_csv, write_csv},
 };
 use std::{
     env,
@@ -13,7 +13,7 @@ use std::{
 };
 
 const HELP: &str = "\
-Usage: spicecraft [--strict] [--workers N] <netlist.cir | ->
+Usage: spicecraft [--strict] [--workers N] [--ac-probe EXPR]... <netlist.cir | ->
 
 Read a UTF-8 SPICE netlist from a file or use - for standard input.
 Write the first inferred analysis as CSV to standard output.
@@ -24,6 +24,10 @@ rejects .INCLUDE and .CONTROL without opening other files.
 
 Use --workers N to run .AC and .STEP PARAM sweeps with up to N workers
 (1 to 256, default 1). Other analyses run serially.
+
+Repeat --ac-probe EXPR for selected columns, e.g. --ac-probe 'V(out)' --ac-probe 'IR(V1)'.
+Requires a single .AC sweep without reports. CSV rows stream in frequency
+order. On a late error the output can contain a partial sweep.
 
 Supported analyses: .OP (default), .DC, .AC, .TRAN, .TF, .NOISE, .PZ, .SENS, .DISTO,
 .STEP PARAM and .STEP TEMP. Use .MEAS with .TRAN, .AC or a single-target .DC sweep.
@@ -59,6 +63,7 @@ struct Request<'a> {
     input: &'a OsStr,
     strict: bool,
     workers: usize,
+    probes: Vec<&'a str>,
 }
 
 impl<'a> Request<'a> {
@@ -67,18 +72,28 @@ impl<'a> Request<'a> {
         // Keep accepting paths that happen to start with a dash.
         if matches!(
             input.to_str(),
-            Some("-h" | "--help" | "--version" | "--workers" | "--strict")
+            Some("-h" | "--help" | "--version" | "--workers" | "--strict" | "--ac-probe")
         ) || input.as_encoded_bytes().starts_with(b"--workers=")
             || input.as_encoded_bytes().starts_with(b"--strict=")
+            || input.as_encoded_bytes().starts_with(b"--ac-probe=")
         {
             return Err(HELP.into());
         }
+        let mut probes = Vec::new();
         let mut strict = false;
         let mut workers = None;
         let mut options = options.iter();
         while let Some(option) = options.next() {
             match option.to_str() {
                 Some("--strict") if !strict => strict = true,
+                Some("--ac-probe") => {
+                    let expr = options
+                        .next()
+                        .and_then(|arg| arg.to_str())
+                        .filter(|expr| !expr.trim().is_empty() && !expr.starts_with("--"))
+                        .ok_or("spicecraft: --ac-probe requires an expression such as V(out)")?;
+                    probes.push(expr);
+                }
                 Some("--workers") if workers.is_none() => {
                     let count = options.next().ok_or(HELP)?;
                     workers = Some(worker_count(count).ok_or_else(|| {
@@ -95,6 +110,7 @@ impl<'a> Request<'a> {
             input,
             strict,
             workers: workers.unwrap_or(1),
+            probes,
         })
     }
 }
@@ -138,6 +154,9 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
     session
         .set_sweep_workers(request.workers)
         .map_err(io::Error::other)?;
+    if !request.probes.is_empty() {
+        return write_ac_probe_csv(writer, &session, &request.probes);
+    }
     let output = session
         .run(AnalysisRequest::Infer)
         .map_err(io::Error::other)?;
