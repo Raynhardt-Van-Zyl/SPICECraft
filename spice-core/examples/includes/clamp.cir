@@ -1,0 +1,7 @@
+.TITLE Rail clamp built from shared parts
+.include parts/clamp.inc
+V1 in 0 10
+R1 in rail 1k
+Xclamp rail clamp
+.op
+.end

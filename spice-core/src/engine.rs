@@ -34,7 +34,10 @@ use crate::{
     circuit::Circuit,
     export::{CsvExporter, RawFileWriter},
     netlist::{assemble_document, AnalysisSpec, NetlistDocument, PreparedNetlist},
-    parser::{parse_prepared_netlist, parse_prepared_netlist_strict, ControlBlock, ParsedNetlist},
+    parser::{
+        parse_prepared_netlist, parse_prepared_netlist_strict,
+        parse_prepared_netlist_strict_with_includes, ControlBlock, IncludeSources, ParsedNetlist,
+    },
     Result, SpicError,
 };
 
@@ -63,6 +66,19 @@ impl SimulationSession {
     /// before assembly. Pass a display path or a label such as `<stdin>`.
     pub fn from_netlist_strict(netlist_text: &str, source_name: &str) -> Result<Self> {
         Self::from_prepared(parse_prepared_netlist_strict(netlist_text, source_name)?)
+    }
+
+    /// Apply the strict checks to a deck with [named include texts](IncludeSources).
+    pub fn from_netlist_strict_with_includes(
+        netlist_text: &str,
+        source_name: &str,
+        includes: &IncludeSources,
+    ) -> Result<Self> {
+        Self::from_prepared(parse_prepared_netlist_strict_with_includes(
+            netlist_text,
+            source_name,
+            includes,
+        )?)
     }
 
     /// Keeps the typed netlist so parameter sweeps can assemble independent DC trials.

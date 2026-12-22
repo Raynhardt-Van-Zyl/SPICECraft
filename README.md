@@ -69,7 +69,20 @@ printf 'I1 0 x 1m\nD1 x 0 Unknown\n.op\n' | cargo run --locked --quiet --bin spi
 Strict mode checks directives, requires declared device models, rejects
 unsupported model parameters such as diode `TCV`, and
 stops at the first `.END`. Put a title on a `.TITLE` or comment line.
-The CLI reads only the requested input. Combine `--strict` with
+The CLI reads only the requested input and any file you bind to an include
+name. For example, the [split clamp](spice-core/examples/includes/clamp.cir)
+takes its subcircuit and diode model from two shared files.
+
+```sh
+cd spice-core/examples/includes
+cargo run --locked --quiet --bin spicecraft -- --strict \
+  --include parts/clamp.inc=parts/clamp.inc \
+  --include parts/diodes.inc=parts/diodes.inc clamp.cir
+```
+
+The rail settles at 5.140889 V. A name on the left matches the path in the
+deck. An include that you did not bind is an error, even if the file exists.
+See [supplied includes](ANALYSES.md#supplied-includes) for the limits. Combine `--strict` with
 `--workers N` in either order before the path or `-`.
 
 The default parser still accepts some undeclared models, skips unrecognized

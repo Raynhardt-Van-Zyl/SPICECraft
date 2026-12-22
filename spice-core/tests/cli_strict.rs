@@ -125,6 +125,72 @@ fn default_and_worker_only_runs_keep_legacy_diode_and_include_handling() {
     assert_eq!(success(stdin(&["--workers", "2", "-"], deck)), baseline);
 }
 
+const INCLUDES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/includes");
+
+#[test]
+fn bound_includes_run_the_split_clamp_from_a_file_or_stdin() {
+    let clamp = format!("parts/clamp.inc={INCLUDES}/parts/clamp.inc");
+    let diodes = format!("./parts/diodes.inc={INCLUDES}/parts/diodes.inc");
+    let path = format!("{INCLUDES}/clamp.cir");
+    let text = fs::read_to_string(&path).unwrap();
+    let args = ["--include", &clamp, "--strict", "--include", &diodes];
+    let csv = success(command().args(args).arg(&path).output().unwrap());
+    let mut rows = csv.lines();
+    assert_eq!(rows.next(), Some("in,rail"));
+    let rail = rows.next().unwrap().split_once(',').unwrap().1;
+    // ngspice 44.2 gives 5.140888698 V for the same clamp in one file.
+    assert!((rail.parse::<f64>().unwrap() - 5.140888698).abs() < 1e-6);
+    assert_eq!(success(stdin(&[&args[..], &["-"]].concat(), &text)), csv);
+
+    // The second source exists next to the first but was not supplied.
+    let output = command().args(&args[..3]).arg(&path).output().unwrap();
+    diagnostic(
+        output,
+        "parts/clamp.inc:2: include source 'parts/diodes.inc' was not supplied",
+        &format!("(included from {path}:2)"),
+    );
+    diagnostic(
+        command().arg("--strict").arg(&path).output().unwrap(),
+        &format!("{path}:2"),
+        "external file access disabled",
+    );
+}
+
+#[test]
+fn include_bindings_are_checked_before_any_output() {
+    let deck = "V1 n 0 1\n.op\n";
+    for args in [
+        &["--include", "a=b", "-"][..],
+        &["--strict", "--include", "-"],
+        &["--strict", "--include", "a", "-"],
+        &["--strict", "--include", "=b", "-"],
+        &["--strict", "--include", "a=", "-"],
+        &["--strict", "--include"],
+        &["--strict", "--include=a=b", "-"],
+    ] {
+        let output = command().args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(!output.stderr.is_empty(), "{args:?}");
+    }
+    let file = format!("{INCLUDES}/parts/diodes.inc");
+    for (bindings, reason) in [
+        (vec!["a=no such file.inc".to_string()], "no such file.inc: "),
+        (vec![format!("../a={file}")], "leaves the source root"),
+        (
+            vec![format!("a={file}"), format!("./a={file}")],
+            "include source 'a' is already defined",
+        ),
+    ] {
+        let mut args = vec!["--strict"];
+        for binding in &bindings {
+            args.extend(["--include", binding]);
+        }
+        args.push("-");
+        diagnostic(stdin(&args, deck), "spicecraft: ", reason);
+    }
+}
+
 #[test]
 fn strict_is_an_optional_flag_before_one_input() {
     let help = success(command().arg("--help").output().unwrap());

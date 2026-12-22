@@ -12,6 +12,7 @@ pub mod expression {
 
 pub use crate::expression::{evaluate_with_params, parse_parameter_value, Expr, ExpressionParser};
 pub use jit::{JitCompiledExpr, JitEvalContext, JitExpressionCache, JitOp, JitOptimizer};
+pub use parser::strict::IncludeSources;
 pub use parser::{
     AcSweep, AnalysisDirective, ControlBlock, ControlCommand, NetlistParser, ParsedNetlist,
 };
@@ -52,7 +53,19 @@ pub fn parse_prepared_netlist(input: &str) -> Result<PreparedNetlist> {
 /// The first .END terminates the input. `source_name` labels diagnostics
 /// only. This function never opens any files.
 pub fn parse_prepared_netlist_strict(input: &str, source_name: &str) -> Result<PreparedNetlist> {
-    parser::strict::prepare(input, source_name)
+    parser::strict::prepare(input, source_name, None)
+}
+
+/// Apply the [strict checks](parse_prepared_netlist_strict) to a deck whose
+/// `.INC` and `.INCLUDE` cards name texts in `includes`. Each card is replaced
+/// by its text before preparation. A name missing from the collection is an
+/// error. This function never opens any files.
+pub fn parse_prepared_netlist_strict_with_includes(
+    input: &str,
+    source_name: &str,
+    includes: &IncludeSources,
+) -> Result<PreparedNetlist> {
+    parser::strict::prepare(input, source_name, Some(includes))
 }
 
 pub fn parse_netlist_file<R: Read>(mut reader: R) -> Result<Circuit> {
