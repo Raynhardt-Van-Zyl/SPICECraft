@@ -80,3 +80,29 @@ numerical comparison. The numbers exclude the Python reader.
 The streamed path retains one frequency per point and one batch of results.
 Both paths solve for the whole circuit. Output volume differs substantially
 between runs, so this comparison makes no claim about solver speed.
+
+## Transient memory and current balance
+
+Run `python3 -B benchmarks/transient_stream.py target/release/spicecraft`
+after building the release CLI. A 1 V linear ramp drives a 1 kΩ, 10 nF
+filter and 28 equal-resistance divider loads. Each run uses a 1 µs initial
+step and maximum step. The steeper 1,024 µs ramp triggers shorter adaptive
+steps, so use the actual sample count when comparing memory.
+
+| Duration (µs) | Samples | Full CSV MiB | Two probes MiB |
+| ---: | ---: | ---: | ---: |
+| 1,024 | 4,093 | 4.66 | 3.49 |
+| 8,192 | 8,193 | 5.87 | 3.50 |
+| 32,768 | 32,769 | 12.81 | 3.48 |
+
+These are single Linux runs on the same host and sampler used for the AC
+comparison above. They cover a fixed circuit and one ramp. Long source event
+lists, solver workspaces and client-side buffering have separate costs.
+
+The script stores only the full run's timestamps and two voltages in a
+temporary file for comparison. Selected timestamps and output voltages must
+match exactly. The signed source current must balance the RC feed, all
+divider loads and node shunts within 1 pA at every sample. At the ramp
+endpoint of duration T the expected voltage is
+`G × (1 − τ/T × (1 − exp(−T/τ)))`, with `G = 1/(1 + R × GMIN)` and
+`τ = G × R × C`. The final voltage must agree within 1 nV.
