@@ -5,9 +5,42 @@ use super::{
 };
 use crate::{
     analysis::{TransientAnalysis, TransientStepCounts},
+    circuit::elements::MutualInductor,
     solver::{mna::TransientWorkspace, IntegrationMethod, TimestepController},
 };
-use std::any::Any;
+use std::{any::Any, collections::HashMap};
+
+// A K card can precede either winding. Check the live, positive L values
+// after the caller has verified the concrete type of every element.
+fn validate_pairs(circuit: &Circuit, pairs: &[&MutualInductor]) -> Option<()> {
+    let mut windings = HashMap::new();
+    for element in circuit.elements() {
+        let device = element.as_ref() as &dyn Any;
+        if let Some(l) = device.downcast_ref::<Inductor>() {
+            if windings
+                .insert(l.name.to_ascii_lowercase(), l.value)
+                .is_some()
+            {
+                return None;
+            }
+        }
+    }
+    for pair in pairs {
+        // Consuming the windings excludes self-coupling and larger groups,
+        // where pairwise bounds alone cannot establish passivity.
+        let a = windings.remove(&pair.inductor1_name.to_ascii_lowercase())?;
+        let b = windings.remove(&pair.inductor2_name.to_ascii_lowercase())?;
+        let stored = pair.mutual_inductance?;
+        // Edits may leave M stale. Also exclude a perfect pair, including
+        // one where rounding erased the leakage inductance.
+        if stored != MutualInductor::pair_value(a, b, pair.coupling_factor)?
+            || stored.abs() >= MutualInductor::pair_value(a, b, 1.)?
+        {
+            return None;
+        }
+    }
+    Some(())
+}
 
 enum Probe {
     Voltage(usize, usize),
@@ -55,12 +88,16 @@ impl PassiveSteps {
         state: &ElementState,
     ) -> Option<Self> {
         let mut storage = Vec::new();
+        let mut pairs = Vec::new();
         for element in circuit.elements() {
             let device = element.as_ref() as &dyn Any;
             let (value, probe) = if let Some(c) = device.downcast_ref::<Capacitor>() {
                 (c.value, Probe::Voltage(c.node_p, c.node_n))
             } else if let Some(l) = device.downcast_ref::<Inductor>() {
                 (l.value, Probe::Current(l.name.to_ascii_lowercase()))
+            } else if let Some(pair) = device.downcast_ref::<MutualInductor>() {
+                pairs.push(pair);
+                continue;
             } else if device
                 .downcast_ref::<VoltageSource>()
                 .is_some_and(|v| v.waveform.is_none())
@@ -87,6 +124,9 @@ impl PassiveSteps {
                 slope: 0.,
                 slope_noise: 0.,
             });
+        }
+        if !pairs.is_empty() {
+            validate_pairs(circuit, &pairs)?;
         }
         (storage.len() >= 2).then_some(Self {
             storage,
@@ -142,7 +182,8 @@ impl PassiveSteps {
 
         // Compare changes in (sqrt(C) * Vc, sqrt(L) * Il). The components
         // share units and a steady, already charged device cannot mask a
-        // large relative error in the changing part of the circuit.
+        // large relative error in the changing part of the circuit. Keep
+        // each winding current visible even when their fluxes nearly cancel.
         let mut difference = 0_f64;
         let mut scale = 0_f64;
         for s in &self.storage {
@@ -236,5 +277,55 @@ impl PassiveSteps {
             Some(h) => (change / speed.max(self.peak_slope * reltol.sqrt())) * (2. / (1. + h / dt)),
             None => reltol,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_disjoint_pairs_with_live_signed_mutual_stamps_enable_trials() {
+        let mut circuit = Circuit::new("two transformers");
+        let pair = |k, mutual| {
+            let mut pair = MutualInductor::new("K1", "lp", "LS", k);
+            pair.mutual_inductance = mutual;
+            Box::new(pair)
+        };
+        let first = circuit.add_element(pair(-0.5, Some(-1.)));
+        let mut state = ElementState::new();
+        for (name, value) in [("LP", 1.), ("Ls", 4.), ("LA", 1.), ("LB", 4.)] {
+            let node = circuit.get_or_create_node(name);
+            circuit.add_element(Box::new(Inductor::new(name, node, 0, value)));
+            state.branch_currents.insert(name.to_ascii_lowercase(), 0.);
+        }
+        let second = circuit.add_element(Box::new(
+            MutualInductor::new("K2", "la", "lb", 0.5).with_mutual_inductance(1.),
+        ));
+        let enabled =
+            |circuit: &Circuit| PassiveSteps::new(circuit, &DVector::zeros(4), &state).is_some();
+        assert!(enabled(&circuit));
+
+        // A live winding edit does not change the stored K stamp.
+        circuit.elements_mut()[1].set_value(2.);
+        assert!(!enabled(&circuit));
+        circuit.elements_mut()[1].set_value(1.);
+        assert!(enabled(&circuit));
+        for (k, mutual) in [
+            (-0.5, Some(1.)),
+            (0.5, None),
+            (0.5, Some(f64::NAN)),
+            (f64::NAN, Some(1.)),
+            (1., Some(2.)),
+            (-1., Some(-2.)),
+        ] {
+            circuit.elements_mut()[first] = pair(k, mutual);
+            assert!(!enabled(&circuit));
+        }
+        circuit.elements_mut()[first] = pair(0.5, Some(1.));
+        // Each individual M is correct, but the two pairs share LP.
+        circuit.elements_mut()[second] =
+            Box::new(MutualInductor::new("K2", "Lp", "lb", 0.5).with_mutual_inductance(1.));
+        assert!(!enabled(&circuit));
     }
 }
