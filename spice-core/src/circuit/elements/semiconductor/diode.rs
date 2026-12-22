@@ -1,4 +1,7 @@
+mod breakdown;
 mod storage;
+
+use breakdown::Breakdown;
 
 use super::depletion::JunctionCapacitance;
 use super::*;
@@ -15,6 +18,12 @@ pub struct Diode {
     pub vt: f64,
     pub n: f64,
     pub rs: f64,
+    /// Reverse breakdown voltage magnitude in volts. Disabled by default.
+    pub bv: Option<f64>,
+    /// Nominal reverse breakdown current in amperes. Defaults to 1 mA.
+    pub ibv: f64,
+    /// Reverse emission coefficient. Defaults to the forward coefficient N.
+    pub nbv: Option<f64>,
     /// Zero-bias depletion capacitance (F) and junction potential (V).
     pub cjo: f64,
     pub vj: f64,
@@ -53,6 +62,9 @@ impl Diode {
             vt,
             n,
             rs: rs.max(0.0),
+            bv: None,
+            ibv: 1e-3,
+            nbv: None,
             cjo: 0.0,
             vj: 1.0,
             m: 0.5,
@@ -111,6 +123,7 @@ impl Diode {
             && nvt > 0.0
             && is.is_finite()
             && (is > 0.0 || self.is == 0.0)
+            && (self.bv.is_none() || self.breakdown((is, nvt)).is_some())
     }
 
     pub fn shockley(&self, vd: f64) -> (f64, f64) {
@@ -125,15 +138,24 @@ impl Diode {
     /// Terminal d²I/dV² and d³I/dV³. Differentiate V = Vj + Rs I(Vj)
     /// implicitly with dVj/dV = a = 1/(1+Rs gj). This also covers Rs=0.
     pub(crate) fn current_derivatives(&self, vd: f64) -> (f64, f64) {
-        let (_, nvt) = self.junction_parameters();
-        let (_, _, gj) = self.junction_solution(vd);
+        let (vj, _, gj) = self.junction_solution(vd);
+        let nvt = self.signed_scale(vj);
         let a = (1.0 + self.rs * gj).recip();
         let second = gj * a.powi(3) / nvt;
         let third = second * a * (3.0 * a - 2.0) / nvt;
         (second, third)
     }
 
-    fn intrinsic(vj: f64, (is, nvt): (f64, f64)) -> (f64, f64) {
+    fn intrinsic(vj: f64, (is, nvt): (f64, f64), reverse: Option<Breakdown>) -> (f64, f64) {
+        if let Some(b) = reverse.filter(|b| vj < -b.knee) {
+            let x = (-vj - b.knee) / b.scale;
+            let magnitude = if x > 700. {
+                (is.ln() + x).exp()
+            } else {
+                is * x.exp()
+            };
+            return (-magnitude, magnitude / b.scale);
+        }
         junction::current_and_slope(vj, is, nvt)
     }
 
@@ -150,6 +172,10 @@ impl Diode {
         }
         let (is, nvt) = self.junction_parameters();
         let previous = old.map_or_else(|| junction::initial_bias(is, nvt), |d| d.voltage);
+        if let Some(b) = self.breakdown((is, nvt)).filter(|b| raw < -b.knee) {
+            let limited = junction::limit_forward(-raw - b.knee, -previous - b.knee, is, b.scale);
+            return -b.knee - limited;
+        }
         junction::limit_forward(raw, previous, is, nvt)
     }
 
@@ -167,7 +193,8 @@ impl Diode {
     /// loses precision when the series resistor drops most of the voltage.
     fn junction_solution(&self, vd: f64) -> (f64, f64, f64) {
         let (is, nvt) = self.junction_parameters();
-        let junction = |v| Self::intrinsic(v, (is, nvt));
+        let reverse = self.breakdown((is, nvt));
+        let junction = |v| Self::intrinsic(v, (is, nvt), reverse);
         if self.rs <= 0.0 {
             let (id, gj) = junction(vd);
             return (vd, id, gj);
@@ -178,6 +205,8 @@ impl Diode {
         // including when most of the terminal voltage drops across Rs.
         let mut vj = if vd > 0.0 {
             vd.min(self.forward_bound(vd, is, nvt, 1.0))
+        } else if let Some(b) = reverse.filter(|b| vd < -b.knee) {
+            b.lower_bound(vd, self.rs, is, 1.)
         } else {
             0.0
         };
@@ -210,7 +239,8 @@ impl Diode {
         if self.tt == 0.0 {
             return (charge, capacitance);
         }
-        let (current, conductance) = Self::intrinsic(vj, self.junction_parameters());
+        let params = self.junction_parameters();
+        let (current, conductance) = Self::intrinsic(vj, params, self.breakdown(params));
         (
             self.tt.mul_add(current, charge),
             self.tt.mul_add(conductance, capacitance),
@@ -220,7 +250,7 @@ impl Diode {
     /// Intrinsic current and charge derivatives for harmonic forcing.
     pub(crate) fn storage_derivatives(&self, vd: f64) -> Option<[(f64, f64); 2]> {
         let (vj, _, gj) = self.junction_solution(vd);
-        let (_, nvt) = self.junction_parameters();
+        let nvt = self.signed_scale(vj);
         let (q2, q3) = self.depletion().derivatives(vj)?;
         let i2 = gj / nvt;
         let i3 = i2 / nvt;
