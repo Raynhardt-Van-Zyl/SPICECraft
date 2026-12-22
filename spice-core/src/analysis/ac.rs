@@ -20,6 +20,13 @@ pub struct ACAnalysis {
     pub sweep_mode: ACSweepMode,
 }
 
+// Only the collecting path may move delivery into the private pool.
+// Streaming callbacks can hold caller-local state.
+enum AcOutput<'a> {
+    Collect(&'a mut Vec<ACResult>),
+    Visit(&'a mut dyn FnMut(ACResult) -> Result<ControlFlow<()>>),
+}
+
 impl ACAnalysis {
     pub fn new(start_freq: f64, end_freq: f64, num_points: usize) -> Self {
         Self {
@@ -179,10 +186,12 @@ impl ACAnalysis {
         executor: &SweepExecutor,
     ) -> Result<Vec<ACResult>> {
         let mut results = Vec::with_capacity(frequencies.len());
-        let _ = Self::visit_frequencies(circuit, frequencies, executor, |point| {
-            results.push(point);
-            Ok(ControlFlow::Continue(()))
-        })?;
+        let _ = Self::execute_frequencies(
+            circuit,
+            frequencies,
+            executor,
+            AcOutput::Collect(&mut results),
+        )?;
         Ok(results)
     }
 
@@ -190,7 +199,16 @@ impl ACAnalysis {
         circuit: &Circuit,
         frequencies: Vec<f64>,
         executor: &SweepExecutor,
-        visit: impl FnMut(ACResult) -> Result<ControlFlow<()>>,
+        mut visit: impl FnMut(ACResult) -> Result<ControlFlow<()>>,
+    ) -> Result<ControlFlow<()>> {
+        Self::execute_frequencies(circuit, frequencies, executor, AcOutput::Visit(&mut visit))
+    }
+
+    fn execute_frequencies(
+        circuit: &Circuit,
+        frequencies: Vec<f64>,
+        executor: &SweepExecutor,
+        mut output: AcOutput<'_>,
     ) -> Result<ControlFlow<()>> {
         let bias = ac_bias(circuit)?;
         let context = |frequency, error| match error {
@@ -203,22 +221,27 @@ impl ACAnalysis {
             if let Some(plan) = AcPlan::compile(circuit) {
                 // The plan owns no device trait objects. Share only its
                 // immutable columns, branch layout and symbolic analysis.
-                return executor.visit_with_state(
-                    frequencies.into_iter(),
-                    visit,
-                    |workspace: &mut SparseSolver, frequency| {
-                        let omega = TAU * frequency;
-                        let solution = plan
-                            .solve(omega, workspace)
-                            .map_err(|error| context(frequency, error))?;
-                        Ok(ACResult {
-                            frequency,
-                            omega,
-                            voltages: plan.equations.node_solution(&solution),
-                            branch_currents: plan.equations.branch_current_solution(&solution),
-                        })
-                    },
-                );
+                let solve = |workspace: &mut SparseSolver, frequency| {
+                    let omega = TAU * frequency;
+                    let solution = plan
+                        .solve(omega, workspace)
+                        .map_err(|error| context(frequency, error))?;
+                    Ok(ACResult {
+                        frequency,
+                        omega,
+                        voltages: plan.equations.node_solution(&solution),
+                        branch_currents: plan.equations.branch_current_solution(&solution),
+                    })
+                };
+                return match output {
+                    AcOutput::Collect(rows) => {
+                        executor.collect_batches(&frequencies, rows, solve)?;
+                        Ok(ControlFlow::Continue(()))
+                    }
+                    AcOutput::Visit(visit) => {
+                        executor.visit_with_state(frequencies.into_iter(), visit, solve)
+                    }
+                };
             }
         }
         // Keep custom stamping on the caller and bound live matrices to one batch.
@@ -233,7 +256,13 @@ impl ACAnalysis {
         });
         executor.visit_with_state(
             systems,
-            visit,
+            |row| match &mut output {
+                AcOutput::Visit(visit) => visit(row),
+                AcOutput::Collect(rows) => {
+                    rows.push(row);
+                    Ok(ControlFlow::Continue(()))
+                }
+            },
             |workspace: &mut SparseSolver, (frequency, omega, mut mna)| {
                 let solution = mna
                     .solve_ac_with_workspace(workspace)
@@ -303,6 +332,9 @@ pub fn octave_freq_points(start: f64, end: f64, points: usize) -> Vec<f64> {
         .map(|i| 2.0_f64.powf(start_log + step * i as f64))
         .collect()
 }
+
+#[cfg(test)]
+mod profile;
 
 #[cfg(test)]
 mod tests {

@@ -133,6 +133,42 @@ impl SweepExecutor {
         .map(|_| ())
     }
 
+    // The compiled AC plan and all frequencies are ready before dispatch.
+    // Enter the private pool once, then fork and join each bounded batch
+    // inside the pool. Preserve slot state and check results in input order.
+    pub(super) fn collect_batches<T, S, F>(
+        &self,
+        values: &[f64],
+        output: &mut Vec<T>,
+        compute: F,
+    ) -> Result<()>
+    where
+        T: Send,
+        S: Default + Send,
+        F: Fn(&mut S, f64) -> Result<T> + Sync + Send,
+    {
+        let Some(pool) = &self.pool else {
+            return self.map_into_with_state(values.iter().copied(), output, compute);
+        };
+        let workers = self.workers();
+        pool.install(|| {
+            let mut states = Vec::with_capacity(workers);
+            states.resize_with(workers, S::default);
+            let mut rows = Vec::with_capacity(workers);
+            for batch in values.chunks(workers) {
+                states
+                    .par_iter_mut()
+                    .zip(batch.par_iter())
+                    .map(|(state, &value)| compute(state, value))
+                    .collect_into_vec(&mut rows);
+                for row in rows.drain(..) {
+                    output.push(row?);
+                }
+            }
+            Ok(())
+        })
+    }
+
     // Deliver each row on the caller thread. A break, callback failure, or
     // failed solve ends delivery before the next input or batch is polled.
     pub(crate) fn visit_with_state<I, T, S, F>(
@@ -240,6 +276,51 @@ mod tests {
                 } else {
                     result.unwrap();
                     assert_eq!(output, (0..8).collect::<Vec<_>>());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn collected_batches_keep_slot_state_and_stop_at_the_earliest_failed_batch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let caller = thread::current().id();
+        let values: Vec<_> = (0..11).map(f64::from).collect();
+        for workers in [1, 3, 4] {
+            let executor = SweepExecutor::new(workers).unwrap();
+            for fail in [true, false] {
+                let calls = AtomicUsize::new(0);
+                let mut rows = Vec::new();
+                let result = executor.collect_batches(
+                    &values,
+                    &mut rows,
+                    |slot: &mut Option<usize>, value| {
+                        let index = value as usize;
+                        if workers == 1 {
+                            assert_eq!(thread::current().id(), caller);
+                        } else {
+                            assert_ne!(thread::current().id(), caller);
+                            assert_eq!(rayon::current_num_threads(), workers);
+                        }
+                        assert_eq!(slot.replace(index), index.checked_sub(workers));
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        if fail && index >= 4 {
+                            return Err(SpicError::Analysis(index.to_string()));
+                        }
+                        Ok(value)
+                    },
+                );
+                if fail {
+                    assert!(matches!(result, Err(SpicError::Analysis(msg)) if msg == "4"));
+                    assert_eq!(rows, values[..4]);
+                    assert_eq!(
+                        calls.load(Ordering::Relaxed),
+                        5_usize.div_ceil(workers) * workers
+                    );
+                } else {
+                    result.unwrap();
+                    assert_eq!(rows, values);
+                    assert_eq!(calls.load(Ordering::Relaxed), values.len());
                 }
             }
         }
