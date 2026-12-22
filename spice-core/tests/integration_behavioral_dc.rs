@@ -5,8 +5,9 @@ use spice_core::{
         DCAnalysis, DCSweepAnalysis, MonteCarloAnalysis, ParamSweepAnalysis, PoleZeroAnalysis,
         TransferFunctionAnalysis, WorstCaseAnalysis,
     },
+    circuit::{elements::BehavioralVoltageSource, Circuit},
     engine::{AnalysisRequest, RunOutput, SimulationSession},
-    parser::parse_netlist,
+    parser::{parse_netlist, Expr},
     solver::MNAMatrix,
     SpicError,
 };
@@ -147,14 +148,17 @@ fn invalid_or_nonlinear_references_report_the_source_and_reason() {
 }
 
 #[test]
-fn differently_cased_node_names_cannot_make_reference_resolution_ambiguous() {
-    let circuit = parse_netlist(
-        ".TITLE Ambiguous node spelling\n\
-         VA input 0 2\n\
-         VB INPUT 0 3\n\
-         B1 out 0 V={V(Input)}\n",
-    )
-    .unwrap();
+fn programmatic_nodes_with_ambiguous_case_are_rejected_by_behavioral_references() {
+    let mut circuit = Circuit::new("Ambiguous node spelling");
+    circuit.get_or_create_node("input");
+    circuit.get_or_create_node("INPUT");
+    let out = circuit.get_or_create_node("out");
+    circuit.add_element(Box::new(BehavioralVoltageSource::new(
+        "B1",
+        out,
+        0,
+        Expr::VoltageAt("Input".into()),
+    )));
     let error = DCAnalysis::new().run(&circuit).unwrap_err().to_string();
 
     assert!(error.contains("B1"), "{error}");

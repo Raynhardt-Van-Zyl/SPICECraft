@@ -105,6 +105,26 @@ fn compare(label: &str, actual: f64, reference: f64, abs: f64, rel: f64) {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn mixed_case_divider_has_a_single_input_net() {
+    let deck = "* One input\nV1 input 0 1\nR1 INPUT Out 1k\nR2 out 0 1k\n";
+    let [input, output] = ngspice(deck, "op", ["v(input)", "v(out)"]);
+    let session = SimulationSession::from_netlist(deck).unwrap();
+    let circuit = session.circuit();
+    let voltages = DCAnalysis::new().run(circuit).unwrap();
+    assert_eq!(voltages.len(), 2);
+    for (node, expected) in [("iNpUt", input), ("OUT", output)] {
+        compare(
+            &format!("mixed-case {node} V"),
+            real_node_value(circuit, &voltages, node).unwrap(),
+            expected,
+            1e-9,
+            0.,
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn divider_operating_point_and_transfer() {
     let mut session = SimulationSession::from_netlist(DIVIDER).unwrap();
     let RunOutput::OperatingPoint { voltages, .. } =

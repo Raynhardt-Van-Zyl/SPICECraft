@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 122 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,778 scalar
+The 123 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,780 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -16,6 +16,7 @@ control commands or output conventions.
 
 | Circuit and measurement | Allowed difference |
 |---|---|
+| Mixed-case divider terminal names, input and output voltage | 1 nV absolute |
 | 9 V divider operating point, transfer gain and port resistances | 1e−8 relative |
 | `.TF I(Vsense)`, gain and both port resistances on 12 linear circuits and one biased diode | 1e−8 relative on linear circuits and 10 ppm on the diode |
 | Loaded and unpowered divider `.SENS V(out)` | 1e−8 relative on bias and source sensitivities, 2 ppm on resistor sensitivities |

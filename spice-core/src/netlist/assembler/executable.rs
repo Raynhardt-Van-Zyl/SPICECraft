@@ -30,7 +30,7 @@ impl<'a> NetlistParser<'a> {
             .map(|definition| (definition.name.clone(), definition))
             .collect();
 
-        let mut flattened = Circuit::new("flattened");
+        let mut flattened = Circuit::for_netlist("flattened");
         let mut node_map: HashMap<String, usize> = HashMap::new();
         node_map.insert("0".to_string(), 0);
         flattened.get_or_create_node("0");
@@ -195,16 +195,10 @@ impl<'a> NetlistParser<'a> {
                                 )
                                 .with_sense_source_name(&sense_key);
                         } else if let Some(sense_source) = voltage_source_defs.get(&sense_key) {
-                            let sense_node_p = nodes::get_or_create_node(
-                                &sense_source.node_p_name,
-                                &mut node_map,
-                                &mut flattened,
-                            );
-                            let sense_node_n = nodes::get_or_create_node(
-                                &sense_source.node_n_name,
-                                &mut node_map,
-                                &mut flattened,
-                            );
+                            let sense_node_p =
+                                flattened.reserve_node_index(&sense_source.node_p_name);
+                            let sense_node_n =
+                                flattened.reserve_node_index(&sense_source.node_n_name);
                             source = source
                                 .with_sense_source(
                                     sense_node_p,
@@ -239,16 +233,10 @@ impl<'a> NetlistParser<'a> {
                                 )
                                 .with_sense_source_name(&sense_key);
                         } else if let Some(sense_source) = voltage_source_defs.get(&sense_key) {
-                            let sense_node_p = nodes::get_or_create_node(
-                                &sense_source.node_p_name,
-                                &mut node_map,
-                                &mut flattened,
-                            );
-                            let sense_node_n = nodes::get_or_create_node(
-                                &sense_source.node_n_name,
-                                &mut node_map,
-                                &mut flattened,
-                            );
+                            let sense_node_p =
+                                flattened.reserve_node_index(&sense_source.node_p_name);
+                            let sense_node_n =
+                                flattened.reserve_node_index(&sense_source.node_n_name);
                             source = source
                                 .with_sense_source(
                                     sense_node_p,
@@ -419,16 +407,10 @@ impl<'a> NetlistParser<'a> {
                                     sense_source.resistance,
                                 );
                             } else if let Some(sense_source) = voltage_source_defs.get(&sense_key) {
-                                let sense_node_p = nodes::get_or_create_node(
-                                    &sense_source.node_p_name,
-                                    &mut node_map,
-                                    &mut flattened,
-                                );
-                                let sense_node_n = nodes::get_or_create_node(
-                                    &sense_source.node_n_name,
-                                    &mut node_map,
-                                    &mut flattened,
-                                );
+                                let sense_node_p =
+                                    flattened.reserve_node_index(&sense_source.node_p_name);
+                                let sense_node_n =
+                                    flattened.reserve_node_index(&sense_source.node_n_name);
                                 switch = switch.with_sense_source(
                                     sense_node_p,
                                     sense_node_n,
