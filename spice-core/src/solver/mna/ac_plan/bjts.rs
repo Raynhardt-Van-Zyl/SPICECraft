@@ -112,10 +112,10 @@ fn an_early_term_can_hide_the_base_diagonal_at_unit_frequency() {
     q.model.tf = 1e-9;
     q.model.mje = 0.;
     q.model.mjc = 0.;
-    let total = -q.ac_charge_slopes(0.5, 0.25)[2];
+    let total = -Bipolar::from(&q).ac_charge_slopes(0.5, 0.25)[2];
     q.model.cje = total * 0.625;
     q.model.cjc = total - q.model.cje;
-    let [be, bc, cross] = q.ac_charge_slopes(0.5, 0.25);
+    let [be, bc, cross] = Bipolar::from(&q).ac_charge_slopes(0.5, 0.25);
     assert!(cross < 0.);
     assert_eq!(cross + (be + bc), 0.);
     let omega = (1..100)

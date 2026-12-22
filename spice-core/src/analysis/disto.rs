@@ -1,7 +1,7 @@
 use super::ac::{ac_bias, ACAnalysis, ACSweepMode};
 use crate::circuit::elements::{
-    CurrentSource, Diode, ElementType, Mosfet, MosfetState, NonlinearMagneticCore, VoltageSource,
-    BJT, JFET,
+    Bipolar, CurrentSource, Diode, ElementType, Mosfet, MosfetState, NonlinearMagneticCore,
+    VoltageSource, JFET,
 };
 use crate::circuit::{Circuit, ElementState};
 use crate::solver::MNAMatrixComplex;
@@ -400,7 +400,13 @@ fn nonlinear_currents(
             })?;
             let port = Port(anode, d.node_n);
             junction(port, port, current, charge);
-        } else if let Some(q) = device.downcast_ref::<BJT>() {
+        } else if let Some(q) = Bipolar::of(element.as_ref()) {
+            let q = q.plain().ok_or_else(|| {
+                SpicError::Analysis(format!(
+                    "distortion of '{}' does not support BJT knee currents or leakage",
+                    element.get_name()
+                ))
+            })?;
             if !q.model.valid_temperature_model() {
                 return Err(invalid());
             }

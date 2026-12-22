@@ -72,7 +72,7 @@ impl BJT {
     /// recombination currents are independent of the Early voltages.
     pub(crate) fn current_derivatives(&self, vbe: f64, vbc: f64) -> [BjtDerivatives; 4] {
         let sign = self.polarity_factor();
-        let JunctionParameters { vt, is, bf, br } = self.model.junction_parameters();
+        let JunctionParameters { vt, is, bf, br, .. } = self.model.junction_parameters();
         let d = self.early();
         let factor = d.factor(vbe, vbc);
         let conductance = |v, scale| Self::junction_terms(sign * v, scale, vt).1;

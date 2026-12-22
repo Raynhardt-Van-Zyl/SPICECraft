@@ -26,9 +26,9 @@ use super::{matrix::solve_ac_verified, real_residual::AcSystem, MNAMatrixComplex
 use crate::{
     circuit::{
         elements::{
-            BehavioralCurrentSource, BehavioralVoltageSource, Capacitor, CurrentSource, Diode,
-            Inductor, Mosfet, MutualInductor, Resistor, VoltageSource, BJT, CCCS, CCVS, JFET, VCCS,
-            VCVS,
+            BehavioralCurrentSource, BehavioralVoltageSource, Bipolar, Capacitor, CurrentSource,
+            Diode, Inductor, Mosfet, MutualInductor, Resistor, VoltageSource, BJT, CCCS, CCVS,
+            JFET, VCCS, VCVS,
         },
         Circuit, ElementState,
     },
@@ -76,7 +76,7 @@ impl AcPlan {
             Coil(&'a Inductor),
             Pair(&'a MutualInductor),
             Junction(usize),
-            Bjt(&'a BJT, f64, f64),
+            Bjt(Bipolar<'a>, f64, f64),
         }
         // Keep every physical branch separate. Even within one transistor
         // several branches can reach the same slot when terminals are tied.
@@ -183,12 +183,12 @@ impl AcPlan {
                     nodes += usize::from(diode.rs > 0.);
                     reactive.push(Reactive::Junction(id));
                 }
-            } else if kind == TypeId::of::<BJT>() {
-                let q = element.as_any().downcast_ref::<BJT>()?;
+            } else if let Some(bipolar) = Bipolar::of(element.as_ref()) {
+                let q = bipolar.device;
                 let state = bias?.bjt_state(id)?;
                 if !state.vbe.is_finite()
                     || !state.vbc.is_finite()
-                    || !q.model.valid_temperature_model()
+                    || !bipolar.valid_temperature_model()
                     || [q.node_c, q.node_b, q.node_e]
                         .into_iter()
                         .any(|n| n >= circuit.node_count())
@@ -199,7 +199,7 @@ impl AcPlan {
                     .into_iter()
                     .any(|c| c != 0.)
                 {
-                    reactive.push(Reactive::Bjt(q, state.vbe, state.vbc));
+                    reactive.push(Reactive::Bjt(bipolar, state.vbe, state.vbc));
                 }
             } else if kind == TypeId::of::<JFET>() {
                 let j = element.as_any().downcast_ref::<JFET>()?;
@@ -302,7 +302,7 @@ impl AcPlan {
                     // differently at another. Preserve repeated tied-pin adds.
                     let active = slopes.map(|c| if c == 0. { 0. } else { 1. });
                     let mask = BJT::ac_susceptances(active, 1.);
-                    let pins = [q.node_c, q.node_b, q.node_e];
+                    let pins = q.nodes();
                     let mut cells = [[None; 3]; 3];
                     for (i, row) in pins.into_iter().enumerate() {
                         for (j, col) in pins.into_iter().enumerate() {

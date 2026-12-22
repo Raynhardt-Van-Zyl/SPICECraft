@@ -1,7 +1,7 @@
 use crate::{
     circuit::elements::{
-        BJTModel, BJTPolarity, Diode, Element, JFETModel, JFETPolarity, MosfetModel,
-        MosfetPolarity, Resistor, JFET, VT,
+        BJTModel, BJTPolarity, BaseCharge, Bipolar, Diode, Element, GummelPoon, JFETModel,
+        JFETPolarity, MosfetModel, MosfetPolarity, Resistor, BJT, JFET, VT,
     },
     circuit::{CurrentControlledSwitch, HystereticSwitch, VoltageControlledSwitch},
     netlist::{switch_hysteresis, ComponentPayload, DiodeBreakdown, ModelSpec, ResistorSpec},
@@ -283,7 +283,62 @@ impl<'a> ModelRegistry<'a> {
         Ok(mos)
     }
 
-    pub(super) fn bjt_model(&self, model_name: &str) -> Result<BJTModel> {
+    /// Terminals in collector, base, emitter and substrate order.
+    pub(super) fn bipolar(
+        &self,
+        name: &str,
+        [c, b, e, substrate]: [usize; 4],
+        model_name: Option<&str>,
+    ) -> Result<Box<dyn Element>> {
+        let mut bjt = BJT::new(name, c, b, e, substrate);
+        let Some(model_name) = model_name else {
+            return Ok(Box::new(bjt));
+        };
+        bjt.model = self.bjt_model(model_name)?;
+        let Some(model) = self.lookup(model_name) else {
+            return Ok(Box::new(bjt));
+        };
+        let value = |names: &[&str], default| model_parameter(model, names).unwrap_or(default);
+        let base = BaseCharge {
+            ikf: value(&["IKF", "IK"], 0.0),
+            ikr: value(&["IKR"], 0.0),
+            ise: value(&["ISE"], 0.0),
+            ne: value(&["NE"], 1.5),
+            isc: value(&["ISC"], 0.0),
+            nc: value(&["NC"], 2.0),
+        };
+        for (field, current) in [
+            ("IKF", base.ikf),
+            ("IKR", base.ikr),
+            ("ISE", base.ise),
+            ("ISC", base.isc),
+        ] {
+            if !current.is_finite() || current < 0.0 {
+                return Err(SpicError::Circuit(format!(
+                    "BJT {field} must be finite and nonnegative in model '{model_name}'"
+                )));
+            }
+        }
+        for (field, emission) in [("NE", base.ne), ("NC", base.nc)] {
+            if !emission.is_finite() || emission <= 0.0 {
+                return Err(SpicError::Circuit(format!(
+                    "BJT {field} must be finite and positive in model '{model_name}'"
+                )));
+            }
+        }
+        if base.is_plain() {
+            return Ok(Box::new(bjt));
+        }
+        let element = GummelPoon::new(bjt, base);
+        if !Bipolar::from(&element).valid_temperature_model() {
+            return Err(SpicError::Circuit(format!(
+                "BJT knee currents or leakage out of range in model '{model_name}'"
+            )));
+        }
+        Ok(Box::new(element))
+    }
+
+    fn bjt_model(&self, model_name: &str) -> Result<BJTModel> {
         // Legacy decks can name a model without defining it. Use the generic
         // NPN only in that case. A declared but invalid model must fail.
         let mut bjt_model = BJTModel::default();
