@@ -207,6 +207,23 @@ remain serial and custom devices retain the original `Element` interface.
 
 ### Seeded Monte Carlo
 
+Use `--monte-carlo NODE --runs N --tolerance FRACTION --seed U64` before the
+input path or `-`. Supply a node name such as `out` and a deck with one
+`.OP` or no analysis. Sweeps, probe options, measurement reports and control
+blocks cannot be combined with this mode. The CLI accepts 1 to 1,000,000
+trials, bounding the voltage vector to 8 MB. Use decimal unsigned integers
+for the count and seed. Give the tolerance and optional `--upper-limit`
+in ordinary decimal or scientific notation. For example, `0.05` gives
+±5% variation and `--upper-limit -2e-3` tests for at most −2 mV.
+
+The [CLI example](README.md#repeat-a-monte-carlo-study) waits for all draws
+to succeed before writing the first CSV row. The columns are zero-based
+`Trial`, integer `Seed`, fractional `Tolerance` and signed node voltage
+`V(out) (V)`. A requested ceiling adds `Upper limit (V)` and `Pass`, which
+is 1 when the voltage is at or below the limit and 0 otherwise. Read the
+seed as an integer to preserve values above 2^53. The Rust exporter is
+`spice_core::export::write_seeded_trials_csv`.
+
 Use the Rust API to repeat a component tolerance study. This example
 reports the fraction of outputs at or below 5.1 V for a divider with ±5%
 variation on both resistors and the independent supply.
