@@ -41,7 +41,7 @@ pub(super) fn bank(n: usize, capacitance: f64) -> Circuit {
     circuit
 }
 
-fn check_cold(circuit: &Circuit, point: &ACResult, frequency: f64) {
+pub(super) fn check_cold(circuit: &Circuit, point: &ACResult, frequency: f64) {
     assert_eq!(point.frequency, frequency);
     assert_eq!(point.omega, TAU * frequency);
     let mut cold = MNAMatrixComplex::stamp_ac(circuit, point.omega);
@@ -187,15 +187,19 @@ fn dc_short_and_overflow_preserve_the_first_cold_error_and_visitor_prefix() {
 }
 
 #[test]
-fn coupled_or_controlled_circuits_and_invalid_coils_keep_ordinary_stamping() {
+fn shared_windings_or_controlled_circuits_and_invalid_coils_keep_ordinary_stamping() {
     let mut circuit = bank(100, 2e-7);
     for value in [-L, f64::NAN, f64::INFINITY] {
         circuit.elements_mut()[0].set_value(value);
         assert!(AcPlan::compile(&circuit).is_none());
     }
     circuit.elements_mut()[0].set_value(L);
+    circuit.add_element(Box::new(
+        MutualInductor::new("K1", "L0", "L1", 0.5).with_mutual_inductance(0.5 * L),
+    ));
+    assert!(AcPlan::compile(&circuit).is_some());
     for device in [
-        Box::new(MutualInductor::new("K1", "L0", "L1", 0.5).with_mutual_inductance(0.5 * L))
+        Box::new(MutualInductor::new("K2", "L2", "l1", -0.5).with_mutual_inductance(-0.5 * L))
             as Box<dyn crate::circuit::Element>,
         Box::new(VCCS::new("G1", 2, 0, 3, 0, 0.001)),
     ] {

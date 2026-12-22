@@ -93,10 +93,14 @@ fn profile_compiled_inductors() {
         .with_sweep_mode(ACSweepMode::Linear)
         .frequencies()
         .unwrap();
-    println!("n,capacitance,stamped_ms,compiled_ms,stamped_mad,compiled_mad,speedup");
+    println!("n,network,stamped_ms,compiled_ms,stamped_mad,compiled_mad,speedup");
     for n in [100, 512, 1024] {
-        for c in [0., 2e-7] {
-            let circuit = inductors::bank(n, c);
+        for network in ["RL", "RLC", "coupled"] {
+            let circuit = match network {
+                "RL" => inductors::bank(n, 0.),
+                "RLC" => inductors::bank(n, 2e-7),
+                _ => couplings::paired_bank(n),
+            };
             let run = |compile: bool| {
                 // Both sweeps start cold and keep a solver across frequencies.
                 // Include plan construction. Exclude report formatting.
@@ -133,7 +137,7 @@ fn profile_compiled_inductors() {
                 median(times.map(|time| (time - center).abs()))
             });
             println!(
-                "{n},{c:e},{stamped:.2},{compiled:.2},{s_mad:.2},{c_mad:.2},{:.2}",
+                "{n},{network},{stamped:.2},{compiled:.2},{s_mad:.2},{c_mad:.2},{:.2}",
                 stamped / compiled
             );
         }

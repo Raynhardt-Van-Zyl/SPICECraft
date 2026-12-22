@@ -234,3 +234,24 @@ These measurements used one pinned Xeon Platinum 8573C CPU with rustc
 | 512 | RLC | 24.71 ± 1.13 | 7.39 ± 0.28 | 3.34× | 3.51× |
 | 1,024 | RL | 55.75 ± 1.26 | 24.01 ± 0.33 | 2.32× | 2.27× |
 | 1,024 | RLC | 47.18 ± 0.50 | 14.81 ± 0.39 | 3.19× | 3.34× |
+
+## Disjoint coupled inductor sweeps
+
+The same [inductor benchmark](#uncoupled-inductor-sweeps) also reports
+`coupled` rows. It pairs adjacent 20 mH windings in each RLC bank, alternating
+the coupling coefficient between +0.5 and −0.5. The final winding remains
+uncoupled. At DC the solver omits both mutual entries and the two inductive
+diagonal terms for each pair. All positive frequencies use the shared
+layout. The [transformer tests](../spice-core/src/analysis/ac/couplings.rs)
+check winding orientation, signed currents and power balance independently.
+
+Two runs used the same pinned CPU and eight-pair protocol described above.
+Other builds shared the host. The table reports wall-time medians ± median
+absolute deviations in milliseconds. The large variation between runs
+limits how well these timings predict performance on another system.
+
+| Unknowns | Pairs | Ordinary | Compiled | Ordinary repeat | Compiled repeat |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 24 | 9.76 ± 3.44 | 2.20 ± 0.31 | 6.54 ± 0.63 | 2.03 ± 0.13 |
+| 512 | 127 | 42.06 ± 9.73 | 15.21 ± 4.48 | 36.27 ± 4.39 | 16.26 ± 5.17 |
+| 1,024 | 255 | 145.98 ± 26.17 | 51.56 ± 14.40 | 60.55 ± 1.80 | 19.37 ± 0.46 |

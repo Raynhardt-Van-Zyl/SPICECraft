@@ -646,20 +646,25 @@ and parameter sweeps of coupling coefficients remain unsupported.
 ## AC and noise
 
 A sparse AC sweep with more than one point can compile its matrix layout
-once when the circuit contains only built-in resistors, capacitors, uncoupled
-inductors and independent sources. At least one capacitor or inductor must
-contribute a frequency-dependent term. The default threshold is 100 unknowns
-including voltage source and inductor currents. The plan retains a constant
-right-hand side, branch indices and compressed columns. Each frequency gets
-its own values and numerical LU. Inductors keep their signed branch currents
-at DC, where their `−jωL` diagonal terms vanish.
+once when the circuit contains only built-in resistors, capacitors,
+inductors, disjoint winding pairs and independent sources. At least one
+capacitor or inductor must contribute a frequency-dependent term. The
+default threshold is 100 unknowns including voltage source and inductor
+currents. The plan retains a constant right-hand side, branch indices and
+compressed columns. Each frequency gets its own values and numerical LU.
+Inductors keep their signed branch currents at DC, where their `−jωL`
+diagonal terms vanish.
 The solver checks every original equation. At DC or exact cancellation it
 factors only the active positions to preserve pivot ordering. A later sweep
 builds a fresh plan so edits are visible.
 
-Mutually coupled windings, controlled sources and custom devices use ordinary
-stamps. The [sparse AC benchmarks](benchmarks/ac_layout.md) show how to
-reproduce the timing and workspace measurements.
+For [K cards](#mutual-inductance), the plan reserves both `−jωM` entries
+of each pair with nonzero mutual inductance. Shared windings, controlled
+sources and custom devices use ordinary stamping. Direct edits to inductor
+values preserve the stored mutual inductance and also use ordinary stamping
+if it differs from `k × √(L1 × L2)`. Reassemble the netlist to recompute it.
+The [sparse AC benchmarks](benchmarks/ac_layout.md) show how to reproduce
+the timing and workspace measurements.
 
 Use `.AC DEC n start stop` for n intervals per decade or `.AC OCT n start stop`
 for n intervals per octave. Both include the start and stop at the last point on
