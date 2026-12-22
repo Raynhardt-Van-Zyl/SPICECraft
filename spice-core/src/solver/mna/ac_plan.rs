@@ -4,6 +4,8 @@
 #[cfg(test)]
 mod diodes;
 #[cfg(test)]
+mod fets;
+#[cfg(test)]
 mod profile;
 
 use super::{matrix::solve_ac_verified, real_residual::AcSystem, MNAMatrixComplex, SolverConfig};
