@@ -179,7 +179,8 @@ impl<'a> NetlistParser<'a> {
                     Err("parameter sweeps do not support .MODEL inside .CONTROL".into());
             }
             if keyword == Some(".MODEL") || sweep_keyword == Some(".MODEL") {
-                model_lines.push(trimmed);
+                let definition = in_subckt.then_some(subcircuit_defs.len());
+                model_lines.push((trimmed, definition));
                 continue;
             }
 
@@ -233,6 +234,11 @@ impl<'a> NetlistParser<'a> {
             }
 
             if upper.starts_with(".SUBCKT") {
+                if in_subckt {
+                    return Err(SpicError::Parse(format!(
+                        "nested .SUBCKT definition inside '{current_subckt_name}' is unsupported"
+                    )));
+                }
                 let parts = Self::split_line_before_comment(trimmed);
                 if parts.len() >= 2 {
                     in_subckt = true;
@@ -264,7 +270,7 @@ impl<'a> NetlistParser<'a> {
         // assemble. Record a sweep rejection while allowing the
         // nominal operating point. Never discard a named or malformed model.
         if prepared && (!params.is_empty() || !step_directives.is_empty()) {
-            model_lines.retain(|line| {
+            model_lines.retain(|(line, _)| {
                 let named = !directive_operands(line).is_empty();
                 if !named && parameter_declarations.is_ok() {
                     parameter_declarations =
@@ -275,7 +281,32 @@ impl<'a> NetlistParser<'a> {
         }
         // Model values can reference globals declared later in the deck.
         // Resolve once for both the typed and source assembly paths.
-        let models = Self::parse_models(&model_lines, &params, review_model)?;
+        // Keep source order through review so strict diagnostics can recover
+        // the original card, including continuation lines, in any scope.
+        let parsed = Self::parse_models(
+            model_lines.iter().map(|&(line, _)| line),
+            &params,
+            review_model,
+        )?;
+        let models = if model_lines.iter().all(|(_, scope)| scope.is_none()) {
+            parsed
+        } else {
+            let mut globals = Vec::new();
+            for ((_, scope), model) in model_lines.into_iter().zip(parsed) {
+                if let Some(index) = scope {
+                    let definition = subcircuit_defs.get_mut(index).ok_or_else(|| {
+                        SpicError::Parse(format!(
+                            "missing .ENDS after local model '{}' in '{current_subckt_name}'",
+                            model.name
+                        ))
+                    })?;
+                    definition.models.push(model);
+                } else {
+                    globals.push(model);
+                }
+            }
+            globals
+        };
         if let Some(node) = disto_output {
             let mut sweeps = analyses.iter_mut().filter_map(|analysis| match analysis {
                 AnalysisDirective::DistoSweep(sweep) => Some(sweep),

@@ -24,6 +24,14 @@ impl<'a> NetlistParser<'a> {
             models,
             ..
         } = self.collect_catalog()?;
+        // This last-resort parser scans the flat source. It cannot
+        // reconstruct lexical model bindings for a subcircuit body.
+        if let Some(definition) = subcircuit_defs.iter().find(|def| !def.models.is_empty()) {
+            return Err(crate::SpicError::Circuit(format!(
+                "legacy assembly cannot preserve local models in subcircuit '{}'",
+                definition.name
+            )));
+        }
         let model_registry = ModelRegistry::from_specs(&models, temperature_c);
         let subcircuit_defs = subcircuit_defs
             .into_iter()

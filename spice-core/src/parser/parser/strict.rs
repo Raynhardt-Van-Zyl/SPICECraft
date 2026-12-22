@@ -6,6 +6,16 @@ use super::{lines, ComponentKind, NetlistParser, PreparedNetlist};
 use crate::{Result, SpicError};
 use std::collections::{HashMap, VecDeque};
 
+// A scope borrows its name from the opening .SUBCKT card. None is global.
+type ModelKinds<'a> = HashMap<Option<&'a str>, HashMap<String, String>>;
+
+fn subcircuit_parameter(field: &str) -> bool {
+    field.contains('=')
+        || field
+            .split_once(':')
+            .is_some_and(|(key, _)| key.eq_ignore_ascii_case("params"))
+}
+
 struct Location {
     first: usize,
     continuations: Vec<(usize, usize)>,
@@ -146,6 +156,12 @@ pub(in crate::parser) fn prepare(input: &str, source: &str) -> Result<PreparedNe
                 }
                 scope = None;
             }
+            ".MODEL" => {
+                if parts.next().is_none() {
+                    return Err(card.error(".MODEL needs a name and device type"));
+                }
+                models.push(card);
+            }
             _ if scope.is_some() => {
                 return Err(card.error(format!(
                     "unsupported directive '{name}' inside a subcircuit"
@@ -155,6 +171,12 @@ pub(in crate::parser) fn prepare(input: &str, source: &str) -> Result<PreparedNe
                 let sub = parts
                     .next()
                     .ok_or_else(|| card.error("missing .SUBCKT name"))?;
+                if let Some(field) = parts.find(|part| subcircuit_parameter(part)) {
+                    return Err(card.field_error(
+                        field,
+                        format!("unsupported parameter '{field}' on .SUBCKT {sub}"),
+                    ));
+                }
                 if definitions
                     .insert(sub.to_uppercase(), location.first)
                     .is_some()
@@ -162,12 +184,6 @@ pub(in crate::parser) fn prepare(input: &str, source: &str) -> Result<PreparedNe
                     return Err(card.error(format!("duplicate .SUBCKT '{sub}'")));
                 }
                 scope = Some(sub);
-            }
-            ".MODEL" => {
-                if parts.next().is_none() {
-                    return Err(card.error(".MODEL needs a name and device type"));
-                }
-                models.push(card);
             }
             ".END" if parts.next().is_none() => {}
             ".TITLE" | ".PARAM" | ".IC" | ".TEMP" => {}
@@ -195,7 +211,7 @@ pub(in crate::parser) fn prepare(input: &str, source: &str) -> Result<PreparedNe
     // Keep the source of each model through evaluation of forward parameter
     // references. The legacy prepared parser can discard bare .MODEL cards
     // in parameter sweeps, so reject them above before indexing this table.
-    let mut kinds = HashMap::new();
+    let mut kinds = ModelKinds::new();
     let catalog = parser.collect_catalog_impl(true, |index, parsed| {
         let card = &models[index];
         let model = parsed.map_err(|(fragment, e)| match e {
@@ -203,7 +219,8 @@ pub(in crate::parser) fn prepare(input: &str, source: &str) -> Result<PreparedNe
             other => other,
         })?;
         let key = model.name.to_uppercase();
-        if kinds.insert(key, model.kind.to_ascii_uppercase()).is_some() {
+        let scope = kinds.entry(card.scope).or_default();
+        if scope.insert(key, model.kind.to_ascii_uppercase()).is_some() {
             return Err(card.error(format!("duplicate .MODEL '{}'", model.name)));
         }
         if let Err((token, reason)) = model_fields::validate(&model.kind, &model.parameters) {
@@ -211,7 +228,7 @@ pub(in crate::parser) fn prepare(input: &str, source: &str) -> Result<PreparedNe
         }
         Ok(model)
     })?;
-    // Resolve forward references only after the complete global table is known.
+    // Resolve forward references only after all scopes have been collected.
     let (_, body) = parser.title_and_body(&catalog.params)?;
     let start = lines.len() - body.len();
     for (index, card) in &devices {
@@ -279,7 +296,7 @@ fn instance_path(scope: &str, devices: &[(usize, Card<'_>)]) -> Option<String> {
 impl Card<'_> {
     fn validate_device(
         &self,
-        models: &HashMap<String, String>,
+        models: &ModelKinds<'_>,
         definitions: &HashMap<String, usize>,
         params: &HashMap<String, f64>,
     ) -> Result<()> {
@@ -287,7 +304,37 @@ impl Card<'_> {
         let fields = NetlistParser::split_line(self.text);
         let name = fields[0];
         let component = ComponentKind::from_designator(name);
+        // A separately defined child never inherits the caller's models.
+        // A local declaration hides the global even if its kind is wrong.
+        let lookup = |model: &str| {
+            let key = model.to_uppercase();
+            let get = |scope| models.get(&scope)?.get(&key);
+            get(self.scope).or_else(|| get(None)).map(String::as_str)
+        };
         let (index, allowed): (usize, &[&str]) = match component {
+            Resistor if fields.len() > 4 => {
+                // Use the assembler's disambiguation for spaced expressions
+                // and either order of the value and model. Retry an unknown
+                // name only to locate it for the missing-model diagnostic.
+                let spec = NetlistParser::parse_resistor(&fields, params, |m| lookup(m).is_some())
+                    .or_else(|err| {
+                        NetlistParser::parse_resistor(&fields, params, |_| true).map_err(|_| err)
+                    })
+                    .map_err(|err| match err {
+                        SpicError::Parse(message) => self.error(message),
+                        other => other,
+                    })?;
+                let Some(model) = spec.model else {
+                    return Ok(());
+                };
+                let (operands, _) = super::values::split_assignment_operand(self.text);
+                let token = operands
+                    .split_whitespace()
+                    .rev()
+                    .find(|s| s.to_uppercase() == model)
+                    .unwrap_or(&model);
+                return self.validate_model(name, token, lookup(&model), &["R", "RES"]);
+            }
             Diode => (3, &["D", "DIODE"]),
             Bjt => (if fields.len() == 6 { 5 } else { 4 }, &["NPN", "PNP"]),
             Mosfet => (5, &["NMOS", "PMOS"]),
@@ -303,6 +350,12 @@ impl Card<'_> {
             CurrentControlledSwitch => (4, &["CSW"]),
             LossyTransmissionLine => return self.validate_lossy_line(&fields, params),
             SubcircuitInstance => {
+                if let Some(&field) = fields[1..].iter().find(|part| subcircuit_parameter(part)) {
+                    return Err(self.field_error(
+                        field,
+                        format!("unsupported parameter override '{field}' on '{name}'"),
+                    ));
+                }
                 let sub = fields.last().unwrap();
                 if !definitions.contains_key(&sub.to_uppercase()) {
                     return Err(
@@ -317,12 +370,6 @@ impl Card<'_> {
         let Some(&model) = fields.get(index) else {
             return Err(self.error(format!("'{name}' requires a declared model")));
         };
-        let Some(kind) = models.get(&model.to_uppercase()) else {
-            return Err(self.field_error(
-                model,
-                format!("'{name}' references undefined model '{model}'"),
-            ));
-        };
         if matches!(
             component,
             Diode | Bjt | VoltageControlledSwitch | CurrentControlledSwitch
@@ -331,7 +378,23 @@ impl Card<'_> {
                 return Err(self.error(format!("unsupported option '{option}' on '{name}'")));
             }
         }
-        if !allowed.contains(&kind.as_str()) {
+        self.validate_model(name, model, lookup(model), allowed)
+    }
+
+    fn validate_model(
+        &self,
+        name: &str,
+        model: &str,
+        kind: Option<&str>,
+        allowed: &[&str],
+    ) -> Result<()> {
+        let Some(kind) = kind else {
+            return Err(self.field_error(
+                model,
+                format!("'{name}' references undefined model '{model}'"),
+            ));
+        };
+        if !allowed.contains(&kind) {
             return Err(self.field_error(
                 model,
                 format!("'{name}' cannot use model '{model}' of type '{kind}'"),

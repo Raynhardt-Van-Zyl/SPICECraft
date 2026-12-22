@@ -1098,6 +1098,57 @@ fn diode_breakdown_clamp_dc_and_ac() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn model_lookup_follows_the_declaring_definition() {
+    // The caller's local declaration must not flow through Xchild into
+    // a separately defined callee. Use mixed case and forward references.
+    let (sources, calls) = (
+        "Ia 0 a 1m\nIb 0 b 1m\nIc 0 c 1m\nId 0 d 1m\n",
+        "X1 a b outer\nX2 c sibling\nX3 d child\n",
+    );
+    for (device, kind, global, outer, sibling, options, tolerance) in [
+        (
+            "D1 p 0",
+            "D",
+            "IS=1n",
+            "IS={leak}",
+            "IS=1e-18",
+            ".param leak=1p",
+            5e-7,
+        ),
+        (
+            "R1 p 0 1k",
+            "R",
+            "TC1=.01",
+            "TC1=.02",
+            "TC1=.03",
+            ".temp 127",
+            2e-8,
+        ),
+    ] {
+        let deck = format!(
+            "* {kind} local and global declarations\n{sources}{calls}\
+             .subckt outer p q\n{device} DX\nXchild q child\n.model dx {kind}({outer})\n.ends\n\
+             .subckt sibling p\n.model DX {kind}({sibling})\n{device} dx\n.ends\n\
+             .subckt child p\n{device} dx\n.ends\n.model DX {kind}({global})\n{options}\n"
+        );
+        let reference = ngspice(&deck, "op", ["v(a)", "v(b)", "v(c)", "v(d)"]);
+        let session = SimulationSession::from_netlist_strict(&deck, "scope.cir").unwrap();
+        let circuit = session.circuit();
+        let bias = DCAnalysis::new().run(circuit).unwrap();
+        for (node, expected) in ["a", "b", "c", "d"].into_iter().zip(reference) {
+            compare(
+                &format!("{kind} scoped model v({node})"),
+                real_node_value(circuit, &bias, node).unwrap(),
+                expected,
+                tolerance,
+                0.,
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn diode_operating_points_with_temp_directive() {
     const CELL: &str = "* Current-driven diode in a subcircuit\nI1 0 out 1m\nX1 out cell\n\
         .SUBCKT cell n\nD1 n 0 DM\n.ENDS\n\

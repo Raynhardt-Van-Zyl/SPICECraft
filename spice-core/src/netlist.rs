@@ -286,6 +286,9 @@ impl DiodeBreakdown {
 pub struct SubcircuitSpec {
     pub name: String,
     pub external_nodes: Vec<String>,
+    /// Models declared here shadow globals within this definition only.
+    /// An instance calling another definition passes only its pins.
+    pub models: Vec<ModelSpec>,
     pub body: Vec<SubcircuitBodySpec>,
 }
 
@@ -302,6 +305,7 @@ impl SubcircuitSpec {
         Self {
             name: name.into(),
             external_nodes,
+            models: Vec::new(),
             body,
         }
     }
