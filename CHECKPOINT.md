@@ -1,16 +1,17 @@
 # SPICECraft engine checkpoint
 
-The [integration preview](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/70)
-contains the combined engine work. Use it to continue development.
+The combined engine work from the
+[integration preview](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/70)
+is on `main`. Branch from `main` to continue development.
 The [roadmap tracker](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/31)
 links each review and milestone. The [v0.0.1 tag](https://github.com/Raynhardt-Van-Zyl/SPICECraft/releases/tag/v0.0.1)
 reproduces the earlier release. The crate version still reads 0.0.1 on
-the preview, so record the Git commit with any measurement.
+`main`, so record the Git commit with any measurement.
 
 ## Resume from a fresh checkout
 
 ```sh
-git clone --branch integration/roadmap-preview https://github.com/Raynhardt-Van-Zyl/SPICECraft.git
+git clone https://github.com/Raynhardt-Van-Zyl/SPICECraft.git
 cd SPICECraft
 git status -sb
 git log -8 --oneline --first-parent
@@ -32,7 +33,7 @@ should count 723 of 1,024 trials at or below 5.1 V.
 ## Verified integration checkpoint
 
 At [f97a2da](https://github.com/Raynhardt-Van-Zyl/SPICECraft/tree/f97a2da55cb575bf7a1b559e531eec666e52d06c)
-the preview includes the engine work through
+the preview included the engine work through
 [#118](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/118).
 The local run passed 1,473 ordinary checks including doctests and
 132 ngspice tests with 2,864 scalar comparisons. The 31 bundled decks
@@ -42,7 +43,7 @@ the [checked response plot](workflows/rc_lowpass/response.svg) with one
 and four workers. The seeded divider replay checked each voltage and
 yield decision. See [NGSPICE.md](NGSPICE.md) for current reference totals.
 
-The preview includes the [diode breakdown model](ANALYSES.md#reverse-diode-breakdown).
+`main` includes the [diode breakdown model](ANALYSES.md#reverse-diode-breakdown).
 Check the original 10 V input with the command below. The nominal output
 is 5.041413 V. The [independent device probes](benchmarks/diode_breakdown.md)
 also cover a separate 5.1 V clamp, temperature, series resistance and
@@ -103,12 +104,12 @@ To isolate an experiment in an existing clone, start with a clean worktree.
 
 ```sh
 git fetch origin
-git worktree add -b experiment/my-change ../spicecraft-experiment origin/integration/roadmap-preview
+git worktree add -b experiment/my-change ../spicecraft-experiment origin/main
 cd ../spicecraft-experiment
 git log --first-parent --oneline -8
 ```
 
-### What to check when extending the preview
+### What to check when extending the engine
 
 | Area | Current boundary | Next evidence |
 | --- | --- | --- |
@@ -120,10 +121,10 @@ git log --first-parent --oneline -8
 | [Seeded Monte Carlo](ANALYSES.md#seeded-monte-carlo) | Prepared sessions reuse private circuits per worker job. Draws, summary statistics and earliest errors follow input order. | Check replay when adding device types, distributions or a different scheduler. Preserve unsigned seed precision and signed voltage thresholds. |
 | [Ordered outputs](ANALYSES.md#sweep-workers) | AC and transient visitors can stop early. Previous callbacks remain observable on cancellation or error. | Check long sweeps for memory growth, partial output and deterministic failure order. |
 
-The preview includes merge-specific wiring in
+`main` includes merge-specific wiring in
 [adeaf61](https://github.com/Raynhardt-Van-Zyl/SPICECraft/commit/adeaf61)
 and [f875108](https://github.com/Raynhardt-Van-Zyl/SPICECraft/commit/f875108).
-When porting the solver changes separately, preserve both per-slot sparse
+When changing these paths, preserve both per-slot sparse
 reuse and shared immutable AC plans. Recheck the combined branch before
 publishing performance numbers.
 
