@@ -844,9 +844,16 @@ fn an_enable_chain_settles_with_every_switch_its_controls_require() {
     let deck = "Vdd p 0 5\nSA p x en 0 M @\nSB p en p 0 M @\nRe en 0 10k\nRc x cc 100\n\
                 Rb cc b 100k\nQ1 cc b e Q\nIe e 0 1m\n.model Q NPN(IS=1e-15 BF=100)\n\
                 .model M SW(RON=1 VT=2.5 VH=.5)\n";
+    // The first Newton trial also puts 2 V on this diode. That must not
+    // close S2, even though opening SB as well would upset the chain.
+    let deck = format!(
+        "{deck}Id 0 d 1\nD1 d 0 DX\n.model DX D(IS=1e-15)\nVp q 0 1\nR1 q a 1k\nS2 a 0 d 0 N\n\
+         .model N SW(RON=1 ROFF=1G VT=.9 VH=.5)\n"
+    );
     for flag in ["", "ON"] {
         let circuit = parse_netlist(&deck.replace('@', flag)).unwrap();
         let bias = DCAnalysis::new().run(&circuit).unwrap();
+        assert!((bias[node(&circuit, "a")] - 1.).abs() < 1e-5);
         assert!((bias[node(&circuit, "en")] - 5. * 1e4 / 10001.).abs() < 1e-7);
         assert!((bias[node(&circuit, "x")] - 4.999).abs() < 1e-7);
     }
@@ -869,5 +876,24 @@ fn restored_flags_do_not_depend_on_the_order_of_the_cards() {
         let bias = DCAnalysis::new().run(&circuit).unwrap();
         assert!((bias[node(&circuit, "s")] - 4.).abs() < 1e-5);
         assert!(bias[node(&circuit, "x2")].abs() < 0.5, "{deck}");
+    }
+}
+
+#[test]
+fn an_overshoot_does_not_latch_a_pair_that_holds_itself() {
+    // Only S1 must close. At its 4 V, inside every band, the cross-coupled
+    // SA and SB stay open, but either one closed would hold the other.
+    let lockout = "Vdd p 0 5\nRs p s 1k\nS1 s x s 0 M\nRc x cc 100\nRb cc b 100k\nQ1 cc b e Q\n\
+                   Ie e 0 1m\n.model Q NPN(IS=1e-15 BF=100)\n.model M SW(RON=1 VT=4 VH=.5)\n";
+    let pair = "Ra s a 100k\nRb2 s b2 100k\nSA p b2 a 0 M\nSB p a b2 0 M\n";
+    for deck in [format!("{lockout}{pair}"), format!("{pair}{lockout}")] {
+        let circuit = parse_netlist(&deck).unwrap();
+        let bias = DCAnalysis::new().run(&circuit).unwrap();
+        for name in ["s", "a", "b2"] {
+            assert!(
+                (bias[node(&circuit, name)] - 4.).abs() < 1e-5,
+                "{name}: {deck}"
+            );
+        }
     }
 }

@@ -176,15 +176,16 @@ ngspice 44.2 ignores `ON` on `W`. Without a band they have no effect. `IC=` and 
 | `.TRAN` | Starts from the operating point. With `UIC`, settled from the flag and the control at time zero |
 
 A solve holds the states until the circuit converges, then changes every switch whose
-control lies outside its band and solves again. An intermediate Newton iterate cannot
-latch a switch, which it can in ngspice. The analysis fails if these changes repeat, as
+control lies outside its band and solves again. An intermediate Newton iterate does
+not latch a switch, which it can in ngspice. The analysis fails if these changes repeat, as
 they do at the operating point of a relaxation oscillator. Run it with `.TRAN ... UIC`.
 A symmetric pair of cross-coupled switches can fail in the same way. Give them opposite
 flags to select one side. If several settled states exist, the result is the one reached
 from the flags, not a search over all. When no solution exists with the switches held,
 an operating point lets them follow the Newton iterates to a state that has one. It then
-restores one flag at a time, as long as the circuit settles with fewer changes. A
-transient step has no such search and returns the convergence error.
+restores flags as long as the circuit settles with fewer changes. In this case an iterate
+can leave a set of switches closed that hold each other, if other switches must also
+change. A transient step has no such search and returns the convergence error.
 
 The [hysteresis tests](spice-core/tests/switch_hysteresis.rs) check both directions of
 a sweep, trials in different orders and worker counts, and an oscillator against its
