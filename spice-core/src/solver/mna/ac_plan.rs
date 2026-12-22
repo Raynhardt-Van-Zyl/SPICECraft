@@ -4,6 +4,8 @@
 #[cfg(test)]
 mod block_profile;
 #[cfg(test)]
+mod controlled;
+#[cfg(test)]
 mod diodes;
 #[cfg(test)]
 mod fets;
