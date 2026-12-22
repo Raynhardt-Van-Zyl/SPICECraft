@@ -1,6 +1,8 @@
 //! Test-only block forward substitution on the active compiled AC pattern.
 //! The caller supplies the private Rayon pool for parallel runs.
 
+mod order;
+
 use super::*;
 use crate::solver::sparse_solver::blocks;
 use rayon::prelude::*;

@@ -24,7 +24,11 @@ def load_bank(n):
 def trace(binary, deck, workers, global_size):
     with tempfile.TemporaryDirectory() as temp:
         logs = Path(temp)
+        # A short sweep may finish and exit_group can kill a late worker
+        # before its PR_SET_NAME. Give already spawned threads time to set
+        # their names at process exit. This trace is never used for timing.
         cmd = ["strace", "-ff", "-qq", "-e", "trace=clone,clone3,prctl",
+               "-e", "inject=exit_group:delay_enter=50ms",
                "-o", str(logs / "trace"), str(binary), "--strict", "--workers", str(workers), "-"]
         run = subprocess.run(cmd, input=deck, capture_output=True, timeout=90,
                              env={**os.environ, "RAYON_NUM_THREADS": str(global_size)})
@@ -41,8 +45,10 @@ def trace(binary, deck, workers, global_size):
         names = [name for line in lines if
                  (name := re.search(r'prctl\(PR_SET_NAME, "spice-sweep-(\d+)"\)\s+= 0', line))]
         expected = 0 if workers == 1 else workers
-        if sorted(int(m[1]) for m in names) != list(range(expected)):
-            raise ValueError(f"missing or unexpected private workers for --workers {workers}")
+        observed = sorted(int(m[1]) for m in names)
+        if observed != list(range(expected)):
+            raise ValueError(f"{binary} --workers {workers} started {len(children)} threads "
+                             f"with private worker indices {observed}, expected {list(range(expected))}")
         return run.stdout, len(children), len(names)
 
 

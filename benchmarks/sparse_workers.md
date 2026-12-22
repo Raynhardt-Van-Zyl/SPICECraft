@@ -16,7 +16,8 @@ changing builds since high-fill factors can take different arithmetic paths.
 ## Reproduce
 
 Use a Linux host with Python 3.10 or newer. The thread study also needs
-strace and permission to trace a child process. Run from the checkout
+strace with delay injection support (tested on 6.13) and permission to
+trace a child process. Run from the checkout
 containing the scripts.
 
 ```sh
@@ -37,8 +38,11 @@ cargo test --locked -p spice-core --test sparse_worker_scope
 
 The [trace runner](sparse_workers.py) counts successful thread starts
 per process, excluding the main thread. It verifies private thread names
-and byte-identical CSV for each circuit. Counts do not imply simultaneous
-CPU use. The [subprocess tests](../spice-core/tests/sparse_worker_scope.rs)
+and byte-identical CSV for each circuit. A short job can exit while a
+worker is still starting. The tracer holds the final `exit_group` call
+for 50 ms to let that worker register its name. It still checks every
+successful thread start and requires the exact private worker indices.
+Thread counts do not imply simultaneous CPU use. The [subprocess tests](../spice-core/tests/sparse_worker_scope.rs)
 independently check that the host can initialize Rayon after a sparse
 operating point, an AC sweep or a biased parallel AC sweep.
 

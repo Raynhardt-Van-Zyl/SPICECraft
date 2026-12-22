@@ -210,9 +210,10 @@ unification. See the [worker checks and measurements](benchmarks/sparse_workers.
 | AC including AC measurement reports | Solve owned complex matrices, extract phasors and signed currents | Generate the grid, compute at most one DC bias, stamp devices in order, evaluate reports |
 | Prepared DC parameter sweep | Assemble and solve each parameter trial with its own circuit and device state | Validate the requested parameter and grid, preserve input order and repetitions |
 | [Seeded Monte Carlo](#seeded-monte-carlo) with an unchanged prepared session | Assemble a private circuit per job and solve a fresh DC bias per trial | Validate inputs, collect signed voltages and compute statistics in trial order |
-| DC source, resistor and temperature sweeps, transients and other analyses | None through this setting | Existing execution and restoration behavior |
+| `.STEP TEMP` and explicit temperature grids on an unchanged prepared session | Assemble a private circuit per job and solve DC at each temperature | Validate the complete grid, retain order and repeated temperatures |
+| `.DC` sweeps including `.DC TEMP`, resistor sweeps, transients and other analyses | None through this setting | Existing execution and restoration behavior |
 
-Each AC call stamps batches of up to N systems. Parameter trials use
+Each AC call stamps batches of up to N systems. Parameter and temperature trials use
 dynamic scheduling, so a trial can run ahead of an earlier failing input.
 The first failure in input order determines the result. No later AC batch
 starts after a failure. Collected results and reports require success.
@@ -410,6 +411,13 @@ order, including repeated temperatures. Use `.STEP TEMP 85 -40 -25` for a signed
 increment. Only points on the decimal grid are included, up to 1,000,000 samples.
 The [netlist](spice-core/examples/diode_temperature.cir) accepts one top-level
 step with an optional `.OP`. The CSV axis is in °C.
+
+On an unchanged prepared session, two or more points may run on
+[private sweep workers](#sweep-workers). Each job reuses its own circuit
+and restores temperatures between trials. With a single point, one worker,
+`SimulationSession::from_parsed` or after `circuit_mut()`, the sweep runs
+on the caller using the live circuit. Direct `ParamSweepAnalysis` calls
+and `.DC TEMP` stay serial. See the [temperature study](benchmarks/temperature.md).
 
 Rust callers can use `Circuit::set_temperature` after adding all elements and
 `Circuit::ambient_temperature_c` to read the setting. New elements keep their own
@@ -742,8 +750,9 @@ and parameter sweeps of coupling coefficients remain unsupported.
 
 A sparse AC sweep with more than one point can compile its matrix layout
 once for built-in resistors, capacitors, inductors, disjoint winding pairs,
-diodes, BJTs, JFETs, MOS1 devices, independent sources and linear controlled
-sources. At least one device must contribute a frequency-dependent term.
+diodes, BJTs, JFETs, MOS1 devices, independent sources, linear controlled
+sources and stationary affine behavioral sources. At least one device
+must contribute a frequency-dependent term.
 The default threshold is 100 unknowns
 including independent and controlled voltage source currents, inductor
 currents and private diode anodes.
@@ -793,6 +802,12 @@ and H controls can refer to a later voltage branch or inductor. Each new
 frequency still solves for the actual control current, including at DC.
 Programmatic F and H devices with unnamed resistive sensing use ordinary
 stamping. See the [controlled-source comparison](benchmarks/controlled_ac.md).
+
+For stationary behavioral sources the checked AC stamp resolves names and
+loads constant coefficients once. B voltage sources add a branch current.
+B current sources add no unknowns. Time-dependent expressions stay on the
+ordinary path, which rejects time mixed with live circuit references.
+See the [affine amplifier comparison](benchmarks/behavioral_ac.md).
 
 For [K cards](#mutual-inductance), the plan reserves both `−jωM` entries
 of each pair with nonzero mutual inductance. Shared windings and custom
