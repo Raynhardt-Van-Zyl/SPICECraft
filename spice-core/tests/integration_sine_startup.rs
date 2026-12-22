@@ -115,3 +115,73 @@ fn supplied_intervals_and_inactive_drives_keep_their_startup_grid() {
         assert_eq!(first(source, run(), None), 50e-9);
     }
 }
+
+#[test]
+fn gate_charge_is_resolved_at_the_drain_voltage_peak() {
+    // Near the sine maximum a small change in Vd can conceal a large
+    // interpolation error in the induced gate voltage.
+    let circuit = parse_netlist(
+        "Vd d 0 SIN(0 2 500k)\nRg g 0 10g\nJ1 d g 0 JM AREA=1.5 M=2\n\
+         .MODEL JM NJF(IS=1e-19 CGS=10p CGD=5p PB=0.8 FC=0.4)",
+    )
+    .unwrap();
+    let gate = circuit.get_node_index("g").unwrap() - 1;
+    let trace = TransientAnalysis::new(1e-6, 1e-9).run(&circuit).unwrap();
+    let peak = trace.time_points.iter().position(|&t| t == 500e-9).unwrap();
+    let vg = trace.voltages[peak][gate];
+    // With the gate nearly floating, Qgs + Qgd stays close to zero.
+    // Above FC*PB = 0.32 V use the forward tangent for the GS junction.
+    let excess = vg - 0.32;
+    assert!(excess > 0.);
+    let gs = 1.6 * (1. - 0.6_f64.sqrt()) + excess * (1. + excess / 1.92) / 0.6_f64.sqrt();
+    let gd = 1.6 * (1. - (1. - (vg - 2.) / 0.8).sqrt());
+    assert!((30e-12 * gs + 15e-12 * gd).abs() < 0.1e-15, "{vg}");
+}
+
+#[test]
+fn adaptive_extrema_follow_signed_frequency_and_phase() {
+    for (frequency, first, sign) in [(1000, 1. / 6., 1.), (-1000, 1. / 3., -1.)] {
+        let circuit =
+            parse_netlist(&format!("V1 in 0 SIN(0 1u {frequency} 0 0 30)\nC1 in 0 1n")).unwrap();
+        let trace = TransientAnalysis::new(1e-3, 10e-6).run(&circuit).unwrap();
+        for (turn, expected) in [(first, sign), (first + 0.5, -sign)] {
+            let time = turn * 1e-3;
+            let index = trace
+                .time_points
+                .iter()
+                .position(|&t| (t - time).abs() < 1e-18)
+                .unwrap_or_else(|| panic!("missing peak at {time} for {frequency} Hz"));
+            assert!((trace.voltages[index][0] - expected * 1e-6).abs() < 1e-15);
+        }
+    }
+}
+
+#[test]
+fn extrema_leave_explicit_grids_and_resolved_intervals_alone() {
+    let circuit = parse_netlist("V1 in 0 SIN(0 1u 1k)\nC1 in 0 1n").unwrap();
+    // The 250 µs extremum falls strictly between two 11 µs grid points.
+    for explicit_max in [true, false] {
+        let mut run = TransientAnalysis::new(300e-6, 11e-6);
+        let max = if explicit_max {
+            Some(11e-6)
+        } else {
+            run.timestep_controller.min_timestep = 11e-6;
+            run.timestep_controller.max_timestep = 11e-6;
+            None
+        };
+        let trace = run.run_window(&circuit, 0., max).unwrap();
+        assert_eq!(trace.time_points.len(), 29);
+        for (i, &t) in trace.time_points.iter().take(28).enumerate() {
+            assert!((t - i as f64 * 11e-6).abs() < 1e-18);
+        }
+    }
+
+    // On a fine adaptive grid the interpolation bound at the peak is
+    // below reltol². Keep the regular 2 µs interval spanning that peak.
+    let mut run = TransientAnalysis::new(300e-6, 10e-6);
+    run.timestep_controller.reltol = 1e-2;
+    run.timestep_controller.max_timestep = 2e-6;
+    let times = run.run(&circuit).unwrap().time_points;
+    let right = times.partition_point(|&time| time < 250e-6);
+    assert!((times[right] - times[right - 1] - 2e-6).abs() < 1e-18);
+}

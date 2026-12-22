@@ -27,9 +27,34 @@ struct SourceEvents {
     // Sines may need a shorter step than the controller floor. Ramps
     // and passive UIC decay retain the ordinary minimum step.
     sines: StepLimits,
+    sine_extrema: Vec<SineExtrema>,
     bounded: StepLimits,
     // One-shot step bounds after a PWL startup or a discontinuity.
     pwl_restarts: Vec<(f64, f64)>,
+}
+
+// Smooth turning points need no Euler restart. Keep one clock per drive,
+// independent of the number of cycles and how soon a visitor may stop.
+struct SineExtrema {
+    frequency: f64,
+    first_turn: f64,
+}
+
+impl SineExtrema {
+    fn new(frequency: f64, phase_deg: f64) -> Self {
+        let phase = (phase_deg % 180.0) * frequency.signum() / 360.0;
+        Self {
+            frequency: frequency.abs(),
+            first_turn: (0.25 - phase).rem_euclid(0.5),
+        }
+    }
+
+    fn next(&self, time: f64) -> f64 {
+        // Extrema repeat every half cycle. Compute each one from the origin
+        // to avoid accumulating roundoff over many cycles.
+        let index = (2.0 * (time * self.frequency - self.first_turn)).floor() + 1.0;
+        (self.first_turn + 0.5 * index) / self.frequency
+    }
 }
 
 /// Keep only the currently visible limits in the inner loop. Delays and
@@ -68,6 +93,33 @@ impl StepLimits {
 }
 
 impl SourceEvents {
+    fn sine_extremum(&self, time: f64, end: f64, controller: &TimestepController) -> Option<f64> {
+        // At a peak, a small net voltage change can hide curvature. Sample
+        // the turning point without creating a short interval next to an
+        // existing sample, a hard event, the output start or the stop time.
+        let min_step = controller.min_timestep;
+        if time == 0.0 || end - time < 2.0 * min_step {
+            return None;
+        }
+        self.sine_extrema
+            .iter()
+            .filter_map(|drive| {
+                let peak = drive.next(time);
+                let left = peak - time;
+                let right = end - peak;
+                if left < min_step || right < min_step {
+                    return None;
+                }
+                // Linear interpolation loses at most ω²·left·right/2 of
+                // the amplitude here. Keep peaks already resolved to the
+                // same order as the initial Euler bound on the drive area.
+                let bound =
+                    (left * drive.frequency) * (right * drive.frequency) * (TAU * TAU / 2.0);
+                (bound > controller.reltol.powi(2)).then_some(peak)
+            })
+            .min_by(f64::total_cmp)
+    }
+
     fn schedule_jumps(&mut self, waveform: &SourceWaveform, times: &[f64]) {
         let SourceWaveform::Pulse { rise, fall, .. } = waveform else {
             return;
@@ -442,6 +494,9 @@ impl TransientAnalysis {
             // events retain independent samples. Never lengthen a retry.
             let increment = dt - roundoff;
             let target = t + increment;
+            if let Some(peak) = events.sine_extremum(t, target.min(boundary), controller) {
+                boundary = peak;
+            }
             let precision = boundary * f64::EPSILON;
             let tolerance = (precision * (accepted_steps + 1) as f64).min(dt * f64::EPSILON.sqrt());
             let aligned = retries == 0
@@ -544,7 +599,7 @@ impl TransientAnalysis {
 
     fn schedule_sine(
         &self,
-        limits: &mut StepLimits,
+        events: &mut SourceEvents,
         waveform: &SourceWaveform,
         name: &str,
         reactive: bool,
@@ -599,7 +654,12 @@ impl TransientAnalysis {
             let resolved = change * reltol > f64::EPSILON * initial.abs()
                 && change * first >= f64::MIN_POSITIVE;
             if damping != 0.0 || resolved {
-                limits.add(0.0, first, first);
+                events.sines.add(0.0, first, first);
+                if damping == 0.0 && delay == 0.0 {
+                    events
+                        .sine_extrema
+                        .push(SineExtrema::new(frequency, phase_deg));
+                }
             }
         }
         if damping != 0.0 {
@@ -626,7 +686,7 @@ impl TransientAnalysis {
                 "transient sine {name} cannot be resolved within the {MAX_STEPS} step limit"
             )));
         }
-        limits.add(start, end, step);
+        events.sines.add(start, end, step);
         Ok(())
     }
 
@@ -655,7 +715,7 @@ impl TransientAnalysis {
 
             if let Some(waveform) = waveform {
                 self.schedule_sine(
-                    &mut events.sines,
+                    &mut events,
                     waveform,
                     element.get_name(),
                     reactive,

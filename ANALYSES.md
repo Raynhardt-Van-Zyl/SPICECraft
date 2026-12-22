@@ -745,6 +745,15 @@ It is skipped if the drive change would lose precision against its bias
 or its incremental area would be subnormal. Explicit `max_step`, fixed
 grids and disabled growth retain their existing intervals.
 
+For these same adaptive drives at zero delay, a small voltage or current
+change across a peak can hide curvature. If the proposed interval spans
+a maximum or minimum, the solver checks the linear interpolation error
+bound `(2πf)² × left × right / 2` as a fraction of amplitude. Here
+`left` and `right` are the times from the extremum to each endpoint.
+The solver samples the extremum if the bound exceeds `reltol²` and both
+intervals meet the normal minimum step. This smooth split preserves the
+integration history.
+
 For [damped sines](spice-core/tests/integration_damped_sine.rs), the controller
 also caps the step at `sqrt(reltol) / |α|`, even at zero frequency when the
 phase produces a changing voltage or current. Reactive circuits also limit
