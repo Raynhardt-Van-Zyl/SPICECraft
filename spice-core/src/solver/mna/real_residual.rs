@@ -340,25 +340,30 @@ pub(super) fn correction_rhs(
 }
 
 // For ordinary scales we can postpone each row's exact power-of-two shift
-// until after summation. With operand exponents in [-200, 200], products
-// are below 2^402 and multiples of 2^-452 after rounding. Even cancellation
-// preserves that grid. A shift of at most 400 bits leaves ample room for
-// summing a usize-sized row, and the smallest nonzero result is >= 2^-852.
-// Thus the shift commutes with every rounding in the original accumulation.
+// until after summation. Bound solution and RHS exponents to [-400, 400]
+// and the sum of the two operand exponents of every product to [-900, 400].
+// This admits small off-diagonal conductances in reverse-biased devices.
+// A rounded product is below 2^402 and an integer multiple of 2^(e - 52),
+// where e is that exponent sum. All intermediate sums and corrections
+// stay on the finest such grid, including after cancellation. Even a
+// usize-sized row has headroom at the top of this range.
 fn ordinary_rows(equations: &EquationSystem, solution: &DVector<f64>) -> Option<Vec<RowResidual>> {
     // This range also excludes the zero/subnormal and nonfinite exponent fields.
     let exponent = |value: f64| ((value.abs().to_bits() >> 52) as i32) - 1023;
-    let bounded = |value: f64| (-200..=200).contains(&exponent(value));
+    let bounded = |e: i32| (-400..=400).contains(&e);
     let n = equations.num_nodes;
     let x = solution.as_slice();
-    if equations.rhs.len() != n || x.len() != n || x.iter().any(|&v| v != 0.0 && !bounded(v)) {
+    if equations.rhs.len() != n
+        || x.len() != n
+        || x.iter().any(|&v| v != 0.0 && !bounded(exponent(v)))
+    {
         return None;
     }
 
     let mut rows = vec![RowResidual::default(); n];
     for (row, &rhs) in rows.iter_mut().zip(equations.rhs.iter()) {
         if rhs != 0.0 {
-            if !bounded(rhs) {
+            if !bounded(exponent(rhs)) {
                 return None;
             }
             row.exponent = exponent(rhs);
@@ -366,20 +371,35 @@ fn ordinary_rows(equations: &EquationSystem, solution: &DVector<f64>) -> Option<
             row.magnitude = rhs.abs();
         }
     }
+    // Use one conservative lower bound for the whole system. It also
+    // covers every RHS entry, without adding a field to the row array.
+    let mut lowest = -400;
     for (i, j, coefficient) in equations.sparse_entries() {
         let row = rows.get_mut(i)?;
         let value = *x.get(j)?;
-        if coefficient != 0.0 {
-            if !bounded(coefficient) {
+        if coefficient != 0.0 && value != 0.0 {
+            // The exponent field of a nonfinite coefficient (1024)
+            // cannot pass the upper bound even with the smallest x.
+            let e = exponent(coefficient);
+            let product = e + exponent(value);
+            if e == -1023 || !(-900..=400).contains(&product) {
                 return None;
             }
-            if value != 0.0 {
-                row.exponent = row.exponent.max(exponent(coefficient) + exponent(value));
-                row.accumulate(-coefficient * value);
-            }
+            lowest = lowest.min(product);
+            row.exponent = row.exponent.max(product);
+            row.accumulate(-coefficient * value);
+        } else if !coefficient.is_finite() {
+            // A zero solution cannot hide an invalid matrix entry.
+            return None;
         }
     }
     for row in &mut rows {
+        // Moving the row scale through every rounded operation is exact
+        // only when even the smallest grid increment stays normal.
+        // 2^(lowest - 52 - row.exponent) must be at least 2^-1022.
+        if row.exponent > lowest + 970 {
+            return None;
+        }
         if row.exponent != i32::MIN {
             let scale = f64::from_bits(((1023 - row.exponent) as u64) << 52);
             row.sum *= scale;
