@@ -1,6 +1,9 @@
 //! Run a netlist or seeded DC study and write the result as CSV.
 use spice_core::{
-    analysis::{dc::voltage_source_loop, MonteCarloAnalysis, SweepExecutor, TransientStepCounts},
+    analysis::{
+        dc::{convergence_failure, voltage_source_loop},
+        MonteCarloAnalysis, SweepExecutor, TransientStepCounts,
+    },
     engine::{AnalysisRequest, SimulationSession},
     export::{
         write_ac_probe_csv, write_csv, write_seeded_trials_csv, write_transient_csv_with_counts,
@@ -321,6 +324,10 @@ fn topology_error(session: &SimulationSession, problem: io::Error) -> io::Error 
 fn simulation_error(session: &SimulationSession, error: SpicError) -> io::Error {
     match error {
         SpicError::SingularMatrix => topology_error(session, io::Error::other(error)),
+        SpicError::ConvergenceFailed { .. } => match convergence_failure(session.circuit()) {
+            Some(report) => io::Error::other(format!("{error}. {report}")),
+            None => io::Error::other(error),
+        },
         _ => io::Error::other(error),
     }
 }

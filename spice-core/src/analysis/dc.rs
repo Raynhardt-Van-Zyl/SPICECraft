@@ -1,8 +1,10 @@
+mod continuation;
 mod fixed_source;
 mod port;
 mod stepping;
 mod transfer;
 mod voltage_loop;
+pub use continuation::convergence_failure;
 pub(super) use port::Port;
 pub use transfer::{TFResult, TransferFunctionAnalysis};
 pub use voltage_loop::voltage_source_loop;
@@ -19,6 +21,7 @@ use crate::netlist::{DcSweepRange, ParameterStep};
 use crate::solver::mna::first_live_source_name;
 use crate::solver::{MNAMatrix, NewtonRaphson};
 use crate::{Result, SpicError};
+use continuation::Progress;
 use nalgebra::DVector;
 use std::collections::{HashMap, HashSet};
 
@@ -124,6 +127,36 @@ pub(super) fn perturb_dc_output(
     samples
 }
 
+type Bias = (DVector<f64>, ElementState);
+
+/// How one Newton run treats its trials.
+struct Iteration<'a> {
+    /// Hysteretic switches that follow every trial instead of being held.
+    released: Option<&'a Latches<'a>>,
+    /// Average later trials with the previous one.
+    averaged: bool,
+    /// Sees each unconverged trial and the one before.
+    watch: &'a mut dyn FnMut(&DVector<f64>, Option<&DVector<f64>>),
+}
+
+/// Linearize with every independent source scaled by `drive`.
+fn stamp_driven(circuit: &Circuit, bias: &ElementState, drive: f64) -> MNAMatrix {
+    if drive == 1.0 {
+        return MNAMatrix::stamp_operating_point(circuit, bias);
+    }
+    MNAMatrix::stamp_real(circuit, None, |id, element, eq| {
+        // A custom stamp may expose a built-in device through as_any().
+        let device = element as &dyn std::any::Any;
+        if let Some(v) = device.downcast_ref::<VoltageSource>() {
+            v.stamp_value(eq, drive * v.value);
+        } else if let Some(i) = device.downcast_ref::<CurrentSource>() {
+            i.stamp_value(eq, drive * i.value);
+        } else {
+            element.stamp_operating_point(eq, bias, id);
+        }
+    })
+}
+
 pub struct DCAnalysis {
     pub newton: NewtonRaphson,
 }
@@ -180,19 +213,49 @@ impl DCAnalysis {
         &self,
         circuit: &Circuit,
         latches: &HashMap<usize, bool>,
-    ) -> Result<(DVector<f64>, ElementState)> {
+    ) -> Result<Bias> {
         let mut initial = ElementState::new();
         initial.switch_latches.clone_from(latches);
         let mut advanced = false;
-        let result = self.solve_bias(circuit, initial, |bias, previous| {
+        let result = self.solve_bias(circuit, initial.clone(), |bias, previous| {
             advanced = previous.is_some();
             Ok(MNAMatrix::stamp_operating_point(circuit, bias))
         });
         // A full-rank first solve can drive a cutoff channel so far that
         // its next tangent loses smaller conductances to roundoff.
-        match result {
+        let result = match result {
             Err(SpicError::SingularMatrix) if advanced => {
                 stepping::recover(self, circuit).ok_or(SpicError::SingularMatrix)
+            }
+            result => result,
+        };
+        self.or_continue(result, advanced, circuit, &initial, |bias, _, drive| {
+            Ok(stamp_driven(circuit, bias, drive))
+        })
+    }
+
+    /// Try continuation after a failed Newton iteration, then settle the
+    /// hysteretic switches. The original error survives a failed recovery.
+    /// A matrix that is singular before the first solve has no remedy here.
+    pub(super) fn or_continue(
+        &self,
+        result: Result<Bias>,
+        advanced: bool,
+        circuit: &Circuit,
+        initial: &ElementState,
+        mut stamp: impl FnMut(&ElementState, Option<&DVector<f64>>, f64) -> Result<MNAMatrix>,
+    ) -> Result<Bias> {
+        match result {
+            Err(e) if advanced && continuation::can_recover(&e) => {
+                let mut progress = Progress::default();
+                continuation::recover(self, circuit, initial, &mut progress, &mut stamp)
+                    .and_then(|bias| {
+                        self.settle_latches(circuit, bias, |bias, previous| {
+                            stamp(bias, previous, 1.0)
+                        })
+                        .ok()
+                    })
+                    .ok_or(e)
             }
             result => result,
         }
@@ -206,7 +269,7 @@ impl DCAnalysis {
         circuit: &Circuit,
         state: ElementState,
         mut stamp: impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
-    ) -> Result<(DVector<f64>, ElementState)> {
+    ) -> Result<Bias> {
         let latches = Latches::of(circuit);
         if latches.is_empty() {
             return self.solve_held(circuit, state, stamp);
@@ -235,7 +298,7 @@ impl DCAnalysis {
         latches: &Latches<'_>,
         initial: ElementState,
         mut stamp: impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
-    ) -> Option<(DVector<f64>, ElementState)> {
+    ) -> Option<Bias> {
         let first = latches.held(&initial);
         let changes = |states: &[bool]| states.iter().zip(&first).filter(|(a, b)| a != b).count();
         let mut settled = self
@@ -295,9 +358,9 @@ impl DCAnalysis {
     pub(super) fn settle_latches(
         &self,
         circuit: &Circuit,
-        (mut solution, mut state): (DVector<f64>, ElementState),
+        (mut solution, mut state): Bias,
         mut stamp: impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
-    ) -> Result<(DVector<f64>, ElementState)> {
+    ) -> Result<Bias> {
         let latches = Latches::of(circuit);
         if latches.is_empty() {
             return Ok((solution, state));
@@ -328,19 +391,38 @@ impl DCAnalysis {
         circuit: &Circuit,
         state: ElementState,
         stamp: impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
-    ) -> Result<(DVector<f64>, ElementState)> {
+    ) -> Result<Bias> {
         self.solve_released(circuit, state, None, stamp)
+    }
+
+    fn solve_released(
+        &self,
+        circuit: &Circuit,
+        state: ElementState,
+        released: Option<&Latches<'_>>,
+        stamp: impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
+    ) -> Result<Bias> {
+        let iteration = Iteration {
+            released,
+            averaged: true,
+            watch: &mut |_, _| {},
+        };
+        self.iterate(circuit, state, iteration, stamp)
     }
 
     // Released latches follow every iterate, and convergence also requires
     // that none of them changed after the last solve.
-    fn solve_released(
+    fn iterate(
         &self,
         circuit: &Circuit,
         mut state: ElementState,
-        released: Option<&Latches<'_>>,
+        Iteration {
+            released,
+            averaged,
+            watch,
+        }: Iteration<'_>,
         mut stamp: impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
-    ) -> Result<(DVector<f64>, ElementState)> {
+    ) -> Result<Bias> {
         if !self.newton.vntol.is_finite() || self.newton.vntol <= 0.0 {
             return Err(SpicError::Analysis(
                 "DC voltage tolerance must be finite and positive".into(),
@@ -384,7 +466,8 @@ impl DCAnalysis {
                 // A current source driving a reverse-blocking junction can
                 // put I/gmin on a node before breakdown. Averaging that raw
                 // iterate into the next solve defeats the diode's own limit.
-                if iteration >= 4 && !reverse_limited && max_delta >= self.newton.vntol {
+                if averaged && iteration >= 4 && !reverse_limited && max_delta >= self.newton.vntol
+                {
                     solution = prev.zip_map(&solution, f64::midpoint);
                 }
             }
@@ -433,6 +516,7 @@ impl DCAnalysis {
                 return Ok((solution, state));
             }
 
+            watch(&solution, previous.as_ref());
             previous = Some(solution);
         }
 
