@@ -46,6 +46,53 @@ proptest! {
     }
 }
 
+proptest! {
+    #[test]
+    fn mixed_scales_match_the_original_row_bits(
+        solution_exp in -400_i32..=400,
+        product_exp in -400_i32..=400,
+        rhs_exp in -400_i32..=400,
+        terms in prop::collection::vec((any::<bool>(), 0_u64..1 << 52), 9),
+    ) {
+        let number = |i: usize, exp: i32| {
+            let (negative, fraction) = terms[i];
+            f64::from_bits(((negative as u64) << 63) | (((exp + 1023) as u64) << 52) | fraction)
+        };
+        let mut system = EquationSystem::new(4);
+        system.rhs[0] = number(0, rhs_exp);
+        let mut x = DVector::zeros(4);
+        for (j, (xe, pe)) in [(solution_exp, product_exp), (-solution_exp, -product_exp),
+                              (400, -400), (-400, 400)].into_iter().enumerate() {
+            x[j] = number(j + 1, xe);
+            system.matrix_entries.insert((0, j), number(j + 5, pe - xe));
+        }
+        assert_same_rows(&system, &x, true);
+    }
+}
+
+#[test]
+fn the_product_range_controls_the_fast_path() {
+    let pow = |e| 2.0_f64.powi(e);
+    for (a, x, b, fast) in [
+        (pow(-800), pow(400), pow(400), true),
+        (pow(800), pow(-400), pow(-400), true),
+        (pow(-800).next_down(), pow(400), 0., false),
+        (pow(801), pow(-400), 0., false),
+        (pow(401), 0., pow(401), false),
+        (pow(-401), 1., 0., false),
+        (pow(401), 1., 0., false),
+        (f64::MAX, -0., 0., true),
+        (f64::from_bits(1), 0., 0., true),
+        (f64::from_bits(1), pow(400), 0., false),
+        (1.5e-68, 3.3, 1e-14, true),
+    ] {
+        let mut system = EquationSystem::new(1);
+        system.rhs[0] = b;
+        system.matrix_entries.insert((0, 0), a);
+        assert_same_rows(&system, &DVector::from_element(1, x), fast);
+    }
+}
+
 #[test]
 fn cancellation_at_the_scale_limits_and_extreme_fallbacks() {
     let tiny = f64::from_bits(1);
@@ -55,8 +102,8 @@ fn cancellation_at_the_scale_limits_and_extreme_fallbacks() {
         (hi, lo, hi, true),
         (lo, hi, lo, true),
         (1., -0., -0., true),
-        (lo.next_down(), 1., 1., false),
-        (hi.next_up(), 1., 1., false),
+        (lo.next_down(), 1., 1., true),
+        (hi.next_up(), 1., 1., true),
         (1., tiny, 1., false),
         (tiny, 1., 1., false),
         (1., 1., tiny, false),

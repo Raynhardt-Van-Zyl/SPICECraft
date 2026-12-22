@@ -340,25 +340,30 @@ pub(super) fn correction_rhs(
 }
 
 // For ordinary scales we can postpone each row's exact power-of-two shift
-// until after summation. With operand exponents in [-200, 200], products
-// are below 2^402 and multiples of 2^-452 after rounding. Even cancellation
+// until after summation. Bound the sum of the coefficient and solution
+// exponents to [-400, 400]. This keeps small conductances eligible even
+// when a coefficient by itself is far outside ordinary solution scales.
+// Products are below 2^402 and multiples of 2^-452 after rounding. Cancellation
 // preserves that grid. A shift of at most 400 bits leaves ample room for
 // summing a usize-sized row, and the smallest nonzero result is >= 2^-852.
 // Thus the shift commutes with every rounding in the original accumulation.
 fn ordinary_rows(equations: &EquationSystem, solution: &DVector<f64>) -> Option<Vec<RowResidual>> {
     // This range also excludes the zero/subnormal and nonfinite exponent fields.
     let exponent = |value: f64| ((value.abs().to_bits() >> 52) as i32) - 1023;
-    let bounded = |value: f64| (-200..=200).contains(&exponent(value));
+    let bounded = |e: i32| (-400..=400).contains(&e);
     let n = equations.num_nodes;
     let x = solution.as_slice();
-    if equations.rhs.len() != n || x.len() != n || x.iter().any(|&v| v != 0.0 && !bounded(v)) {
+    if equations.rhs.len() != n
+        || x.len() != n
+        || x.iter().any(|&v| v != 0.0 && !bounded(exponent(v)))
+    {
         return None;
     }
 
     let mut rows = vec![RowResidual::default(); n];
     for (row, &rhs) in rows.iter_mut().zip(equations.rhs.iter()) {
         if rhs != 0.0 {
-            if !bounded(rhs) {
+            if !bounded(exponent(rhs)) {
                 return None;
             }
             row.exponent = exponent(rhs);
@@ -369,14 +374,19 @@ fn ordinary_rows(equations: &EquationSystem, solution: &DVector<f64>) -> Option<
     for (i, j, coefficient) in equations.sparse_entries() {
         let row = rows.get_mut(i)?;
         let value = *x.get(j)?;
-        if coefficient != 0.0 {
-            if !bounded(coefficient) {
+        if coefficient != 0.0 && value != 0.0 {
+            // For a bounded solution exponent, the reserved exponent
+            // fields of a nonfinite or subnormal coefficient (1024 or
+            // -1023 after subtracting the bias) cannot pass this test.
+            let product = exponent(coefficient) + exponent(value);
+            if !bounded(product) {
                 return None;
             }
-            if value != 0.0 {
-                row.exponent = row.exponent.max(exponent(coefficient) + exponent(value));
-                row.accumulate(-coefficient * value);
-            }
+            row.exponent = row.exponent.max(product);
+            row.accumulate(-coefficient * value);
+        } else if !coefficient.is_finite() {
+            // A zero solution cannot hide an invalid matrix entry.
+            return None;
         }
     }
     for row in &mut rows {
