@@ -228,7 +228,7 @@ fn median_ns_per_row(system: &EquationSystem, x: &DVector<f64>) -> [f64; 2] {
     };
     let mut samples = [[0.; 2]; 7];
     for (round, pair) in samples.iter_mut().enumerate() {
-        for i in [round % 3, (round + 1) % 3, (round + 2) % 3] {
+        for i in [round % 2, 1 - round % 2] {
             pair[i] = measure(i == 1);
         }
     }
