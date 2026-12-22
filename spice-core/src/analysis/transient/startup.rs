@@ -95,7 +95,9 @@ pub(super) fn passive_decay(circuit: &Circuit, state: &ElementState, reltol: f64
     let mut grounded = fixed.clone();
     let mut storage = None;
     for element in circuit.elements() {
-        let device = element.as_any();
+        // A custom element can expose a built-in model via as_any()
+        // while providing different DC and transient equations.
+        let device = element.as_ref() as &dyn std::any::Any;
         if let Some(v) = device.downcast_ref::<VoltageSource>() {
             if v.waveform.is_some() {
                 return None;

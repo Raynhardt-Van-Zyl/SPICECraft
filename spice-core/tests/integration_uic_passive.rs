@@ -125,3 +125,62 @@ fn overflowing_companion_bound_keeps_a_representable_coarse_step() {
     assert_eq!(samples[1].0, 1.);
     assert!((samples[1].1 / 1e306 - 0.5).abs() < 1e-10);
 }
+
+#[test]
+fn resistor_view_of_a_custom_load_does_not_enable_a_dc_probe_or_change_startup() {
+    use spice_core::{
+        circuit::{elements::Resistor, Element, ElementState, ElementType},
+        stamping::{ComplexEquationSystem, EquationSystem},
+    };
+    use std::{any::Any, cell::Cell, rc::Rc};
+
+    struct CustomLoad {
+        model: Resistor,
+        probes: Rc<Cell<usize>>,
+    }
+
+    impl Element for CustomLoad {
+        fn element_type(&self) -> ElementType {
+            ElementType::Resistor
+        }
+        fn get_nodes(&self) -> Vec<usize> {
+            self.model.get_nodes()
+        }
+        fn get_name(&self) -> &str {
+            self.model.get_name()
+        }
+        fn as_any(&self) -> &dyn Any {
+            &self.model
+        }
+        fn stamp_dc(&self, eq: &mut EquationSystem) {
+            self.probes.set(self.probes.get() + 1);
+            self.model.stamp_dc(eq);
+        }
+        fn stamp_operating_point(&self, eq: &mut EquationSystem, _: &ElementState, _: usize) {
+            self.model.stamp_dc(eq);
+        }
+        fn stamp_ac(&self, eq: &mut ComplexEquationSystem, omega: f64) {
+            self.model.stamp_ac(eq, omega);
+        }
+        fn stamp_transient(&self, eq: &mut EquationSystem, _: f64, _: &ElementState) {
+            // The device doubles its conductance after the initial solve.
+            self.model.stamp_dc(eq);
+            self.model.stamp_dc(eq);
+        }
+    }
+
+    let mut circuit = parse_netlist("I1 0 out 1m\nC1 out 0 1n\n").unwrap();
+    let out = circuit.get_node_index("out").unwrap();
+    let probes = Rc::new(Cell::new(0));
+    circuit.add_element(Box::new(CustomLoad {
+        model: Resistor::new("Rcustom", out, 0, 1e3),
+        probes: Rc::clone(&probes),
+    }));
+    let result = TransientAnalysis::new(TAU, TAU)
+        .run_window_with_startup(&circuit, 0., None, TransientStartup::UseInitialConditions)
+        .unwrap();
+    assert_eq!(probes.get(), 0);
+    assert_eq!(result.time_points, [0., TAU]);
+    // Euler adds C/h = 1 mS to the custom load's 2 mS.
+    assert!((result.voltages[1][out - 1] - 1. / 3.).abs() < 1e-9);
+}
