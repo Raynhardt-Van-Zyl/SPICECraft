@@ -7,6 +7,7 @@ mod models;
 mod prepass;
 mod resistors;
 mod sources;
+pub(super) mod strict;
 pub(crate) mod types;
 mod values;
 
@@ -85,7 +86,10 @@ impl<'a> NetlistParser<'a> {
     }
 
     pub fn parse_prepared_document(&mut self) -> Result<PreparedNetlist> {
-        let mut catalog = self.collect_prepared_catalog()?;
+        self.prepare_catalog(self.collect_prepared_catalog()?)
+    }
+
+    fn prepare_catalog(&self, mut catalog: catalog::NetlistCatalog) -> Result<PreparedNetlist> {
         let declarations = std::mem::replace(&mut catalog.parameter_declarations, Ok(Vec::new()));
         let step = Self::prepare_parameter_step(&catalog.step_directives).and_then(|step| {
             match (&step, &catalog.incompatible_step_analysis) {

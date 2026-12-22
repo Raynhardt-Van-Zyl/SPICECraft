@@ -146,6 +146,7 @@ impl<'a> super::NetlistParser<'a> {
     pub(super) fn parse_models(
         lines: &[&str],
         params: &HashMap<String, f64>,
+        mut review: impl FnMut(usize, Result<ModelSpec>) -> Result<ModelSpec>,
     ) -> Result<Vec<ModelSpec>> {
         if lines.is_empty() {
             return Ok(Vec::new());
@@ -165,6 +166,8 @@ impl<'a> super::NetlistParser<'a> {
                     source_line: line.to_string(),
                 })
             })
+            .enumerate()
+            .map(|(index, model)| review(index, model))
             .collect()
     }
 
