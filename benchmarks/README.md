@@ -1,5 +1,7 @@
 # Ordered AC and parameter sweeps
 
+The [sparse worker study](sparse_workers.md) checks global and private
+thread starts and measures dense coupling alongside independent loads.
 The [first CPU measurements](baseline.md) include wins and regressions.
 For the compiled path see [AC layout, solver phases and workspace](ac_layout.md).
 The [opt-in triangular AC solver](ac_scalar.md) includes full CLI measurements

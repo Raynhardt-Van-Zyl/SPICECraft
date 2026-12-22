@@ -13,6 +13,8 @@ categories.workspace = true
 [features]
 # Multi-RHS sparse LU may round differently on high-fill networks.
 experimental-dc-batch = []
+# Restore faer's internal parallelism, which can start the global Rayon pool.
+parallel-faer = ["faer/rayon"]
 # Verified scalar substitution on triangular compiled AC sweeps can round differently from LU.
 experimental-ac-scalar = []
 
