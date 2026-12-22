@@ -1,0 +1,63 @@
+name: Independent reference checks
+
+on:
+  push:
+    branches: [main, integration/roadmap-preview]
+  pull_request:
+    paths:
+      - '.github/workflows/ngspice.yml'
+      - 'scripts/reference_counts.py'
+      - 'Cargo.*'
+      - 'NGSPICE.md'
+      - 'spice-core/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ngspice-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    name: ngspice 44.2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Prepare a pinned independent simulator
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 --max-time 60 \
+            https://deb.debian.org/debian/pool/main/n/ngspice/ngspice_44.2+ds-1_amd64.deb \
+            --output ngspice.deb
+          echo '4d76721dd91416055b1088cfc58626d4db47b91afda7c73258c0968ba6e4d24e  ngspice.deb' | sha256sum --check -
+          dpkg-deb --extract ngspice.deb reference
+          binary="$RUNNER_TEMP/reference/usr/bin/ngspice"
+          if ! "$binary" --version; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libxaw7 libxft2 libgomp1 libreadline8t64
+            "$binary" --version
+          fi
+          echo "NGSPICE=$binary" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - name: Run every independent comparison and check coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/reference.log"
+          if ! cargo test --locked -p spice-core --test ngspice_reference -- \
+            --ignored --nocapture --test-threads=1 > "$log" 2>&1; then
+            tail -n 120 "$log"
+            exit 1
+          fi
+          python3 scripts/reference_counts.py "$log" | tee -a "$GITHUB_STEP_SUMMARY"
