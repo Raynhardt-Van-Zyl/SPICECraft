@@ -111,7 +111,8 @@ target/release/spicecraft --strict --workers 4 --monte-carlo out \
 For this seed, 723 of 1,024 trials pass (70.6%). Changing the worker count
 to 1 reproduces the same rows. The supply varies along with the resistors.
 Use [the study guide](ANALYSES.md#seeded-monte-carlo) for the draw sequence,
-supported devices, CSV columns and limits.
+supported devices, CSV columns and limits. The [Python divider client](workflows/divider_yield)
+replays every draw against the analytical divider equation and reports yield.
 
 ## Stream selected AC probes
 
