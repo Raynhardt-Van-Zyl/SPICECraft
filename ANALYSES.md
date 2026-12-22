@@ -3,7 +3,85 @@
 The kernel is pre-alpha. The checks below exercise specific models and operating ranges.
 They do not establish compatibility with every SPICE dialect or process model.
 
+## Strict input
+
+The CLI flag `--strict` and `SimulationSession::from_netlist_strict(text, source_name)`
+use the same checks as `parser::parse_prepared_netlist_strict`. The label
+`source_name` appears in diagnostics. Rust callers provide the input as a
+string. The parser never opens the label or any referenced file.
+
+```rust
+use spice_core::{engine::{AnalysisRequest, SimulationSession}, parser::parse_prepared_netlist_strict};
+
+fn main() -> spice_core::Result<()> {
+    let deck = "V1 x 0 1\nR1 x y 1k\nR2 y 0 1k\n.op\n.end\nR3 y 0 1k";
+    let prepared = parse_prepared_netlist_strict(deck, "divider.cir")?;
+    let mut session = SimulationSession::from_prepared(prepared.without_source_text())?;
+    let _result = session.run(AnalysisRequest::Infer)?;
+    Ok(())
+}
+```
+
+The example returns 0.5 V at `y`. Only the text through the first exact,
+case-insensitive `.END` reaches preparation. `.ENDS` closes a subcircuit.
+Comments and anything after the terminator cannot add components or
+change earlier parameters. Strict checks run before returning a prepared
+deck, so a refusal never reaches the CLI's CSV writer.
+
+- Use an explicit `.TITLE` or a `*` comment for a title. Keep subcircuit
+  definitions at top level and use `Xname pins... definition` for calls.
+  Device names must be unique within each definition and at top level,
+  ignoring case. Use inline assignments for lossy line parameters. A named
+  lossy line model is unsupported.
+- Supply model definitions at top level or inside a definition. Forward
+  references work. Model names must be unique ignoring case within a scope. Diodes, BJTs, MOSFETs,
+  JFETs and switches must name a compatible declaration. The parser checks
+  the final model fields against the [implemented subset](spice-core/src/parser/parser/strict/model_fields.rs).
+  For [diode breakdown](#reverse-diode-breakdown), `IBV` and `NBV` require `BV`.
+- External libraries and includes, conditional directives, `.CONTROL`,
+  `.ENDC`, and unrecognized directives fail. The supported print form is
+  `.PRINT DISTO V(node)`. The CLI still runs one inferred analysis.
+- Strict diagnostics identify the source and one-based physical line.
+  Model errors inside devices identify the definition and, when reachable,
+  a representative instance path. Solver and existing analysis diagnostics
+  retain their own formats.
+
+These checks cover input structure and model binding. Passing them does
+not certify all device options or numerical accuracy. The compatibility
+entry points keep the legacy behavior, including skipping unknown directives,
+allowing generic models in some cases, ignoring some model fields, and
+processing cards after `.END` (one third of a volt at `y` above).
+Neither mode loads external netlists.
+
+### Subcircuit model scope
+
+Each `.SUBCKT` can declare a local `.MODEL`. A device looks up the model
+in its own definition, then at top level. The first match by name hides
+any global declaration, even when the local model has the wrong type.
+Local definitions stay private to the declaring subcircuit in both import
+modes. This changes compatibility mode for decks that relied on a local
+declaration leaking out to top level.
+
+In [this example](spice-core/tests/dialect/v1/local-shadow.cir) three
+1 mA sources each drive a 1 kΩ resistor named by model `RT`. At 127 °C,
+100 °C above the reference temperature, the caller uses `TC1=.02`,
+its separately defined child uses the global `TC1=.01`, and a sibling
+uses `TC1=.03`. Their voltages are 3, 2 and 4 V respectively. The child
+sees the same model no matter which definition calls it.
+
+A local model may refer to a global scalar parameter declared later.
+Keep the definitions themselves at top level. Local `.PARAM`, parameter
+overrides on calls, physically nested definitions and `.STEP PARAM` over
+hierarchical circuits remain unsupported. A nested call between separate
+definitions is supported.
+
 ## DC operating point and sweeps
+
+The opt-in [sparse DC experiment](benchmarks/dc_batch.md) groups up to
+eight right-hand sides for a fixed linear source sweep. It checks every
+solution against the original equations. Keep the default build for
+bitwise comparisons with individual solves, since the sparse library can
+round block solves differently on highly connected networks.
 
 The default DC iteration limit is 200 and the absolute voltage tolerance is 1 µV.
 Rust callers can set `newton.max_iterations` and `newton.vntol` on the DC analysis.
@@ -11,6 +89,38 @@ Exhausting the iteration budget returns `SpicError::ConvergenceFailed`. Voltage 
 current switches select their resistance from the previous bias and must settle before
 the solver accepts the operating point. Current switches follow the transient convention
 of positive current delivered by the sensing voltage source.
+
+When a DC operating point returns `SpicError::SingularMatrix`, the CLI checks
+for a loop of ideal independent voltage sources. It also checks for a source
+connected from ground to itself when rejecting a deck with no other nodes.
+For example, `V1 Out 0 5` and `V2 Out 0 5`
+produce the path `0 --[-V1]--> Out --[+V2]--> 0`. A `+` follows a source from
+its positive terminal to its negative terminal. A `-` goes the other way.
+Equal parallel sources leave the current split undetermined. Conflicting
+voltages make the constraints impossible to satisfy. Check polarities,
+remove redundant sources or include the actual series impedance.
+
+Rust callers can use
+`spice_core::analysis::dc::voltage_source_loop(session.circuit())` after
+`SpicError::SingularMatrix`. The helper returns one signed path as a string,
+or `None` if it finds no such loop. It uses assembled connections and
+scoped names, so the path is independent of sweep values. Controlled
+sources, inductors and custom elements are outside this check.
+
+A [current-driven MOS1 follower](spice-core/tests/common/mos_follower.cir)
+can have a solvable initial matrix followed by a numerically singular
+linearization. In this case a DC solve may retry at half independent drive,
+then use that bias to solve at full drive. Each extra stage has a limit of
+200 iterations. Choosing a lower iteration budget disables recovery. Both
+stages must pass the ordinary convergence checks and satisfy signed source
+constraints and physical current balance, including the node shunts, to a
+scaled tolerance of 1e−8. A failed retry returns the original singularity.
+
+This fallback covers built-in resistors, independent sources and MOS1
+channels without body diodes. It requires a nonzero current drive, distinct
+ground-referenced voltage sources and fixed gate and bulk voltages. It
+leaves source values intact. A singular first matrix and transient Newton
+trials do not trigger this retry.
 
 The [diode](spice-core/tests/diode_forward_bias.rs),
 [BJT](spice-core/tests/bjt_forward_bias.rs), MOSFET body and JFET gate
@@ -78,6 +188,176 @@ a current sink's sign, the diode differential resistance, switch feedback and so
 restoration. [Grid tests](spice-core/tests/parser_dc_sweep.rs) cover fractional steps,
 including a 3 nV step ending exactly at 9 nV.
 
+## Sweep workers
+
+`spicecraft --workers N deck.cir` and
+`SimulationSession::set_sweep_workers(N)` accept 1 through 256. Use 1
+(the default) for serial execution. Each larger budget creates a reusable
+Rayon pool local to that session. An invalid update or failure to start
+workers leaves the previous session setting intact. Independent applications
+sharing one host should divide their CPU and memory budget across sessions.
+
+In the default standalone build, each sparse LU runs on its calling thread.
+That includes any DC bias computed before an AC sweep. This leaves the
+global Rayon pool available to the host application. The `parallel-faer`
+Cargo feature restores faer's own parallel scheduling, which may initialize
+the global pool on the caller and change floating-point order on high-fill
+systems. Another crate can also enable `faer/rayon` through Cargo feature
+unification. See the [worker checks and measurements](benchmarks/sparse_workers.md).
+
+| Analysis | Work sent to workers | Work kept on the caller |
+| --- | --- | --- |
+| AC including AC measurement reports | Solve owned complex matrices, extract phasors and signed currents | Generate the grid, compute at most one DC bias, stamp devices in order, evaluate reports |
+| Prepared DC parameter sweep | Assemble and solve each parameter trial with its own circuit and device state | Validate the requested parameter and grid, preserve input order and repetitions |
+| [Seeded Monte Carlo](#seeded-monte-carlo) with an unchanged prepared session | Assemble a private circuit per job and solve a fresh DC bias per trial | Validate inputs, collect signed voltages and compute statistics in trial order |
+| `.STEP TEMP` and explicit temperature grids on an unchanged prepared session | Assemble a private circuit per job and solve DC at each temperature | Validate the complete grid, retain order and repeated temperatures |
+| `.DC` sweeps including `.DC TEMP`, resistor sweeps, transients and other analyses | None through this setting | Existing execution and restoration behavior |
+
+Each AC call stamps batches of up to N systems. Parameter and temperature trials use
+dynamic scheduling, so a trial can run ahead of an earlier failing input.
+The first failure in input order determines the result. No later AC batch
+starts after a failure. Collected results and reports require success.
+Streaming probes and visitors can expose rows before a later failure.
+Check the final result or exit code. A custom AC element may have stamped
+later frequencies in the failing batch.
+
+For [compiled AC circuits](#ac-and-noise), all workers share
+one immutable column layout and symbolic analysis. The caller compiles it
+before dispatch.
+Each frequency has private values and numeric factors. Zero entries can
+require a separate active pattern, for example at DC.
+
+For general circuits, each batch position keeps its own sparse solver.
+The next batch reuses the symbolic LU analysis at that position when the
+matrix dimensions and nonzero locations match. Every frequency still gets
+fresh numeric factors and a residual check. For example, eight frequencies
+with a fixed sparse pattern require one symbolic analysis in serial or
+three with three workers. Both runs perform eight numeric factorizations.
+A zero-frequency point can change the pattern when a capacitor drops out.
+
+The worker count sets a pool size. Nested sparse work, concurrent API
+calls and the complete result vectors can increase peak memory. Floating-point comparisons should use
+physical tolerances, especially for ill-conditioned circuits.
+
+Low-level callers can reuse `analysis::SweepExecutor::new(N)?` with
+`ACAnalysis::run_with_executor`, `ParamSweepAnalysis::sweep_step_with_executor`
+or `ParamSweepAnalysis::sweep_prepared_with_executor`. The existing methods
+remain serial and custom devices retain the original `Element` interface.
+
+### Seeded Monte Carlo
+
+Use `--monte-carlo NODE --runs N --tolerance FRACTION --seed U64` before the
+input path or `-`. Supply a node name such as `out` and a deck with one
+`.OP` or no analysis. Sweeps, probe options, measurement reports and control
+blocks cannot be combined with this mode. The CLI accepts 1 to 1,000,000
+trials, bounding the voltage vector to 8 MB. Use decimal unsigned integers
+for the count and seed. Give the tolerance and optional `--upper-limit`
+in ordinary decimal or scientific notation. For example, `0.05` gives
+±5% variation and `--upper-limit -2e-3` tests for at most −2 mV.
+
+The [CLI example](README.md#repeat-a-monte-carlo-study) waits for all draws
+to succeed before writing the first CSV row. The columns are zero-based
+`Trial`, integer `Seed`, fractional `Tolerance` and signed node voltage
+`V(out) (V)`. A requested ceiling adds `Upper limit (V)` and `Pass`, which
+is 1 when the voltage is at or below the limit and 0 otherwise. Read the
+seed as an integer to preserve values above 2^53. The Rust exporter is
+`spice_core::export::write_seeded_trials_csv`.
+
+Use the Rust API to repeat a component tolerance study. This example
+reports the fraction of outputs at or below 5.1 V for a divider with ±5%
+variation on both resistors and the independent supply.
+
+```rust
+use spice_core::{analysis::MonteCarloAnalysis, engine::SimulationSession};
+
+fn main() -> spice_core::Result<()> {
+    let mut session = SimulationSession::from_netlist(
+        "V1 in 0 10\nR1 in out 1k\nR2 out 0 1k\n",
+    )?;
+    session.set_sweep_workers(4)?;
+    let study = MonteCarloAnalysis::new().with_runs(1000).with_tolerance(0.05);
+    let result = session.run_seeded_monte_carlo(&study, "out", Some(5.1), 42)?;
+    println!("trial 0 = {} V, yield = {}%", result.voltages[0], result.summary.yield_percent);
+    Ok(())
+}
+```
+
+Each trial multiplies nominal R, C, L and independent DC source values by
+`1 + tolerance * (2*u - 1)`. The fractional tolerance must be finite and
+nonnegative. Source values are signed. Voltage uses the first terminal
+relative to the second, and positive current flows from first to second.
+A tolerance above 1 can reverse a source. Controlled gains, model
+parameters, AC settings and waveforms stay fixed. Each trial solves a
+fresh DC bias. An invalid draw such as a negative resistance fails the
+run without clipping or resampling.
+
+The uniform draw `u` in [0, 1) uses the high 53 bits of a SplitMix64 output
+divided by 2^53. For seed `s`, zero-based trial `t` and assembled element
+`i` among `n` elements, use output `t*n+i` starting at output zero from
+state `s`. Even fixed elements occupy a slot. Keep the same assembled
+order and count to replay a study. Increasing the trial count or changing
+workers preserves the earlier draws. Results retain the seed, tolerance,
+limit, one signed voltage per trial and the usual statistics. Yield defaults
+to 100% without a limit. Failures return the first error in trial order.
+
+Sessions from `from_netlist`, `from_netlist_strict` or `from_prepared` can
+use workers. Each job reuses its own circuit for consecutive trials and
+restores nominal values between draws. Jobs can run ahead of an earlier
+failure. Calling `circuit_mut()` permanently selects serial execution for
+this study, even if nothing is changed.
+Other sessions and `MonteCarloAnalysis::run_seeded` use the live circuit
+serially. Custom scalar devices participate through `get_value` and
+`set_value`. Scalar values are restored after success or error. The existing
+`AnalysisRequest::MonteCarlo` and `MonteCarloAnalysis::run` stay unseeded
+and serial.
+
+### Incremental AC results
+
+`SimulationSession::visit_ac(request, callback)` delivers each verified
+`ACResult` in frequency order on the caller thread. The callback can borrow
+local state. Use an explicit `Ac` or `AcPerInterval` request, or call
+`AnalysisRequest::infer_from_specs(session.analyses())` to select a deck's
+AC sweep. See the [Rust example](spice-core/src/engine.rs) for a low-pass
+filter that ends the sweep at the first sample below half power.
+
+Return `Ok(ControlFlow::Continue(()))` for the next point or
+`Ok(ControlFlow::Break(()))` to stop successfully. The method returns the
+final control flow. The first solver or callback error in sweep order stops
+delivery. A break discards the rest of that batch, including any later errors.
+Previous callback effects remain visible. For all-or-error results, measurement
+reports and exports, use the existing session run methods.
+
+The engine holds the frequency grid (one `f64` per point), solver workspaces
+and at most one batch of result rows. A callback that keeps every row will
+still use memory proportional to the full trace.
+
+### Selected AC columns
+
+`export::write_ac_probe_csv(&mut writer, &session, &["V(out)", "IR(V1)"])`
+and the repeatable CLI option `--ac-probe EXPR` use the same projections as
+AC measurements. Use one `.AC` with no other analyses, reports or controls.
+Columns follow argument order after frequency in Hz. Use parentheses and
+quote each expression in the shell.
+
+| Voltage | Branch current | Quantity and unit |
+| --- | --- | --- |
+| `V(out)`, `VM(out)` | `I(V1)`, `IM(V1)` | Magnitude in V or A |
+| `VR(a,b)`, `VI(a,b)` | `IR(V1)`, `II(V1)` | Real or imaginary component in V or A |
+| `VP(out)` | `IP(V1)` | Principal phase in radians |
+| `VDB(out)` | `IDB(V1)` | 20 log₁₀ of magnitude relative to 1 V or 1 A |
+
+Any voltage projection can take two nodes. The solver subtracts their
+complex voltages before projection. A current needs a named MNA branch
+such as a voltage source. Its positive direction runs from the positive
+terminal to the negative terminal. Phase and dB are undefined at zero.
+The default full CSV still reports node phase in degrees.
+
+Each numeric column uses scientific notation with enough digits to read
+back the original `f64`. The writer checks a whole sample before emitting
+it, starting with the header and first sample. A later solver or projection
+error leaves a prefix. An I/O failure can truncate a row. Only the output
+is filtered. Each solve still checks the full system.
+
 ## DC sensitivity
 
 Use `.SENS` to find how one DC output changes with each independent supply
@@ -131,6 +411,13 @@ order, including repeated temperatures. Use `.STEP TEMP 85 -40 -25` for a signed
 increment. Only points on the decimal grid are included, up to 1,000,000 samples.
 The [netlist](spice-core/examples/diode_temperature.cir) accepts one top-level
 step with an optional `.OP`. The CSV axis is in °C.
+
+On an unchanged prepared session, two or more points may run on
+[private sweep workers](#sweep-workers). Each job reuses its own circuit
+and restores temperatures between trials. With a single point, one worker,
+`SimulationSession::from_parsed` or after `circuit_mut()`, the sweep runs
+on the caller using the live circuit. Direct `ParamSweepAnalysis` calls
+and `.DC TEMP` stay serial. See the [temperature study](benchmarks/temperature.md).
 
 Rust callers can use `Circuit::set_temperature` after adding all elements and
 `Circuit::ambient_temperature_c` to read the setting. New elements keep their own
@@ -380,6 +667,46 @@ check the following laws. Here r is the kelvin temperature ratio to TNOM,
 Both channel coefficients default to no change. Explicit zero VTOTC and
 BETATCE override the alternative coefficients.
 
+## Reverse diode breakdown
+
+In the [breakdown example](spice-core/tests/dialect/v1/breakdown-nominal.cir),
+a 6 V supply drives a 1 kΩ resistor and a diode with its anode grounded.
+The cathode settles near 5 V at 1 mA.
+
+```spice
+V1 in 0 6
+R1 in n 1k
+D1 0 n Dm
+.model Dm D(IS=1e-14 BV=5 IBV=1m)
+.op
+```
+
+For a standalone `D` or `DIODE` model, `BV` enables breakdown at a
+specified reverse voltage magnitude in volts. `IBV` sets the nominal
+reverse current there in amperes (default 1 mA). `NBV` sets the reverse
+emission coefficient (default `N`). All three must be finite and positive.
+Omitting `BV` disables breakdown and makes either companion field invalid.
+[Global expressions and flat parameter sweeps](spice-core/tests/parser_diode_breakdown.rs)
+can set each field. Nested diodes follow [subcircuit model scope](#subcircuit-model-scope).
+
+Let `IS` and `VT` include the [operating temperature](#semiconductor-temperatures).
+For a junction voltage `Vj` below `−K`, the anode-to-cathode current is
+`−IS × exp((−Vj − K) / (NBV × VT))`. The positive knee magnitude `K` is
+`BV − NBV × VT × y`, with `y` the positive root of
+`expm1(y) − NBV × y = IBV / IS − BV / VT`. For
+`IBV ≤ IS × BV / VT` the knee stays at `BV` and the specified current
+may differ substantially from the actual leakage. The model requires
+positive finite `IS` and a finite knee above `3 × N × VT` at each
+operating temperature. Series resistance adds the terminal drop `I × RS`.
+
+DC, AC, transient and distortion use the same junction law. The charge
+term `TT × Ij` includes reverse conduction. Noise includes ordinary shot
+and series thermal noise. Avalanche multiplication noise, breakdown
+temperature coefficients and diode area or multiplicity scaling are
+outside this model. Strict input rejects unsupported fields such as
+`TCV` and extra instance options. Compatibility input can silently ignore
+them. The qualified cases cover only the listed model subset.
+
 ## Diode charge and reverse recovery
 
 The [recovery example](spice-core/examples/diode_recovery.cir) compares two
@@ -405,7 +732,90 @@ diodes with the same series resistance and zero-bias junction capacitance.
   [Distortion](spice-core/tests/integration_diode_storage_distortion.rs) uses
   the local charge derivatives and rejects a nonlinear bias at `FC × VJ`.
 
+## Mutual inductance
+
+Use `Kname Lprimary Lsecondary coefficient` on a flat deck. Either winding
+may be declared later. The coefficient is a complete scalar expression,
+including any continuation lines. Its signed value must be finite and
+within [−1, 1]. Each name must resolve to a distinct positive inductor.
+The solver uses the terminal order of each winding and the sign of the
+coefficient. A second K card for the same unordered pair is an error.
+
+For example, `K1 L1 L2 {0.5 + 0.3}` gives 0.8 mH of mutual inductance
+between two 1 mH windings. The parser checks each pair. It does not establish
+passivity of an entire multi-winding inductance matrix. Hierarchical K cards
+and parameter sweeps of coupling coefficients remain unsupported.
+
 ## AC and noise
+
+A sparse AC sweep with more than one point can compile its matrix layout
+once for built-in resistors, capacitors, inductors, disjoint winding pairs,
+diodes, BJTs, JFETs, MOS1 devices, independent sources, linear controlled
+sources and stationary affine behavioral sources. At least one device
+must contribute a frequency-dependent term.
+The default threshold is 100 unknowns
+including independent and controlled voltage source currents, inductor
+currents and private diode anodes.
+The plan retains a constant right-hand side, branch indices and compressed
+columns. Each frequency gets its own values and numerical LU. Inductors
+keep their signed branch currents at DC, where their `−jωL` diagonal terms
+vanish. The solver checks every original equation. At DC or exact cancellation
+it factors only the active positions to preserve pivot ordering.
+
+A sweep computes its operating point before compiling the diode stamps.
+The zero-frequency stamp retains the junction slope and series resistance.
+The plan applies the differential capacitance at the biased junction, behind
+the series resistance when a storage model uses a private anode. It preserves
+device order when contributions share a matrix entry. A later sweep builds a
+fresh plan so edits to bias, model and temperature take effect. See the
+[diode sweep measurements](benchmarks/diode_ac.md) for checked phasors and
+timings at one and four workers.
+
+The JFET plan uses the two gate-junction capacitances at the sweep bias.
+MOS1 uses the gate overlaps and body-junction capacitances. Each physical
+branch contributes separately, including when the body and source share
+a node. The ordinary and compiled paths use the same small-signal
+derivatives. JFETs with internal series resistance and VDMOS do not enter
+this plan. See the
+[mixed amplifier benchmark](benchmarks/fet_ac.md) for measurements.
+
+With the opt-in Cargo feature `experimental-ac-scalar`, a compiled sweep
+can substitute directly if each equation can be reduced to one unknown
+by repeatedly eliminating known columns. A coupled remainder retains the
+standard factorization. The scalar path checks every original equation
+and falls back to LU for a lost or unsafe pivot or a failed verification.
+Results can differ in the last bits. See the [measured cases and limits](benchmarks/ac_scalar.md).
+The default build keeps the existing LU solver.
+
+The BJT plan keeps three charge derivatives at the operating point.
+These are the base-emitter and base-collector capacitances and the
+dependence of base-emitter charge on base-collector voltage. At each
+frequency it scales these terms separately before accumulating the
+collector, base and emitter equations. This preserves the ordinary
+stamping order even with tied terminals and overlapping capacitances.
+The [common-emitter benchmark](benchmarks/bjt_ac.md) checks collector
+gains and signed base and supply currents.
+
+For linear controlled sources, the plan retains the frequency-independent
+E, F, G and H contributions. E and H add branch current unknowns. Named F
+and H controls can refer to a later voltage branch or inductor. Each new
+frequency still solves for the actual control current, including at DC.
+Programmatic F and H devices with unnamed resistive sensing use ordinary
+stamping. See the [controlled-source comparison](benchmarks/controlled_ac.md).
+
+For stationary behavioral sources the checked AC stamp resolves names and
+loads constant coefficients once. B voltage sources add a branch current.
+B current sources add no unknowns. Time-dependent expressions stay on the
+ordinary path, which rejects time mixed with live circuit references.
+See the [affine amplifier comparison](benchmarks/behavioral_ac.md).
+
+For [K cards](#mutual-inductance), the plan reserves both `−jωM` entries
+of each pair with nonzero mutual inductance. Shared windings and custom
+devices use ordinary stamping. Direct edits to inductor
+values preserve the stored mutual inductance and also use ordinary stamping
+if it differs from `k × √(L1 × L2)`. Reassemble the netlist to recompute it.
+The [sparse AC benchmarks](benchmarks/ac_layout.md) show how to reproduce
+the timing and workspace measurements.
 
 Use `.AC DEC n start stop` for n intervals per decade or `.AC OCT n start stop`
 for n intervals per octave. Both include the start and stop at the last point on
@@ -430,7 +840,7 @@ See the [AC tests](spice-core/tests/integration_ac_verification.rs).
 [Affine behavioral sources](spice-core/tests/integration_behavioral_ac.rs) contribute
 their linear coefficients to the AC matrix. DC offsets affect the bias but contribute
 no AC drive. Signed current references support independent voltage sources, inductors,
-E and named H branches and behavioral voltage sources with live references. Ideal affine sources transfer
+E and named H branches and stationary behavioral voltage sources. Ideal affine sources transfer
 noise and can change poles and zeros through feedback. Expressions combining time with
 live references are unsupported in AC.
 
@@ -501,16 +911,145 @@ BSIM3, VDMOS, nonlinear magnetic cores and time-dependent behavioral gains.
 Rank decisions and cancellation of common roots are numerical. Ill-conditioned
 or identically zero transfers may return an error.
 
+## Incremental transient results
+
+`SimulationSession::visit_transient(request, callback)` borrows one accepted
+sample at a time. For authored `.TRAN` windows use
+`AnalysisRequest::infer_from_specs(session.analyses())` to preserve startup,
+`UIC`, start time and maximum step. Explicit `Transient` and `TransientWindow`
+requests retain their synthetic zero start. To choose an integration method
+or controller, use `TransientAnalysis::visit_window` directly.
+
+The [Rust example](spice-core/src/engine.rs) stops at the first sample above
+a voltage threshold. Each callback receives time in seconds, non-ground
+voltages in circuit order and signed branch currents in amperes. Ground has
+no voltage slot. Branch keys are ASCII lowercase. There are no solved branch
+currents in the synthetic time-zero sample. A deck's operating point or
+`UIC` startup provides currents at zero.
+
+Only samples in the requested window reach the callback. Earlier integration,
+breakpoint alignment, step retries and accepted-step limits follow the usual
+trace path. Return `Ok(ControlFlow::Continue(()))` to proceed,
+`Ok(ControlFlow::Break(()))` for successful early termination or an error to
+fail. A stop prevents further trials. Previous callback effects remain
+visible. This API skips reports and exports. It keeps integration history,
+solver state and source events without building a voltage trace. Copy only
+the probe values you want to retain.
+
+### Selected transient columns
+
+`export::write_transient_probe_csv(&mut writer, &session, &["V(out)", "I(V1)", "V(in,out)"])`
+and the repeatable [CLI option](README.md#stream-selected-transient-probes)
+`--tran-probe EXPR` stream this header followed by accepted samples in time order.
+
+```csv
+Time (s),V(out) (V),I(V1) (A),"V(in,out) (V)"
+```
+
+Use one `.TRAN` without reports, controls or AC probes. The deck supplies
+the startup mode, output window and maximum step. `V(a,b)` means V(a) − V(b).
+`I(name)` needs a named branch such as a voltage source or inductor. Its
+positive direction enters the first terminal. Scoped names are accepted.
+AC projections such as `VM` and `IR` are unavailable in this mode.
+
+The exporter reuses a single row and preserves enough digits to recover
+each `f64`. It checks the first sample before writing a header. A later
+calculation error leaves only complete earlier rows. An I/O failure can
+truncate a row. The CLI exits nonzero on a solver or probe error.
+
+### Transient step statistics
+
+`spicecraft --tran-stats file.cir` streams the ordinary all-node CSV and
+writes one space-separated line of counters to standard error. Add
+`--tran-probe` to select columns. Both forms require a single transient
+analysis without reports or a control block. A later failure can leave a
+partial CSV and the work counts up to the failure. Always check the exit
+status. A request that fails validation before integration has no counts.
+
+| Field | Meaning |
+| --- | --- |
+| `attempted` | Full intervals submitted, including retries |
+| `accepted` | Committed intervals, including those before the saved window |
+| `rejected` | Attempted minus accepted, including a terminal failed trial |
+| `startup_rejections` | Rejections caused by the passive startup error estimate |
+| `estimate_solves` | Additional private half steps attempted during startup |
+| `unavailable_estimates` | Optional estimates that could not be evaluated |
+| `startup_at_minimum` | The multi-storage adaptive startup accepted its first interval at or below the minimum step without a half-step check on that interval |
+
+The time-zero point adds no steps. Private estimates produce no rows and
+do not advance the accepted clock. A minimum-step flag indicates that
+the accepted interval went unchecked. It does not quantify voltage error.
+Check convergence using the [winding study](benchmarks/passive_mutual.md)
+as a guide.
+
+For one transient run without reports or controls, use
+`--tran-min-step SECONDS` with or without probes and counters. The
+argument is a positive finite decimal number in seconds, for example
+`1e-13`. SPICE suffixes such as `0.1p` are only for deck values.
+The override must not exceed the request's default lower bound,
+`min(TSTEP, max(1 ps, TSTEP / 1000))`. The solver retains the requested
+initial step, growth ceiling, explicit maximum, retry limit and step
+budget. Event and window boundaries can still clip individual intervals.
+An explicit `TMAX` continues to disable passive startup estimation.
+
+In Rust, `session.set_transient_min_step(Some(1e-13))?` applies to
+subsequent transient requests, including those used for reports. The
+setter validates finite positive seconds and each request checks its
+own bound. Read the override with `session.transient_min_step()` and
+restore the default with `session.set_transient_min_step(None)?`.
+
+Rust callers can pass a mutable `TransientStepCounts` to
+`SimulationSession::visit_transient_with_counts`,
+`export::write_transient_csv_with_counts` or
+`export::write_transient_probe_csv_with_counts`. Each call resets the
+counts and leaves them available after early cancellation or failure.
+
 ## Transient and spectral analyses
 
 A transient run must reach its requested stop time. It allows 100,000 accepted steps
 after the initial sample and up to 32 retries per step. A failed solve must make a
-strictly smaller retry possible. The requested step initializes the adaptive controller. A source corner limits the next step to at most the initial
-step, subject to the controller bounds. A nonzero sine drive limits the interval
-from its delay onward to at most 1/16 of the period. The controller tightens this
-to `sqrt(8 × reltol) / (2πf)` when smaller, to bound the piecewise-linear
-interpolation error for an undamped sine. This cap can override the usual
-minimum step. A run that would exceed the step budget returns an error.
+strictly smaller retry possible. The requested step initializes the adaptive
+controller. A source corner limits the next step to at most the initial step,
+subject to the controller bounds. A run that would exceed the step budget
+returns an error.
+
+An active sine drive limits each interval to 1/16 of a cycle and to
+`sqrt(8 × reltol) / hypot(2πf, α)`, where `α` is the damping rate in s⁻¹.
+For [undamped sines active at zero](spice-core/tests/integration_sine_startup.rs)
+in circuits with energy storage, adaptive startup also caps the first step
+at `reltol × min(1 / |2πf|, stop_time)`. Backward Euler samples the drive
+at the right endpoint, so a coarse first interval can bias the initial
+charge or flux. This extra bound can go below the usual minimum step.
+It is skipped if the drive change would lose precision against its bias
+or its incremental area would be subnormal. Explicit `max_step`, fixed
+grids and disabled growth retain their existing intervals.
+
+For these same adaptive drives at zero delay, a small voltage or current
+change across a peak can hide curvature. If the proposed interval spans
+a maximum or minimum, the solver checks the linear interpolation error
+bound `(2πf)² × left × right / 2` as a fraction of amplitude. Here
+`left` and `right` are the times from the extremum to each endpoint.
+The solver samples the extremum if the bound exceeds `reltol²` and both
+intervals meet the normal minimum step. This smooth split preserves the
+integration history.
+
+For [damped sines](spice-core/tests/integration_damped_sine.rs), the controller
+also caps the step at `sqrt(reltol) / |α|`, even at zero frequency when the
+phase produces a changing voltage or current. Reactive circuits also limit
+the step to `sqrt(reltol)` times the visible duration if the run ends before
+one decay time. A shorter first step limits the charge or flux error from
+backward Euler at startup. These bounds can override the usual
+minimum step. They apply from the source delay until the stop time or until
+the decaying envelope falls below machine precision relative to its starting
+amplitude, with an allowance for the duration of the remaining run.
+
+For [finite PULSE ramps](spice-core/tests/integration_pulse_ramps.rs) in
+circuits with energy storage, the controller caps the step at
+`sqrt(reltol)` times the visible duration of each rising or falling edge,
+subject to the minimum step. The cap applies from the first trial on that
+edge, even when the ramp starts at zero or ends beyond the stop time.
+Flat parts of the waveform have no ramp cap. Long trains of fast pulses
+can require many steps and remain subject to the run's step budget.
 
 At an [ideal pulse edge](spice-core/tests/integration_transient_jumps.rs),
 the sample at the edge carries the new drive. Circuits with energy storage
@@ -518,6 +1057,28 @@ also take a sample just before the edge to limit spurious charging over the
 previous interval. The separation targets one millionth of the smaller of
 the initial step and the adjacent event intervals, subject to floating-point
 resolution. Integration restarts with backward Euler after the jump.
+
+For a circuit with storage and a threshold switch, a trial that changes
+the switch resistance can straddle an edge. The solver bisects the
+interval before committing device history. The target width is one
+millionth of the smaller of the initial step and the first detected
+interval, subject to a limit of 16 floating-point spacings at the edge.
+An ideal pulse already has a separate left sample. The first step
+after the change uses backward Euler. Rejected trials count towards
+`--tran-stats` and never appear in the waveform.
+
+On adaptive runs without an explicit maximum, the next few intervals
+can be shorter than the normal controller minimum. They grow with elapsed
+time after the edge, up to the normal minimum or a limit of 512 accepted
+intervals. This avoids a large step while a [fast RC load](benchmarks/switch_poles.md)
+is still settling. Unchanged passive storage with exactly zero derivatives
+can end the recovery immediately. An explicit maximum or a fixed grid
+keeps the short Euler step and skips this extended recovery.
+
+A switch that changes twice between samples can evade detection. Bound
+the maximum step for brief excursions, and check the minimum step when
+a new conducting path introduces a fast pole. The [switch study](benchmarks/switch_events.md)
+compares charging and discharging traces with an exact RC model.
 
 A [delayed sine source](spice-core/tests/integration_sine_bias.rs) holds
 `offset + amplitude × sin(phase)` until its delay expires. The phase is
@@ -622,6 +1183,87 @@ use trapezoidal integration by default, or the chosen backward Euler or Gear
 method. Gear uses variable-step BDF2 and restarts with backward Euler after step
 growth above 2×. The [integration tests](spice-core/tests/integration_methods.rs)
 check step-size changes, coupled windings, rejected steps and convergence order.
+
+For [single RC and RL circuits](spice-core/tests/integration_uic_passive.rs)
+with `UIC`, constant independent drives and no explicit maximum step, the
+adaptive controller can shorten the first step before it sees a voltage
+change. One DC test measures the resistance seen by the capacitor or inductor,
+including the resistor temperature and node shunts. The resulting exponential
+has time constant `τ = RC` or `L/R`. Its integration error scales with
+`h/τ` for backward Euler and `(h/τ)²` for second-order methods. The controller
+targets at most `reltol × τ` for the first step and for backward Euler, or
+`sqrt(reltol) × τ` for subsequent trapezoidal or Gear steps. Once the exact
+remaining excursion drops to `reltol²` of its initial size, the extra limit
+expires. Settled states skip it.
+
+For [step counts](spice-core/tests/transient_step_counts.rs), pass a mutable
+`TransientStepCounts::default()` to `TransientAnalysis::visit_window_with_counts`
+immediately before the visitor. It resets the counts on entry. Full intervals
+include integration before the saved window and exclude the initial bias.
+`attempted` counts all full trials, `accepted` counts committed intervals,
+and `rejected()` gives the difference. A callback that cancels or fails still
+sees a committed sample. A failed solve before commitment counts as rejected.
+`startup_rejections` identifies the subset caused by the passive error check.
+`estimate_solves` counts every private half-step solve attempted separately.
+An unavailable estimate increments `unavailable_estimates`. The counts
+remain readable after cancellation and errors.
+
+For [several storage elements](spice-core/tests/coupled_startup.rs), the
+adaptive UIC controller checks the first Euler interval against two private
+Euler half steps. It compares capacitor voltages and signed inductor currents
+in the coordinates `sqrt(C) × V` and `sqrt(L) × I`. Twice the norm of the
+difference estimates the leading error in the full interval. The scale is
+the norm of the larger absolute excursion from the initial state per
+coordinate. A precharged, stationary capacitor therefore contributes zero.
+If the estimate exceeds `reltol` times that scale the controller restores
+the initial history and retries at a smaller step. The private estimates
+never reach callbacks. If a half step cannot be solved, the ordinary checked
+full step stands. The same 32-retry budget covers solver failures and
+startup rejections.
+
+After startup the controller tracks changes in the slopes of these
+coordinates. It subtracts the rounding uncertainty of both intervals and
+normalizes by the current slope norm, with a floor of `sqrt(reltol)` times
+the peak slope norm. This also covers small signals next to a large
+constant rail. It uses the larger of this estimate and the ordinary
+voltage change to select the next interval.
+
+For a small phase advance `z`, the leading relative phase error on a
+uniform grid is approximately `z²/12` for trapezoidal integration and
+`z²/3` for Gear. After obtaining two slopes, the controller uses the
+observed change as a proxy for `z` and targets a relative phase error
+of `reltol²`, applying a two-thirds safety factor to the proposed step.
+Growth and shrinkage stay within the configured limits. Backward Euler
+keeps the first-order change criterion. This estimate is heuristic on
+variable grids and multimode circuits. The
+[convergence study](benchmarks/transient.md) reports errors and costs
+for each method.
+
+The passive startup checks apply to native positive R, L and C elements
+with constant independent drives. Disjoint pairs of coupled inductors also
+qualify when the stored mutual inductance agrees with both live winding
+values and remains strictly below perfect coupling in magnitude. The
+controller tracks each winding current separately, so nearly cancelling
+fluxes cannot hide a fast change in current. The weighted coordinates omit
+mutual energy and serve only as step control signals.
+
+The [winding study](benchmarks/passive_mutual.md) covers both signs of
+coupling and a shorted secondary. At `|K| = 0.99`, two equally loaded
+1 mH windings with 1 kΩ terminations have modes at 10 ns and 1.99 µs.
+Near unity, even the default minimum step can be too long. At
+`|K| = 0.9999` the fast mode lasts 100 ps, so starting at 20 ns with
+a 20 ps minimum leads to about 7.3 mV peak error on a 1 V drive. Reduce
+the initial step or set a smaller minimum with `--tran-min-step` or
+`timestep_controller.min_timestep`. The [minimum step study](workflows/winding_study#keep-the-original-step-and-extend-the-run)
+checks convergence without reducing the later growth ceiling.
+
+Overlapping pairs, ideal coupling, inconsistent winding values, waveform
+sources, custom devices, controlled sources and nonlinear devices keep the
+usual controller and source events. The single-storage DC estimate skips ideal
+voltage clamps, ports without a DC return to ground and unreliable test
+solves. The ordinary minimum step can limit accuracy. Fixed grids, disabled
+growth, `reltol ≥ 1` and an explicit `max_step` keep the requested startup
+policy. The saved window and total accepted step budget are unchanged.
 
 The [nonlinear solver](spice-core/tests/integration_transient_nonlinear.rs) iterates
 diodes, basic MOSFETs, JFETs, BJTs and threshold switches at each trial time, with a
@@ -834,8 +1476,11 @@ The session saves each requested branch once alongside the voltages.
 Use `AnalysisRequest::Infer` for these reports. Standalone `DCSweepResult`
 and `TransientResult` contain only voltages and their coordinates. The
 [branch types listed for AC](#ac-branch-currents) work in both analyses.
-Transient reports also accept scalar and time-only behavioral voltage
-sources, which have no named current in DC or AC.
+A scalar behavioral voltage source has a signed branch current in DC and
+transient reports. A time-only source uses its value at time zero in DC.
+The scalar model keeps a 1 µΩ series resistor. In an equivalent circuit
+with an ideal source followed by that resistor, measure the current into
+the ideal source's positive terminal.
 
 ### Measuring DC and AC sweeps
 
@@ -883,7 +1528,11 @@ Any of these probes can share a `FIND … WHEN` request with a voltage probe.
 
 Current flows into the first terminal of the named branch. AC reports
 can read independent voltage sources, inductors, E sources, H sources with
-named controls and behavioral voltage sources with live references.
+named controls and stationary behavioral voltage sources. For a scalar
+behavioral voltage the constant offset supplies no AC excitation. An
+external drive can still send AC current through its 1 µΩ resistance.
+Time-only behavioral voltages retain their passive AC equivalent without
+a named branch.
 Names are case-insensitive and can include a subcircuit path such as
 `I(Xstage.Eamp)`. To measure a resistor current, insert a 0 V source
 in series and probe its current. An unavailable branch fails the report.
@@ -1017,8 +1666,10 @@ evaluate to finite constants using the netlist parameters.
   destruction are iterative. Match on `&expr` when binding owned fields because `Expr`
   implements `Drop`.
 - [Nested E, G, F and H sources](spice-core/tests/integration_subcircuit_controlled.rs)
-  bind their terminals in the local instance. F and H can reference [local V, E or H
-  branches](spice-core/tests/integration_subcircuit_branches.rs) in either order.
+  bind their terminals in the local instance. F and H can sense [local V, E, H
+  or voltage-output B branches](spice-core/tests/integration_subcircuit_branches.rs)
+  in either order. A B current output has no sense branch. AC requires a
+  time-independent B voltage expression.
   [E sources](spice-core/tests/integration_vcvs.rs) now impose ideal voltage
   constraints with named branch currents. Conflicting constraints are errors.
   F and H now take positive current into the controlling source's positive
@@ -1036,9 +1687,14 @@ evaluate to finite constants using the netlist parameters.
   `AnalysisSpec` and `AnalysisRequest` keep both voltage terminals.
 - Match `NestedDcSweep` on `AnalysisDirective`, `AnalysisSpec`, `AnalysisRequest`
   and `RunOutput` for two-target DC sweeps. The one-target variants are unchanged.
+- `SubcircuitSpec` literals now include `models: Vec<ModelSpec>`. Use
+  `Vec::new()` for definitions with no local models, or construct them with
+  `SubcircuitSpec::from_body_lines` and set `models` explicitly.
 - `NetlistDocument` literals now include `temperature_c: Option<f64>`. Use `None`
   for device defaults. Match `SubcircuitBodyKind::Diode` for nested diodes.
-- Set the `Diode` fields `cjo`, `vj`, `m`, `fc` and `tt` for junction storage.
+- Set `Diode::bv` to `Some(volts)` for breakdown. The defaults are
+  `bv: None`, `ibv: 1e-3` and `nbv: None` (use the current `n`).
+  Set the fields `cjo`, `vj`, `m`, `fc` and `tt` for junction storage.
   `Element::stamp_transient_operating_point` now returns `Result<()>` so a
   failed device iteration can trigger a shorter retry.
 - Construct diodes with `Diode::new` or `Diode::with_params`. Update exhaustive matches

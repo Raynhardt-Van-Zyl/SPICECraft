@@ -1,6 +1,12 @@
+mod probes;
+pub use probes::{
+    write_ac_probe_csv, write_transient_csv_with_counts, write_transient_probe_csv,
+    write_transient_probe_csv_with_counts,
+};
+
 use super::{chrono_lite_date, validate_grid, validate_nested_targets, SweepAxis};
 use crate::{
-    analysis::{DistoResult, FourierResult, PZResult, SensValue},
+    analysis::{DistoResult, FourierResult, PZResult, SeededMonteCarloResult, SensValue},
     engine::RunOutput,
 };
 use nalgebra::DVector;
@@ -8,6 +14,44 @@ use num_complex::Complex64;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::iter::once;
+
+/// Export completed Monte Carlo trials in zero-based draw order.
+/// The seed is kept as an integer even above 2^53. An optional limit adds
+/// two columns for the inclusive signed threshold and a 0/1 pass flag.
+pub fn write_seeded_trials_csv(
+    writer: &mut impl Write,
+    study: &SeededMonteCarloResult,
+) -> io::Result<()> {
+    if study.voltages.is_empty()
+        || study.voltages.len() != study.summary.runs
+        || !study.tolerance.is_finite()
+        || study.tolerance < 0.
+        || study.limit.is_some_and(|v| !v.is_finite())
+        || study.voltages.iter().any(|v| !v.is_finite())
+    {
+        return Err(invalid(
+            "invalid seeded trial count or non-finite trial data".into(),
+        ));
+    }
+    let name = format!("V({}) (V)", study.summary.output_name);
+    let mut columns = vec!["Trial", "Seed", "Tolerance", &name];
+    if study.limit.is_some() {
+        columns.extend(["Upper limit (V)", "Pass"]);
+    }
+    write_header(writer, columns, &[], &[])?;
+    for (trial, &voltage) in study.voltages.iter().enumerate() {
+        write!(
+            writer,
+            "{trial},{},{:e},{voltage:e}",
+            study.seed, study.tolerance
+        )?;
+        if let Some(limit) = study.limit {
+            write!(writer, ",{limit:e},{}", u8::from(voltage <= limit))?;
+        }
+        writeln!(writer)?;
+    }
+    writer.flush()
+}
 
 /// Stream one analysis as CSV and flush the writer. Invalid dimensions and
 /// unsupported analyses return [io::ErrorKind::InvalidInput] before any bytes

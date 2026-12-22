@@ -1,0 +1,9 @@
+* Reverse bias beyond the requested breakdown voltage
+V1 in 0 10
+R1 in n 1k
+D1 0 n Dm
+.model Dm D(IS=1p BV=5 IBV=1m)
+.op
+.end
+* CSV in,n
+* CSV 10,5.041412871881

@@ -74,7 +74,20 @@ fn sparse_ac_resolves_tiny_floating_reference_and_both_branch_currents() {
 
 #[test]
 fn frequency_sweep_preserves_the_complex_reference_and_capacitor_current() {
-    let circuit = parse_netlist(FLOATING_DRIVE).unwrap();
+    check_sweep(FLOATING_DRIVE);
+}
+
+#[test]
+fn compiled_sparse_sweep_resolves_tiny_floating_reference_and_branch_currents() {
+    let mut deck = FLOATING_DRIVE.to_owned();
+    for i in 0..95 {
+        deck.push_str(&format!("Rpad{i} p{i} 0 1k\n"));
+    }
+    check_sweep(&deck);
+}
+
+fn check_sweep(deck: &str) {
+    let circuit = parse_netlist(deck).unwrap();
     let [reference, a, b] = ["ref", "a", "b"].map(|node| circuit.get_node_index(node).unwrap() - 1);
     let samples = ACAnalysis::new(100., 1e4, 3).run(&circuit).unwrap();
     assert_eq!(samples.len(), 3);

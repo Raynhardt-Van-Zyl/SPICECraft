@@ -3,6 +3,7 @@ use spice_core::{
         noise::{KB, T},
         NoiseAnalysis, NoiseResult,
     },
+    circuit::{elements::VoltageSource, Circuit},
     engine::{AnalysisRequest, RunOutput, SimulationSession},
     netlist::AnalysisSpec,
     parser::{
@@ -211,13 +212,34 @@ fn malformed_or_unsupported_noise_cards_report_parse_errors() {
 }
 
 #[test]
+fn noise_merges_spice_node_aliases_but_rejects_ambiguous_programmatic_nodes() {
+    let directive = ".NOISE V(OuT) V1 LIN 1 0 0";
+    let results = noise(
+        infer(&format!("{RC}R2 OUT 0 1k\n{directive}\n")).unwrap(),
+        ("OuT", "0"),
+    );
+    // At DC the two 1 kΩ resistors are in parallel with the drive suppressed.
+    assert_eq!(results[0].contributions.len(), 2);
+    let expected = (4. * KB * T * 500.).sqrt();
+    assert!((results[0].total_noise / expected - 1.).abs() < 1e-7);
+
+    let mut circuit = Circuit::new("ambiguous programmatic output");
+    let input = circuit.get_or_create_node("in");
+    circuit.add_element(Box::new(VoltageSource::dc("V1", input, 0, 1.)));
+    circuit.get_or_create_node("out");
+    circuit.get_or_create_node("OUT");
+    let mut session = SimulationSession::new(circuit, vec![AnalysisSpec::Noise(directive.into())]);
+    let error = session.run(AnalysisRequest::Infer).unwrap_err();
+    assert!(error.to_string().contains("Ambiguous"), "{error}");
+}
+
+#[test]
 fn invalid_source_nodes_and_excessive_sweeps_fail_inference() {
     for (extra, args, expected) in [
         ("", "V(0) V1", "distinct"),
         ("", "V(out,OUT) V1", "distinct"),
         ("", "V(missing) V1", "missing"),
         ("", "V(out,missing) V1", "missing"),
-        ("R2 OUT 0 1k", "V(out) V1", "Ambiguous"),
         ("", "V(out) V2", "not found"),
         ("", "V(out) R1", "independent"),
         ("G1 aux 0 in 0 1m", "V(out) G1", "independent"),

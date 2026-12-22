@@ -7,6 +7,10 @@ analyses including DC operating point, AC frequency response, and transient simu
 clients can use `spice_core::engine::SimulationSession` to load a netlist, run an analysis, and
 read named circuit values. The API is pre-alpha and may change.
 
+Read the [simulation roadmap](ROADMAP.md) for the planned multicore runtime,
+sparse solver architecture and model qualification criteria. Follow
+[delivery on GitHub](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/31).
+
 ## Run a netlist
 
 With stable Rust, run the [RC filter](spice-core/examples/rc_lowpass.cir) from
@@ -48,6 +52,146 @@ temperature coefficients.
 ```sh
 cargo run --locked --quiet --bin spicecraft -- spice-core/examples/pt100.cir
 ```
+
+## Check a deck before simulation
+
+The [strict dialect matrix](DIALECT.md) pairs supported and rejected forms
+with runnable decks, expected CSV values and diagnostics.
+
+Use `--strict` when bringing a self-contained circuit into SPICECraft. For
+example, the following command reports the missing model on line 2 and
+writes no CSV.
+
+```sh
+printf 'I1 0 x 1m\nD1 x 0 Unknown\n.op\n' | cargo run --locked --quiet --bin spicecraft -- --strict -
+```
+
+Strict mode checks directives, requires declared device models, rejects
+unsupported model parameters such as diode `TCV`, and
+stops at the first `.END`. Put a title on a `.TITLE` or comment line.
+The CLI reads only the requested input. Combine `--strict` with
+`--workers N` in either order before the path or `-`.
+
+The default parser still accepts some undeclared models, skips unrecognized
+directives and can read cards after `.END`. Both modes support
+[diode breakdown](ANALYSES.md#reverse-diode-breakdown) with `BV`, `IBV` and
+`NBV`. See [strict input](ANALYSES.md#strict-input) for the Rust API, scope and limits.
+
+## Run independent sweep points on multiple cores
+
+A single worker is the default. For a larger AC, `.STEP PARAM` or `.STEP TEMP`
+sweep, try a worker count that fits your CPU and memory budget. For example, to
+compute a filter's cutoff from independent AC solutions, run
+
+```sh
+cargo run --release --locked --quiet --bin spicecraft -- --workers 4 spice-core/examples/rc_cutoff.cir
+```
+
+A Rust client can call `session.set_sweep_workers(4)?` before running a
+`SimulationSession`. The pool is private to the session. Set the count back
+to 1 to execute on the caller thread. Temperature steps can use multiple
+workers on an unchanged prepared session. After mutable circuit access
+they use the live circuit on the caller. Small sweeps may finish faster
+with a single worker. See the [temperature measurements](benchmarks/temperature.md).
+For a large frequency sweep, [visit AC results](ANALYSES.md#incremental-ac-results)
+on the caller thread and stop when a probe crosses a threshold.
+See the [execution details](ANALYSES.md#sweep-workers) and
+[reproducible benchmarks](benchmarks/README.md).
+
+## Repeat a Monte Carlo study
+
+This [divider](workflows/divider_yield/divider.cir) has a nominal output
+of 5 V. Give the 10 V supply and both resistors independent uniform ±5%
+variation and count how often the output stays at or below 5.1 V.
+
+```sh
+cargo build --locked --release --bin spicecraft
+target/release/spicecraft --strict --workers 4 --monte-carlo out \
+  --runs 1024 --tolerance 0.05 --seed 42 --upper-limit 5.1 \
+  workflows/divider_yield/divider.cir > trials.csv
+```
+
+For this seed, 723 of 1,024 trials pass (70.6%). Changing the worker count
+to 1 reproduces the same rows. The supply varies along with the resistors.
+Use [the study guide](ANALYSES.md#seeded-monte-carlo) for the draw sequence,
+supported devices, CSV columns and limits. The [Python divider client](workflows/divider_yield)
+replays every draw against the analytical divider equation and reports yield.
+
+## Stream selected AC probes
+
+To process a long sweep as it runs, specify each desired column in order.
+This example emits output magnitude in volts, phase in radians and the real
+component of supply branch current in amperes.
+
+```sh
+target/release/spicecraft --strict --workers 4 \
+  --ac-probe 'V(out)' --ac-probe 'VP(out)' --ac-probe 'IR(V1)' \
+  spice-core/examples/rc_lowpass.cir
+```
+
+Use a deck with one `.AC` and no reports. A calculation error can leave
+earlier rows on standard output. Check the exit status before using a CSV
+as a complete sweep. See [probe syntax and units](ANALYSES.md#selected-ac-columns)
+and the [memory comparison](benchmarks/README.md#selected-ac-probes).
+
+A [Python example](workflows/rc_lowpass/README.md) compares all 21 samples
+with the ideal RC response and plots gain and phase. It estimates a cutoff
+of 159.126 Hz from the sweep, compared with 159.155 Hz analytically.
+
+## Stream selected transient probes
+
+This RC circuit starts with a discharged capacitor. Stream the output
+voltage, signed supply current and voltage across the resistor as the
+capacitor charges.
+
+```sh
+printf 'V1 in 0 1\nR1 in out 1k\nC1 out 0 1n\n.TRAN 100n 3u UIC\n' | \
+  target/release/spicecraft --strict --tran-probe 'V(out)' \
+  --tran-probe 'I(V1)' --tran-probe 'V(in,out)' -
+```
+
+Time is in seconds. The initial supply current is about −1 mA because
+the source delivers current. Use one `.TRAN` with no reports and keep AC
+probes in a separate run. Check the exit status before using the full
+trace. See [transient CSV](ANALYSES.md#selected-transient-columns) and the
+[long ramp comparison](benchmarks/README.md#transient-memory-and-current-balance).
+
+### Inspect transient step counts
+
+Use `--tran-stats` with one `.TRAN` to check how much work the solver
+performed, with or without probes. Here a short initial interval matters
+because the coupled windings have a 10 ns leakage mode.
+
+```sh
+target/release/spicecraft --strict --tran-stats --tran-probe 'V(s)' \
+  --tran-probe 'I(L2)' - >windings.csv <<'SPICE'
+* Resistively terminated windings
+V1 in 0 1
+R1 in p 1k
+L1 p 0 1m
+R2 s 0 1k
+L2 s 0 1m
+K1 L1 L2 .99
+.tran 20n 2u UIC
+.end
+SPICE
+```
+
+CSV goes to standard output. The [step counts](ANALYSES.md#transient-step-statistics)
+go to standard error. If `startup_at_minimum=true`, the controller
+reached its minimum step before it could check the accepted initial
+interval. Repeat with a finer initial step and compare the results.
+The [winding study](workflows/winding_study) checks voltages and signed
+currents against the two analytical decay modes at every saved time. Run
+`python3 workflows/winding_study/winding_study.py` after a release build.
+Use `--reverse` to reverse coupling or `--csv` to export the step study.
+
+To keep the requested step and growth ceiling, lower only the adaptive
+minimum with `--tran-min-step 1e-13` (seconds). Run the longer
+[minimum step study](workflows/winding_study#keep-the-original-step-and-extend-the-run)
+with `python3 workflows/winding_study/winding_study.py --sweep-minimum`.
+At coupling 0.9999 the peak sampled voltage error fell from 7.301 mV to
+0.868 µV over 2 µs, at a cost of 2,123 accepted intervals instead of 231.
 
 ## Compare diode recovery times
 
@@ -264,6 +408,15 @@ a finite solution that fails this check, the kernel can retry with exact power-o
 scaling. A solution must pass against the original equations. A large residual identifies
 the failing equation in the solver error.
 
+## Node names
+
+In a netlist, `input` and `INPUT` connect to the same electrical node.
+SPICECraft ignores ASCII letter case when assembling and looking up these
+nodes. The first terminal spelling is retained for display. This applies
+to circuits built from parsed documents as well as sessions loaded from text.
+Callers that construct a circuit with `Circuit::new` or a table with
+`NodeTable::new` keep exact, case-sensitive names.
+
 ## Subcircuits
 
 Use `Xname pin1 pin2 definition` to instantiate a `.SUBCKT` definition. The pins bind in the
@@ -272,17 +425,29 @@ local device and node names with the instance path, such as `X1.Xfilter.mid`. Gr
 shared across instances. The legacy top-level definition-first form creates scoped nodes for
 its formal pins.
 
+A [local model](ANALYSES.md#subcircuit-model-scope) belongs to the definition
+that declares it. Different cells can use the same model name with different
+parameters. A separately defined child uses its own declarations and global
+models. The [temperature example](spice-core/tests/dialect/v1/local-shadow.cir)
+shows all three lookups in one circuit.
+
 Behavioral sources can use constants, global `.PARAM` values, and affine voltage and current
 references in DC operating points, source sweeps and transient analysis. For example, `BGAIN out 0 V={2*V(in)}`
 drives `out` to twice the voltage at `in`. `V(a,b)` is the voltage at `a` minus the voltage
 at `b`. `I(source)` uses the signed branch current of an independent voltage source,
-inductor, or behavioral voltage source with live references. Subcircuits bind these references
+inductor, or behavioral voltage source. Scalar behavioral voltages keep their
+1 µΩ series resistance and expose the signed current in DC and transient
+analysis, and in AC for time-independent expressions. Subcircuits bind these references
 to their instance-local nodes and branches. Expressions with products of two circuit-dependent
 terms, such as `V(in)*V(in)`, report an error. In a transient analysis `TIME` is the
 trial time in seconds. A gain like `B1 out 0 V={(1+TIME)*V(in)}` uses the current
 sample of `V(in)`. In AC analysis, a time-independent affine expression contributes its gains to
 the complex equations. The DC offset affects bias only. A gain that changes with
 `TIME` has no stationary AC response and raises an error.
+
+For long transients, Rust clients can [visit accepted samples](ANALYSES.md#incremental-transient-results)
+in time order. A callback can record one voltage or current, update a running
+measurement or stop on the first threshold crossing.
 
 ## Frequency and time grids
 

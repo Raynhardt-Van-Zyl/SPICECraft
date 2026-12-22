@@ -1,9 +1,6 @@
 use super::nodes::four_terminal_nodes;
 use crate::{
-    circuit::{
-        elements::{LosslessTransmissionLine, MutualInductor},
-        Circuit,
-    },
+    circuit::{elements::LosslessTransmissionLine, Circuit},
     netlist::{assembler::transmission as line_builder, LossyLineParams},
     Result,
 };
@@ -44,25 +41,5 @@ pub(super) fn add_lossy_transmission_line(
         nodes,
         line_params,
     )));
-    Ok(())
-}
-
-pub(super) fn add_mutual_inductor(
-    circuit: &mut Circuit,
-    inductor_values: &HashMap<String, f64>,
-    name: &str,
-    primary: &str,
-    secondary: &str,
-    coupling: f64,
-) -> Result<()> {
-    let mut mutual = MutualInductor::new(name, primary, secondary, coupling);
-    if let (Some(primary_inductance), Some(secondary_inductance)) = (
-        inductor_values.get(&primary.to_uppercase()),
-        inductor_values.get(&secondary.to_uppercase()),
-    ) {
-        mutual = mutual
-            .with_mutual_inductance(coupling * (primary_inductance * secondary_inductance).sqrt());
-    }
-    circuit.add_element(Box::new(mutual));
     Ok(())
 }

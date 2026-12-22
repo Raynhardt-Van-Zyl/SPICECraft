@@ -30,6 +30,25 @@ impl MutualInductor {
         self.mutual_inductance = Some(mutual_inductance);
         self
     }
+
+    /// Derive the signed mutual inductance from validated positive windings.
+    /// The compiled AC path checks the stored stamp against the same arithmetic
+    /// used at assembly, since programmatic edits can change either winding.
+    pub(crate) fn pair_value(l1: f64, l2: f64, coupling: f64) -> Option<f64> {
+        if !(-1.0..=1.0).contains(&coupling) {
+            return None;
+        }
+        // Avoid underflow and overflow in the intermediate product even when
+        // the geometric mean itself is representable.
+        let product = l1 * l2;
+        let mean = if product.is_normal() {
+            product.sqrt()
+        } else {
+            l1.sqrt() * l2.sqrt()
+        };
+        let mutual = coupling * mean;
+        (mutual.is_finite() && (coupling == 0. || mutual != 0.)).then_some(mutual)
+    }
 }
 
 impl Element for MutualInductor {

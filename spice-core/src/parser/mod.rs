@@ -47,6 +47,14 @@ pub fn parse_prepared_netlist(input: &str) -> Result<PreparedNetlist> {
     NetlistParser::new(input).parse_prepared_document()
 }
 
+/// Prepare a self-contained deck, rejecting unsupported directives and
+/// undeclared or unsupported models before returning a reusable document.
+/// The first .END terminates the input. `source_name` labels diagnostics
+/// only. This function never opens any files.
+pub fn parse_prepared_netlist_strict(input: &str, source_name: &str) -> Result<PreparedNetlist> {
+    parser::strict::prepare(input, source_name)
+}
+
 pub fn parse_netlist_file<R: Read>(mut reader: R) -> Result<Circuit> {
     let mut content = String::new();
     reader

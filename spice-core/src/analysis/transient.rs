@@ -7,34 +7,232 @@ use crate::circuit::elements::{
     ElementState, ElementStateKey, ElementStateSlot, Inductor, MosfetState, SourceWaveform,
     VoltageSource, BSIM3, VDMOS,
 };
-use crate::circuit::Circuit;
+use crate::circuit::{Circuit, CurrentControlledSwitch, VoltageControlledSwitch};
 use crate::solver::integration::BreakpointTable;
-use crate::solver::{IntegrationMethod, MNAMatrix, TimestepController};
+use crate::solver::{mna::TransientWorkspace, IntegrationMethod, MNAMatrix, TimestepController};
 use crate::{Result, SpicError};
 use nalgebra::DVector;
+use std::{collections::HashMap, f64::consts::TAU, ops::ControlFlow};
 
 // The initial state at t=0 does not count as an accepted step.
 const MAX_STEPS: usize = 100_000;
 const MAX_RETRIES: usize = 32;
 
 #[derive(Default)]
-struct SourceEvents {
+struct SourceEvents<'a> {
+    // Only switches in circuits with storage need a step on each side
+    // of a conductance change. Keep the ordinary resistive grid intact.
+    switches: Vec<Switch<'a>>,
+    switch_bracket: Option<SwitchBracket>,
     breakpoints: BreakpointTable,
     // Right-continuous source jumps need a sample on each side in a
     // reactive circuit. Repeated PWL knots already sample the left limit.
     jumps: BreakpointTable,
-    // Sorted latest first. Each cap is activated exactly once, at its
-    // source delay. A future high-frequency source must not limit earlier steps.
-    sine_limits: Vec<(f64, f64)>,
+    // Sines may need a shorter step than the controller floor. Ramps
+    // and passive UIC decay retain the ordinary minimum step.
+    sines: StepLimits,
+    sine_extrema: Vec<SineExtrema>,
+    bounded: StepLimits,
     // One-shot step bounds after a PWL startup or a discontinuity.
     pwl_restarts: Vec<(f64, f64)>,
-    // Future ramps sorted by start, latest first. At most one active
-    // ramp per source, even for long tables of imported samples.
-    pwl_ramps: Vec<(f64, f64, f64)>,
-    active_ramps: Vec<(f64, f64)>,
 }
 
-impl SourceEvents {
+// Once the first trial changes a switch's conductance, retain its
+// local time scale through retries and accepted steps on the old side.
+struct SwitchBracket {
+    end: f64,
+    resolution: f64,
+}
+
+// A single Euler restart can leave a fast pole almost at its old voltage.
+// Jumping straight to the normal minimum then makes trapezoidal integration
+// alternate across the new equilibrium. Resolve the first part of the decay
+// without requiring device-specific time constants or private error estimates.
+struct SwitchRestart {
+    start: f64,
+    first_step: f64,
+    fraction: f64,
+    remaining: usize,
+}
+
+impl SwitchRestart {
+    const MAX_STEPS: usize = 512;
+
+    fn new(start: f64, first_step: f64, controller: &TimestepController) -> Self {
+        // At one time constant after the edge, aim for a step of order
+        // sqrt(reltol) times that constant. For exceptionally small steps
+        // or tolerances, allow enough geometric growth to get back to the
+        // normal minimum within the budget. Avoid overflowing min / first.
+        let recovery =
+            ((controller.min_timestep.ln() - first_step.ln()) / Self::MAX_STEPS as f64).exp_m1();
+        Self {
+            start,
+            first_step,
+            fraction: controller.reltol.sqrt().max(recovery),
+            remaining: Self::MAX_STEPS,
+        }
+    }
+
+    fn next_step(&mut self, time: f64, suggested: f64, minimum: f64) -> f64 {
+        // Count accepted intervals, including clips to other boundaries.
+        self.remaining -= 1;
+        if self.remaining == 0 {
+            return minimum;
+        }
+        // Advance the temporary minimum with elapsed time. Bound growth
+        // above it too: a large unrelated voltage can hide this transient
+        // from the controller's whole-solution norm.
+        let floor =
+            (self.first_step + (time - self.start) * self.fraction).max(time.next_up() - time);
+        suggested.clamp(floor, 2. * floor).min(minimum)
+    }
+}
+
+enum Switch<'a> {
+    Voltage(&'a VoltageControlledSwitch),
+    Current(&'a CurrentControlledSwitch),
+}
+
+impl Switch<'_> {
+    fn resistance(&self, state: &ElementState) -> f64 {
+        match self {
+            Self::Voltage(s) => s.resistance_for_control(s.control_voltage(state)),
+            Self::Current(s) => s.resistance_for_state(Some(state)),
+        }
+    }
+}
+
+// Smooth turning points need no Euler restart. Keep one clock per drive,
+// independent of the number of cycles and how soon a visitor may stop.
+struct SineExtrema {
+    frequency: f64,
+    first_turn: f64,
+}
+
+impl SineExtrema {
+    fn new(frequency: f64, phase_deg: f64) -> Self {
+        let phase = (phase_deg % 180.0) * frequency.signum() / 360.0;
+        Self {
+            frequency: frequency.abs(),
+            first_turn: (0.25 - phase).rem_euclid(0.5),
+        }
+    }
+
+    fn next(&self, time: f64) -> f64 {
+        // Extrema repeat every half cycle. Compute each one from the origin
+        // to avoid accumulating roundoff over many cycles.
+        let index = (2.0 * (time * self.frequency - self.first_turn)).floor() + 1.0;
+        (self.first_turn + 0.5 * index) / self.frequency
+    }
+}
+
+/// Keep only the currently visible limits in the inner loop. Delays and
+/// ramp starts are already breakpoints. Neither a future burst nor a
+/// completed decay should restrict the whole transient.
+#[derive(Default)]
+struct StepLimits {
+    future: Vec<(f64, f64, f64)>,
+    active: Vec<(f64, f64)>,
+}
+
+impl StepLimits {
+    fn add(&mut self, start: f64, end: f64, step: f64) {
+        self.future.push((start, end, step));
+    }
+
+    fn finalize(&mut self) {
+        self.future.sort_by(|a, b| b.0.total_cmp(&a.0));
+    }
+
+    fn at(&mut self, time: f64) -> f64 {
+        self.active.retain(|&(end, _)| time < end);
+        while self
+            .future
+            .last()
+            .is_some_and(|&(start, _, _)| start <= time)
+        {
+            let (_, end, limit) = self.future.pop().unwrap();
+            self.active.push((end, limit));
+        }
+        self.active
+            .iter()
+            .map(|&(_, h)| h)
+            .fold(f64::INFINITY, f64::min)
+    }
+}
+
+impl SourceEvents<'_> {
+    // Like an ideal pulse jump, a switch edge can be narrower than
+    // the controller minimum. An existing pulse jump already has a
+    // clipped left limit, so don't scale that interval down twice.
+    fn refine_switch(&mut self, end: f64, step: f64, initial: f64, pulse_jump: bool) -> bool {
+        let edge = self.switch_bracket.get_or_insert_with(|| {
+            let scale = if pulse_jump {
+                initial
+            } else {
+                initial.min(step)
+            };
+            SwitchBracket {
+                end,
+                resolution: 1e-6 * scale,
+            }
+        });
+        edge.end = end;
+        let spacing = end - end.next_down();
+        step > edge.resolution.max(16. * spacing)
+    }
+
+    // A clipped interval may span only one representable time. Shrinking
+    // it again can stall immediately or on the next compensated addition.
+    // No later boundary lies before next_up. Ramp limits already allow
+    // this spacing, but TMAX and active sine bounds must still permit it.
+    fn step_after_boundary(
+        &mut self,
+        time: f64,
+        elapsed: f64,
+        suggested: f64,
+        ceiling: f64,
+    ) -> Result<f64> {
+        let spacing = time.next_up() - time;
+        if elapsed > spacing {
+            return Ok(suggested);
+        }
+        let limit = ceiling.min(self.sines.at(time));
+        if limit < spacing {
+            return Err(SpicError::Analysis(format!(
+                "transient step limit {limit:e} s cannot advance time at t={time:e} s"
+            )));
+        }
+        Ok(suggested.max(spacing))
+    }
+
+    fn sine_extremum(&self, time: f64, end: f64, controller: &TimestepController) -> Option<f64> {
+        // At a peak, a small net voltage change can hide curvature. Sample
+        // the turning point without creating a short interval next to an
+        // existing sample, a hard event, the output start or the stop time.
+        let min_step = controller.min_timestep;
+        if time == 0.0 || end - time < 2.0 * min_step {
+            return None;
+        }
+        self.sine_extrema
+            .iter()
+            .filter_map(|drive| {
+                let peak = drive.next(time);
+                let left = peak - time;
+                let right = end - peak;
+                if left < min_step || right < min_step {
+                    return None;
+                }
+                // Linear interpolation loses at most ω²·left·right/2 of
+                // the amplitude here. Keep peaks already resolved to the
+                // same order as the initial Euler bound on the drive area.
+                let bound =
+                    (left * drive.frequency) * (right * drive.frequency) * (TAU * TAU / 2.0);
+                (bound > controller.reltol.powi(2)).then_some(peak)
+            })
+            .min_by(f64::total_cmp)
+    }
+
     fn schedule_jumps(&mut self, waveform: &SourceWaveform, times: &[f64]) {
         let SourceWaveform::Pulse { rise, fall, .. } = waveform else {
             return;
@@ -104,7 +302,7 @@ impl SourceEvents {
         }
     }
 
-    fn schedule_ramps(
+    fn schedule_pwl_ramps(
         &mut self,
         points: &[(f64, f64)],
         initial: f64,
@@ -144,25 +342,9 @@ impl SourceEvents {
                 let start = t0.max(0.0);
                 let end = t1.min(stop);
                 let limit = (end - start) * (change / delta);
-                self.pwl_ramps.push((start, end, limit));
+                self.bounded.add(start, end, limit);
             }
         }
-    }
-
-    fn ramp_limit(&mut self, time: f64) -> f64 {
-        self.active_ramps.retain(|&(end, _)| time < end);
-        while self
-            .pwl_ramps
-            .last()
-            .is_some_and(|&(start, _, _)| start <= time)
-        {
-            let (_, end, limit) = self.pwl_ramps.pop().unwrap();
-            self.active_ramps.push((end, limit));
-        }
-        self.active_ramps
-            .iter()
-            .map(|&(_, h)| h)
-            .fold(f64::INFINITY, f64::min)
     }
 
     fn take_restart(&mut self, time: f64) -> Option<f64> {
@@ -177,17 +359,48 @@ impl SourceEvents {
         }
         limit
     }
+}
 
-    fn activate(&mut self, time: f64, mut limit: f64) -> f64 {
-        while self
-            .sine_limits
-            .last()
-            .is_some_and(|&(delay, _)| delay <= time)
-        {
-            let (_, step) = self.sine_limits.pop().unwrap();
-            limit = limit.min(step);
-        }
-        limit
+/// One retained transient sample borrowed for the duration of a callback.
+///
+/// Voltages are in volts at non-ground nodes in circuit order. Ground is
+/// zero and omitted. A node with index `n > 0` is at `voltages[n - 1]`.
+/// Named branch currents use lowercase ASCII keys and amperes flowing into
+/// the first terminal. A synthetic zero start has no solved currents at t=0.
+#[derive(Debug, Clone, Copy)]
+pub struct TransientSample<'a> {
+    pub time: f64,
+    pub voltages: &'a [f64],
+    pub branch_currents: &'a HashMap<String, f64>,
+}
+
+/// Work performed during one transient integration, including the part
+/// before the saved window. The initial bias and time-zero sample do not
+/// count as steps. Counts remain available after an error or cancellation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TransientStepCounts {
+    /// Full time intervals submitted to the solver, including retries.
+    pub attempted: usize,
+    /// Successfully committed intervals, including the one that stopped a visitor.
+    pub accepted: usize,
+    /// Full intervals rejected specifically by the passive startup estimate.
+    pub startup_rejections: usize,
+    /// Private half-step solves attempted during startup, separate from full intervals.
+    pub estimate_solves: usize,
+    /// Optional estimates that could not be evaluated for an otherwise valid step.
+    pub unavailable_estimates: usize,
+    /// Adaptive UIC for a passive network with multiple storage elements
+    /// accepted its first interval at or below the configured minimum step.
+    /// The controller skipped the private error estimate for that interval.
+    /// This flag describes the step selection and makes no accuracy claim.
+    pub startup_at_minimum: bool,
+}
+
+impl TransientStepCounts {
+    /// Uncommitted full intervals, including a terminal solve or history error.
+    pub fn rejected(&self) -> usize {
+        self.attempted.saturating_sub(self.accepted)
     }
 }
 
@@ -265,6 +478,88 @@ impl TransientAnalysis {
         startup: TransientStartup,
         mut record: impl FnMut(&ElementState) -> Result<()>,
     ) -> Result<TransientResult> {
+        let mut time_points = Vec::new();
+        let mut voltages = Vec::new();
+        let _ = self.integrate(
+            circuit,
+            start_time,
+            max_step,
+            startup,
+            &mut TransientStepCounts::default(),
+            |solution, state| {
+                record(state)?;
+                time_points.push(state.time);
+                voltages.push(solution.clone());
+                Ok(ControlFlow::Continue(()))
+            },
+        )?;
+        Ok(TransientResult {
+            time_points,
+            voltages,
+        })
+    }
+
+    /// Visit accepted samples from the saved window in increasing time order.
+    ///
+    /// Startup and integration prior to `start_time` still run. No callback
+    /// sees a rejected trial. Return `Ok(ControlFlow::Break(()))` or an error
+    /// to stop immediately. The caller retains any previously copied values.
+    pub fn visit_window(
+        &self,
+        circuit: &Circuit,
+        start_time: f64,
+        max_step: Option<f64>,
+        startup: TransientStartup,
+        visit: impl FnMut(TransientSample<'_>) -> Result<ControlFlow<()>>,
+    ) -> Result<ControlFlow<()>> {
+        self.visit_window_with_counts(
+            circuit,
+            start_time,
+            max_step,
+            startup,
+            &mut TransientStepCounts::default(),
+            visit,
+        )
+    }
+
+    /// Like [`Self::visit_window`], recording the work done on this call.
+    /// Resets `counts` before validation. The last committed interval counts
+    /// even if the callback for that sample returns an error.
+    pub fn visit_window_with_counts(
+        &self,
+        circuit: &Circuit,
+        start_time: f64,
+        max_step: Option<f64>,
+        startup: TransientStartup,
+        counts: &mut TransientStepCounts,
+        mut visit: impl FnMut(TransientSample<'_>) -> Result<ControlFlow<()>>,
+    ) -> Result<ControlFlow<()>> {
+        self.integrate(
+            circuit,
+            start_time,
+            max_step,
+            startup,
+            counts,
+            |solution, state| {
+                visit(TransientSample {
+                    time: state.time,
+                    voltages: solution.as_slice(),
+                    branch_currents: &state.branch_currents,
+                })
+            },
+        )
+    }
+
+    fn integrate(
+        &self,
+        circuit: &Circuit,
+        start_time: f64,
+        max_step: Option<f64>,
+        startup: TransientStartup,
+        counts: &mut TransientStepCounts,
+        mut visit: impl FnMut(&DVector<f64>, &ElementState) -> Result<ControlFlow<()>>,
+    ) -> Result<ControlFlow<()>> {
+        *counts = TransientStepCounts::default();
         if !self.stop_time.is_finite() || self.stop_time <= 0.0 {
             return Err(SpicError::Analysis(
                 "transient stop time must be finite and positive".into(),
@@ -289,22 +584,18 @@ impl TransientAnalysis {
         controller.validate()?;
         // A per-run cap may be smaller than the controller's usual minimum.
         // Keep the caller's configured bounds intact for subsequent runs.
-        let max_step = max_step
+        let step_ceiling = max_step
             .unwrap_or(controller.max_timestep)
             .min(controller.max_timestep);
-        let clamp_step = |dt| controller.clamp_timestep(dt).min(max_step);
+        let clamp_step = |dt| controller.clamp_timestep(dt).min(step_ceiling);
         let nonlinear = circuit
             .elements()
             .iter()
             .any(|e| uses_nonlinear_bias(e.as_ref()));
-        let mut time_points = Vec::new();
-        let mut voltages = Vec::new();
-
         let mut t = 0.0;
         let mut roundoff = 0.0;
         let mut dt = clamp_step(self.time_step);
         let mut retries = 0;
-        let mut accepted_steps = 0;
 
         let (mut solution_old, mut state) = startup.initialize(circuit, nonlinear)?;
         state.integration.method = self.method;
@@ -316,18 +607,46 @@ impl TransientAnalysis {
             startup == TransientStartup::UseInitialConditions,
         )?;
 
-        let mut events = self.source_events(circuit)?;
-        let mut active_limit = max_step;
+        let reltol = controller.reltol;
+        let mut passive = None;
+        // Preserve explicit TMAX startup intervals and fixed-grid runs.
+        let adaptive_start = max_step.is_none()
+            && step_ceiling > controller.min_timestep
+            && controller.grow_factor > 1.0
+            && reltol < 1.0;
+        let mut events = self.source_events(circuit, adaptive_start)?;
+        if startup == TransientStartup::UseInitialConditions && adaptive_start {
+            if let Some(tau) = startup::passive_decay(circuit, &state, reltol) {
+                // For exp(−t/τ), global error scales like (h/τ)^order.
+                // Always begin with Euler, then use the selected order
+                // until the remaining excursion is below reltol².
+                dt = dt.min(clamp_step(reltol * tau));
+                let fraction = if self.method == IntegrationMethod::BackwardEuler {
+                    reltol
+                } else {
+                    reltol.sqrt()
+                };
+                events
+                    .bounded
+                    .add(0.0, -2.0 * reltol.ln() * tau, fraction * tau);
+            } else {
+                passive = startup::coupled::PassiveSteps::new(circuit, &solution_old, &state);
+            }
+        }
+        events.bounded.finalize();
         let mut previous_event = 0.0;
+        let mut restart: Option<SwitchRestart> = None;
 
-        if start_time == 0.0 {
-            record(&state)?;
-            time_points.push(t);
-            voltages.push(solution_old.clone());
+        if start_time == 0.0 && visit(&solution_old, &state)?.is_break() {
+            return Ok(ControlFlow::Break(()));
         }
 
+        // A single sparse workspace serves full steps, retries and private
+        // startup estimates. Each solve stamps and verifies its own system.
+        // A numeric LU survives only for bit-identical coefficient tables.
+        let mut workspace = TransientWorkspace::default();
         while t < self.stop_time {
-            if accepted_steps >= MAX_STEPS {
+            if counts.accepted >= MAX_STEPS {
                 return Err(SpicError::Analysis(format!(
                     "transient reached the {MAX_STEPS} step limit at t={t:e} s before stop time {:e} s",
                     self.stop_time
@@ -335,23 +654,25 @@ impl TransientAnalysis {
             }
             // Clip once to the next event. Applying the controller twice here
             // would grow retries and could send them straight back to a failed edge.
-            active_limit = events.activate(t, active_limit);
-            dt = dt.min(active_limit);
-            let mut pwl_limit = events.ramp_limit(t);
+            dt = dt.min(events.sines.at(t));
+            let mut step_limit = events.bounded.at(t);
             if let Some(limit) = events.take_restart(t) {
                 // The accepted derivative at a jump belongs to its left
                 // limit. Restart with Euler on the right without resetting
                 // capacitor voltages or inductor currents.
                 state.integration.previous_step = None;
-                pwl_limit = pwl_limit.min(limit);
+                step_limit = step_limit.min(limit);
             }
-            dt = dt.min(clamp_step(pwl_limit.max(t.next_up() - t)));
+            dt = dt.min(clamp_step(step_limit.max(t.next_up() - t)));
             let event = events.breakpoints.next_breakpoint(t);
             let jump = events.jumps.next_breakpoint(t);
             let mut boundary = event.unwrap_or(self.stop_time);
             if jump == Some(boundary) {
                 boundary =
                     events.before_jump(boundary, t, previous_event, clamp_step(self.time_step));
+            }
+            if let Some(edge) = &events.switch_bracket {
+                boundary = boundary.min(edge.end);
             }
             if t < start_time {
                 boundary = boundary.min(start_time);
@@ -364,12 +685,16 @@ impl TransientAnalysis {
             // events retain independent samples. Never lengthen a retry.
             let increment = dt - roundoff;
             let target = t + increment;
+            if let Some(peak) = events.sine_extremum(t, target.min(boundary), controller) {
+                boundary = peak;
+            }
             let precision = boundary * f64::EPSILON;
-            let tolerance = (precision * (accepted_steps + 1) as f64).min(dt * f64::EPSILON.sqrt());
+            let tolerance =
+                (precision * (counts.accepted + 1) as f64).min(dt * f64::EPSILON.sqrt());
             let aligned = retries == 0
                 && target > t
                 && (target - boundary).abs() <= tolerance
-                && boundary - t <= max_step + precision;
+                && boundary - t <= step_ceiling + precision;
             let reaches_boundary = target >= boundary || aligned;
             let t_next = if reaches_boundary { boundary } else { target };
             let step_dt = t_next - t;
@@ -381,9 +706,74 @@ impl TransientAnalysis {
 
             // Only the source evaluation time changes during a trial.
             // Failed solves leave the accepted device histories untouched.
+            let initial = passive
+                .as_ref()
+                .filter(|_| t == 0.0 && step_dt > controller.min_timestep)
+                .map(|steps| (steps, state.clone()));
             state.time = t_next;
-            match Self::solve_step(circuit, step_dt, &mut state, nonlinear) {
+            counts.attempted += 1;
+            let mut switched = false;
+            let trial = if nonlinear {
+                match Self::solve_nonlinear_step(circuit, step_dt, &state) {
+                    Ok((solution, bias)) => {
+                        switched = events
+                            .switches
+                            .iter()
+                            .any(|s| s.resistance(&state) != s.resistance(&bias));
+                        // A converged right endpoint does not locate the
+                        // topology change. Bisect before accepting any of
+                        // its voltages, branch currents or device history.
+                        if switched
+                            && events.refine_switch(
+                                t_next,
+                                step_dt,
+                                clamp_step(self.time_step),
+                                jump == Some(t_next),
+                            )
+                        {
+                            if retries >= MAX_RETRIES {
+                                return Err(SpicError::Analysis(format!(
+                                    "transient switch transition at t={t_next:e} s not resolved after {retries} retries"
+                                )));
+                            }
+                            state.time = t;
+                            roundoff = 0.;
+                            dt = step_dt * 0.5;
+                            retries += 1;
+                            continue;
+                        }
+                        state = bias;
+                        Ok(solution)
+                    }
+                    Err(error) => Err(error),
+                }
+            } else {
+                Self::solve_linear_step(circuit, step_dt, &mut state, &mut workspace)
+            };
+            match trial {
                 Ok(sol) => {
+                    if let Some((steps, initial)) = initial {
+                        if steps.needs_retry(
+                            circuit,
+                            &initial,
+                            (&sol, &state),
+                            reltol,
+                            counts,
+                            &mut workspace,
+                        ) {
+                            counts.startup_rejections += 1;
+                            let reduced = clamp_step(step_dt * controller.shrink_factor);
+                            if retries >= MAX_RETRIES || reduced >= step_dt {
+                                return Err(SpicError::Analysis(format!(
+                                    "passive startup error exceeds tolerance at step {step_dt:e} s after {retries} retries"
+                                )));
+                            }
+                            state = initial;
+                            dt = reduced;
+                            retries += 1;
+                            continue;
+                        }
+                    }
                     let error = controller.compute_error(&sol, &solution_old, step_dt);
                     // Only a genuine clip should change the controller's dt.
                     let interval = if reaches_boundary && !aligned {
@@ -396,7 +786,30 @@ impl TransientAnalysis {
                     } else {
                         step_dt - increment
                     };
-                    dt = clamp_step(controller.suggest_timestep(interval, error));
+                    let suggested = match &mut passive {
+                        Some(steps) => {
+                            steps.next_step(&sol, &state, step_dt, interval, error, controller)
+                        }
+                        None => controller.suggest_timestep(interval, error),
+                    };
+                    Self::update_device_state(circuit, &sol, step_dt, &mut state, false)?;
+                    // Check the first Euler interval, when the accepted
+                    // derivatives belong entirely to the new topology.
+                    // An idle, unrelated LC network needs no further clips.
+                    if restart.as_ref().is_some_and(|r| r.start == t)
+                        && state.integration.passive_storage_unchanged()
+                    {
+                        restart = None;
+                    }
+                    dt = if let Some(ramp) = &mut restart {
+                        let step = ramp.next_step(t_next, suggested, controller.min_timestep);
+                        if step == controller.min_timestep {
+                            restart = None;
+                        }
+                        step
+                    } else {
+                        clamp_step(suggested)
+                    };
                     // Step growth on a flat plateau says nothing about the
                     // slope on the other side of a source corner. Resume at
                     // most at the initial step without growing a shorter retry.
@@ -406,8 +819,24 @@ impl TransientAnalysis {
                     }
                     retries = 0;
                     t = t_next;
-                    Self::update_device_state(circuit, &sol, step_dt, &mut state, false)?;
-                    if jump == Some(t) {
+                    if events
+                        .switch_bracket
+                        .as_ref()
+                        .is_some_and(|edge| edge.end == t)
+                    {
+                        events.switch_bracket = None;
+                    }
+                    if switched {
+                        // Keep the first Euler interval after the edge
+                        // short too, even on an otherwise fixed grid.
+                        roundoff = 0.;
+                        dt = dt.min(step_dt).max(t.next_up() - t).min(step_ceiling);
+                        // Preserve fixed grids and explicit TMAX. Only an
+                        // adaptive run may extend this sub-minimum restart.
+                        restart = (adaptive_start && dt < controller.min_timestep)
+                            .then(|| SwitchRestart::new(t, dt, controller));
+                    }
+                    if jump == Some(t) || switched {
                         // Do not reuse an impulse as a trapezoidal derivative
                         // or a Gear history sample on the new plateau.
                         state.integration.previous_step = None;
@@ -431,45 +860,150 @@ impl TransientAnalysis {
                 }
             }
 
-            accepted_steps += 1;
-            if t >= start_time {
-                record(&state)?;
-                time_points.push(t);
-                voltages.push(solution_old.clone());
+            if counts.accepted == 0 {
+                counts.startup_at_minimum = passive.is_some() && step_dt <= controller.min_timestep;
+            }
+            counts.accepted += 1;
+            if t >= start_time && visit(&solution_old, &state)?.is_break() {
+                return Ok(ControlFlow::Break(()));
+            }
+            // A resolved switch can keep the controller at the clock
+            // spacing for several intervals after the Euler restart.
+            // Guard accepted proposals only, never failed trials or retries.
+            let adjacent = !events.switches.is_empty() && step_dt <= t.next_up() - t;
+            if (reaches_boundary || adjacent) && t < self.stop_time {
+                roundoff = 0.;
+                dt = events.step_after_boundary(t, step_dt, dt, step_ceiling)?;
             }
         }
 
-        Ok(TransientResult {
-            time_points,
-            voltages,
+        Ok(ControlFlow::Continue(()))
+    }
+
+    fn solve_nonlinear_step(
+        circuit: &Circuit,
+        step: f64,
+        state: &ElementState,
+    ) -> Result<(DVector<f64>, ElementState)> {
+        // Keep the candidate junction voltages and switch controls separate
+        // from the accepted capacitor voltages and inductor currents.
+        let mut dc = DCAnalysis::new();
+        dc.newton.vntol = 1e-9;
+        dc.solve_bias(circuit, state.clone(), |bias, _| {
+            MNAMatrix::stamp_transient(circuit, step, state, bias)
         })
     }
 
-    fn solve_step(
+    fn solve_linear_step(
         circuit: &Circuit,
         step: f64,
         state: &mut ElementState,
-        nonlinear: bool,
+        workspace: &mut TransientWorkspace,
     ) -> Result<DVector<f64>> {
-        let stamp = |bias: &ElementState| MNAMatrix::stamp_transient(circuit, step, state, bias);
-        if nonlinear {
-            // Keep the candidate junction voltages and switch controls separate
-            // from the accepted capacitor voltages and inductor currents.
-            let mut dc = DCAnalysis::new();
-            dc.newton.vntol = 1e-9;
-            let (solution, bias) = dc.solve_bias(circuit, state.clone(), |bias, _| stamp(bias))?;
-            // Commit only a converged bias, including the switch controls.
-            *state = bias;
-            Ok(solution)
-        } else {
-            let mut mna = stamp(state)?;
-            let solution = mna.solve_dc()?;
-            state.branch_currents = mna.branch_current_solution(&solution);
-            Ok(mna.node_solution(&solution))
-        }
+        let matrix = MNAMatrix::stamp_transient(circuit, step, state, state)?;
+        let (nodes, currents) = workspace.solve(matrix)?;
+        state.branch_currents = currents;
+        Ok(nodes)
     }
 
-    fn source_events(&self, circuit: &Circuit) -> Result<SourceEvents> {
+    fn schedule_sine(
+        &self,
+        events: &mut SourceEvents<'_>,
+        waveform: &SourceWaveform,
+        name: &str,
+        reactive: bool,
+        adaptive_start: bool,
+    ) -> Result<()> {
+        let SourceWaveform::Sin {
+            offset,
+            amplitude,
+            frequency,
+            delay,
+            damping,
+            phase_deg,
+        } = *waveform
+        else {
+            return Ok(());
+        };
+        let start = delay.max(0.0);
+        if amplitude == 0.0
+            || start >= self.stop_time
+            || (frequency == 0.0 && (damping == 0.0 || phase_deg % 180.0 == 0.0))
+        {
+            return Ok(());
+        }
+        if damping > 0.0 {
+            // A burst that began before zero can already have decayed
+            // below the resolution of its DC offset.
+            let peak = amplitude * (damping * delay.min(0.0)).exp();
+            if offset + peak == offset && offset - peak == offset {
+                return Ok(());
+            }
+        }
+
+        // Bound linear interpolation error by h²(ω² + α²)/8 relative
+        // to the local envelope. Retain at least 16 steps per cycle.
+        let reltol = self.timestep_controller.reltol;
+        let rate = frequency.hypot(damping / TAU);
+        let mut step = ((8.0 * reltol).sqrt() / TAU / rate).min((1.0 / 16.0) / frequency.abs());
+        let mut end = self.stop_time;
+        // The initial Euler step integrates the drive at its right endpoint.
+        // For an undamped sine of amplitude A the area error is at most
+        // |A·ω|·h²/2.
+        // Limit ωh to reltol, and resolve a rising lobe cut short by STOP.
+        // Damped sources retain their existing envelope bound on all grids.
+        if reactive && start == 0.0 && (damping != 0.0 || adaptive_start) {
+            let first = (reltol / TAU / rate).min(reltol * self.stop_time);
+            let first = first.max(0.0_f64.next_up());
+            // On very short runs, avoid making ΔV/h or ΔI/h inaccurate
+            // through cancellation against a bias, or underflowing the
+            // incremental drive area. Keep the ordinary cycle bound.
+            let initial = waveform.value_at(0.0);
+            let change = (waveform.value_at(first) - initial).abs();
+            let resolved = change * reltol > f64::EPSILON * initial.abs()
+                && change * first >= f64::MIN_POSITIVE;
+            if damping != 0.0 || resolved {
+                events.sines.add(0.0, first, first);
+                if damping == 0.0 && delay == 0.0 {
+                    events
+                        .sine_extrema
+                        .push(SineExtrema::new(frequency, phase_deg));
+                }
+            }
+        }
+        if damping != 0.0 {
+            // Resolve the decay itself even if a trial spans its entire duration.
+            step = step.min(reltol.sqrt() / damping.abs());
+            if reactive {
+                // A run ending partway through the first decay can see only
+                // a small rising lobe. Resolve the visible part of that
+                // ramp even if it lies below the voltage tolerance.
+                let visible_step = reltol.sqrt() * (self.stop_time - start);
+                step = step.min(visible_step.max(start.next_up() - start));
+            }
+            if damping > 0.0 {
+                // Even if the next step spans the rest of the run, the
+                // residual envelope times that interval is at most ε times
+                // one time constant of drive. exp(-746) rounds to zero.
+                let span = ((self.stop_time - start) * damping).max(1.0);
+                let visible = (span.ln() - f64::EPSILON.ln()).min(746.0);
+                end = end.min(start + visible / damping);
+            }
+        }
+        if !(step > 0.0 && end > start && (end - start) / step <= MAX_STEPS as f64) {
+            return Err(SpicError::Analysis(format!(
+                "transient sine {name} cannot be resolved within the {MAX_STEPS} step limit"
+            )));
+        }
+        events.sines.add(start, end, step);
+        Ok(())
+    }
+
+    fn source_events<'a>(
+        &self,
+        circuit: &'a Circuit,
+        adaptive_start: bool,
+    ) -> Result<SourceEvents<'a>> {
         let mut events = SourceEvents::default();
         let reactive = circuit.elements().iter().enumerate().any(|(id, element)| {
             let device = element.as_any();
@@ -481,6 +1015,14 @@ impl TransientAnalysis {
                 || junction_capacitors(element.as_ref(), id).next().is_some()
         });
         for element in circuit.elements() {
+            if reactive {
+                let device = element.as_ref() as &dyn std::any::Any;
+                if let Some(s) = device.downcast_ref::<VoltageControlledSwitch>() {
+                    events.switches.push(Switch::Voltage(s));
+                } else if let Some(s) = device.downcast_ref::<CurrentControlledSwitch>() {
+                    events.switches.push(Switch::Current(s));
+                }
+            }
             let waveform = element
                 .as_any()
                 .downcast_ref::<VoltageSource>()
@@ -493,33 +1035,13 @@ impl TransientAnalysis {
                 });
 
             if let Some(waveform) = waveform {
-                // A voltage-change estimate alone can miss whole cycles
-                // when both sample times land on zero crossings. For a sine,
-                // linear interpolation error relative to amplitude is bounded
-                // by (ωh)²/8. Resolve at least 16 intervals per period, even
-                // when users choose a loose controller tolerance.
-                if let SourceWaveform::Sin {
-                    amplitude,
-                    frequency,
-                    delay,
-                    ..
-                } = *waveform
-                {
-                    if amplitude != 0.0 && frequency != 0.0 && delay < self.stop_time {
-                        let fraction =
-                            (8.0 * self.timestep_controller.reltol).sqrt() / std::f64::consts::TAU;
-                        let step = fraction.min(1.0 / 16.0) / frequency.abs();
-                        if !(step > 0.0
-                            && (self.stop_time - delay.max(0.0)) / step <= MAX_STEPS as f64)
-                        {
-                            return Err(SpicError::Analysis(format!(
-                                "transient sine {} cannot be resolved within the {MAX_STEPS} step limit",
-                                element.get_name()
-                            )));
-                        }
-                        events.sine_limits.push((delay, step));
-                    }
-                }
+                self.schedule_sine(
+                    &mut events,
+                    waveform,
+                    element.get_name(),
+                    reactive,
+                    adaptive_start,
+                )?;
                 // Each pulse cycle needs at least one step. Refuse excessive
                 // requests before expanding the periodic source into a vector.
                 if waveform.pulse_cycles_until(self.stop_time) > MAX_STEPS + 1 {
@@ -542,7 +1064,7 @@ impl TransientAnalysis {
                     let reltol = self.timestep_controller.reltol;
                     events.schedule_pwl(points, initial, self.stop_time, reltol);
                     if reactive {
-                        events.schedule_ramps(
+                        events.schedule_pwl_ramps(
                             points,
                             initial,
                             waveform.value_at(self.stop_time),
@@ -551,7 +1073,17 @@ impl TransientAnalysis {
                         );
                     }
                 }
-                let times = waveform.breakpoints_until(self.stop_time);
+                // The first trial can cross an entire finite ramp before
+                // feedback from the step controller becomes available.
+                // Apply the PWL charge-error bound to each visible edge.
+                let times = if reactive {
+                    let fraction = self.timestep_controller.reltol.sqrt();
+                    waveform.breakpoints_with_pulse_ramps(self.stop_time, |start, end| {
+                        events.bounded.add(start, end, (end - start) * fraction);
+                    })
+                } else {
+                    waveform.breakpoints_until(self.stop_time)
+                };
                 if reactive {
                     events.schedule_jumps(waveform, &times);
                 }
@@ -570,9 +1102,8 @@ impl TransientAnalysis {
         }
         events.breakpoints.finalize();
         events.jumps.finalize();
-        events.pwl_ramps.sort_by(|a, b| b.0.total_cmp(&a.0));
         events.pwl_restarts.sort_by(|a, b| b.0.total_cmp(&a.0));
-        events.sine_limits.sort_by(|a, b| b.0.total_cmp(&a.0));
+        events.sines.finalize();
         Ok(events)
     }
 
@@ -702,9 +1233,36 @@ impl TransientResult {
 }
 
 #[cfg(test)]
+mod sparse;
+#[cfg(test)]
+mod switches;
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::parser::parse_netlist;
+
+    #[test]
+    fn boundary_step_respects_the_exact_step_ceiling() {
+        let mut events = SourceEvents::default();
+        let time = 1.0_f64;
+        let spacing = time.next_up() - time;
+        let suggested = spacing / 4.;
+        assert!(events
+            .step_after_boundary(time, spacing, suggested, spacing.next_down())
+            .is_err());
+        assert_eq!(
+            events
+                .step_after_boundary(time, spacing, suggested, spacing)
+                .unwrap(),
+            spacing
+        );
+        // An ordinary long step is unaffected, including a custom
+        // shrink factor that would otherwise fail to advance time.
+        assert_eq!(
+            events.step_after_boundary(time, 1., suggested, 1.).unwrap(),
+            suggested
+        );
+    }
 
     #[test]
     fn recorded_inductor_currents_include_the_initial_operating_point_or_ic() {

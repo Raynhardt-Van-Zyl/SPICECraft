@@ -1,0 +1,7 @@
+* NMOS source follower with a current sink
+VDD supply 0 5
+Vg gate 0 2.5
+R1 supply drain 8200
+I1 source 0 0.0005
+M1 drain gate source 0 N W=10u L=10u
+.model N NMOS(LEVEL=1 VTO=0.7 KP=0.002 LAMBDA=0.02 IS=0)

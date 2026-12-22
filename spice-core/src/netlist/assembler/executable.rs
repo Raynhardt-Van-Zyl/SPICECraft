@@ -1,9 +1,11 @@
-use super::{behavioral, models::ModelRegistry, nodes, subcircuits, transmission};
+use super::{
+    behavioral, models::ModelRegistry, mutual::Couplings, nodes, subcircuits, transmission,
+};
 use crate::circuit::elements::{
-    LosslessTransmissionLine, Mosfet, MutualInductor, Resistor, BJT, CCCS, CCVS, VCCS, VCVS,
+    LosslessTransmissionLine, Mosfet, Resistor, BJT, CCCS, CCVS, VCCS, VCVS,
 };
 use crate::circuit::{Circuit, CurrentControlledSwitch, VoltageControlledSwitch};
-use crate::netlist::SubcircuitPassiveKind as PassiveKind;
+use crate::netlist::{NetlistDocument, SubcircuitPassiveKind as PassiveKind};
 use crate::parser::parser::catalog::NetlistCatalog;
 use crate::parser::parser::types::*;
 use crate::parser::{NetlistParser, ParsedNetlist};
@@ -11,11 +13,8 @@ use crate::Result;
 use std::collections::HashMap;
 
 impl<'a> NetlistParser<'a> {
-    pub(crate) fn parse_executable(
-        &mut self,
-        initial_voltages: &[(String, f64)],
-        temperature_c: Option<f64>,
-    ) -> Result<ParsedNetlist> {
+    pub(crate) fn parse_executable(&mut self, source: &NetlistDocument) -> Result<ParsedNetlist> {
+        let temperature_c = source.temperature_c;
         let NetlistCatalog {
             params,
             subcircuit_defs,
@@ -25,13 +24,21 @@ impl<'a> NetlistParser<'a> {
             models,
             ..
         } = self.collect_catalog()?;
+        // This last-resort parser scans the flat source. It cannot
+        // reconstruct lexical model bindings for a subcircuit body.
+        if let Some(definition) = subcircuit_defs.iter().find(|def| !def.models.is_empty()) {
+            return Err(crate::SpicError::Circuit(format!(
+                "legacy assembly cannot preserve local models in subcircuit '{}'",
+                definition.name
+            )));
+        }
         let model_registry = ModelRegistry::from_specs(&models, temperature_c);
         let subcircuit_defs = subcircuit_defs
             .into_iter()
             .map(|definition| (definition.name.clone(), definition))
             .collect();
 
-        let mut flattened = Circuit::new("flattened");
+        let mut flattened = Circuit::for_netlist("flattened");
         let mut node_map: HashMap<String, usize> = HashMap::new();
         node_map.insert("0".to_string(), 0);
         flattened.get_or_create_node("0");
@@ -39,7 +46,12 @@ impl<'a> NetlistParser<'a> {
         let mut voltage_sources: HashMap<String, SenseSourceSpec> = HashMap::new();
         let (_, body) = self.title_and_body(&params)?;
         let voltage_source_defs = Self::collect_voltage_source_defs(body, &params)?;
-        let inductor_values = Self::collect_inductor_values(body, &params)?;
+        let mut couplings = Couplings::new(
+            source
+                .components
+                .iter()
+                .map(|component| (component, &component.payload)),
+        );
 
         for line in body {
             let trimmed = line.trim();
@@ -191,16 +203,10 @@ impl<'a> NetlistParser<'a> {
                                 )
                                 .with_sense_source_name(&sense_key);
                         } else if let Some(sense_source) = voltage_source_defs.get(&sense_key) {
-                            let sense_node_p = nodes::get_or_create_node(
-                                &sense_source.node_p_name,
-                                &mut node_map,
-                                &mut flattened,
-                            );
-                            let sense_node_n = nodes::get_or_create_node(
-                                &sense_source.node_n_name,
-                                &mut node_map,
-                                &mut flattened,
-                            );
+                            let sense_node_p =
+                                flattened.reserve_node_index(&sense_source.node_p_name);
+                            let sense_node_n =
+                                flattened.reserve_node_index(&sense_source.node_n_name);
                             source = source
                                 .with_sense_source(
                                     sense_node_p,
@@ -235,16 +241,10 @@ impl<'a> NetlistParser<'a> {
                                 )
                                 .with_sense_source_name(&sense_key);
                         } else if let Some(sense_source) = voltage_source_defs.get(&sense_key) {
-                            let sense_node_p = nodes::get_or_create_node(
-                                &sense_source.node_p_name,
-                                &mut node_map,
-                                &mut flattened,
-                            );
-                            let sense_node_n = nodes::get_or_create_node(
-                                &sense_source.node_n_name,
-                                &mut node_map,
-                                &mut flattened,
-                            );
+                            let sense_node_p =
+                                flattened.reserve_node_index(&sense_source.node_p_name);
+                            let sense_node_n =
+                                flattened.reserve_node_index(&sense_source.node_n_name);
                             source = source
                                 .with_sense_source(
                                     sense_node_p,
@@ -415,16 +415,10 @@ impl<'a> NetlistParser<'a> {
                                     sense_source.resistance,
                                 );
                             } else if let Some(sense_source) = voltage_source_defs.get(&sense_key) {
-                                let sense_node_p = nodes::get_or_create_node(
-                                    &sense_source.node_p_name,
-                                    &mut node_map,
-                                    &mut flattened,
-                                );
-                                let sense_node_n = nodes::get_or_create_node(
-                                    &sense_source.node_n_name,
-                                    &mut node_map,
-                                    &mut flattened,
-                                );
+                                let sense_node_p =
+                                    flattened.reserve_node_index(&sense_source.node_p_name);
+                                let sense_node_n =
+                                    flattened.reserve_node_index(&sense_source.node_n_name);
                                 switch = switch.with_sense_source(
                                     sense_node_p,
                                     sense_node_n,
@@ -493,16 +487,9 @@ impl<'a> NetlistParser<'a> {
                         flattened.add_element(Box::new(ltra));
                     }
                 }
-                'K' if parts.len() >= 4 => {
-                    let coupling_factor = Self::eval_param_value(parts[3], &params);
-                    let mut mutual =
-                        MutualInductor::new(parts[0], parts[1], parts[2], coupling_factor);
-                    let l1 = inductor_values.get(&parts[1].to_uppercase()).copied();
-                    let l2 = inductor_values.get(&parts[2].to_uppercase()).copied();
-                    if let (Some(l1), Some(l2)) = (l1, l2) {
-                        mutual = mutual.with_mutual_inductance(coupling_factor * (l1 * l2).sqrt());
-                    }
-                    flattened.add_element(Box::new(mutual));
+                'K' => {
+                    let coupling = Self::parse_coupling(&parts, &params)?;
+                    couplings.add(&mut flattened, parts[0], parts[1], parts[2], coupling)?;
                 }
                 _ => {}
             }
@@ -511,7 +498,7 @@ impl<'a> NetlistParser<'a> {
         if let Some(celsius) = temperature_c {
             flattened.set_temperature(celsius)?;
         }
-        flattened.set_initial_voltages(initial_voltages)?;
+        flattened.set_initial_voltages(&source.initial_voltages)?;
         flattened.set_parameters(params);
         Ok(ParsedNetlist {
             circuit: flattened,

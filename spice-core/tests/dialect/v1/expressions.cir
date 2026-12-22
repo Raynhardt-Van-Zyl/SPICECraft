@@ -1,0 +1,8 @@
+* 1.5 mA into 3 kilohms
+.param base=1k high={2 * base}
+I1 0 sense {3m / 2}
+R1 sense 0 {high + base}
+.op
+.end
+* CSV sense
+* CSV 4.5

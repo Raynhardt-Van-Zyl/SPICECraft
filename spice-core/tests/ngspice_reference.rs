@@ -105,6 +105,26 @@ fn compare(label: &str, actual: f64, reference: f64, abs: f64, rel: f64) {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn mixed_case_divider_has_a_single_input_net() {
+    let deck = "* One input\nV1 input 0 1\nR1 INPUT Out 1k\nR2 out 0 1k\n";
+    let [input, output] = ngspice(deck, "op", ["v(input)", "v(out)"]);
+    let session = SimulationSession::from_netlist(deck).unwrap();
+    let circuit = session.circuit();
+    let voltages = DCAnalysis::new().run(circuit).unwrap();
+    assert_eq!(voltages.len(), 2);
+    for (node, expected) in [("iNpUt", input), ("OUT", output)] {
+        compare(
+            &format!("mixed-case {node} V"),
+            real_node_value(circuit, &voltages, node).unwrap(),
+            expected,
+            1e-9,
+            0.,
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn divider_operating_point_and_transfer() {
     let mut session = SimulationSession::from_netlist(DIVIDER).unwrap();
     let RunOutput::OperatingPoint { voltages, .. } =
@@ -1037,6 +1057,98 @@ fn diode_operating_point_and_temperature() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn diode_breakdown_clamp_dc_and_ac() {
+    for (temp, model) in [
+        (27, "IS=1e-14 IBV=1m"),
+        (27, "IS=1e-14 N=1.5"),
+        (27, "IS=1u N=1.5 NBV=2 IBV=500u RS=10 TT=1u"),
+        (-40, "IS=1n TNOM=35 RS=100 TT=1u"),
+        (100, "IS=1n TNOM=35 RS=100 TT=1u"),
+    ] {
+        // Ground the anode. Supply current is negative, while an increasing
+        // drive raises the cathode by the clamp's incremental voltage gain.
+        let deck = format!(
+            "* Reverse diode clamp\n.temp {temp}\nV1 in 0 DC 10 AC 1\nR1 in out 1k\n\
+             D1 0 out DZ\n.model DZ D(BV=5.1 {model})\n"
+        );
+        let session = SimulationSession::from_netlist_strict(&deck, "clamp.cir").unwrap();
+        let circuit = session.circuit();
+        let out = circuit.get_node_index("out").unwrap() - 1;
+        let (dc, state) = DCAnalysis::new().operating_point_state(circuit).unwrap();
+        let ac = ACAnalysis::new(1e5, 1e5, 1).run(circuit).unwrap();
+        let gain = ac[0].voltages[out];
+        let [bias, current, re, im] = ngspice(
+            &deck,
+            "op\nac lin 1 100k 100k",
+            ["op1.out", "op1.v1#branch", "real(v(out))", "imag(v(out))"],
+        );
+        let label = format!("clamp {temp} °C {model}");
+        compare(&format!("{label} DC V"), dc[out], bias, 1e-6, 0.);
+        compare(
+            &format!("{label} supply A"),
+            state.branch_currents["v1"],
+            current,
+            1e-9,
+            0.,
+        );
+        compare(&format!("{label} real gain"), gain.re, re, 1e-11, 5e-6);
+        compare(&format!("{label} imaginary gain"), gain.im, im, 1e-11, 5e-6);
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn model_lookup_follows_the_declaring_definition() {
+    // The caller's local declaration must not flow through Xchild into
+    // a separately defined callee. Use mixed case and forward references.
+    let (sources, calls) = (
+        "Ia 0 a 1m\nIb 0 b 1m\nIc 0 c 1m\nId 0 d 1m\n",
+        "X1 a b outer\nX2 c sibling\nX3 d child\n",
+    );
+    for (device, kind, global, outer, sibling, options, tolerance) in [
+        (
+            "D1 p 0",
+            "D",
+            "IS=1n",
+            "IS={leak}",
+            "IS=1e-18",
+            ".param leak=1p",
+            5e-7,
+        ),
+        (
+            "R1 p 0 1k",
+            "R",
+            "TC1=.01",
+            "TC1=.02",
+            "TC1=.03",
+            ".temp 127",
+            2e-8,
+        ),
+    ] {
+        let deck = format!(
+            "* {kind} local and global declarations\n{sources}{calls}\
+             .subckt outer p q\n{device} DX\nXchild q child\n.model dx {kind}({outer})\n.ends\n\
+             .subckt sibling p\n.model DX {kind}({sibling})\n{device} dx\n.ends\n\
+             .subckt child p\n{device} dx\n.ends\n.model DX {kind}({global})\n{options}\n"
+        );
+        let reference = ngspice(&deck, "op", ["v(a)", "v(b)", "v(c)", "v(d)"]);
+        let session = SimulationSession::from_netlist_strict(&deck, "scope.cir").unwrap();
+        let circuit = session.circuit();
+        let bias = DCAnalysis::new().run(circuit).unwrap();
+        for (node, expected) in ["a", "b", "c", "d"].into_iter().zip(reference) {
+            compare(
+                &format!("{kind} scoped model v({node})"),
+                real_node_value(circuit, &bias, node).unwrap(),
+                expected,
+                tolerance,
+                0.,
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn diode_operating_points_with_temp_directive() {
     const CELL: &str = "* Current-driven diode in a subcircuit\nI1 0 out 1m\nX1 out cell\n\
         .SUBCKT cell n\nD1 n 0 DM\n.ENDS\n\
@@ -1276,6 +1388,52 @@ fn rc_output_noise() {
 }
 
 const RESISTOR_MODEL: &str = ".MODEL hot R(TC1=.002 TC2=5u TNOM=20)";
+
+#[test]
+#[ignore = "requires ngspice"]
+fn step_temp_list_diode_with_temperature_dependent_feed_resistor() {
+    let circuit = format!(
+        "* Temperature-dependent limiter\nV1 in 0 5\nR1 in a 1k hot\nD1 a k DM\n\
+         Rsense k 0 100\n{RESISTOR_MODEL}\n\
+         .MODEL DM D(IS=10f N=1.5 RS=22 TNOM=35 EG=1.06 XTI=2.2)\n"
+    );
+    let deck = format!("{circuit}.TEMP 30\n.STEP TEMP LIST 85 -40 20 85\n.OP\n");
+    let prepared = spice_core::parser::parse_prepared_netlist(&deck)
+        .unwrap()
+        .without_source_text();
+    let mut session = SimulationSession::from_prepared(prepared).unwrap();
+    session.set_sweep_workers(4).unwrap();
+    let RunOutput::ParameterSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+    else {
+        panic!("expected a temperature sweep")
+    };
+    assert_eq!(result.step_values, [85., -40., 20., 85.]);
+    assert_eq!(result.node_voltages.len(), 4);
+    assert_eq!(result.node_voltages[0], result.node_voltages[3]);
+    assert_eq!(session.circuit().ambient_temperature_c(), Some(30.));
+    for (row, temp) in result.node_voltages.iter().zip(result.step_values) {
+        // ngspice 44.2 has no .STEP. Solve each bias independently, using
+        // supply current as a cross-check on the 100 Ω sense resistor.
+        let fixed = format!("{circuit}.TEMP {temp}\n.OP\n");
+        let [vd, supply] = ngspice(&fixed, "run", ["v(a,k)", "-i(v1)"]);
+        let a = real_node_value(session.circuit(), row, "a").unwrap();
+        let k = real_node_value(session.circuit(), row, "k").unwrap();
+        let current = k / 100.;
+        compare(&format!("diode drop V at {temp} °C"), a - k, vd, 5e-7, 0.);
+        compare(
+            &format!("sense current A at {temp} °C"),
+            current,
+            supply,
+            5e-10,
+            0.,
+        );
+
+        // Allow for the 1 pS node shunts in the independent load-line check.
+        let dt = temp - 20.;
+        let feed = 1000. * (1. + 0.002 * dt + 5e-6 * dt * dt);
+        assert!((5. - a - current * feed).abs() < 5e-9);
+    }
+}
 
 #[test]
 #[ignore = "requires ngspice"]
@@ -1967,6 +2125,178 @@ fn node_ic_sets_the_diode_junction_voltage_behind_series_resistance() {
         let actual = transient_voltage(&result, out, t);
         let label = format!(".IC diode terminal voltage at {tick} µs");
         compare_startup(&label, actual, sample, 0.2 + 1000.0 * t, 1e-8);
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn coarse_passive_uic_matches_fine_grid_charging_and_discharge() {
+    for (device, charging) in [
+        ("V1 in 0 1\nR1 in out 1k\nC1 out 0 1n", true),
+        ("V1 in 0 1\nL1 in out 1m\nR1 out 0 1k", true),
+        ("R1 out 0 1k\nC1 0 out 1n IC=-1", false),
+        ("R1 out 0 1k\nL1 out 0 1m IC=-1m", false),
+    ] {
+        let deck = format!("* Single-pole startup\n{device}\n");
+        let mut session =
+            SimulationSession::from_netlist(&format!("{deck}.tran 1u 10u UIC\n")).unwrap();
+        let RunOutput::Transient { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected transient output")
+        };
+        let out = session.circuit().get_node_index("out").unwrap() - 1;
+        let ticks = [1, 2, 5, 10];
+        let reference = ngspice(
+            &deck,
+            "tran 1u 10u 0 1n UIC\nlinearize v(out)",
+            ticks.map(|i| format!("v(out)[{i}]")),
+        );
+        for (tick, sample) in ticks.into_iter().zip(reference) {
+            let actual = transient_voltage(&result, out, f64::from(tick) / 1e6);
+            let decay = (-f64::from(tick)).exp();
+            compare_startup(
+                &format!("{} at {tick} µs", device.replace('\n', ", ")),
+                actual,
+                sample,
+                if charging { 1. - decay } else { decay },
+                1e-6,
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn coupled_rlc_uic_matches_fine_grid_voltage_and_current_at_stop() {
+    use std::ops::ControlFlow::Continue;
+
+    let deck = "* Underdamped RLC\nVin in 0 1\nR1 in mid 200\nL1 mid out 1m\nC1 out 0 1n\n";
+    let session = SimulationSession::from_netlist(&format!("{deck}.tran 1u 12u UIC\n")).unwrap();
+    let out = session.circuit().get_node_index("out").unwrap() - 1;
+    let request = AnalysisRequest::infer_from_specs(session.analyses());
+    let mut endpoint = None;
+    let status = session
+        .visit_transient(request, |sample| {
+            endpoint = Some((
+                sample.time,
+                sample.voltages[out],
+                sample.branch_currents["l1"],
+            ));
+            Ok(Continue(()))
+        })
+        .unwrap();
+    assert_eq!(status, Continue(()));
+    let (time, voltage, current) = endpoint.unwrap();
+    assert_eq!(time, 12e-6);
+
+    // Read the last accepted point directly in both simulators. Positive
+    // inductor current flows from mid to out. It has reversed by 12 µs.
+    let [stop, v_ref, i_ref] = ngspice(
+        deck,
+        "tran 1n 12u 0 0.2n UIC\nlet last = length(time) - 1",
+        ["time[last]", "v(out)[last]", "i(L1)[last]"],
+    );
+    assert!((stop - time).abs() <= 1e-18);
+    compare("RLC UIC V(out) at 12 µs", voltage, v_ref, 3e-6, 0.);
+    compare("RLC UIC I(L1) at 12 µs", current, i_ref, 3e-9, 0.);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn coupled_windings_resolve_the_fast_mode_before_the_first_requested_interval() {
+    use std::ops::ControlFlow::Continue;
+
+    for k in [0.99, -0.99] {
+        for (load, stop) in [("R2 s 0 1k", "20n"), ("V2 s 0 0", "40n")] {
+            let deck = format!(
+                "* Coupled windings\nV1 in 0 1\nR1 in p 1k\nL1 p 0 1m\n\
+                 {load}\nL2 s 0 1m\nK1 L1 L2 {k}\n"
+            );
+            // End exactly at the old first step to avoid interpolation.
+            // The independent simulator takes at least 10,000 intervals.
+            let reference = ngspice(
+                &deck,
+                &format!("tran 2p {stop} 0 2p UIC\nlet last = length(time) - 1"),
+                [
+                    "time[last]",
+                    "v(p)[last]",
+                    "v(s)[last]",
+                    "i(L1)[last]",
+                    "i(L2)[last]",
+                ],
+            );
+            let session = SimulationSession::from_netlist_strict(
+                &format!("{deck}.tran {stop} {stop} UIC\n"),
+                "windings.cir",
+            )
+            .unwrap();
+            let [p, s] = ["p", "s"].map(|node| session.circuit().get_node_index(node).unwrap() - 1);
+            let mut endpoint = None;
+            let status = session
+                .visit_transient(
+                    AnalysisRequest::infer_from_specs(session.analyses()),
+                    |sample| {
+                        endpoint = Some([
+                            sample.time,
+                            sample.voltages[p],
+                            sample.voltages[s],
+                            sample.branch_currents["l1"],
+                            sample.branch_currents["l2"],
+                        ]);
+                        Ok(Continue(()))
+                    },
+                )
+                .unwrap();
+            assert_eq!(status, Continue(()));
+            let sample = endpoint.unwrap();
+            assert!((sample[0] - reference[0]).abs() <= 1e-20);
+            for (i, probe) in ["V(p)", "V(s)", "I(L1)", "I(L2)"].iter().enumerate() {
+                compare(
+                    &format!("K={k} {load} {probe} at {stop} s"),
+                    sample[i + 1],
+                    reference[i + 1],
+                    if i < 2 { 5e-6 } else { 5e-9 },
+                    0.,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn damped_sine_resolves_the_envelope_before_the_first_cycle() {
+    // The 1 µs decay is much shorter than either the 1 ms period or
+    // SPICECraft's initial 10 µs step. Give ngspice 1 ns as its maximum.
+    for (drive, delay, mode) in [
+        ("I1 0 out SIN(0 1m 1k 0 1Meg 90)", 0, "UIC"),
+        ("V1 in 0 SIN(0 1 1k 10u 1Meg 90)\nR1 in out 1k", 10, ""),
+    ] {
+        let deck = format!("* Damped sine\n{drive}\nC1 out 0 1n\n");
+        let stop = delay + 10;
+        let mut session =
+            SimulationSession::from_netlist(&format!("{deck}.tran 10u {stop}u {mode}\n")).unwrap();
+        let RunOutput::Transient { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected transient output")
+        };
+        let out = session.circuit().get_node_index("out").unwrap() - 1;
+        let ticks = [1, 2, 5, 10].map(|i| delay + i);
+        let reference = ngspice(
+            &deck,
+            &format!("tran 1u {stop}u 0 1n {mode}\nlinearize v(out)"),
+            ticks.map(|i| format!("v(out)[{i}]")),
+        );
+        for (tick, sample) in ticks.into_iter().zip(reference) {
+            let actual = transient_voltage(&result, out, f64::from(tick) / 1e6);
+            compare(
+                &format!("damped sine TD={delay} µs at {tick} µs"),
+                actual,
+                sample,
+                1e-5,
+                0.,
+            );
+        }
     }
 }
 
@@ -2731,6 +3061,23 @@ fn stiff_antiparallel_clipper_reverses_bias() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn coupled_windings_evaluate_the_full_coefficient_at_one_kilohertz() {
+    let deck = "* Transformer\nV1 in 0 AC 1\nL1 in 0 1m\nL2 out 0 1m\nR1 out 0 1Meg\n\
+        K1 L1 L2 {0.5 + 0.3}\n";
+    let [re, im] = ngspice(deck, "ac lin 1 1k 1k", ["real(v(out))", "imag(v(out))"]);
+    let prepared = spice_core::parser::parse_prepared_netlist(deck)
+        .unwrap()
+        .without_source_text();
+    let session = SimulationSession::from_prepared(prepared).unwrap();
+    let circuit = session.circuit();
+    let result = ACAnalysis::new(1e3, 1e3, 1).run(circuit).unwrap();
+    let out = result[0].voltages[circuit.get_node_index("out").unwrap() - 1];
+    compare("coupled winding real V", out.re, re, 2e-11, 0.);
+    compare("coupled winding imaginary V", out.im, im, 2e-11, 0.);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn coupled_windings_match_both_rl_modes() {
     let deck = "* Coupled windings\nV1 in 0 DC 1\nR1 in p 10\nL1 p 0 1m\nL2 out 0 1m\n\
         K1 L1 L2 0.6\nR2 out 0 10\n";
@@ -3390,6 +3737,22 @@ fn jfet_temperature_bias_gate_currents_and_gain() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn current_driven_mos_follower_bias() {
+    // IS=0 disables the body current. The two ngspice junction shunts
+    // then correspond to the drain and source node shunts in this deck.
+    let deck = include_str!("common/mos_follower.cir");
+    let session = SimulationSession::from_netlist(deck).unwrap();
+    let circuit = session.circuit();
+    let dc = DCAnalysis::new().run(circuit).unwrap();
+    let [vd, vs] = ngspice(deck, "op", ["v(drain)", "v(source)"]);
+    for (name, reference) in [("drain", vd), ("source", vs)] {
+        let voltage = real_node_value(circuit, &dc, name).unwrap();
+        compare(name, voltage, reference, 1e-9, 0.);
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn nmos_level1_bias_and_gain() {
     check_mos1("NMOS", 1.0);
 }
@@ -3809,4 +4172,70 @@ fn check_mos_body_charge(geometry: &str, params: &str, voltage: impl Fn(f64) -> 
             }
         }
     }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn finite_pulse_gate_ramp_integrates_drain_current() {
+    for (kind, sign) in [("NMOS", 1), ("PMOS", -1)] {
+        for (delay, stop) in [("0", "1u"), ("1u", "2u")] {
+            let deck = format!(
+                "* MOS gate ramp\nVG g 0 PULSE(0 {} {delay} 1u 1u 2u 10u)\n\
+                 C1 d 0 100p\nM1 d g 0 0 m W=10u L=1u\n\
+                 .model m {kind}(LEVEL=1 KP=100u VTO={sign} LAMBDA=0 IS=0)\n\
+                 .IC V(d)={}\n",
+                2 * sign,
+                5 * sign
+            );
+            // Let SPICECraft start with a full ramp interval. Force ngspice
+            // to take at least 1,000 steps through that same transition.
+            let [actual] = measure_sweep(
+                &format!("{deck}.TRAN 1u {stop}\n"),
+                AnalysisKind::Tran,
+                [&format!("FIND V(d) AT={stop}")],
+            );
+            let [reference] = ngspice(
+                &deck,
+                &format!("tran 1n {stop} 0 1n"),
+                ["v(d)[length(v(d))-1]"],
+            );
+            compare(
+                &format!("{kind} drain after {delay} delay"),
+                actual,
+                reference,
+                20e-6,
+                0.,
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn scalar_voltage_branch_matches_explicit_thevenin_circuit() {
+    // Reproduce SPICECraft's scalar voltage model explicitly. An ideal
+    // behavioral voltage in ngspice alone lacks the series resistance.
+    let feed = "Vin in 0 DC 0 AC 2u 45\nRfeed in out 1u\n";
+    let [bias, current, re, im] = ngspice(
+        &format!("* Explicit Thevenin equivalent\n{feed}Voffset src 0 2u\nRseries src out 1u\n"),
+        "op\nac lin 1 1k 1k",
+        [
+            "op1.out",
+            "op1.voffset#branch",
+            "real(ac1.voffset#branch)",
+            "imag(ac1.voffset#branch)",
+        ],
+    );
+    let deck = format!("{feed}Boffset out 0 V={{2u}}\n");
+    let session = SimulationSession::from_netlist(&deck).unwrap();
+    let circuit = session.circuit();
+    let mut matrix = spice_core::solver::MNAMatrix::stamp_dc(circuit);
+    let dc = matrix.solve_dc().unwrap();
+    let out = circuit.get_node_index("out").unwrap() - 1;
+    let dc_i = matrix.branch_current_solution(&dc)["boffset"];
+    let ac_i = ACAnalysis::new(1e3, 1e3, 1).run(circuit).unwrap()[0].branch_currents["boffset"];
+    compare("Boffset output (V)", dc[out], bias, 1e-15, 0.);
+    compare("Boffset DC current (A)", dc_i, current, 1e-10, 0.);
+    compare("Boffset AC real current (A)", ac_i.re, re, 1e-10, 0.);
+    compare("Boffset AC imaginary current (A)", ac_i.im, im, 1e-10, 0.);
 }

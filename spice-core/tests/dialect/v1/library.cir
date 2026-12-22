@@ -1,0 +1,6 @@
+* Selection of a model library section
+V1 in 0 1
+.lib missing.lib tt
+.op
+.end
+* REJECT 3 external disabled .lib missing.lib

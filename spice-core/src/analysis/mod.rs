@@ -2,6 +2,7 @@ pub mod ac;
 pub mod control;
 pub mod dc;
 pub mod disto;
+mod executor;
 pub mod fourier;
 pub mod measure;
 pub mod monte_carlo;
@@ -21,6 +22,7 @@ pub use disto::{
     compute_intermodulation_distortion, parse_disto_directive, DistoResult, DistortionAnalysis,
     IMDResult,
 };
+pub use executor::SweepExecutor;
 pub use fourier::{
     compute_thd, parse_fourierDirective, parse_fourier_directive, FourierAnalysis, FourierResult,
     Harmonic, WindowType,
@@ -28,7 +30,7 @@ pub use fourier::{
 pub use measure::{MeasureEvaluator, MeasureResult, MeasureType, Measurement};
 pub use monte_carlo::{
     parse_monte_carlo_directive, parse_wcase_directive, MonteCarloAnalysis, MonteCarloResult,
-    WorstCaseAnalysis, WorstCaseResult,
+    SeededMonteCarloResult, WorstCaseAnalysis, WorstCaseResult,
 };
 pub use noise::{
     InputNoiseResult, NoiseAnalysis, NoiseContribution, NoiseInputKind, NoiseResult, NoiseType,
@@ -38,7 +40,7 @@ pub use pz::{PZResult, PoleZeroAnalysis, PoleZeroInput, PoleZeroRoots, PoleZeroS
 pub use sens::{
     parse_sens_directive, CurrentSensResult, SensResult, SensValue, SensitivityAnalysis,
 };
-pub use transient::{TransientAnalysis, TransientStartup};
+pub use transient::{TransientAnalysis, TransientSample, TransientStartup, TransientStepCounts};
 
 use crate::circuit::Circuit;
 use crate::Result;

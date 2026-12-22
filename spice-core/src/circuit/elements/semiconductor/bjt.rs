@@ -338,23 +338,20 @@ impl BJT {
         }
     }
 
-    fn stamp_small_signal(
-        &self,
-        eq: &mut crate::stamping::ComplexEquationSystem,
-        vbe: f64,
-        vbc: f64,
-        omega: f64,
-    ) {
-        let n = eq.num_nodes;
-        let (_, jacobian) = self.linearize(vbe, vbc);
-        let mut jacobian = jacobian.map(|row| row.map(|value| Complex64::new(value, 0.0)));
-
+    /// Physical BE, BC and signed BE-vs-BC charge derivatives at the
+    /// accepted junction voltages, shared by ordinary and compiled AC.
+    pub(crate) fn ac_charge_slopes(&self, vbe: f64, vbc: f64) -> [f64; 3] {
         let [be, bc] = self.junction_capacitors(0);
         let (_, cbe, cross) = be.linearize(vbe, vbc);
         let (_, cbc, _) = bc.linearize(vbc, 0.0);
-        let ybe = Complex64::new(0.0, omega * cbe);
-        let ybc = Complex64::new(0.0, omega * cbc);
-        let ycross = Complex64::new(0.0, omega * cross);
+        [cbe, cbc, cross]
+    }
+
+    /// Scale the three slopes individually before forming the C/B/E
+    /// Jacobian. Regrouping these sums changes the small-signal stamp.
+    pub(crate) fn ac_susceptances(slopes: [f64; 3], omega: f64) -> [[f64; 3]; 3] {
+        let [ybe, ybc, ycross] = slopes.map(|c| omega * c);
+        let mut jacobian = [[0.; 3]; 3];
         jacobian[1][1] += ycross;
         jacobian[1][0] -= ycross;
         jacobian[2][1] -= ycross;
@@ -366,7 +363,19 @@ impl BJT {
         jacobian[1][0] -= ybc;
         jacobian[0][1] -= ybc;
         jacobian[0][0] += ybc;
+        jacobian
+    }
 
+    fn stamp_small_signal(
+        &self,
+        eq: &mut crate::stamping::ComplexEquationSystem,
+        vbe: f64,
+        vbc: f64,
+        omega: f64,
+    ) {
+        let n = eq.num_nodes;
+        let (_, jacobian) = self.linearize(vbe, vbc);
+        let susceptances = Self::ac_susceptances(self.ac_charge_slopes(vbe, vbc), omega);
         let nodes = [self.node_c, self.node_b, self.node_e];
         for (row_pos, &row_node) in nodes.iter().enumerate() {
             if row_node == 0 || row_node > n {
@@ -376,7 +385,9 @@ impl BJT {
             let row = row_node - 1;
             for (col_pos, &col_node) in nodes.iter().enumerate() {
                 if col_node > 0 && col_node <= n {
-                    eq.add_matrix(row, col_node - 1, jacobian[row_pos][col_pos]);
+                    let y =
+                        Complex64::new(jacobian[row_pos][col_pos], susceptances[row_pos][col_pos]);
+                    eq.add_matrix(row, col_node - 1, y);
                 }
             }
         }

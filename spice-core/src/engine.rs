@@ -25,23 +25,28 @@ pub use values::{
 
 use crate::{
     analysis::{
-        measure::BranchTraces, ACAnalysis, DCAnalysis, DCSweepAnalysis, DistortionAnalysis,
-        FourierAnalysis, MonteCarloAnalysis, NoiseAnalysis, ParamSweepAnalysis, PoleZeroAnalysis,
-        SensitivityAnalysis, TransferFunctionAnalysis, TransientAnalysis, TransientStartup,
+        measure::BranchTraces, ACAnalysis, ACResult, DCAnalysis, DCSweepAnalysis,
+        DistortionAnalysis, FourierAnalysis, MonteCarloAnalysis, NoiseAnalysis, ParamSweepAnalysis,
+        PoleZeroAnalysis, SeededMonteCarloResult, SensitivityAnalysis, SweepExecutor,
+        TransferFunctionAnalysis, TransientAnalysis, TransientSample, TransientStepCounts,
         WorstCaseAnalysis,
     },
     circuit::Circuit,
     export::{CsvExporter, RawFileWriter},
     netlist::{assemble_document, AnalysisSpec, NetlistDocument, PreparedNetlist},
-    parser::{parse_prepared_netlist, ControlBlock, ParsedNetlist},
+    parser::{parse_prepared_netlist, parse_prepared_netlist_strict, ControlBlock, ParsedNetlist},
     Result, SpicError,
 };
+
+use std::ops::ControlFlow;
 
 pub struct SimulationSession {
     circuit: Circuit,
     analyses: Vec<AnalysisSpec>,
     control_block: Option<ControlBlock>,
     prepared_origin: Option<PreparedOrigin>,
+    sweep_executor: SweepExecutor,
+    transient_min_step: Option<f64>,
 }
 
 struct PreparedOrigin {
@@ -52,6 +57,12 @@ struct PreparedOrigin {
 impl SimulationSession {
     pub fn from_netlist(netlist_text: &str) -> Result<Self> {
         Self::from_prepared(parse_prepared_netlist(netlist_text)?)
+    }
+
+    /// Apply [strict input checks](crate::parser::parse_prepared_netlist_strict)
+    /// before assembly. Pass a display path or a label such as `<stdin>`.
+    pub fn from_netlist_strict(netlist_text: &str, source_name: &str) -> Result<Self> {
+        Self::from_prepared(parse_prepared_netlist_strict(netlist_text, source_name)?)
     }
 
     /// Keeps the typed netlist so parameter sweeps can assemble independent DC trials.
@@ -71,6 +82,8 @@ impl SimulationSession {
             analyses: assembly.analyses,
             control_block: assembly.control_block,
             prepared_origin: None,
+            sweep_executor: SweepExecutor::default(),
+            transient_min_step: None,
         })
     }
 
@@ -84,6 +97,8 @@ impl SimulationSession {
                 .collect(),
             control_block: parsed_netlist.control_block,
             prepared_origin: None,
+            sweep_executor: SweepExecutor::default(),
+            transient_min_step: None,
         })
     }
 
@@ -93,14 +108,108 @@ impl SimulationSession {
             analyses,
             control_block: None,
             prepared_origin: None,
+            sweep_executor: SweepExecutor::default(),
+            transient_min_step: None,
         }
+    }
+
+    /// Set the worker count for AC solves, prepared parameter trials,
+    /// temperature steps and [seeded Monte Carlo](Self::run_seeded_monte_carlo).
+    /// Temperature steps can use private circuits for an unchanged prepared
+    /// session with multiple points. Other sessions use the live circuit.
+    ///
+    /// Sessions start with a single worker on the calling thread. Changing
+    /// this setting leaves the circuit and prepared netlist intact. Other
+    /// analyses keep their existing execution order. If pool creation fails,
+    /// the previous executor remains available.
+    pub fn set_sweep_workers(&mut self, workers: usize) -> Result<()> {
+        if workers != self.sweep_workers() {
+            self.sweep_executor = SweepExecutor::new(workers)?;
+        }
+        Ok(())
+    }
+
+    /// Return the current sweep worker count.
+    pub fn sweep_workers(&self) -> usize {
+        self.sweep_executor.workers()
+    }
+
+    /// Lower the minimum integration step for this session's transient runs.
+    ///
+    /// Supply finite positive seconds, or `None` to restore the default.
+    /// Invalid values leave the setting unchanged. Each transient request,
+    /// including those used to compute reports, checks the override against
+    /// its own default minimum and fails if the override would raise it.
+    ///
+    /// This preserves the requested initial step, growth ceiling and explicit
+    /// maximum. A window boundary or event can still clip an interval below
+    /// the minimum. Non-transient analyses are unaffected.
+    pub fn set_transient_min_step(&mut self, seconds: Option<f64>) -> Result<()> {
+        if seconds.is_some_and(|value| !value.is_finite() || value <= 0.) {
+            return Err(SpicError::Analysis(
+                "transient minimum step must be finite and positive".into(),
+            ));
+        }
+        self.transient_min_step = seconds;
+        Ok(())
+    }
+
+    /// Return the override in seconds, or `None` for the per-request default.
+    pub fn transient_min_step(&self) -> Option<f64> {
+        self.transient_min_step
+    }
+
+    fn transient_analysis(&self, stop: f64, step: f64) -> Result<TransientAnalysis> {
+        let mut analysis = TransientAnalysis::new(stop, step);
+        if let Some(minimum) = self.transient_min_step {
+            let default = analysis.timestep_controller.min_timestep;
+            if minimum > default {
+                return Err(SpicError::Analysis(format!(
+                    "transient minimum step {minimum:e} s exceeds the default {default:e} s for a requested step of {step:e} s"
+                )));
+            }
+            analysis.timestep_controller.min_timestep = minimum;
+        }
+        Ok(analysis)
+    }
+
+    /// Run [seeded DC trials](MonteCarloAnalysis::run_seeded) in trial order.
+    ///
+    /// A session built with `from_netlist`, `from_netlist_strict` or
+    /// `from_prepared` can assemble private trials on its sweep workers.
+    /// Calling [`Self::circuit_mut`] permanently disables this optimization,
+    /// even without an edit. Other sessions and custom devices run serially
+    /// on the caller's circuit. The unseeded Monte Carlo request stays serial.
+    pub fn run_seeded_monte_carlo(
+        &mut self,
+        analysis: &MonteCarloAnalysis,
+        output_node: &str,
+        limit: Option<f64>,
+        seed: u64,
+    ) -> Result<SeededMonteCarloResult> {
+        let (circuit, parallel) = self.private_trial_inputs();
+        analysis.run_seeded_with_executor(circuit, output_node, limit, seed, parallel)
+    }
+
+    // Private trials may rebuild only the exact circuit the session owns.
+    // Keep the live circuit on the caller for validation and serial fallback.
+    fn private_trial_inputs(
+        &mut self,
+    ) -> (&mut Circuit, Option<(&NetlistDocument, &SweepExecutor)>) {
+        let parallel = self
+            .prepared_origin
+            .as_ref()
+            .filter(|origin| origin.circuit_matches && self.sweep_workers() > 1)
+            .map(|origin| (origin.netlist.document(), &self.sweep_executor));
+        (&mut self.circuit, parallel)
     }
 
     pub fn circuit(&self) -> &Circuit {
         &self.circuit
     }
 
-    /// Mutable access invalidates the session's prepared parameter sweep origin.
+    /// Mutable access invalidates the prepared parameter sweep origin and
+    /// makes temperature steps and seeded Monte Carlo use the live circuit serially.
     pub fn circuit_mut(&mut self) -> &mut Circuit {
         if let Some(origin) = &mut self.prepared_origin {
             origin.circuit_matches = false;
@@ -110,6 +219,16 @@ impl SimulationSession {
 
     pub fn analyses(&self) -> &[AnalysisSpec] {
         &self.analyses
+    }
+
+    // A prepared deck can retain a malformed .AC or .TRAN diagnostic
+    // outside the parsed specs. Check it before inferring an analysis from
+    // those specs. Step and report directives have their own checks.
+    pub(crate) fn validate_inferred_analysis(&self) -> Result<()> {
+        if let Some(origin) = &self.prepared_origin {
+            origin.netlist.validate_inferred_analysis()?;
+        }
+        Ok(())
     }
 
     pub fn control_block(&self) -> Option<&ControlBlock> {
@@ -143,7 +262,7 @@ impl SimulationSession {
             return Ok(None);
         };
         let Some(step) = origin.netlist.parameter_step()? else {
-            origin.netlist.validate_inferred_analysis()?;
+            self.validate_inferred_analysis()?;
             return Ok(None);
         };
         let prepared = self.prepared_for_parameter_sweep()?;
@@ -156,7 +275,11 @@ impl SimulationSession {
                 ".STEP PARAM supports DC operating-point analysis only".into(),
             ));
         }
-        let result = ParamSweepAnalysis::new().sweep_step(prepared, step)?;
+        let result = ParamSweepAnalysis::new().sweep_step_with_executor(
+            prepared,
+            step,
+            &self.sweep_executor,
+        )?;
         Ok(Some(RunOutput::ParameterSweep {
             nodes: self.node_names(),
             start: step.start(),
@@ -165,28 +288,138 @@ impl SimulationSession {
         }))
     }
 
-    fn run_transient(
+    /// Process retained transient samples without collecting a waveform.
+    ///
+    /// Use a `Transient`, `TransientWindow` or `TransientDeck` request. Resolve
+    /// a deck with [`AnalysisRequest::infer_from_specs`] to preserve its startup,
+    /// window and maximum step. Reports and exports are skipped. Each callback
+    /// borrows the accepted state on this thread, including signed currents.
+    /// Return `Ok(ControlFlow::Break(()))` to stop or an error to fail. Earlier
+    /// callback effects remain visible. No subsequent trial runs after a stop.
+    ///
+    /// ```
+    /// use spice_core::engine::{AnalysisRequest, SimulationSession};
+    /// use std::ops::ControlFlow::{Break, Continue};
+    ///
+    /// let session = SimulationSession::from_netlist(
+    ///     "V1 in 0 1\nR1 in out 1k\nC1 out 0 1n\n.tran 10n 5u UIC"
+    /// )?;
+    /// let out = session.circuit().get_node_index("out").unwrap() - 1;
+    /// let mut first = None;
+    /// let request = AnalysisRequest::infer_from_specs(session.analyses());
+    /// let flow = session.visit_transient(request, |sample| {
+    ///     if sample.voltages[out] >= 0.5 {
+    ///         first = Some((sample.time, sample.branch_currents["v1"]));
+    ///         return Ok(Break(()));
+    ///     }
+    ///     Ok(Continue(()))
+    /// })?;
+    /// assert_eq!(flow, Break(()));
+    /// let (time, current) = first.unwrap();
+    /// assert!((0.68e-6..0.73e-6).contains(&time));
+    /// assert!(current < 0.);
+    /// # Ok::<_, spice_core::SpicError>(())
+    /// ```
+    pub fn visit_transient(
         &self,
-        time_step: f64,
-        stop_time: f64,
-        start_time: f64,
-        max_step: Option<f64>,
-        startup: TransientStartup,
-        currents: &mut BranchTraces,
-    ) -> Result<RunOutput> {
-        let result = TransientAnalysis::new(stop_time, time_step).run_window_recording(
+        request: AnalysisRequest,
+        visit: impl FnMut(TransientSample<'_>) -> Result<ControlFlow<()>>,
+    ) -> Result<ControlFlow<()>> {
+        self.visit_transient_with_counts(request, &mut TransientStepCounts::default(), visit)
+    }
+
+    /// Like [`Self::visit_transient`], recording transient work for this call.
+    ///
+    /// Resets `counts` before validating the request. Counts include intervals
+    /// before the saved window and remain available after cancellation or an
+    /// error. A committed interval counts even if its callback fails. See
+    /// [`TransientStepCounts::startup_at_minimum`] for an indication that the
+    /// controller skipped the first accepted step's private error estimate.
+    pub fn visit_transient_with_counts(
+        &self,
+        request: AnalysisRequest,
+        counts: &mut TransientStepCounts,
+        visit: impl FnMut(TransientSample<'_>) -> Result<ControlFlow<()>>,
+    ) -> Result<ControlFlow<()>> {
+        *counts = TransientStepCounts::default();
+        let run = self.transient_run(&request)?;
+        run.analysis.visit_window_with_counts(
             &self.circuit,
-            start_time,
-            max_step,
-            startup,
-            |state| currents.record(state),
-        )?;
-        Ok(RunOutput::Transient {
-            nodes: self.node_names(),
-            time_step,
-            stop_time,
-            result,
-        })
+            run.start,
+            run.max_step,
+            run.startup,
+            counts,
+            visit,
+        )
+    }
+
+    /// Visit verified AC points in frequency order without retaining a trace.
+    ///
+    /// Accepts [`AnalysisRequest::Ac`] and [`AnalysisRequest::AcPerInterval`].
+    /// Use [`AnalysisRequest::infer_from_specs`] on [`Self::analyses`] to
+    /// select a deck's AC grid. This method does not run reports or exports.
+    ///
+    /// Each callback runs on the caller thread, even with multiple workers.
+    /// Return `Ok(ControlFlow::Continue(()))` to proceed, `Ok(ControlFlow::Break(()))`
+    /// to cancel, or an error to fail. A break is returned to the caller.
+    /// Already delivered points are observable on later failure or cancellation.
+    /// A parallel batch may already have solved up to `workers - 1` further
+    /// frequencies. The engine retains the frequency grid and a single batch
+    /// of results. Use [`Self::run`] for an all-or-error result.
+    ///
+    /// Stop at the first sampled frequency below half power for a 1 V drive.
+    ///
+    /// ```
+    /// use spice_core::engine::{AnalysisRequest, SimulationSession};
+    /// use std::ops::ControlFlow::{Break, Continue};
+    ///
+    /// let mut session = SimulationSession::from_netlist(
+    ///     "V1 in 0 AC 1\nR1 in out 1k\nC1 out 0 1u\n.AC LIN 1000 1 1000"
+    /// )?;
+    /// session.set_sweep_workers(4)?;
+    /// let output = session.circuit().get_node_index("out").unwrap() - 1;
+    /// let request = AnalysisRequest::infer_from_specs(session.analyses());
+    /// let mut below = None;
+    /// let status = session.visit_ac(request, |point| {
+    ///     if point.voltages[output].norm_sqr() < 0.5 {
+    ///         below = Some(point.frequency);
+    ///         return Ok(Break(()));
+    ///     }
+    ///     Ok(Continue(()))
+    /// })?;
+    /// assert_eq!(status, Break(()));
+    /// assert_eq!(below, Some(160.0));
+    /// # Ok::<_, spice_core::SpicError>(())
+    /// ```
+    pub fn visit_ac(
+        &self,
+        request: AnalysisRequest,
+        visit: impl FnMut(ACResult) -> Result<ControlFlow<()>>,
+    ) -> Result<ControlFlow<()>> {
+        let grid = match request {
+            AnalysisRequest::Ac {
+                start,
+                stop,
+                points,
+                sweep_mode,
+            } => ACAnalysis::new(start, stop, points)
+                .with_sweep_mode(sweep_mode)
+                .frequencies()?,
+            AnalysisRequest::AcPerInterval {
+                start,
+                stop,
+                points_per_interval,
+                sweep_mode,
+            } => ACAnalysis::new(start, stop, points_per_interval)
+                .with_sweep_mode(sweep_mode)
+                .interval_frequencies()?,
+            _ => {
+                return Err(SpicError::Analysis(
+                    "visit_ac requires an explicit AC request".into(),
+                ))
+            }
+        };
+        ACAnalysis::visit_frequencies(&self.circuit, grid, &self.sweep_executor, visit)
     }
 
     pub fn run(&mut self, request: AnalysisRequest) -> Result<RunOutput> {
@@ -276,7 +509,7 @@ impl SimulationSession {
             } => {
                 let results = ACAnalysis::new(start, stop, points)
                     .with_sweep_mode(sweep_mode)
-                    .run(&self.circuit)?;
+                    .run_with_executor(&self.circuit, &self.sweep_executor)?;
                 Ok(RunOutput::Ac {
                     nodes: self.node_names(),
                     start,
@@ -294,7 +527,7 @@ impl SimulationSession {
             } => {
                 let results = ACAnalysis::new(start, stop, points_per_interval)
                     .with_sweep_mode(sweep_mode)
-                    .run_per_interval(&self.circuit)?;
+                    .run_per_interval_with_executor(&self.circuit, &self.sweep_executor)?;
                 Ok(RunOutput::Ac {
                     nodes: self.node_names(),
                     start,
@@ -304,45 +537,23 @@ impl SimulationSession {
                     results,
                 })
             }
-            AnalysisRequest::Transient {
-                time_step,
-                stop_time,
-            } => self.run_transient(
-                time_step,
-                stop_time,
-                0.0,
-                None,
-                TransientStartup::Zero,
-                currents,
-            ),
-            AnalysisRequest::TransientWindow {
-                time_step,
-                stop_time,
-                start_time,
-                max_step,
-            } => self.run_transient(
-                time_step,
-                stop_time,
-                start_time,
-                max_step,
-                TransientStartup::Zero,
-                currents,
-            ),
-            AnalysisRequest::TransientDeck {
-                time_step,
-                stop_time,
-                start_time,
-                max_step,
-                uic,
-            } => {
-                let startup = if uic {
-                    TransientStartup::UseInitialConditions
-                } else {
-                    TransientStartup::OperatingPoint
-                };
-                self.run_transient(
-                    time_step, stop_time, start_time, max_step, startup, currents,
-                )
+            AnalysisRequest::Transient { .. }
+            | AnalysisRequest::TransientWindow { .. }
+            | AnalysisRequest::TransientDeck { .. } => {
+                let run = self.transient_run(&request)?;
+                let result = run.analysis.run_window_recording(
+                    &self.circuit,
+                    run.start,
+                    run.max_step,
+                    run.startup,
+                    |state| currents.record(state),
+                )?;
+                Ok(RunOutput::Transient {
+                    nodes: self.node_names(),
+                    time_step: run.analysis.time_step,
+                    stop_time: run.analysis.stop_time,
+                    result,
+                })
             }
             AnalysisRequest::Noise {
                 start,
@@ -496,7 +707,9 @@ impl SimulationSession {
                     ));
                 }
 
-                let transient = TransientAnalysis::new(stop_time, time_step).run(&self.circuit)?;
+                let transient = self
+                    .transient_analysis(stop_time, time_step)?
+                    .run(&self.circuit)?;
                 let sample_count = transient.time_points.len();
                 let result = FourierAnalysis::new(fundamental_frequency)
                     .num_harmonics(num_harmonics)
@@ -591,15 +804,26 @@ impl SimulationSession {
                         analysis.sweep_source(&mut self.circuit, &target, start, stop, points)?
                     }
                     ParameterSweepKind::Temperature => {
-                        analysis.sweep_temp(&mut self.circuit, start, stop, points)?
+                        let (circuit, parallel) = self.private_trial_inputs();
+                        analysis.sweep_temperature_grid(
+                            circuit,
+                            crate::analysis::param_sweep::TemperatureGrid::Fixed {
+                                start,
+                                end: stop,
+                                points,
+                            },
+                            parallel,
+                        )?
                     }
-                    ParameterSweepKind::Parameter { target } => analysis.sweep_prepared(
-                        self.prepared_for_parameter_sweep()?,
-                        &target,
-                        start,
-                        stop,
-                        points,
-                    )?,
+                    ParameterSweepKind::Parameter { target } => analysis
+                        .sweep_prepared_with_executor(
+                            self.prepared_for_parameter_sweep()?,
+                            &target,
+                            start,
+                            stop,
+                            points,
+                            &self.sweep_executor,
+                        )?,
                 };
                 Ok(RunOutput::ParameterSweep {
                     nodes: self.node_names(),
@@ -613,7 +837,9 @@ impl SimulationSession {
                 stop_time,
                 measurements,
             } => {
-                let transient = TransientAnalysis::new(stop_time, time_step).run(&self.circuit)?;
+                let transient = self
+                    .transient_analysis(stop_time, time_step)?
+                    .run(&self.circuit)?;
                 let mut results = Vec::with_capacity(measurements.len());
                 for measurement in measurements {
                     if self.circuit.get_node_index(&measurement.node) == Some(0) {
@@ -745,6 +971,36 @@ mod sweep_eligibility_tests {
         };
         let output = real_node_value(session.circuit(), &voltages, "out").unwrap();
         assert!((output - 5.0).abs() < 1e-8, "expected 5V, got {output}");
+    }
+
+    #[test]
+    fn worker_budget_preserves_prepared_trials_and_rejects_invalid_updates() {
+        let input = parse_prepared_netlist(&format!("{DIVIDER}{PARAMETER_STEP}"))
+            .unwrap()
+            .without_source_text();
+        let mut session = SimulationSession::from_prepared(input).unwrap();
+        assert_eq!(session.sweep_workers(), 1);
+        for workers in [3, 3, 1, 2] {
+            session.set_sweep_workers(workers).unwrap();
+            for invalid in [0, SweepExecutor::MAX_WORKERS + 1, usize::MAX] {
+                assert!(session.set_sweep_workers(invalid).is_err());
+                assert_eq!(session.sweep_workers(), workers);
+            }
+            for request in [AnalysisRequest::Infer, explicit_sweep()] {
+                let RunOutput::ParameterSweep { result, .. } = session.run(request).unwrap() else {
+                    panic!("expected a parameter sweep");
+                };
+                assert_eq!(result.step_values, [1_000., 2_000.]);
+                let out = session.circuit().get_node_index("out").unwrap() - 1;
+                assert!((result.node_voltages[0][out] - 5.).abs() < 1e-8);
+                assert!((result.node_voltages[1][out] - 10. / 3.).abs() < 1e-8);
+            }
+            check_operating_point(&mut session, AnalysisRequest::OperatingPoint);
+        }
+        // Reconfiguring workers must not restore a stale prepared netlist.
+        session.circuit_mut();
+        session.set_sweep_workers(1).unwrap();
+        assert!(session.run(explicit_sweep()).is_err());
     }
 
     #[test]

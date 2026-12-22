@@ -81,15 +81,13 @@ pub fn named_complex_values(
 }
 
 pub fn default_output_node(circuit: &Circuit) -> String {
-    if circuit.get_node_index("out").is_some() {
-        return "out".to_string();
-    }
-    if circuit.get_node_index("output").is_some() {
-        return "output".to_string();
-    }
-    (1..circuit.node_count())
-        .find_map(|idx| circuit.node_name(idx).map(str::to_string))
-        .unwrap_or_else(|| "out".to_string())
+    ["out", "output"]
+        .into_iter()
+        .filter_map(|name| circuit.get_node_index(name))
+        .chain(1..circuit.node_count())
+        .find_map(|idx| circuit.node_name(idx))
+        .unwrap_or("out")
+        .to_owned()
 }
 
 pub fn real_node_value(circuit: &Circuit, values: &DVector<f64>, node: &str) -> crate::Result<f64> {

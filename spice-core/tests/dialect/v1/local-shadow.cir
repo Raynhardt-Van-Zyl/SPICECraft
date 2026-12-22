@@ -1,0 +1,24 @@
+* Two definitions both name RT. A separately defined child sees global RT.
+.temp 127
+I1 0 a 1m
+I2 0 b 1m
+I3 0 c 1m
+X1 a b outer
+X2 c sibling
+.subckt outer p q
+R1 p 0 1k RT
+Xchild q child
+.model rt R(TC1=.02 TNOM=27)
+.ends
+.subckt sibling p
+.model RT R(TC1=.03 TNOM=27)
+R2 p 0 1k rt
+.ends
+.subckt child p
+R3 p 0 1k rt
+.ends
+.model RT R(TC1=.01 TNOM=27)
+.op
+.end
+* CSV a,b,c
+* CSV 3,2,4

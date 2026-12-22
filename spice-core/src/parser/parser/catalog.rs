@@ -22,7 +22,7 @@ pub(crate) struct NetlistCatalog {
 
 impl<'a> NetlistParser<'a> {
     pub(crate) fn collect_catalog(&self) -> Result<NetlistCatalog> {
-        let catalog = self.collect_catalog_impl(false)?;
+        let catalog = self.collect_catalog_impl(false, super::models::unlocated)?;
         if let Some(message) = catalog.malformed_analysis {
             return Err(SpicError::Parse(message));
         }
@@ -30,10 +30,14 @@ impl<'a> NetlistParser<'a> {
     }
 
     pub(super) fn collect_prepared_catalog(&self) -> Result<NetlistCatalog> {
-        self.collect_catalog_impl(true)
+        self.collect_catalog_impl(true, super::models::unlocated)
     }
 
-    fn collect_catalog_impl(&self, prepared: bool) -> Result<NetlistCatalog> {
+    pub(super) fn collect_catalog_impl(
+        &self,
+        prepared: bool,
+        review_model: impl FnMut(usize, super::models::ModelResult<'_>) -> Result<ModelSpec>,
+    ) -> Result<NetlistCatalog> {
         let mut params: HashMap<String, f64> = HashMap::new();
         let mut subcircuit_defs = Vec::new();
         let mut subcircuit_lines: Vec<String> = Vec::new();
@@ -175,7 +179,8 @@ impl<'a> NetlistParser<'a> {
                     Err("parameter sweeps do not support .MODEL inside .CONTROL".into());
             }
             if keyword == Some(".MODEL") || sweep_keyword == Some(".MODEL") {
-                model_lines.push(trimmed);
+                let definition = in_subckt.then_some(subcircuit_defs.len());
+                model_lines.push((trimmed, definition));
                 continue;
             }
 
@@ -229,6 +234,11 @@ impl<'a> NetlistParser<'a> {
             }
 
             if upper.starts_with(".SUBCKT") {
+                if in_subckt {
+                    return Err(SpicError::Parse(format!(
+                        "nested .SUBCKT definition inside '{current_subckt_name}' is unsupported"
+                    )));
+                }
                 let parts = Self::split_line_before_comment(trimmed);
                 if parts.len() >= 2 {
                     in_subckt = true;
@@ -260,7 +270,7 @@ impl<'a> NetlistParser<'a> {
         // assemble. Record a sweep rejection while allowing the
         // nominal operating point. Never discard a named or malformed model.
         if prepared && (!params.is_empty() || !step_directives.is_empty()) {
-            model_lines.retain(|line| {
+            model_lines.retain(|(line, _)| {
                 let named = !directive_operands(line).is_empty();
                 if !named && parameter_declarations.is_ok() {
                     parameter_declarations =
@@ -271,7 +281,32 @@ impl<'a> NetlistParser<'a> {
         }
         // Model values can reference globals declared later in the deck.
         // Resolve once for both the typed and source assembly paths.
-        let models = Self::parse_models(&model_lines, &params)?;
+        // Keep source order through review so strict diagnostics can recover
+        // the original card, including continuation lines, in any scope.
+        let parsed = Self::parse_models(
+            model_lines.iter().map(|&(line, _)| line),
+            &params,
+            review_model,
+        )?;
+        let models = if model_lines.iter().all(|(_, scope)| scope.is_none()) {
+            parsed
+        } else {
+            let mut globals = Vec::new();
+            for ((_, scope), model) in model_lines.into_iter().zip(parsed) {
+                if let Some(index) = scope {
+                    let definition = subcircuit_defs.get_mut(index).ok_or_else(|| {
+                        SpicError::Parse(format!(
+                            "missing .ENDS after local model '{}' in '{current_subckt_name}'",
+                            model.name
+                        ))
+                    })?;
+                    definition.models.push(model);
+                } else {
+                    globals.push(model);
+                }
+            }
+            globals
+        };
         if let Some(node) = disto_output {
             let mut sweeps = analyses.iter_mut().filter_map(|analysis| match analysis {
                 AnalysisDirective::DistoSweep(sweep) => Some(sweep),

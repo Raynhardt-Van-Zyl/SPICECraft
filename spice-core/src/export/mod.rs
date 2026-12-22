@@ -2,7 +2,10 @@ mod csv;
 mod raw;
 mod utils;
 
-pub use csv::{write_csv, CsvExporter};
+pub use csv::{
+    write_ac_probe_csv, write_csv, write_seeded_trials_csv, write_transient_csv_with_counts,
+    write_transient_probe_csv, write_transient_probe_csv_with_counts, CsvExporter,
+};
 pub use raw::RawFileWriter;
 
 use crate::analysis::StepType;

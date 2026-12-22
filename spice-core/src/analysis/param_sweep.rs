@@ -1,12 +1,31 @@
-use super::dc::{solve_dc_node_voltages, DCAnalysis};
+use super::{
+    dc::{solve_dc_node_voltages, DCAnalysis},
+    SweepExecutor,
+};
 use crate::{
     circuit::{elements::uses_nonlinear_bias, validate_temperature, Circuit},
-    netlist::{ParameterStep, PreparedNetlist},
+    netlist::{assemble_document, NetlistDocument, ParameterStep, PreparedNetlist},
     solver::{mna::require_no_live_references, MNAMatrix},
     Result, SpicError,
 };
 use nalgebra::DVector;
 use std::collections::HashMap;
+#[cfg(test)]
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+
+// Attribute worker setup to the calling test even when other pools are active.
+#[cfg(test)]
+thread_local! {
+    static TEMPERATURE_ASSEMBLIES: Arc<AtomicUsize> = Arc::default();
+}
+
+#[cfg(test)]
+pub(crate) fn take_temperature_assemblies() -> usize {
+    TEMPERATURE_ASSEMBLIES.with(|count| count.swap(0, Ordering::Relaxed))
+}
 
 #[derive(Debug, Clone)]
 pub enum StepType {
@@ -77,6 +96,11 @@ pub struct StepResult {
     pub measurements: HashMap<String, f64>,
 }
 
+pub(crate) enum TemperatureGrid<'a> {
+    Fixed { start: f64, end: f64, points: usize },
+    Values(&'a [f64]),
+}
+
 pub struct ParamSweepAnalysis {
     pub inner: crate::solver::NewtonRaphson,
 }
@@ -139,7 +163,7 @@ impl ParamSweepAnalysis {
         ))
     }
 
-    /// Runs DC trials at evenly spaced points between the supplied bounds.
+    /// Runs serial DC trials at evenly spaced points between the supplied bounds.
     pub fn sweep_prepared(
         &self,
         prepared: &PreparedNetlist,
@@ -148,20 +172,54 @@ impl ParamSweepAnalysis {
         end: f64,
         points: usize,
     ) -> Result<StepResult> {
-        prepared.validate_target(param_name)?;
-        let values = fixed_sweep_grid(start, end, points)?;
-        self.solve_parameter_trials(prepared, param_name, values)
+        self.sweep_prepared_with_executor(
+            prepared,
+            param_name,
+            start,
+            end,
+            points,
+            &SweepExecutor::default(),
+        )
     }
 
-    /// Runs DC trials over a signed increment range or an explicit LIST,
+    /// Runs evenly spaced parameter trials with the supplied executor.
+    /// Each trial assembles its own circuit from the same prepared netlist.
+    /// Results and the first error follow the requested sweep order.
+    pub fn sweep_prepared_with_executor(
+        &self,
+        prepared: &PreparedNetlist,
+        param_name: &str,
+        start: f64,
+        end: f64,
+        points: usize,
+        executor: &SweepExecutor,
+    ) -> Result<StepResult> {
+        prepared.validate_target(param_name)?;
+        let values = fixed_sweep_grid(start, end, points)?;
+        self.solve_parameter_trials(prepared, param_name, values, executor)
+    }
+
+    /// Runs serial DC trials over a signed increment range or an explicit LIST,
     /// preserving the order and repetitions of list entries.
     pub fn sweep_step(
         &self,
         prepared: &PreparedNetlist,
         step: &ParameterStep,
     ) -> Result<StepResult> {
+        self.sweep_step_with_executor(prepared, step, &SweepExecutor::default())
+    }
+
+    /// Runs a signed increment range or explicit LIST with the supplied
+    /// executor. Repeated samples are retained. The first failing trial in
+    /// the requested order determines the error.
+    pub fn sweep_step_with_executor(
+        &self,
+        prepared: &PreparedNetlist,
+        step: &ParameterStep,
+        executor: &SweepExecutor,
+    ) -> Result<StepResult> {
         prepared.validate_target(&step.name)?;
-        self.solve_parameter_trials(prepared, &step.name, step.sample_values()?)
+        self.solve_parameter_trials(prepared, &step.name, step.sample_values()?, executor)
     }
 
     fn solve_parameter_trials(
@@ -169,12 +227,13 @@ impl ParamSweepAnalysis {
         prepared: &PreparedNetlist,
         param_name: &str,
         step_values: Vec<f64>,
+        executor: &SweepExecutor,
     ) -> Result<StepResult> {
         let mut node_voltages = sweep_buffer(step_values.len())?;
-        for &value in &step_values {
+        executor.fill_trials(&step_values, &mut node_voltages, |value| {
             let trial = prepared.assemble_trial(param_name, value)?;
-            node_voltages.push(self.solve_trial(&trial.circuit)?);
-        }
+            self.solve_trial(&trial.circuit)
+        })?;
         Ok(StepResult {
             step_values,
             step_type: StepType::Param {
@@ -209,11 +268,7 @@ impl ParamSweepAnalysis {
         end: f64,
         points: usize,
     ) -> Result<StepResult> {
-        validate_temperature_sweep(circuit, points)?;
-        validate_temperature(start)?;
-        validate_temperature(end)?;
-        let step_values = fixed_sweep_grid(start, end, points)?;
-        self.solve_temperature_trials(circuit, step_values)
+        self.sweep_temperature_grid(circuit, TemperatureGrid::Fixed { start, end, points }, None)
     }
 
     /// Solve DC operating points at the given temperatures in degrees Celsius.
@@ -225,13 +280,57 @@ impl ParamSweepAnalysis {
         circuit: &mut Circuit,
         temperatures_c: &[f64],
     ) -> Result<StepResult> {
-        validate_temperature_sweep(circuit, temperatures_c.len())?;
-        for &temperature in temperatures_c {
-            validate_temperature(temperature)?;
-        }
-        let mut step_values = sweep_buffer(temperatures_c.len())?;
-        step_values.extend_from_slice(temperatures_c);
-        self.solve_temperature_trials(circuit, step_values)
+        self.sweep_temperature_grid(circuit, TemperatureGrid::Values(temperatures_c), None)
+    }
+
+    pub(crate) fn sweep_temperature_grid(
+        &self,
+        circuit: &mut Circuit,
+        grid: TemperatureGrid<'_>,
+        parallel: Option<(&NetlistDocument, &SweepExecutor)>,
+    ) -> Result<StepResult> {
+        // Validate the live circuit and the entire grid before any trial.
+        let step_values = match grid {
+            TemperatureGrid::Fixed { start, end, points } => {
+                validate_temperature_sweep(circuit, points)?;
+                validate_temperature(start)?;
+                validate_temperature(end)?;
+                fixed_sweep_grid(start, end, points)?
+            }
+            TemperatureGrid::Values(values) => {
+                validate_temperature_sweep(circuit, values.len())?;
+                for &temperature in values {
+                    validate_temperature(temperature)?;
+                }
+                let mut step_values = sweep_buffer(values.len())?;
+                step_values.extend_from_slice(values);
+                step_values
+            }
+        };
+        let Some((document, executor)) = parallel.filter(|_| step_values.len() > 1) else {
+            return self.solve_temperature_trials(circuit, step_values);
+        };
+
+        let mut node_voltages = sweep_buffer(step_values.len())?;
+        node_voltages.resize_with(step_values.len(), DVector::default);
+        #[cfg(test)]
+        let assemblies = TEMPERATURE_ASSEMBLIES.with(Arc::clone);
+        executor.fill_indexed_trials(
+            &mut node_voltages,
+            || {
+                let local = assemble_document(document)?.circuit;
+                #[cfg(test)]
+                assemblies.fetch_add(1, Ordering::Relaxed);
+                Ok(local)
+            },
+            |local, i| {
+                // A job owns one non-Send circuit. Restore its temperatures
+                // after each point and start the next bias from scratch.
+                let mut trial = local.temperature_change()?;
+                self.solve_trial(trial.apply(step_values[i])?)
+            },
+        )?;
+        Ok(StepResult::temperatures(step_values, node_voltages))
     }
 
     pub(super) fn solve_temperature_trials(
@@ -246,12 +345,7 @@ impl ParamSweepAnalysis {
             node_voltages.push(self.solve_trial(circuit)?);
         }
 
-        Ok(StepResult {
-            step_values,
-            step_type: StepType::Temp,
-            node_voltages,
-            measurements: HashMap::new(),
-        })
+        Ok(StepResult::temperatures(step_values, node_voltages))
     }
 }
 
@@ -324,6 +418,15 @@ fn push_grid_value(values: &mut Vec<f64>, value: f64, start: f64, stop: f64) -> 
 }
 
 impl StepResult {
+    fn temperatures(step_values: Vec<f64>, node_voltages: Vec<DVector<f64>>) -> Self {
+        Self {
+            step_values,
+            step_type: StepType::Temp,
+            node_voltages,
+            measurements: HashMap::new(),
+        }
+    }
+
     pub fn num_points(&self) -> usize {
         self.step_values.len()
     }

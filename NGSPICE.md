@@ -1,12 +1,28 @@
 # Comparing SPICECraft with ngspice
 
-The 120 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,772 scalar
+The 132 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,864 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
 
 ```sh
 cargo test --locked -p spice-core --test ngspice_reference -- --ignored --nocapture --test-threads=1
+```
+
+The [independent reference workflow](.github/workflows/ngspice.yml)
+runs these tests for changes to the simulator, on main and on the combined
+preview. It verifies a Debian amd64 package for ngspice 44.2+ds-1 against
+its SHA-256 digest before extracting it into runner-local storage. This
+keeps the simulator version independent of the runner image.
+
+To check the documented coverage locally, capture the complete output in
+a fresh file and verify it with Python 3. The command fails on a filtered
+test run, a missing comparison or an outdated count. Update the totals and
+the tolerance table when adding a new reference.
+
+```sh
+cargo test --locked -p spice-core --test ngspice_reference -- --ignored --nocapture --test-threads=1 > reference.log 2>&1 &&
+python3 scripts/reference_counts.py reference.log
 ```
 
 The tests send fixed decks on standard input with `ngspice -n -b` and read named
@@ -16,6 +32,7 @@ control commands or output conventions.
 
 | Circuit and measurement | Allowed difference |
 |---|---|
+| Mixed-case divider terminal names, input and output voltage | 1 nV absolute |
 | 9 V divider operating point, transfer gain and port resistances | 1e−8 relative |
 | `.TF I(Vsense)`, gain and both port resistances on 12 linear circuits and one biased diode | 1e−8 relative on linear circuits and 10 ppm on the diode |
 | Loaded and unpowered divider `.SENS V(out)` | 1e−8 relative on bias and source sensitivities, 2 ppm on resistor sensitivities |
@@ -28,6 +45,7 @@ control commands or output conventions.
 | Divider sensitivities to nominal resistance at −40 and 85 °C | 1e−8 relative on voltage and both absolute and normalized sensitivities |
 | Temperature-dependent RC filter at −40 and 85 °C | 1e−8 relative per complex transfer component and 1 ppm on input and output noise |
 | Diode `.DC TEMP` sweeps in both directions | Exact temperature grid and 2 µV absolute on voltage and changes from the first sample |
+| `.STEP TEMP LIST 85 -40 20 85` with a diode and a temperature-dependent feed resistor | 0.5 µV on diode drop and 0.5 nA on sense current |
 | Nested `.DC` divider sweep, 12 resistance and voltage pairs | Exact grids and 1e−8 relative on output voltage |
 | Nested `.DC` NPN collector curves, 12 voltage and current pairs | Exact collector voltage grid, 1e−18 A on base drive, 2 µV on base voltage, larger of 10 pA and 2 ppm on collector current |
 | `.STEP PARAM` with derived parameters, 34 node voltages at nine operating points | 20 nV absolute |
@@ -39,9 +57,11 @@ control commands or output conventions.
 | Signed branch currents, 20 DC and 10 transient measurements including mixed current and voltage events | 2 ppm relative |
 | DC gain, AC bandwidth and transient delay reports, 7 measurements and 10 derived `.MEAS PARAM` results | 5 ppm relative |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
+| Local, sibling and global models with a nested call, four diode and four resistor operating points | 0.5 µV for diodes and 20 nV for resistors |
 | Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |
 | Diode at −150 °C, 1 to 5 mA | 0.2 µV absolute |
 | Diode between two 100 Ω resistors, 22 terminal voltages | 0.3 µV absolute |
+| Reverse diode clamp, five DC voltages, supply currents and complex AC gains | 1 µV and 1 nA absolute for DC, larger of 1e−11 and 5 ppm per gain component |
 | Diode complex admittance at 1, 10 and 100 MHz with 0 or 22 Ω series resistance | Larger of 2 pS and 20 ppm per component |
 | Diode recovery after drive reversal at 27 and 85 °C, 11 voltage samples per circuit | 5 µV absolute |
 | Diode-connected NPN at 1 mA and 20, 60 and 100 °C | 2 µV absolute and on changes from 20 °C |
@@ -59,11 +79,13 @@ control commands or output conventions.
 | Forward-biased NJF and PJF gate junctions | 2 µV absolute on DC bias and 5 ppm on AC voltage at 1 kHz |
 | Strong forward gate bias at −180, −150 and 27 °C, 56 voltage samples | 2 µV absolute for DC and transient, 1 ppm relative for AC |
 | NJF and PJF with `.TEMP` at −40, 85 and 125 °C | 1 µV on DC output, 1 ppm per complex gain component at 1 kHz and 10 ppm on signed gate currents |
+| Current-driven MOS1 follower, DC drain and source voltages | 1 nV absolute |
 | MOS1 output voltage at −20, 20, 60 and 100 °C | 1 µV absolute through 60 °C and 5 µV at 100 °C |
 | MOS1 output voltage at 0, 0.5 and 1 V reverse body bias | 1 µV absolute |
 | MOS1 gate and body gains at 1 Hz and 27 °C | 1 ppm relative on signed real gain |
 | MOS1 with lateral diffusion and an instance multiplier, linear region and saturation | 10 nV absolute on DC bias and 1e−8 relative on real gain at 1 kHz |
 | MOS1 overlap capacitances, imaginary currents at all four terminals from 1 kHz to 1 MHz | 1e−8 relative |
+| MOS1 drain voltage after a finite PULSE gate ramp, both polarities with immediate and delayed starts, compared to a 1 ns maximum step | 20 µV absolute |
 | MOS1 gate voltage during and after a drain ramp, eight samples per geometry and polarity | 100 nV absolute |
 | MOS1 bulk junctions, 138 DC branch currents and 138 signed conductances at 1 kHz | Larger of 10 ppm and 1e−21 A or S |
 | MOS1 substrate voltage under 1 mA DC and 1 µA AC drive | 1 µV absolute on bias and 1 ppm on the real AC voltage at 1 kHz |
@@ -76,6 +98,7 @@ control commands or output conventions.
 | RC ladder output and equivalent input noise from 10 Hz to 100 kHz | 1 ppm relative in V/√Hz or A/√Hz |
 | RC ladder transfer for voltage and current inputs over the same frequencies | 1e−8 relative per complex component in V/V or V/A |
 | Flat and nested E, G, F and H sources in DC, AC at 1 kHz and transient analysis | 20 nV per output component and 2 pA per AC sense current component |
+| Scalar behavioral voltage and explicit series equivalent | 1 fV absolute on DC voltage and 0.1 nA on DC current and each AC current component |
 | E source with a 1 µΩ load, including its signed AC branch current | 1e−8 relative per DC, AC and transient component |
 | Affine voltage source with current feedback at 200 Hz | 2 nV on output voltage and 2 pA on sense current, per component |
 | RLC conjugate poles, RC ladder poles and finite zero | Larger of 1e−6 rad/s and 1e−7 relative per component |
@@ -85,10 +108,13 @@ control commands or output conventions.
 | Diode `.DISTO` with LIN, DEC and OCT sweeps and explicit `DISTOF1` sources | 1e−12 relative on frequency and 100 ppm on each harmonic peak amplitude |
 | NJF and PJF `.DISTO` in saturation and the ohmic region | 1e−12 relative on frequency and 1 ppm on each harmonic peak amplitude |
 | RC voltage after charging for 1 ms | 0.1 mV absolute |
+| Single RC and RL charging and discharge with a coarse `.TRAN 1u 10u UIC`, 16 voltages | 1 µV absolute |
+| Series RLC with `.TRAN 1u 12u UIC`, endpoint `V(out)` and `I(L1)` | 3 µV and 3 nA absolute |
 | RC and RL startup in `.TRAN` with and without `UIC`, 96 voltage samples | 5 µV absolute |
 | Node voltages specified by `.IC`, two `.OP` and 40 transient samples | 10 nV for `.OP`, 5 µV for `.TRAN` |
 | Reverse-biased diode with `.IC`, `UIC` and 500 Ω series resistance, four terminal voltages | 10 nV absolute |
 | Delayed sine with 30° initial phase, one `.OP` and ten transient samples | 10 nV for `.OP`, 1 µV for `.TRAN` |
+| Damped sine with a 1 µs decay time, four capacitor voltages each for current drive and a delayed RC response | 10 µV absolute |
 | Diode, NPN and NJF startup with and without `UIC`, 42 voltage samples | 2 µV absolute |
 | MOS1 drain, JFET gate and BJT base charge sharing with `UIC`, 54 voltage samples | 100 nV absolute |
 | NPN and PNP base voltage during and after a 100 ns ramp, six samples per circuit | 2 µV absolute |
@@ -96,6 +122,8 @@ control commands or output conventions.
 | NJF and PJF charge redistribution at 27 and 85 °C, eight gate samples per circuit | 5 µV absolute |
 | Diode-clamped RC pulse, 7 samples during charging, clamping and discharge | 10 µV absolute |
 | Antiparallel diode clipper, 12 samples with ±10 V drive | 10 µV absolute |
+| Two coupled 1 mH windings, `K={0.5 + 0.3}`, real and imaginary secondary voltage at 1 kHz | 20 pV absolute |
+| UIC with two 1 mH windings, `K=±0.99`, loaded and shorted, four voltages and currents per case | 5 µV and 5 nA absolute |
 | Two coupled 1 mH windings with 10 Ω resistors, 6 samples | 5 µV absolute |
 
 The linear tests allow for SPICECraft's 1 pS node shunts. The semiconductor tests
@@ -166,6 +194,17 @@ with centered ngspice DC differences using ±0.01 Ω at fixed temperature.
 Finally, a 1 µF capacitor replaces the lower resistor. At each decade from
 10 Hz through 100 kHz the tests compare both components of the complex
 gain, the output voltage noise and the equivalent input voltage noise.
+
+## Temperature steps
+
+A 5 V supply drives the same 1 kΩ `hot` model, a diode with `TNOM=35`
+and 22 Ω series resistance, and a fixed 100 Ω sense resistor. SPICECraft
+steps through 85, −40, 20 and 85 °C from a prepared netlist with four
+workers requested. The two 85 °C rows must be identical. Since ngspice
+44.2 lacks `.STEP`, each reference uses a fresh `.TEMP` and `.OP` run.
+The test compares diode voltage and supply current, then checks the
+voltage across the feed resistor against the sense current times its
+temperature-adjusted resistance to within 5 nV.
 
 ## Nested DC sweeps
 
@@ -379,6 +418,13 @@ even a small output resistance measurable. A 1 µV DC input must produce
 shift and the source supplies 2 A peak. The transient input changes from
 2 µV to −1 µV between 1 µs and 2 µs.
 
+The scalar behavioral voltage check uses a 2 µV offset and a 1 µΩ feed
+resistor. The reference deck represents the SPICECraft model with an ideal
+2 µV source in series with another 1 µΩ resistor. With zero DC feed, the
+source delivers 1 A. The 2 µV AC feed at 45° instead sends 1 A into the
+source. The test compares output voltage and all three signed current
+components. It qualifies the series model only.
+
 ## Explicit temperature
 
 Both simulators read the same `.TEMP` and analysis directives for each temperature.
@@ -402,6 +448,17 @@ sink in parallel with 1 kΩ. The two circuits have the same output noise, but th
 sink reverses the transfer polarity. At 10 Hz the gains are about 0.5 V/V
 and −500 V/A. Dividing the output noise by the transfer magnitude gives
 approximately 9.97 nV/√Hz and 9.97 pA/√Hz at the respective inputs.
+
+## Reverse diode breakdown
+
+A 10 V source drives a 5.1 V diode through 1 kΩ with the anode grounded.
+Both simulators read the same model cards, with strict parsing in SPICECraft.
+At 27 °C with `IS=1e-14 IBV=1m`, ngspice 44.2 gives 5.140889 V at the cathode,
+−4.859111 mA through the source and a gain of 0.00529479 V/V at 100 kHz.
+The other decks exercise default `IBV` and `NBV` with `N=1.5`, a separate
+`NBV=2`, and 10 Ω or 100 Ω in series with a junction that has `TT=1u`.
+The 100 Ω cases compare both components of the gain at −40 and 100 °C
+with `TNOM=35`.
 
 ## Diode charge storage
 
@@ -757,6 +814,37 @@ voltage holds at 3.5 V until oscillation and damping begin at 100 µs. The
 test compares samples at 99 and 101 µs and checks the exact delay against
 the formula to avoid interpolating across the change in slope. A subsequent
 operating point still gives 4 V.
+
+The single RC and RL tests request an initial step equal to the 1 µs
+time constant. A 1 V source charges the load through 1 kΩ. Separate tests
+discharge a 1 nF capacitor or 1 mH inductor using reversed initial conditions.
+At 1, 2, 5 and 10 µs, the output must agree with both the analytic exponential
+and an ngspice run with a 1 ns maximum step.
+
+The coupled winding startup check uses a 1 V drive through 1 kΩ,
+two 1 mH inductors and `K=±0.99`. With a 1 kΩ secondary load the
+time constants are 1.99 µs and 10 ns. At 20 ns the secondary voltage
+is about ±0.4273324 V and its winding current has the opposite sign.
+Shorting that winding with a zero-volt sensor leaves an effective
+primary inductance of 19.9 µH. At 40 ns the primary voltage is
+0.13398194 V. SPICECraft starts with the entire interval available.
+ngspice uses at most 2 ps per step. Both read the exact final sample
+to keep interpolation out of the comparisons.
+
+The [underdamped RLC test](spice-core/tests/coupled_startup.rs) drives a
+200 Ω resistor, 1 mH inductor and 1 nF capacitor in series with 1 V.
+SPICECraft requests an initial 1 µs step with `UIC`. The ngspice reference
+uses `tran 1n 12u 0 0.2n UIC`. Both runs read the last accepted sample at
+12 µs directly. The capacitor voltage is about 0.774 V and the signed
+inductor current has reversed to about −177.49 µA. The 1 kΩ characteristic
+impedance relates the 3 µV and 3 nA tolerances.
+
+The damped sine tests use a 1 kHz carrier with a 90° phase and a damping rate
+of 10⁶ s⁻¹. A 1 mA source charges a 1 nF capacitor from zero with `UIC`.
+A second circuit applies a 1 V source to a 1 kΩ, 1 nF low-pass filter after
+a 10 µs delay. SPICECraft starts with a requested 10 µs interval. The
+ngspice maximum step is 1 ns. The tests compare the output 1, 2, 5 and
+10 µs after the decay begins.
 
 The zero-charge startup tests use `.TRAN 10n 3u 0 1n` at 27 °C and sample
 each voltage seven times from 50 ns through 3 µs. Ordinary startup keeps each

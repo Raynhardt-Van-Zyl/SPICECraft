@@ -1,0 +1,9 @@
+* A Level 3 request cannot use the Level 1 channel model
+VDD vdd 0 5
+Vg gate 0 2
+R1 vdd out 1k
+M1 out gate 0 0 N W=10u L=10u
+.model N NMOS(LEVEL=3 VTO=1 KP=2m)
+.op
+.end
+* REJECT 6 NMOS LEVEL=3

@@ -37,29 +37,4 @@ impl<'a> NetlistParser<'a> {
 
         Ok(voltage_source_defs)
     }
-
-    pub(crate) fn collect_inductor_values(
-        lines: &[Cow<'_, str>],
-        params: &HashMap<String, f64>,
-    ) -> Result<HashMap<String, f64>> {
-        let mut inductor_values: HashMap<String, f64> = HashMap::new();
-
-        for line in lines {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('*') || trimmed.starts_with('.') {
-                continue;
-            }
-            let parts: Vec<&str> = Self::split_line_before_comment(trimmed);
-            if parts.len() < 4 {
-                continue;
-            }
-            let element_id = parts[0].to_uppercase();
-            if element_id.starts_with('L') {
-                let (inductance, _) = Self::parse_passive(&parts, params)?;
-                inductor_values.insert(element_id, inductance);
-            }
-        }
-
-        Ok(inductor_values)
-    }
 }

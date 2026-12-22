@@ -8,7 +8,7 @@ use std::slice;
 pub(crate) struct ScopeNames {
     components: HashMap<String, ComponentOrigin>,
     private_nodes: HashSet<String>,
-    top_level_pins: HashSet<String>,
+    top_level_pins: HashMap<String, String>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -38,8 +38,8 @@ impl ScopeNames {
             return Ok(());
         }
         let collision = native
-            .chain(&self.top_level_pins)
-            .filter(|name| self.private_nodes.contains(&name.to_uppercase()))
+            .chain(self.top_level_pins.values())
+            .filter(|name| self.private_nodes.contains(&name.to_ascii_uppercase()))
             .min();
         if let Some(name) = collision {
             return Err(SpicError::Circuit(format!(
@@ -57,7 +57,7 @@ impl ScopeNames {
             _ => None,
         });
         for name in private_nodes {
-            if !self.private_nodes.insert(name.to_uppercase())
+            if !self.private_nodes.insert(name.to_ascii_uppercase())
                 && collision.is_none_or(|earlier| name < earlier)
             {
                 collision = Some(name);
@@ -102,11 +102,16 @@ impl<'a> SubcircuitLibrary<'a> {
         names.claim_component(&component.name, ComponentOrigin::Expanded)?;
         let fields = component.raw_fields.get(1..).unwrap_or_default();
         let call = self.resolve_call(&component.name, fields, Some(&component.pins))?;
-        if let Some(pins) = call.connected_pins {
-            names.top_level_pins.extend(pins.iter().cloned());
-        }
-        let scope = InstanceScope::new(component.name.clone(), &call, str::to_owned)?;
-        let mut frames = vec![ExpansionFrame::new(call.definition, scope)];
+        // A body may use its pins in reverse order. Keep the first spelling
+        // from the instance call when multiple pins connect to the same net.
+        let scope = InstanceScope::new(component.name.clone(), &call, |pin| {
+            names
+                .top_level_pins
+                .entry(pin.to_ascii_uppercase())
+                .or_insert_with(|| pin.to_owned())
+                .clone()
+        })?;
+        let mut frames = vec![ExpansionFrame::new(scope)];
         let mut active_definitions = HashSet::from([call.definition.name.as_str()]);
 
         // The frame stack limits the active call path to one instance per definition
@@ -114,7 +119,7 @@ impl<'a> SubcircuitLibrary<'a> {
         while let Some(frame) = frames.last_mut() {
             let Some(body_element) = frame.body.next() else {
                 names.claim_private_nodes(&frame.scope)?;
-                active_definitions.remove(frame.definition.name.as_str());
+                active_definitions.remove(frame.scope.definition.name.as_str());
                 frames.pop();
                 continue;
             };
@@ -131,7 +136,7 @@ impl<'a> SubcircuitLibrary<'a> {
             if !active_definitions.insert(&call.definition.name) {
                 let cycle = frames
                     .iter()
-                    .map(|frame| frame.definition.name.as_str())
+                    .map(|frame| frame.scope.definition.name.as_str())
                     .chain(std::iter::once(call.definition.name.as_str()))
                     .collect::<Vec<_>>()
                     .join(" -> ");
@@ -141,7 +146,7 @@ impl<'a> SubcircuitLibrary<'a> {
             }
 
             let scope = InstanceScope::new(element_name, &call, |pin| frame.scope.node_name(pin))?;
-            frames.push(ExpansionFrame::new(call.definition, scope));
+            frames.push(ExpansionFrame::new(scope));
         }
         Ok(())
     }
@@ -212,22 +217,21 @@ struct SubcircuitCall<'a> {
 }
 
 struct ExpansionFrame<'a> {
-    definition: &'a SubcircuitSpec,
     scope: InstanceScope<'a>,
     body: slice::Iter<'a, SubcircuitBodySpec>,
 }
 
 impl<'a> ExpansionFrame<'a> {
-    fn new(definition: &'a SubcircuitSpec, scope: InstanceScope<'a>) -> Self {
+    fn new(scope: InstanceScope<'a>) -> Self {
         Self {
-            definition,
+            body: scope.definition.body.iter(),
             scope,
-            body: definition.body.iter(),
         }
     }
 }
 
 pub(crate) struct InstanceScope<'a> {
+    pub(crate) definition: &'a SubcircuitSpec,
     control_branches: HashMap<String, &'a SubcircuitBodySpec>,
     path: String,
     nodes: HashMap<String, ScopedNode>,
@@ -246,6 +250,7 @@ impl<'a> InstanceScope<'a> {
     ) -> Result<Self> {
         // F and H may precede their controlling voltage source. Resolve only
         // against this definition, even when an outer scope has the same name.
+        // The assembler checks a B card's output kind with its normal parser.
         let control_branches = call
             .definition
             .body
@@ -256,11 +261,13 @@ impl<'a> InstanceScope<'a> {
                     SubcircuitBodyKind::VoltageSource
                         | SubcircuitBodyKind::VoltageControlledVoltageSource
                         | SubcircuitBodyKind::CurrentControlledVoltageSource
+                        | SubcircuitBodyKind::BehavioralSource
                 )
             })
             .map(|element| (element.name.to_ascii_lowercase(), element))
             .collect();
         let mut scope = Self {
+            definition: call.definition,
             path,
             control_branches,
             nodes: HashMap::from([("0".to_string(), ScopedNode::Bound("0".to_string()))]),
@@ -275,7 +282,7 @@ impl<'a> InstanceScope<'a> {
             };
             if scope
                 .nodes
-                .insert(formal_pin.to_uppercase(), bound_node)
+                .insert(formal_pin.to_ascii_uppercase(), bound_node)
                 .is_some()
             {
                 return Err(SpicError::Circuit(format!(
@@ -298,7 +305,7 @@ impl<'a> InstanceScope<'a> {
             .copied()
             .ok_or_else(|| {
                 SpicError::Circuit(format!(
-                    "subcircuit element '{owner}' requires a local independent voltage source or E/H branch '{}'",
+                    "subcircuit element '{owner}' requires a local independent voltage source or E/H/B voltage branch '{}'",
                     self.element_name(name)
                 ))
             })?;
@@ -306,11 +313,22 @@ impl<'a> InstanceScope<'a> {
         Ok(source)
     }
 
+    // Looking ahead to a controlling branch must not declare its private
+    // terminals before a preceding element supplies their spelling.
+    pub(crate) fn sense_node_name(&self, name: &str) -> String {
+        match self.nodes.get(&name.to_ascii_uppercase()) {
+            Some(ScopedNode::Bound(bound) | ScopedNode::Private { name: bound, .. }) => {
+                bound.clone()
+            }
+            None => self.element_name(name),
+        }
+    }
+
     pub(crate) fn node_name(&mut self, name: &str) -> String {
         let path = &self.path;
         match self
             .nodes
-            .entry(name.to_uppercase())
+            .entry(name.to_ascii_uppercase())
             .or_insert_with(|| ScopedNode::Private {
                 name: format!("{path}.{name}"),
                 used: true,
@@ -333,6 +351,7 @@ mod tests {
     fn library_expands_standard_instance_with_case_insensitive_formal_bindings() {
         let subcircuit = SubcircuitSpec {
             name: "NOR".to_string(),
+            models: Vec::new(),
             external_nodes: vec!["a".to_string(), "b".to_string(), "y".to_string()],
             body: vec![SubcircuitBodySpec::parse("R1 Y 0 1k").expect("body element")],
         };

@@ -1,6 +1,6 @@
-use super::{ac_sweep_mode, ParameterSweepKind, TransientMeasurementRequest};
+use super::{ac_sweep_mode, ParameterSweepKind, SimulationSession, TransientMeasurementRequest};
 use crate::{
-    analysis::{ACSweepMode, WindowType},
+    analysis::{ACSweepMode, TransientAnalysis, TransientStartup, WindowType},
     netlist::{AnalysisSpec, DcSweepRange, DistortionSweep, VoltageNoiseSweep},
     parser::{AcSweep, NetlistParser},
 };
@@ -150,6 +150,59 @@ pub enum AnalysisRequest {
         stop_time: f64,
         measurements: Vec<TransientMeasurementRequest>,
     },
+}
+
+pub(super) struct TransientRun {
+    pub analysis: TransientAnalysis,
+    pub start: f64,
+    pub max_step: Option<f64>,
+    pub startup: TransientStartup,
+}
+
+impl SimulationSession {
+    pub(super) fn transient_run(&self, request: &AnalysisRequest) -> crate::Result<TransientRun> {
+        use TransientStartup::{OperatingPoint, UseInitialConditions, Zero};
+        let (step, stop, start, max_step, startup) = match *request {
+            AnalysisRequest::Transient {
+                time_step,
+                stop_time,
+            } => (time_step, stop_time, 0., None, Zero),
+            AnalysisRequest::TransientWindow {
+                time_step,
+                stop_time,
+                start_time,
+                max_step,
+            } => (time_step, stop_time, start_time, max_step, Zero),
+            AnalysisRequest::TransientDeck {
+                time_step,
+                stop_time,
+                start_time,
+                max_step,
+                uic,
+            } => (
+                time_step,
+                stop_time,
+                start_time,
+                max_step,
+                if uic {
+                    UseInitialConditions
+                } else {
+                    OperatingPoint
+                },
+            ),
+            _ => {
+                return Err(crate::SpicError::Analysis(
+                    "expected an explicit transient request".into(),
+                ))
+            }
+        };
+        Ok(TransientRun {
+            analysis: self.transient_analysis(stop, step)?,
+            start,
+            max_step,
+            startup,
+        })
+    }
 }
 
 impl AnalysisRequest {

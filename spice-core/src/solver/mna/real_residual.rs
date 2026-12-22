@@ -66,6 +66,10 @@ impl RowResidual {
         // Terms beyond even the subnormal range after scaling are negligible
         // relative to the largest term in this row.
         let term = mantissa * power_of_two(exponent - self.exponent);
+        self.accumulate(term);
+    }
+
+    fn accumulate(&mut self, term: f64) {
         let next = self.sum + term;
         self.correction += if self.sum.abs() >= term.abs() {
             (self.sum - next) + term
@@ -83,6 +87,29 @@ impl RowResidual {
     fn unscaled(&self) -> Option<f64> {
         super::real_equilibration::shift_exactly(self.sum + self.correction, self.exponent)
     }
+}
+
+/// Apply the solver's row test to signed physical currents or voltages,
+/// including nonlinear contributions evaluated at a candidate bias.
+pub(crate) fn balanced_terms(terms: &[f64]) -> bool {
+    if !terms.iter().all(|v| v.is_finite()) {
+        return false;
+    }
+    let parts = || {
+        terms
+            .iter()
+            .copied()
+            .filter(|v| *v != 0.0)
+            .map(binary_parts)
+    };
+    let mut row = RowResidual::default();
+    for (_, exponent) in parts() {
+        row.exponent = row.exponent.max(exponent);
+    }
+    for (mantissa, exponent) in parts() {
+        row.add(mantissa, exponent);
+    }
+    row.is_small()
 }
 
 /// Check a candidate from a validated real system. Pivoting can introduce
@@ -116,18 +143,38 @@ pub(super) fn verify_candidate(
     }
 }
 
+/// Both dynamic stamps and compiled columns must verify the same equations.
+pub(super) trait AcSystem {
+    fn rhs(&self) -> &DVector<Complex64>;
+    fn sparse_entries(&self) -> impl Iterator<Item = (usize, usize, Complex64)> + '_;
+
+    fn correction_entries(&self) -> impl Iterator<Item = (usize, usize, Complex64)> + '_ {
+        in_column_order(self.sparse_entries())
+    }
+}
+
+impl AcSystem for ComplexEquationSystem {
+    fn rhs(&self) -> &DVector<Complex64> {
+        &self.rhs
+    }
+
+    fn sparse_entries(&self) -> impl Iterator<Item = (usize, usize, Complex64)> + '_ {
+        self.sparse_entries()
+    }
+}
+
 pub(super) fn verify_ac_candidate(
-    equations: &ComplexEquationSystem,
+    equations: &impl AcSystem,
     solution: &mut DVector<Complex64>,
 ) -> Result<()> {
     let Err(error) = verify_ac(equations, solution) else {
         return Ok(());
     };
-    if solution.len() != equations.num_nodes || solution.iter().any(|value| !value.is_finite()) {
+    if solution.len() != equations.rhs().len() || solution.iter().any(|value| !value.is_finite()) {
         return Err(error);
     }
     if recover_constraints(
-        equations.rhs.as_slice(),
+        equations.rhs().as_slice(),
         equations.sparse_entries(),
         solution.as_mut_slice(),
         Complex64::ZERO,
@@ -197,7 +244,23 @@ fn recover_constraints<T: Copy + PartialEq>(
     changed
 }
 
-fn residual_rows(equations: &EquationSystem, solution: &DVector<f64>) -> Result<Vec<RowResidual>> {
+// A correction becomes the next solve's RHS. Even compensated sums can lose
+// different low bits in different hash table orders. Each row has at most
+// one entry per column, so sorting by column fixes the order within every
+// row. Only pay for this when the original candidate needs refinement.
+fn in_column_order<T>(
+    entries: impl Iterator<Item = (usize, usize, T)>,
+) -> impl Iterator<Item = (usize, usize, T)> {
+    let mut entries: Vec<_> = entries.collect();
+    entries.sort_unstable_by_key(|&(_, column, _)| column);
+    entries.into_iter()
+}
+
+fn residual_rows(
+    equations: &EquationSystem,
+    solution: &DVector<f64>,
+    terms: impl Iterator<Item = (usize, usize, f64)>,
+) -> Result<Vec<RowResidual>> {
     let n = equations.num_nodes;
     if equations.rhs.len() != n || solution.len() != n {
         return Err(SpicError::Solver(format!(
@@ -248,7 +311,7 @@ fn residual_rows(equations: &EquationSystem, solution: &DVector<f64>) -> Result<
             row.add(mantissa, exponent);
         }
     }
-    for (row, column, coefficient) in equations.sparse_entries() {
+    for (row, column, coefficient) in terms {
         if let Some((value, exponent)) = values[column] {
             if coefficient != 0.0 {
                 let (coefficient, coefficient_exponent) = binary_parts(coefficient);
@@ -267,7 +330,8 @@ pub(super) fn correction_rhs(
     equations: &EquationSystem,
     solution: &DVector<f64>,
 ) -> Option<DVector<f64>> {
-    let rows = residual_rows(equations, solution).ok()?;
+    let terms = in_column_order(equations.sparse_entries());
+    let rows = residual_rows(equations, solution, terms).ok()?;
     let mut rhs = DVector::zeros(rows.len());
     for (value, row) in rhs.iter_mut().zip(rows) {
         *value = row.unscaled()?;
@@ -275,8 +339,91 @@ pub(super) fn correction_rhs(
     Some(rhs)
 }
 
+// For ordinary scales we can postpone each row's exact power-of-two shift
+// until after summation. Bound solution and RHS exponents to [-400, 400]
+// and the sum of the two operand exponents of every product to [-900, 400].
+// This admits small off-diagonal conductances in reverse-biased devices.
+// A rounded product is below 2^402 and an integer multiple of 2^(e - 52),
+// where e is that exponent sum. All intermediate sums and corrections
+// stay on the finest such grid, including after cancellation. Even a
+// usize-sized row has headroom at the top of this range.
+fn ordinary_rows(equations: &EquationSystem, solution: &DVector<f64>) -> Option<Vec<RowResidual>> {
+    // This range also excludes the zero/subnormal and nonfinite exponent fields.
+    let exponent = |value: f64| ((value.abs().to_bits() >> 52) as i32) - 1023;
+    let bounded = |e: i32| (-400..=400).contains(&e);
+    let n = equations.num_nodes;
+    let x = solution.as_slice();
+    if equations.rhs.len() != n
+        || x.len() != n
+        || x.iter().any(|&v| v != 0.0 && !bounded(exponent(v)))
+    {
+        return None;
+    }
+
+    let mut rows = vec![RowResidual::default(); n];
+    for (row, &rhs) in rows.iter_mut().zip(equations.rhs.iter()) {
+        if rhs != 0.0 {
+            if !bounded(exponent(rhs)) {
+                return None;
+            }
+            row.exponent = exponent(rhs);
+            row.sum = rhs;
+            row.magnitude = rhs.abs();
+        }
+    }
+    // Use one conservative lower bound for the whole system. It also
+    // covers every RHS entry, without adding a field to the row array.
+    let mut lowest = -400;
+    for (i, j, coefficient) in equations.sparse_entries() {
+        let row = rows.get_mut(i)?;
+        let value = *x.get(j)?;
+        if coefficient != 0.0 && value != 0.0 {
+            // The exponent field of a nonfinite coefficient (1024)
+            // cannot pass the upper bound even with the smallest x.
+            let e = exponent(coefficient);
+            let product = e + exponent(value);
+            if e == -1023 || !(-900..=400).contains(&product) {
+                return None;
+            }
+            lowest = lowest.min(product);
+            row.exponent = row.exponent.max(product);
+            row.accumulate(-coefficient * value);
+        } else if !coefficient.is_finite() {
+            // A zero solution cannot hide an invalid matrix entry.
+            return None;
+        }
+    }
+    for row in &mut rows {
+        // Moving the row scale through every rounded operation is exact
+        // only when even the smallest grid increment stays normal.
+        // 2^(lowest - 52 - row.exponent) must be at least 2^-1022.
+        if row.exponent > lowest + 970 {
+            return None;
+        }
+        if row.exponent != i32::MIN {
+            let scale = f64::from_bits(((1023 - row.exponent) as u64) << 52);
+            row.sum *= scale;
+            row.correction *= scale;
+            row.magnitude *= scale;
+        }
+    }
+    Some(rows)
+}
+
+fn verification_rows(
+    equations: &EquationSystem,
+    solution: &DVector<f64>,
+) -> Result<Vec<RowResidual>> {
+    // Extreme values and malformed inputs retain the full-range arithmetic
+    // and diagnostic ordering. Refinement always uses its own sorted pass.
+    match ordinary_rows(equations, solution) {
+        Some(rows) => Ok(rows),
+        None => residual_rows(equations, solution, equations.sparse_entries()),
+    }
+}
+
 fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Result<()> {
-    let rows = residual_rows(equations, solution)?;
+    let rows = verification_rows(equations, solution)?;
     // Both sides of |b - Ax| <= tolerance * (|b| + sum |A_ij x_j|) have
     // been divided by the same power of two in each row.
     if let Some(row) = rows.iter().position(|row| !row.is_small()) {
@@ -291,58 +438,73 @@ fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Result<()> {
 /// Accumulate both components of each AC equation at a shared row scale. The
 /// solver has already validated the matrix entries, dimensions and RHS.
 fn ac_residual_rows(
-    equations: &ComplexEquationSystem,
+    equations: &impl AcSystem,
     solution: &DVector<Complex64>,
+    terms: impl Iterator<Item = (usize, usize, Complex64)>,
 ) -> Result<Vec<[RowResidual; 2]>> {
-    if solution.len() != equations.num_nodes || solution.iter().any(|value| !value.is_finite()) {
+    if solution.len() != equations.rhs().len() || solution.iter().any(|value| !value.is_finite()) {
         return Err(SpicError::Solver(
             "AC solve produced an incomplete or non-finite solution".into(),
         ));
     }
-    // Expand b - Ax into real products so even overflowing intermediate
-    // complex products can cancel before comparison. Component 0 is real.
-    let terms = || {
-        let rhs = equations
-            .rhs
-            .iter()
-            .enumerate()
-            .flat_map(|(row, b)| [(row, 0, b.re, 1.0), (row, 1, b.im, 1.0)]);
-        let products = equations.sparse_entries().flat_map(|(row, column, a)| {
-            let x = solution[column];
-            [
-                (row, 0, -a.re, x.re),
-                (row, 0, a.im, x.im),
-                (row, 1, -a.re, x.im),
-                (row, 1, -a.im, x.re),
-            ]
-        });
-        rhs.chain(products).filter_map(|(row, component, a, x)| {
-            if a == 0.0 || x == 0.0 {
-                return None;
-            }
-            let (ma, ea) = binary_parts(a);
-            let (mx, ex) = binary_parts(x);
-            Some((row, component, ma * mx, ea + ex))
-        })
+    // All four products of the nonzero components of a and x contribute
+    // to the same row scale. max(ea + ex) = max(ea) + max(ex), so choose
+    // the largest component of each operand before decomposing it.
+    let largest_exponent = |v: Complex64| {
+        let largest = v.re.abs().max(v.im.abs());
+        (largest != 0.).then(|| binary_parts(largest).1)
     };
-
-    let mut rows = vec![[RowResidual::default(); 2]; equations.num_nodes];
-    for (row, _, _, exponent) in terms() {
-        for component in &mut rows[row] {
-            component.exponent = component.exponent.max(exponent);
+    let mut rows = vec![[RowResidual::default(); 2]; equations.rhs().len()];
+    for ([real, _], &b) in rows.iter_mut().zip(equations.rhs()) {
+        if let Some(exponent) = largest_exponent(b) {
+            real.exponent = exponent;
         }
     }
-    for (row, component, mantissa, exponent) in terms() {
-        rows[row][component].add(mantissa, exponent);
+    for (row, column, a) in equations.sparse_entries() {
+        if let (Some(ea), Some(ex)) = (largest_exponent(a), largest_exponent(solution[column])) {
+            let real = &mut rows[row][0];
+            real.exponent = real.exponent.max(ea + ex);
+        }
+    }
+
+    // Expand b - Ax in the supplied order. Multiply normalized mantissas
+    // only, so products outside the binary64 range can still cancel.
+    let parts = |v: f64| (v != 0.).then(|| binary_parts(v));
+    for ([real, imag], b) in rows.iter_mut().zip(equations.rhs()) {
+        imag.exponent = real.exponent;
+        if let Some((m, e)) = parts(b.re) {
+            real.add(m, e);
+        }
+        if let Some((m, e)) = parts(b.im) {
+            imag.add(m, e);
+        }
+    }
+    for (row, column, a) in terms {
+        let [real, imag] = &mut rows[row];
+        let x = solution[column];
+        let (ar, ai) = (parts(a.re), parts(a.im));
+        let (xr, xi) = (parts(x.re), parts(x.im));
+        if let (Some((ma, ea)), Some((mx, ex))) = (ar, xr) {
+            real.add(-ma * mx, ea + ex);
+        }
+        if let (Some((ma, ea)), Some((mx, ex))) = (ai, xi) {
+            real.add(ma * mx, ea + ex);
+        }
+        if let (Some((ma, ea)), Some((mx, ex))) = (ar, xi) {
+            imag.add(-ma * mx, ea + ex);
+        }
+        if let (Some((ma, ea)), Some((mx, ex))) = (ai, xr) {
+            imag.add(-ma * mx, ea + ex);
+        }
     }
     Ok(rows)
 }
 
 pub(super) fn ac_correction_rhs(
-    equations: &ComplexEquationSystem,
+    equations: &impl AcSystem,
     solution: &DVector<Complex64>,
 ) -> Option<DVector<Complex64>> {
-    let rows = ac_residual_rows(equations, solution).ok()?;
+    let rows = ac_residual_rows(equations, solution, equations.correction_entries()).ok()?;
     let mut rhs = DVector::zeros(rows.len());
     for (value, [real, imag]) in rhs.iter_mut().zip(rows) {
         *value = Complex64::new(real.unscaled()?, imag.unscaled()?);
@@ -350,8 +512,8 @@ pub(super) fn ac_correction_rhs(
     Some(rhs)
 }
 
-fn verify_ac(equations: &ComplexEquationSystem, solution: &DVector<Complex64>) -> Result<()> {
-    let rows = ac_residual_rows(equations, solution)?;
+fn verify_ac(equations: &impl AcSystem, solution: &DVector<Complex64>) -> Result<()> {
+    let rows = ac_residual_rows(equations, solution, equations.sparse_entries())?;
     for (row, [real, imag]) in rows.iter().enumerate() {
         let residual = (real.sum + real.correction).abs() + (imag.sum + imag.correction).abs();
         if residual > RELATIVE_TOLERANCE * (real.magnitude + imag.magnitude) {
@@ -365,8 +527,44 @@ fn verify_ac(equations: &ComplexEquationSystem, solution: &DVector<Complex64>) -
 }
 
 #[cfg(test)]
+mod ac_parity;
+
+#[cfg(test)]
+mod real_parity;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refinement_retains_a_tiny_residual_across_entry_permutations() {
+        // If the two large pairs are interleaved, adding 1e-40 to the
+        // 1e-20 already in the compensation term loses the entire residual.
+        let x = DVector::from_vec(vec![1., -1., 1e-20, -1e-20, 1e-40]);
+        let mut equations = EquationSystem::new(x.len());
+        for column in 0..x.len() {
+            equations.add_matrix(0, column, -1.);
+        }
+        for order in [[0, 1, 2, 3, 4], [0, 2, 4, 3, 1], [1, 3, 4, 2, 0]] {
+            let terms = order.into_iter().map(|column| (0, column, -1.));
+            let rows = residual_rows(&equations, &x, in_column_order(terms)).unwrap();
+            assert_eq!(rows[0].unscaled(), Some(1e-40));
+        }
+        assert_eq!(correction_rhs(&equations, &x).unwrap()[0], 1e-40);
+    }
+
+    #[test]
+    fn physical_balance_uses_the_scale_of_each_finite_row() {
+        let tiny = f64::from_bits(1);
+        let big = f64::MAX;
+        assert!(balanced_terms(&[0.0, -0.0]));
+        assert!(balanced_terms(&[tiny, -tiny]));
+        assert!(!balanced_terms(&[tiny, tiny, -tiny]));
+        assert!(balanced_terms(&[big, big, -big, -big]));
+        assert!(!balanced_terms(&[big, big, -big]));
+        assert!(!balanced_terms(&[f64::INFINITY, f64::NEG_INFINITY]));
+        assert!(!balanced_terms(&[f64::NAN]));
+    }
 
     #[test]
     fn a_tiny_imposed_voltage_can_be_recovered_without_relaxing_other_rows() {

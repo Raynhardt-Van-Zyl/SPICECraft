@@ -14,11 +14,12 @@ use self::{
     linear::{add_current_source, add_voltage_source},
     semiconductors::{add_bjt, add_diode, add_jfet, add_mosfet},
     switches::{add_current_controlled_switch, add_voltage_controlled_switch},
-    transmission::{
-        add_lossless_transmission_line, add_lossy_transmission_line, add_mutual_inductor,
-    },
+    transmission::{add_lossless_transmission_line, add_lossy_transmission_line},
 };
-use super::{behavioral::assemble_behavioral_source, models::ModelRegistry, AssemblyResult};
+use super::{
+    behavioral::assemble_behavioral_source, models::ModelRegistry, mutual::Couplings,
+    AssemblyResult,
+};
 use crate::{
     circuit::{elements::Resistor, Circuit},
     netlist::{
@@ -38,7 +39,7 @@ pub(super) fn assemble_typed_document(
     if document.components.is_empty() {
         return None;
     }
-    let mut circuit = Circuit::new(if document.title.is_empty() {
+    let mut circuit = Circuit::for_netlist(if document.title.is_empty() {
         "flattened"
     } else {
         &document.title
@@ -55,6 +56,17 @@ pub(super) fn assemble_typed_document(
         Ok(library) => library,
         Err(error) => return Some(Err(error)),
     };
+    let local_models = document
+        .subcircuits
+        .iter()
+        .filter(|definition| !definition.models.is_empty())
+        .map(|definition| {
+            (
+                definition.name.as_str(),
+                model_registry.with_locals(&definition.models),
+            )
+        })
+        .collect();
     // Forward references and device construction must see the same trial
     // values. Keep document indices stable for prepared behavioral sources.
     let components = || {
@@ -69,17 +81,9 @@ pub(super) fn assemble_typed_document(
                 (index, component, payload)
             })
     };
-    let inductor_values = components()
-        .filter_map(|(_, component, payload)| match (&component.kind, payload) {
-            (
-                ComponentKind::Inductor,
-                ComponentPayload::Passive { value }
-                | ComponentPayload::InitializedPassive { value, .. },
-            ) => Some((component.name.to_uppercase(), *value)),
-            _ => None,
-        })
-        .collect::<HashMap<_, _>>();
-    let voltage_sources = collect_voltage_sources(components(), &mut circuit, &mut node_map);
+    let mut couplings =
+        Couplings::new(components().map(|(_, component, payload)| (component, payload)));
+    let voltage_sources = collect_voltage_sources(components(), &mut circuit);
     let has_instances = document
         .components
         .iter()
@@ -318,14 +322,7 @@ pub(super) fn assemble_typed_document(
                     secondary,
                     coupling,
                 },
-            ) => add_mutual_inductor(
-                &mut circuit,
-                &inductor_values,
-                &component.name,
-                primary,
-                secondary,
-                *coupling,
-            ),
+            ) => couplings.add(&mut circuit, &component.name, primary, secondary, *coupling),
             (ComponentKind::BehavioralSource, ComponentPayload::Raw) => {
                 if let Some(values) = trial {
                     let Some(signal) = values.behavioral.get(&index) else {
@@ -358,6 +355,7 @@ pub(super) fn assemble_typed_document(
                     component,
                     &subcircuit_library,
                     &model_registry,
+                    &local_models,
                     params,
                     &mut circuit,
                     &mut scope_names,
@@ -438,15 +436,14 @@ pub(super) fn assemble_typed_document(
 fn collect_voltage_sources<'a>(
     components: impl Iterator<Item = (usize, &'a ComponentSpec, &'a ComponentPayload)>,
     circuit: &mut Circuit,
-    node_map: &mut HashMap<String, usize>,
 ) -> HashMap<String, CurrentSenseSource> {
     components
         .filter_map(|(_, component, payload)| match (&component.kind, payload) {
             (ComponentKind::VoltageSource, ComponentPayload::IndependentSource { signal })
                 if component.pins.len() >= 2 =>
             {
-                let node_p = nodes::get_or_create_node(circuit, node_map, &component.pins[0]);
-                let node_n = nodes::get_or_create_node(circuit, node_map, &component.pins[1]);
+                let node_p = circuit.reserve_node_index(&component.pins[0]);
+                let node_n = circuit.reserve_node_index(&component.pins[1]);
                 Some((
                     component.name.to_uppercase(),
                     CurrentSenseSource {

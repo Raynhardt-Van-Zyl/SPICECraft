@@ -1,0 +1,9 @@
+* Descending resistance sweep with a comma in the CSV axis label
+Vdrive In 0 3
+Rtrim In Out 1k
+Rload Out 0 1k
+.dc Rtrim 2k 1k -1k
+.end
+* CSV "Resistance (Rtrim, ohm)",In,Out
+* CSV 2000,3,1
+* CSV 1000,3,1.5

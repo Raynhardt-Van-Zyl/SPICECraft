@@ -1,0 +1,438 @@
+//! Fail closed on unsupported deck structure and model bindings before
+//! preparing a document. No external files or command interpreters here.
+mod model_fields;
+
+use super::{lines, ComponentKind, NetlistParser, PreparedNetlist};
+use crate::{Result, SpicError};
+use std::collections::{HashMap, VecDeque};
+
+// A scope borrows its name from the opening .SUBCKT card. None is global.
+type ModelKinds<'a> = HashMap<Option<&'a str>, HashMap<String, String>>;
+
+fn subcircuit_parameter(field: &str) -> bool {
+    field.contains('=')
+        || field
+            .split_once(':')
+            .is_some_and(|(key, _)| key.eq_ignore_ascii_case("params"))
+}
+
+struct Location {
+    first: usize,
+    continuations: Vec<(usize, usize)>,
+}
+
+impl Location {
+    fn line_at(&self, offset: usize) -> usize {
+        self.continuations
+            .iter()
+            .rev()
+            .find(|(start, _)| *start <= offset)
+            .map_or(self.first, |&(_, line)| line)
+    }
+}
+
+struct Card<'a> {
+    source: &'a str,
+    text: &'a str,
+    location: &'a Location,
+    scope: Option<&'a str>,
+}
+
+impl Card<'_> {
+    fn error(&self, message: impl std::fmt::Display) -> SpicError {
+        self.at(0, message)
+    }
+
+    // Fields borrow slices of the card. Use the exact occurrence even
+    // if a node shares the same spelling as the offending operand.
+    fn field_error(&self, field: &str, message: impl std::fmt::Display) -> SpicError {
+        let offset = self.text.substr_range(field).map_or(0, |range| range.start);
+        self.at(offset, message)
+    }
+
+    fn at(&self, offset: usize, message: impl std::fmt::Display) -> SpicError {
+        let scope = self
+            .scope
+            .map(|name| format!(".SUBCKT {name}: "))
+            .unwrap_or_default();
+        SpicError::Parse(format!(
+            "{}:{}: {scope}{message}",
+            self.source,
+            self.location.line_at(offset)
+        ))
+    }
+
+    fn model_error(&self, name: &str, key: &str, reason: &str) -> SpicError {
+        // Resolve a final assignment back to its actual continuation, even
+        // when earlier lines contain the same key or its name as a substring.
+        let upper = self.text.to_ascii_uppercase();
+        let offset = upper
+            .match_indices(&key.to_ascii_uppercase())
+            .filter(|(i, _)| {
+                upper[..*i].ends_with(|ch: char| ch.is_whitespace() || ch == '(' || ch == ',')
+                    && upper[*i + key.len()..].trim_start().starts_with('=')
+            })
+            .last()
+            .map_or(0, |(i, _)| i);
+        self.at(offset, format!(".MODEL '{name}': {reason}"))
+    }
+}
+
+// Bound the source *before* continuation handling, parameter/model collection,
+// or the source replay path. Even malformed trailing input is outside the deck.
+fn deck(input: &str) -> &str {
+    let mut end = 0;
+    for raw in input.split_inclusive('\n') {
+        end += raw.len();
+        let keyword = raw
+            .trim_start()
+            .split(|c: char| c == ';' || c.is_whitespace())
+            .next();
+        if keyword.is_some_and(|k| k.eq_ignore_ascii_case(".end")) {
+            break;
+        }
+    }
+    &input[..end]
+}
+
+pub(in crate::parser) fn prepare(input: &str, source: &str) -> Result<PreparedNetlist> {
+    let input = deck(input);
+    let mut locations: Vec<Location> = Vec::new();
+    let joined = lines::located_lines(input, |index, start, line| {
+        if start == 0 {
+            locations.push(Location {
+                first: line,
+                continuations: Vec::new(),
+            });
+        } else {
+            locations[index].continuations.push((start, line));
+        }
+    })
+    .map_err(|(line, message)| SpicError::Parse(format!("{source}:{line}: {message}")))?;
+    let parser = NetlistParser {
+        input,
+        lines: Ok(joined),
+    };
+    let lines = parser.logical_lines()?;
+    let mut scope = None;
+    let mut models = Vec::new();
+    let mut definitions = HashMap::new();
+    let mut devices = Vec::new();
+    let mut device_names = HashMap::new();
+    for (index, (raw, location)) in lines.iter().zip(&locations).enumerate() {
+        let text = raw.split_once(';').map_or(raw.as_ref(), |(s, _)| s);
+        let mut parts = text.split_whitespace();
+        let Some(name) = parts.next() else { continue };
+        if name.starts_with('*') {
+            continue;
+        }
+        let card = Card {
+            source,
+            text,
+            location,
+            scope,
+        };
+        if !name.starts_with('.') {
+            // The scope is borrowed from the opening .SUBCKT card, so
+            // repeated instances share one definition and one name table.
+            if let Some(first) = device_names.insert((scope, name.to_uppercase()), location.first) {
+                return Err(card.error(format!(
+                    "duplicate device '{name}' first declared on line {first}"
+                )));
+            }
+            devices.push((index, card));
+            continue;
+        }
+        let keyword = name.to_ascii_uppercase();
+        match keyword.as_str() {
+            ".ENDS" | ".ENDE" => {
+                let Some(open) = scope else {
+                    return Err(card.error(format!("unmatched '{name}'")));
+                };
+                if let Some(close) = parts.next() {
+                    if !close.eq_ignore_ascii_case(open) || parts.next().is_some() {
+                        return Err(card.error(format!("mismatched '{text}'")));
+                    }
+                }
+                scope = None;
+            }
+            ".MODEL" => {
+                if parts.next().is_none() {
+                    return Err(card.error(".MODEL needs a name and device type"));
+                }
+                models.push(card);
+            }
+            _ if scope.is_some() => {
+                return Err(card.error(format!(
+                    "unsupported directive '{name}' inside a subcircuit"
+                )));
+            }
+            ".SUBCKT" => {
+                let sub = parts
+                    .next()
+                    .ok_or_else(|| card.error("missing .SUBCKT name"))?;
+                if let Some(field) = parts.find(|part| subcircuit_parameter(part)) {
+                    return Err(card.field_error(
+                        field,
+                        format!("unsupported parameter '{field}' on .SUBCKT {sub}"),
+                    ));
+                }
+                if definitions
+                    .insert(sub.to_uppercase(), location.first)
+                    .is_some()
+                {
+                    return Err(card.error(format!("duplicate .SUBCKT '{sub}'")));
+                }
+                scope = Some(sub);
+            }
+            ".END" if parts.next().is_none() => {}
+            ".TITLE" | ".PARAM" | ".IC" | ".TEMP" => {}
+            ".PRINT"
+                if parts
+                    .next()
+                    .is_some_and(|p| p.eq_ignore_ascii_case("DISTO")) => {}
+            ".INC" | ".INCLUDE" | ".LIB" => {
+                return Err(card.error(format!(
+                    "external file access disabled for '{}'",
+                    text.trim()
+                )));
+            }
+            _ if !keyword.starts_with("..") && NetlistParser::is_analysis_directive(name) => {}
+            _ => return Err(card.error(format!("unsupported directive '{name}' in strict mode"))),
+        }
+    }
+    if let Some(sub) = scope {
+        return Err(SpicError::Parse(format!(
+            "{source}:{}: .SUBCKT {sub} missing .ENDS",
+            definitions[&sub.to_uppercase()]
+        )));
+    }
+
+    // Keep the source of each model through evaluation of forward parameter
+    // references. The legacy prepared parser can discard bare .MODEL cards
+    // in parameter sweeps, so reject them above before indexing this table.
+    let mut kinds = ModelKinds::new();
+    let catalog = parser.collect_catalog_impl(true, |index, parsed| {
+        let card = &models[index];
+        let model = parsed.map_err(|(fragment, e)| match e {
+            SpicError::Parse(message) => card.field_error(fragment, message),
+            other => other,
+        })?;
+        let key = model.name.to_uppercase();
+        let scope = kinds.entry(card.scope).or_default();
+        if scope.insert(key, model.kind.to_ascii_uppercase()).is_some() {
+            return Err(card.error(format!("duplicate .MODEL '{}'", model.name)));
+        }
+        if let Err((token, reason)) = model_fields::validate(&model.kind, &model.parameters) {
+            return Err(card.model_error(&model.name, &token, &reason));
+        }
+        Ok(model)
+    })?;
+    // Resolve forward references only after all scopes have been collected.
+    let (_, body) = parser.title_and_body(&catalog.params)?;
+    let start = lines.len() - body.len();
+    for (index, card) in &devices {
+        if *index < start {
+            return Err(card.error(format!(
+                "ambiguous first card '{}', use .TITLE for a title",
+                card.text.trim()
+            )));
+        }
+        card.validate_device(&kinds, &definitions, &catalog.params)
+            .map_err(|mut error| {
+                if let (Some(scope), SpicError::Parse(message)) = (card.scope, &mut error) {
+                    if let Some(path) = instance_path(scope, &devices) {
+                        let device = card.text.split_whitespace().next().unwrap_or_default();
+                        message.push_str(&format!(" (instance {path}.{device})"));
+                    }
+                }
+                error
+            })?;
+    }
+    parser.prepare_catalog(catalog)
+}
+
+// Report one concrete path to a failed definition. Only traverse on error,
+// and visit each definition once even in recursive or heavily reused decks.
+fn instance_path(scope: &str, devices: &[(usize, Card<'_>)]) -> Option<String> {
+    let mut children = HashMap::<_, Vec<_>>::new();
+    for (_, card) in devices {
+        let mut parts = card.text.split_whitespace();
+        let name = parts.next()?;
+        if name.starts_with(['X', 'x']) {
+            if let Some(target) = parts.next_back() {
+                let parent = card.scope.unwrap_or_default().to_uppercase();
+                children
+                    .entry(parent)
+                    .or_default()
+                    .push((name, target.to_uppercase()));
+            }
+        }
+    }
+    let mut queue = VecDeque::from([String::new()]);
+    let mut parents = HashMap::new();
+    while let Some(parent) = queue.pop_front() {
+        for (name, target) in children.remove(&parent).unwrap_or_default() {
+            if parents.contains_key(&target) {
+                continue;
+            }
+            parents.insert(target.clone(), (parent.clone(), name));
+            if target.eq_ignore_ascii_case(scope) {
+                let mut path = Vec::new();
+                let mut current = target;
+                while let Some((caller, instance)) = parents.remove(&current) {
+                    path.push(instance);
+                    current = caller;
+                }
+                path.reverse();
+                return Some(path.join("."));
+            }
+            queue.push_back(target);
+        }
+    }
+    None
+}
+
+impl Card<'_> {
+    fn validate_device(
+        &self,
+        models: &ModelKinds<'_>,
+        definitions: &HashMap<String, usize>,
+        params: &HashMap<String, f64>,
+    ) -> Result<()> {
+        use ComponentKind::*;
+        let fields = NetlistParser::split_line(self.text);
+        let name = fields[0];
+        let component = ComponentKind::from_designator(name);
+        // A separately defined child never inherits the caller's models.
+        // A local declaration hides the global even if its kind is wrong.
+        let lookup = |model: &str| {
+            let key = model.to_uppercase();
+            let get = |scope| models.get(&scope)?.get(&key);
+            get(self.scope).or_else(|| get(None)).map(String::as_str)
+        };
+        let (index, allowed): (usize, &[&str]) = match component {
+            Resistor if fields.len() > 4 => {
+                // Use the assembler's disambiguation for spaced expressions
+                // and either order of the value and model. Retry an unknown
+                // name only to locate it for the missing-model diagnostic.
+                let spec = NetlistParser::parse_resistor(&fields, params, |m| lookup(m).is_some())
+                    .or_else(|err| {
+                        NetlistParser::parse_resistor(&fields, params, |_| true).map_err(|_| err)
+                    })
+                    .map_err(|err| match err {
+                        SpicError::Parse(message) => self.error(message),
+                        other => other,
+                    })?;
+                let Some(model) = spec.model else {
+                    return Ok(());
+                };
+                let (operands, _) = super::values::split_assignment_operand(self.text);
+                let token = operands
+                    .split_whitespace()
+                    .rev()
+                    .find(|s| s.to_uppercase() == model)
+                    .unwrap_or(&model);
+                return self.validate_model(name, token, lookup(&model), &["R", "RES"]);
+            }
+            Diode => (3, &["D", "DIODE"]),
+            Bjt => (if fields.len() == 6 { 5 } else { 4 }, &["NPN", "PNP"]),
+            Mosfet => (5, &["NMOS", "PMOS"]),
+            Jfet => {
+                let placeholder =
+                    fields.get(4) == Some(&"0") && fields.get(5).is_some_and(|s| !s.contains('='));
+                (
+                    if placeholder { 5 } else { 4 },
+                    &["NJF", "NJFET", "JFET", "PJF", "PJFET"],
+                )
+            }
+            VoltageControlledSwitch => (5, &["SW"]),
+            CurrentControlledSwitch => (4, &["CSW"]),
+            LossyTransmissionLine => return self.validate_lossy_line(&fields, params),
+            SubcircuitInstance => {
+                if let Some(&field) = fields[1..].iter().find(|part| subcircuit_parameter(part)) {
+                    return Err(self.field_error(
+                        field,
+                        format!("unsupported parameter override '{field}' on '{name}'"),
+                    ));
+                }
+                let sub = fields.last().unwrap();
+                if !definitions.contains_key(&sub.to_uppercase()) {
+                    return Err(
+                        self.error(format!("'{name}' references undefined subcircuit '{sub}'"))
+                    );
+                }
+                return Ok(());
+            }
+            Unknown(_) => return Err(self.error(format!("unsupported component '{name}'"))),
+            _ => return Ok(()),
+        };
+        let Some(&model) = fields.get(index) else {
+            return Err(self.error(format!("'{name}' requires a declared model")));
+        };
+        if matches!(
+            component,
+            Diode | Bjt | VoltageControlledSwitch | CurrentControlledSwitch
+        ) {
+            if let Some(option) = fields.get(index + 1) {
+                return Err(self.error(format!("unsupported option '{option}' on '{name}'")));
+            }
+        }
+        self.validate_model(name, model, lookup(model), allowed)
+    }
+
+    fn validate_model(
+        &self,
+        name: &str,
+        model: &str,
+        kind: Option<&str>,
+        allowed: &[&str],
+    ) -> Result<()> {
+        let Some(kind) = kind else {
+            return Err(self.field_error(
+                model,
+                format!("'{name}' references undefined model '{model}'"),
+            ));
+        };
+        if !allowed.contains(&kind) {
+            return Err(self.field_error(
+                model,
+                format!("'{name}' cannot use model '{model}' of type '{kind}'"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_lossy_line(&self, fields: &[&str], params: &HashMap<String, f64>) -> Result<()> {
+        let name = fields[0];
+        if fields.len() < 6 {
+            return Err(self.error(format!(
+                "'{name}' requires four nodes and inline lossy line parameters"
+            )));
+        }
+        for &operand in &fields[5..] {
+            // parse_lossy_line_params only consumes single-token assignments.
+            // It silently drops model names and can substitute zero when the
+            // legacy scalar reader cannot interpret an expression.
+            let upper = operand.to_uppercase();
+            let Some(("R" | "L" | "G" | "C" | "TD" | "LEN", value)) = upper.split_once('=') else {
+                return Err(self.field_error(
+                    operand,
+                    format!(
+                        "unsupported operand '{operand}' on '{name}', \
+                         expected an inline R, L, G, C, TD or LEN assignment"
+                    ),
+                ));
+            };
+            if !NetlistParser::scalar_value(value, params)
+                .is_ok_and(|v| v == NetlistParser::eval_param_value(value, params))
+            {
+                return Err(self.field_error(
+                    operand,
+                    format!("invalid or unsupported value in '{operand}' on '{name}'"),
+                ));
+            }
+        }
+        Ok(())
+    }
+}

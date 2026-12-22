@@ -5,6 +5,14 @@ use crate::{
 };
 use std::collections::{BTreeMap, HashMap};
 
+// Preserve the failing fragment as a slice of the joined card. Strict input
+// can map it back to the physical source even for repeated model assignments.
+pub(super) type ModelResult<'a> = std::result::Result<ModelSpec, (&'a str, SpicError)>;
+
+pub(super) fn unlocated(_: usize, result: ModelResult<'_>) -> Result<ModelSpec> {
+    result.map_err(|(_, error)| error)
+}
+
 fn is_junction_geometry(key: &str) -> bool {
     matches!(key, "AD" | "AS" | "PD" | "PS")
 }
@@ -143,11 +151,12 @@ impl<'a> super::NetlistParser<'a> {
         })
     }
 
-    pub(super) fn parse_models(
-        lines: &[&str],
+    pub(super) fn parse_models<'line>(
+        lines: impl ExactSizeIterator<Item = &'line str>,
         params: &HashMap<String, f64>,
+        mut review: impl FnMut(usize, ModelResult<'_>) -> Result<ModelSpec>,
     ) -> Result<Vec<ModelSpec>> {
-        if lines.is_empty() {
+        if lines.len() == 0 {
             return Ok(Vec::new());
         }
         let context = EvalContext {
@@ -155,16 +164,19 @@ impl<'a> super::NetlistParser<'a> {
             ..EvalContext::default()
         };
         lines
-            .iter()
-            .map(|&line| {
-                let (name, kind, assignments) = model_fields(line)?;
+            .map(|line| {
+                let (name, kind, mut rest) = model_fields(line).map_err(|e| (line, e))?;
+                let parameters = model_parameters(name, kind, &mut rest, &context, |_, v| v)
+                    .map_err(|e| (rest, e))?;
                 Ok(ModelSpec {
                     name: name.to_string(),
                     kind: kind.to_string(),
-                    parameters: model_parameters(name, kind, assignments, &context, |_, v| v)?,
+                    parameters,
                     source_line: line.to_string(),
                 })
             })
+            .enumerate()
+            .map(|(index, model)| review(index, model))
             .collect()
     }
 
@@ -174,8 +186,8 @@ impl<'a> super::NetlistParser<'a> {
         line: &str,
         context: &EvalContext,
     ) -> Result<HashMap<String, Expr>> {
-        let (name, kind, assignments) = model_fields(line)?;
-        model_parameters(name, kind, assignments, context, |expression, _| expression)
+        let (name, kind, mut rest) = model_fields(line)?;
+        model_parameters(name, kind, &mut rest, context, |expression, _| expression)
     }
 }
 
@@ -279,7 +291,7 @@ fn model_fields(line: &str) -> Result<(&str, &str, &str)> {
 fn model_parameters<T>(
     name: &str,
     kind: &str,
-    mut assignments: &str,
+    assignments: &mut &str,
     context: &EvalContext,
     retain: impl Fn(Expr, f64) -> T,
 ) -> Result<HashMap<String, T>> {
@@ -325,7 +337,7 @@ fn model_parameters<T>(
             parameters.remove(other);
         }
         parameters.insert(key, retain(expression, value));
-        assignments = remaining;
+        *assignments = remaining;
     }
 
     Ok(parameters)

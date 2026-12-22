@@ -161,7 +161,7 @@ fn ac_refuses_invalid_references_and_time_varying_or_nonlinear_gain() {
     for (expression, reason) in [
         ("V(absent)-V(absent)", "unknown node"),
         ("I(R1)", "supported AC branch current"),
-        ("I(Bconstant)", "supported AC branch current"),
+        ("I(Btime)", "supported AC branch current"),
         ("I(missing)", "unknown device"),
         ("V(in)*V(in)", "non-affine"),
         ("V(in)*TIME", "TIME"),
@@ -169,7 +169,7 @@ fn ac_refuses_invalid_references_and_time_varying_or_nonlinear_gain() {
         ("1e308*V(in)*1e308", "non-finite"),
     ] {
         let circuit = parse_netlist(&format!(
-            "Vin in 0 AC 1\nBconstant bias 0 V=1\nBbad out 0 V={{{expression}}}\nR1 out 0 1\n",
+            "Vin in 0 AC 1\nBtime bias 0 V={{TIME}}\nBbad out 0 V={{{expression}}}\nR1 out 0 1\n",
         ))
         .unwrap();
         for error in [
@@ -186,5 +186,32 @@ fn ac_refuses_invalid_references_and_time_varying_or_nonlinear_gain() {
                 "{expression}: {error}"
             );
         }
+    }
+}
+
+#[test]
+fn scalar_branch_accepts_forward_references_and_preserves_complex_current_sign() {
+    let circuit = parse_netlist(
+        "Bcopy probe 0 V={1u*I(BCONSTANT)}\nVin in 0 AC 1 90\nRin in out 1u\nBconstant out 0 V=7\n",
+    )
+    .unwrap();
+    let out = circuit.get_node_index("out").unwrap() - 1;
+    let copy = circuit.get_node_index("probe").unwrap() - 1;
+    // The offset supplies no excitation. The 1 µΩ source and 1 µΩ feed
+    // resistor divide the phasor in half, with current into the source.
+    for sparse in [false, true] {
+        let mut mna = MNAMatrixComplex::stamp_ac(&circuit, TAU);
+        let solution = if sparse {
+            mna.solve_ac_sparse()
+        } else {
+            mna.solve_ac()
+        }
+        .unwrap();
+        check(solution[out], 0.5 * Complex64::I);
+        check(solution[copy], 0.5 * Complex64::I);
+        check(
+            mna.branch_current_solution(&solution)["bconstant"],
+            5e5 * Complex64::I,
+        );
     }
 }

@@ -1,0 +1,9 @@
+* 6 V through 1 kOhm supplies 1 mA at the nominal 5 V breakdown point
+V1 in 0 6
+R1 in n 1k
+D1 0 n Dm
+.model Dm D(IS=1e-14 BV=5 IBV=1m)
+.op
+.end
+* CSV in,n
+* CSV 6,5

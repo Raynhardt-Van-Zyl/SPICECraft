@@ -3,13 +3,16 @@ use crate::{
         BJTModel, BJTPolarity, Diode, Element, JFETModel, JFETPolarity, MosfetModel,
         MosfetPolarity, Resistor, JFET, VT,
     },
-    netlist::{ComponentPayload, ModelSpec, ResistorSpec},
+    netlist::{ComponentPayload, DiodeBreakdown, ModelSpec, ResistorSpec},
     Result, SpicError,
 };
 use std::collections::HashMap;
 
+type ModelIndex<'a> = HashMap<String, &'a ModelSpec>;
+
 pub(super) struct ModelRegistry<'a> {
-    models: HashMap<String, &'a ModelSpec>,
+    models: ModelIndex<'a>,
+    globals: Option<&'a ModelIndex<'a>>,
     // Validate each device at the requested ambient. A model can be valid
     // there even if its temperature law cannot extrapolate to 27 °C.
     temperature_c: Option<f64>,
@@ -23,12 +26,31 @@ impl<'a> ModelRegistry<'a> {
             .collect();
         Self {
             models,
+            globals: None,
             temperature_c,
         }
     }
 
+    /// Build one index per definition. Instances share the index and
+    /// consult the global declarations directly, never their caller's.
+    pub(super) fn with_locals<'b>(&'b self, models: &'b [ModelSpec]) -> ModelRegistry<'b> {
+        let mut local = ModelRegistry::from_specs(models, self.temperature_c);
+        local.globals = Some(self.globals.unwrap_or(&self.models));
+        local
+    }
+
+    fn lookup(&self, name: &str) -> Option<&'a ModelSpec> {
+        let key = name.to_uppercase();
+        // Resolve the declaration before checking kind or parameters.
+        // A wrong-kind local still shadows a same-named global.
+        self.models
+            .get(&key)
+            .or_else(|| self.globals?.get(&key))
+            .copied()
+    }
+
     pub(super) fn contains_model(&self, name: &str) -> bool {
-        self.models.contains_key(&name.to_uppercase())
+        self.lookup(name).is_some()
     }
 
     pub(super) fn resistor(
@@ -47,7 +69,7 @@ impl<'a> ModelRegistry<'a> {
         let mut resistor = Resistor::new(name, p, n, spec.value);
         let (mut tc1, mut tc2, mut tnom) = (None, None, None);
         if let Some(model_name) = &spec.model {
-            let model = self.models.get(&model_name.to_uppercase()).ok_or_else(|| {
+            let model = self.lookup(model_name).ok_or_else(|| {
                 SpicError::Circuit(format!(
                     "resistor model '{model_name}' for '{name}' is not defined"
                 ))
@@ -110,7 +132,7 @@ impl<'a> ModelRegistry<'a> {
         if let Some(celsius) = self.temperature_c {
             diode.set_temperature(celsius);
         }
-        let Some(&model) = model_name.and_then(|name| self.models.get(&name.to_uppercase())) else {
+        let Some(model) = model_name.and_then(|name| self.lookup(name)) else {
             // A card without a model declaration uses the generic diode.
             return Ok(diode);
         };
@@ -118,6 +140,12 @@ impl<'a> ModelRegistry<'a> {
         diode.is = model_parameter(model, &["IS", "JS"]).unwrap_or(diode.is);
         diode.n = model_parameter(model, &["N"]).unwrap_or(diode.n);
         diode.rs = model_parameter(model, &["RS"]).unwrap_or(0.0);
+        let reverse = DiodeBreakdown::read(&model.parameters).map_err(|(_, message)| {
+            SpicError::Circuit(format!("{message} in model '{}' for '{name}'", model.name))
+        })?;
+        diode.bv = reverse.bv;
+        diode.ibv = reverse.ibv.unwrap_or(diode.ibv);
+        diode.nbv = reverse.nbv;
         diode.cjo = model_parameter(model, &["CJO", "CJ0", "CJ"]).unwrap_or(diode.cjo);
         diode.vj = model_parameter(model, &["VJ", "PB"]).unwrap_or(diode.vj);
         diode.m = model_parameter(model, &["M", "MJ"]).unwrap_or(diode.m);
@@ -136,10 +164,18 @@ impl<'a> ModelRegistry<'a> {
             || !diode.rs.is_finite()
             || diode.rs < 0.0
         {
-            return Err(SpicError::Circuit(format!(
+            let mut message = format!(
                 "invalid diode parameters in model '{}' for '{name}'",
                 model.name
-            )));
+            );
+            if let Some(bv) = diode.bv {
+                message.push_str(&format!(
+                    " (BV={bv}, IBV={}, NBV={})",
+                    diode.ibv,
+                    diode.nbv.unwrap_or(diode.n)
+                ));
+            }
+            return Err(SpicError::Circuit(message));
         }
         Ok(diode)
     }
@@ -153,7 +189,7 @@ impl<'a> ModelRegistry<'a> {
         // Keep the generic NMOS for legacy decks with no declaration.
         // Never replace a declared but invalid model with that default.
         let mut mos = MosfetModel::default();
-        let declaration = self.models.get(&model_name.to_uppercase()).copied();
+        let declaration = self.lookup(model_name);
         if let Some(model) = declaration {
             require_model_kind(model, &["NMOS", "PMOS"])?;
             if model_parameter(model, &["LEVEL"]).is_some_and(|level| level != 1.0) {
@@ -247,7 +283,7 @@ impl<'a> ModelRegistry<'a> {
         // NPN only in that case. A declared but invalid model must fail.
         let mut bjt_model = BJTModel::default();
         bjt_model.temperature_c = self.temperature_c.unwrap_or(bjt_model.temperature_c);
-        let Some(&model) = self.models.get(&model_name.to_uppercase()) else {
+        let Some(model) = self.lookup(model_name) else {
             return Ok(bjt_model);
         };
         require_model_kind(model, &["NPN", "PNP"])?;
@@ -384,8 +420,8 @@ impl<'a> ModelRegistry<'a> {
         let Some(model_name) = model_name else {
             return Ok(JFETModel::default());
         };
-        let key = model_name.to_uppercase();
-        let Some(&spec) = self.models.get(&key) else {
+        let Some(spec) = self.lookup(model_name) else {
+            let key = model_name.to_uppercase();
             // Only generic names may be used without a declaration. An
             // actual .MODEL must take precedence even when named NJF or PJF.
             let polarity = jfet_polarity(&key).ok_or_else(|| {
@@ -451,20 +487,19 @@ impl<'a> ModelRegistry<'a> {
     }
 
     pub(super) fn contains_model_kind(&self, model_name: &str, kinds: &[&str]) -> bool {
-        self.models
-            .get(&model_name.to_uppercase())
-            .is_some_and(|model| {
-                let model_kind = normalized_model_kind(model);
-                kinds.iter().any(|kind| model_kind == *kind)
-            })
+        self.lookup(model_name).is_some_and(|model| {
+            let model_kind = normalized_model_kind(model);
+            kinds.iter().any(|kind| model_kind == *kind)
+        })
     }
 
     pub(super) fn diode_instance_model_name(&self, parts: &[&str]) -> Option<String> {
+        let normalized = |part: &&str| part.trim_matches(['(', ')']).to_uppercase();
         parts
             .iter()
-            .map(|part| part.trim_matches(|c| c == '(' || c == ')').to_uppercase())
+            .map(normalized)
             .find(|part| self.contains_model_kind(part, &["D", "DIODE"]))
-            .or_else(|| parts.first().map(|part| part.to_uppercase()))
+            .or_else(|| parts.first().map(normalized))
     }
 
     pub(super) fn bjt_nodes_and_model<'b>(
@@ -485,9 +520,7 @@ impl<'a> ModelRegistry<'a> {
     }
 
     fn model(&self, model_name: &str) -> Result<&'a ModelSpec> {
-        self.models
-            .get(&model_name.to_uppercase())
-            .copied()
+        self.lookup(model_name)
             .ok_or_else(|| SpicError::Circuit(format!("model '{model_name}' is not defined")))
     }
 }

@@ -15,7 +15,7 @@ use crate::{Result, SpicError};
 pub(crate) use branches::BranchTraces;
 use nalgebra::DVector;
 use samples::Projection;
-pub(crate) use samples::Samples;
+pub(crate) use samples::{SampleProbe, Samples};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
