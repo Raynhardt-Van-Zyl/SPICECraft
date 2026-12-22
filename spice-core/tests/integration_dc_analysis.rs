@@ -323,8 +323,8 @@ fn dc_and_small_signal_analyses_follow_switch_bias() {
             "S1 in out ctl 0 SM\n.MODEL SM SW RON=1 ROFF=1Meg VT=0.5",
         ),
         (
-            "VC ctl 0 1\nRC ctl 0 1k",
-            "W1 in out VC WM\n.MODEL WM CSW RON=1 ROFF=1Meg IT=0.5m",
+            "VC ctl 0 1\nRC ctl s 1k\nVs s 0 0",
+            "W1 in out Vs WM\n.MODEL WM CSW RON=1 ROFF=1Meg IT=0.5m",
         ),
     ] {
         let mut circuit = parse_netlist(&format!(
@@ -345,6 +345,21 @@ fn dc_and_small_signal_analyses_follow_switch_bias() {
             .run(&mut circuit, "V1", "out")
             .unwrap();
         close(tf.gain, 1000. / 1001.);
+    }
+}
+
+#[test]
+fn an_open_switch_without_roff_leaks_one_picosiemens() {
+    for switch in [
+        "S1 out 0 g 0 M\n.model M SW(VT=.5)",
+        "W1 out 0 Vg M\n.model M CSW(IT=1m)",
+    ] {
+        let circuit =
+            parse_netlist(&format!("Vin in 0 1\nRin in out 1g\nVg g 0 0\n{switch}\n")).unwrap();
+        let out = circuit.get_node_index("out").unwrap() - 1;
+        let voltage = DCAnalysis::new().run(&circuit).unwrap()[out];
+        // The switch and the node shunt each take 1 pS from the 1 nS feed.
+        close(voltage, 1. / 1.002);
     }
 }
 

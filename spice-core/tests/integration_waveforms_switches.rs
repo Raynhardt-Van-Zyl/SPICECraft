@@ -41,8 +41,9 @@ RLOAD out 0 1k
 fn test_current_controlled_switch_transient_uses_voltage_source_current() {
     let netlist = r#"
 VDD supply 0 DC 5
-VSENSE sense 0 PULSE(0 1 1u 0 0 5u 10u)
-RSENSE sense 0 1k
+VDRIVE drive 0 PULSE(0 1 1u 0 0 5u 10u)
+RDRIVE drive sense 1k
+VSENSE sense 0 0
 W1 supply out VSENSE WIMOD
 RLOAD out 0 1k
 .MODEL WIMOD CSW Ron=10 Roff=1Meg IT=0.5m

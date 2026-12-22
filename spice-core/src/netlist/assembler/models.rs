@@ -116,7 +116,7 @@ impl<'a> ModelRegistry<'a> {
         require_model_kind(model, &["SW", "CSW"])?;
         Ok(SwitchModel {
             on_resistance: model_parameter(model, &["RON"]).unwrap_or(1.0),
-            off_resistance: model_parameter(model, &["ROFF"]).unwrap_or(1e9),
+            off_resistance: model_parameter(model, &["ROFF"]).unwrap_or(1e12),
             threshold: model_parameter(model, &["VT", "VTH", "IT", "ITH"]).unwrap_or(0.0),
         })
     }

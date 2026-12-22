@@ -324,6 +324,8 @@ impl CurrentControlledSwitch {
             .unwrap_or(self.sense_voltage)
     }
 
+    // Positive current enters the sense source at its positive terminal,
+    // the same direction as I(V) and the F and H controls.
     fn sense_current(&self, state: Option<&ElementState>) -> f64 {
         if let Some(current) = state.and_then(|state| {
             state
@@ -331,7 +333,7 @@ impl CurrentControlledSwitch {
                 .get(&self.voltage_source_name.to_ascii_lowercase())
                 .copied()
         }) {
-            return -current;
+            return current;
         }
 
         let time = state.map(|state| state.time);
@@ -351,7 +353,7 @@ impl CurrentControlledSwitch {
                 vp - vn
             })
             .unwrap_or(0.0);
-        (source_voltage - terminal_voltage) / self.sense_resistance
+        (terminal_voltage - source_voltage) / self.sense_resistance
     }
 
     pub(crate) fn resistance_for_state(&self, state: Option<&ElementState>) -> f64 {
@@ -564,8 +566,23 @@ mod tests {
     fn current_switch_prefers_branch_current_state() {
         let sw = CurrentControlledSwitch::new("W1", 1, 2, "VSENSE", 10.0, 1e9, 0.5e-3);
         let mut state = ElementState::new();
-        state.branch_currents.insert("vsense".to_string(), -1e-3);
+        state.branch_currents.insert("vsense".to_string(), 1e-3);
 
         assert!((sw.resistance_for_state(Some(&state)) - 10.0).abs() < 1e-12);
+        state.branch_currents.insert("vsense".to_string(), -1e-3);
+        assert_eq!(sw.resistance_for_state(Some(&state)), 1e9);
+    }
+
+    #[test]
+    fn current_switch_derives_the_same_direction_from_terminal_voltages() {
+        // 1 V across a 0.5 V source behind 1 Ω pushes 0.5 A into its
+        // positive terminal. Swapping the drive reverses the current.
+        let sw = CurrentControlledSwitch::new("W1", 1, 2, "VSENSE", 10.0, 1e9, 0.4)
+            .with_sense_source(3, 0, 0.5, None, 1.0);
+        let mut state = ElementState::new();
+        state.node_voltages.insert(3, 1.0);
+        assert_eq!(sw.resistance_for_state(Some(&state)), 10.0);
+        state.node_voltages.insert(3, 0.0);
+        assert_eq!(sw.resistance_for_state(Some(&state)), 1e9);
     }
 }

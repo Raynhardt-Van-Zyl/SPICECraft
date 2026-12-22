@@ -573,11 +573,12 @@ fn assembler_lowers_typed_switches_without_source_text() {
     current_switch_document.models = vec![switch_model("WIMOD", "CSW", 10.0, 1e6, 0.0005)];
     current_switch_document.components = vec![
         dc_voltage_source("VDD", ["supply", "0"], 5.0),
-        pulse_voltage_source("VSENSE", ["sense", "0"], 0.0, 1.0),
+        pulse_voltage_source("VDRIVE", ["drive", "0"], 0.0, 1.0),
+        dc_voltage_source("VSENSE", ["sense", "0"], 0.0),
         component(
-            "RSENSE",
+            "RDRIVE",
             ComponentKind::Resistor,
-            ["sense", "0"],
+            ["drive", "sense"],
             ComponentPayload::Passive { value: 1_000.0 },
         ),
         component(

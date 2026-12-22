@@ -7,6 +7,8 @@ mod meas_current;
 mod mos_body;
 #[path = "ngspice_reference/sens_outputs.rs"]
 mod sens_outputs;
+#[path = "ngspice_reference/switches.rs"]
+mod switches;
 #[path = "ngspice_reference/tf_current.rs"]
 mod tf_current;
 

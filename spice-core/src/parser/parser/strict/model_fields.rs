@@ -9,7 +9,8 @@ pub(super) fn validate(
 ) -> Result<(), (String, String)> {
     let (fields, fixed): (&[&str], &[(&str, f64)]) = match kind.to_ascii_uppercase().as_str() {
         "R" | "RES" => (&["TC", "TC1", "TC2", "TNOM"], &[]),
-        "SW" | "CSW" => (&["RON", "ROFF", "VT", "VTH", "IT", "ITH"], &[]),
+        "SW" => (&["RON", "ROFF", "VT", "VTH"], &[]),
+        "CSW" => (&["RON", "ROFF", "IT", "ITH"], &[]),
         "D" | "DIODE" => (
             &[
                 "IS", "JS", "N", "RS", "CJO", "CJ0", "CJ", "VJ", "PB", "M", "MJ", "FC", "TT",
@@ -95,7 +96,7 @@ mod tests {
             ("r", "TC TC2 TNOM"),
             ("res", "Tc1"),
             ("sw", "ron roff vt"),
-            ("CSW", "RON ROFF IT"),
+            ("CSW", "RON ROFF IT Ith"),
             ("d", "IS N RS cjo VJ M FC TT TNOM EG XTI BV"),
             ("Diode", "JS CJ0 PB MJ VT bv IBV nBv"),
             ("NPN", "BF BR CJE CJC VJE VJC MJE MJC TF TR VAF VAR XTB"),
@@ -128,7 +129,11 @@ mod tests {
             ("PMOS", "M"),
             ("JFET", "AREA"),
             ("SW", "VH"),
+            ("SW", "IT"),
+            ("SW", "ITH"),
             ("CSW", "IH"),
+            ("CSW", "VT"),
+            ("CSW", "VTH"),
             ("R", "RSH"),
         ] {
             let error = validate(kind, &HashMap::from([(key.to_owned(), 0.)])).unwrap_err();
