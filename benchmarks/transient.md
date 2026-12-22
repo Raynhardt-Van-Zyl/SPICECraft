@@ -3,7 +3,7 @@
 **The startup interval matters even on a long adaptive trace.** For the
 underdamped RLC step below, a 1 µs request once left 103.5 mV of error
 at 12 µs. The [passive startup check](../ANALYSES.md) reduced the first
-interval to 1.953 ns and the endpoint error to 0.625 µV. This cost 11,998
+interval to 1.953 ns and the endpoint error to 1.171 µV. This cost 5,221
 accepted steps, up from 3,398 with the original trapezoidal controller
 at `reltol=1e-3`. Both runs have a 1 ns minimum.
 
@@ -86,7 +86,7 @@ vntol=1e-10`, `tran 1u 12u 0 0.2n UIC` and `linearize v(out)`.
 
 The following rows replace the Ring results in the baseline table. All
 other rows were unchanged in this experiment. At `reltol=1e-3`, the worst
-trapezoidal error on the comparison grid fell from 266.8 mV to 1.963 µV.
+trapezoidal error on the comparison grid fell from 266.8 mV to 2.514 µV.
 Tighter tolerances eventually reach the minimum step. Backward Euler still
 has a 1.841 mV worst error at the 1 ns floor. These observations apply to
 the specific step response above. They give no general bound for stiff or
@@ -104,14 +104,33 @@ cases in this run had no rejected trials or private solves.
 | Ring | BackwardEuler | 1e-3 | 1000 | 11999 | 1.953 | 1.906e-6 | 1.841e-3 | 4.239e-8 | 1.566e-3 | 9 | 20 |
 | Ring | BackwardEuler | 1e-4 | 1000 | 12000 | 1.000 | 4.998e-7 | 1.841e-3 | 6.661e-16 | 1.566e-3 | 10 | 20 |
 | Ring | BackwardEuler | 1e-3 | 1 | 12000 | 1.000 | 4.998e-7 | 1.841e-3 | 6.661e-16 | 1.566e-3 | 0 | 0 |
-| Ring | Trapezoidal | 1e-2 | 1000 | 1533 | 15.625 | 1.214e-4 | 1.504e-4 | 2.982e-5 | 3.979e-5 | 6 | 14 |
-| Ring | Trapezoidal | 1e-3 | 1000 | 11998 | 1.953 | 1.906e-6 | 1.963e-6 | 6.030e-8 | 6.248e-7 | 9 | 20 |
+| Ring | Trapezoidal | 1e-2 | 1000 | 524 | 15.625 | 1.214e-4 | 1.842e-4 | 6.366e-5 | 9.895e-5 | 6 | 14 |
+| Ring | Trapezoidal | 1e-3 | 1000 | 5221 | 1.953 | 1.906e-6 | 2.514e-6 | 6.116e-7 | 1.171e-6 | 9 | 20 |
 | Ring | Trapezoidal | 1e-4 | 1000 | 12000 | 1.000 | 4.998e-7 | 4.987e-7 | 6.661e-16 | 2.560e-7 | 10 | 20 |
-| Ring | Trapezoidal | 1e-3 | 1 | 12000 | 1.000 | 4.998e-7 | 4.987e-7 | 6.661e-16 | 2.560e-7 | 0 | 0 |
-| Ring | Gear | 1e-2 | 1000 | 1534 | 15.625 | 1.214e-4 | 1.746e-4 | 2.808e-5 | 7.568e-5 | 6 | 14 |
-| Ring | Gear | 1e-3 | 1000 | 11999 | 1.953 | 1.906e-6 | 2.702e-6 | 4.239e-8 | 1.200e-6 | 9 | 20 |
+| Ring | Trapezoidal | 1e-3 | 1 | 5223 | 1.000 | 4.998e-7 | 1.630e-6 | 6.047e-7 | 8.021e-7 | 0 | 0 |
+| Ring | Gear | 1e-2 | 1000 | 1044 | 15.625 | 1.214e-4 | 2.038e-4 | 3.534e-5 | 1.163e-4 | 6 | 14 |
+| Ring | Gear | 1e-3 | 1000 | 10439 | 1.953 | 1.906e-6 | 2.920e-6 | 1.580e-7 | 1.400e-6 | 9 | 20 |
 | Ring | Gear | 1e-4 | 1000 | 12000 | 1.000 | 4.998e-7 | 1.227e-6 | 6.661e-16 | 6.977e-7 | 10 | 20 |
-| Ring | Gear | 1e-3 | 1 | 12000 | 1.000 | 4.998e-7 | 1.227e-6 | 6.661e-16 | 6.977e-7 | 0 | 0 |
+| Ring | Gear | 1e-3 | 1 | 10441 | 1.000 | 4.998e-7 | 1.622e-6 | 1.575e-7 | 8.809e-7 | 0 | 0 |
+
+## Longer runs and signals near equilibrium
+
+The [long-run regressions](../spice-core/tests/passive_long.rs) use the
+same Ring network with a 200 µs stop. With 50 Ω in series, controlling all
+methods by the same fractional change exhausted the 100,000-step budget
+at 103.81 µs. The method-dependent controller finished in 73,475 steps.
+The worst error at any accepted sample was 6.56 µV against the ideal
+unshunted step response. At 20, 10 and 1 Ω the run took 86,603–86,609
+steps and stayed within 81 µV. These checks use the default trapezoidal
+method and a 1 µs initial request. Longer oscillations or tighter
+tolerances can still exhaust the budget.
+
+A second test holds two 1 µF capacitors at 1 V initially. An ideal 1 V
+rail clamps one and drives the other through 1 kΩ or 10 kΩ. Only the
+node shunt disturbs equilibrium. Differencing successive slopes without
+allowing for rounding can spend 100,000 steps tracking nanovolts. With
+the rounding allowance, both 10 ms simulations finished within 1,040
+accepted intervals and agreed with the shunted exponential within 1 pV.
 
 ## Baseline limitations before the startup check
 
