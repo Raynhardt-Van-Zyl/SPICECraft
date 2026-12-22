@@ -2,6 +2,7 @@
 
 The [first CPU measurements](baseline.md) include wins and regressions.
 For the compiled path see [AC layout, solver phases and workspace](ac_layout.md).
+The [partition experiment](ac_partitions.md) measures independent solves within one frequency.
 The [diode AC comparison](diode_ac.md) checks terminal phasors and signed
 supply currents against an independent junction calculation.
 The [JFET and MOS1 study](fet_ac.md) checks the gain of every amplifier
