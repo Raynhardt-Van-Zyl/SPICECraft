@@ -52,6 +52,11 @@ impl CachedSymbolic {
         analyze(self.pattern.as_ref())
     }
 
+    #[cfg(test)]
+    pub(super) fn profile_pattern(&self) -> SymbolicSparseColMatRef<'_, usize> {
+        self.pattern.as_ref()
+    }
+
     pub(super) fn factor_ac(
         &self,
         values: &[Complex64],
@@ -121,6 +126,11 @@ impl SparseSolver {
 
     pub fn n(&self) -> usize {
         self.n
+    }
+
+    #[cfg(test)]
+    pub(super) fn cached_symbolic(&self) -> Option<&CachedSymbolic> {
+        self.symbolic.as_ref()
     }
 
     pub fn solve_real_entries<I>(
