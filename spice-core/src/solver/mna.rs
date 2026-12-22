@@ -1,3 +1,5 @@
+mod ac_plan;
+pub(crate) use ac_plan::AcPlan;
 mod behavioral;
 mod config;
 mod matrix;

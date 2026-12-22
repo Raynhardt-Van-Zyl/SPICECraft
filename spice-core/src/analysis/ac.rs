@@ -1,6 +1,6 @@
 use crate::analysis::{ACResult, DCAnalysis};
 use crate::circuit::{Circuit, ElementType};
-use crate::solver::{MNAMatrixComplex, SparseSolver};
+use crate::solver::{mna::AcPlan, MNAMatrixComplex, SparseSolver};
 use crate::{Result, SpicError};
 use std::f64::consts::TAU;
 
@@ -159,31 +159,42 @@ impl ACAnalysis {
     fn solve_frequencies(circuit: &Circuit, frequencies: Vec<f64>) -> Result<Vec<ACResult>> {
         let bias = ac_bias(circuit)?;
         let mut results = Vec::with_capacity(frequencies.len());
-        // Keep symbolic analysis local to this sweep. Stamps and numeric
-        // factors still reflect each frequency, including structural changes.
+        let plan = if bias.is_none() && frequencies.len() > 1 {
+            AcPlan::compile(circuit)
+        } else {
+            None
+        };
         let mut workspace = SparseSolver::default();
         for frequency in frequencies {
             let omega = TAU * frequency;
-            let mut mna = if let Some(state) = &bias {
-                MNAMatrixComplex::stamp_ac_operating_point(circuit, omega, state)
-            } else {
-                MNAMatrixComplex::stamp_ac(circuit, omega)
+            let context = |error| match error {
+                SpicError::Analysis(reason) => {
+                    SpicError::Analysis(format!("AC at {frequency} Hz: {reason}"))
+                }
+                other => SpicError::Solver(format!("AC solve failed at {frequency} Hz: {other}")),
             };
-            let solution =
-                mna.solve_ac_with_workspace(&mut workspace)
-                    .map_err(|error| match error {
-                        SpicError::Analysis(reason) => {
-                            SpicError::Analysis(format!("AC at {frequency} Hz: {reason}"))
-                        }
-                        other => {
-                            SpicError::Solver(format!("AC solve failed at {frequency} Hz: {other}"))
-                        }
-                    })?;
+            let mut mna;
+            let (equations, solution) = if let Some(plan) = &plan {
+                (
+                    &plan.equations,
+                    plan.solve(omega, &mut workspace).map_err(context)?,
+                )
+            } else {
+                mna = if let Some(state) = &bias {
+                    MNAMatrixComplex::stamp_ac_operating_point(circuit, omega, state)
+                } else {
+                    MNAMatrixComplex::stamp_ac(circuit, omega)
+                };
+                let solution = mna
+                    .solve_ac_with_workspace(&mut workspace)
+                    .map_err(context)?;
+                (&mna.eq, solution)
+            };
             results.push(ACResult {
                 frequency,
                 omega,
-                voltages: mna.node_solution(&solution),
-                branch_currents: mna.branch_current_solution(&solution),
+                voltages: equations.node_solution(&solution),
+                branch_currents: equations.branch_current_solution(&solution),
             });
         }
         Ok(results)
@@ -269,6 +280,11 @@ mod tests {
             )));
             circuit.add_element(Box::new(Resistor::new(format!("R{i}"), output, 0, 1e3)));
         }
+        // A zero bridge must not force rebuilding the sparse input at
+        // every frequency just to discard two permanently inactive slots.
+        let a = circuit.get_node_index("out0").unwrap();
+        let b = circuit.get_node_index("out1").unwrap();
+        circuit.add_element(Box::new(Capacitor::new("Czero", a, b, 0.)));
         circuit
     }
 
@@ -277,8 +293,9 @@ mod tests {
         for unknowns in [99, 100, 101] {
             let circuit = high_pass_bank(unknowns);
             let sparse = unknowns >= 100;
-            // Zero hertz removes the capacitors' off-diagonal entries.
-            // Positive frequencies then have one stable pattern per run.
+            // The full plan retains structural zeros, but DC uses its own
+            // active pattern so the factorization sees the same ordering.
+            assert_eq!(AcPlan::compile(&circuit).is_some(), sparse);
             for (start, patterns) in [(0., 2), (1., 1), (1., 1)] {
                 take_factorization_counts();
                 let results = ACAnalysis::new(start, 2_000., 5)

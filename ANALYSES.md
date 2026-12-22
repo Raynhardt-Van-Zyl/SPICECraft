@@ -407,6 +407,19 @@ diodes with the same series resistance and zero-bias junction capacitance.
 
 ## AC and noise
 
+A sparse AC sweep with more than one point can compile its matrix layout
+once when the circuit contains only built-in resistors, capacitors and
+independent sources, including at least one active capacitor. At the default
+threshold this starts at 100 unknowns including source branches. The plan
+retains a constant right-hand side, branch indices and capacitor slots in
+compressed columns. Each frequency receives its own values and numerical LU.
+The solver checks every original equation. At DC or exact cancellation it
+factors only the active positions to preserve pivot ordering. A later sweep
+builds a fresh plan so edits are visible.
+
+Other circuits use ordinary device stamps. See the [RC layout benchmark](benchmarks/ac_layout.md)
+for measurements, controls and reproduction instructions.
+
 Use `.AC DEC n start stop` for n intervals per decade or `.AC OCT n start stop`
 for n intervals per octave. Both include the start and stop at the last point on
 the grid within the requested bounds. Rust callers can use `AnalysisRequest::AcPerInterval`.

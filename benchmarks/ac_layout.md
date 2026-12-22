@@ -1,0 +1,63 @@
+# Sparse RC sweep comparison
+
+Compare the compiled single-worker RC path to the previous sweep-local symbolic
+cache. Both versions validate every solution with the kernel's original-equation
+residual check. Run these commands on the compiled-layout branch with Rust and
+Python 3.10 or newer.
+
+```sh
+git worktree add --detach ../before-layout 602c1c2
+(cd ../before-layout && cargo build --release --locked --bin spicecraft)
+cargo build --release --locked --bin spicecraft
+python3 benchmarks/ac_layout.py ../before-layout/target/release/spicecraft target/release/spicecraft --pairs 8
+```
+
+The runner generates 65-point AC ladders. Each has one ideal voltage source.
+The dimension includes its branch equation. Each capacitor returns to ground
+or to the negative terminal of a floating drive. The 512-unknown grids start at
+zero hertz, where the capacitors disappear from the numeric system. At all other
+sizes they start at 1 Hz. Frequency spacing is 128 Hz.
+
+The script checks frequency coordinates and all complex node voltages from CSV
+within `1e-10 V + 1e-8 × |reference voltage|`. The test suite separately checks
+source currents, near-zero outputs, superposed stamps, and changes to component
+values between sweeps. A difference aborts the benchmark. Each timing includes
+the complete CLI invocation and CSV generation. The runner skips one warmup pair,
+alternates the order, and reports medians and median absolute deviations in ms.
+The memory columns sample Linux VmHWM at the start of CSV output during warmup.
+Treat the figures as observations. They can miss late allocations and vary with
+the allocator, execution host and system load.
+
+## Initial trial
+
+A Linux x86-64 Xeon Platinum 8573C container with a four-CPU quota and rustc
+1.100.1 produced these single-worker medians over eight measured pairs.
+Every output matched the baseline at CSV precision. The 32 and 99 controls
+use the original dense implementation in both binaries. Timing fluctuations
+on the controls give a sense of run-to-run uncertainty.
+
+| Unknowns | Return | Before (ms) | Compiled (ms) | Ratio |
+| ---: | --- | ---: | ---: | ---: |
+| 32 | Ground | 5.74 | 5.77 | 0.99× |
+| 99 | Ground | 46.60 | 43.47 | 1.07× |
+| 100 | Ground | 12.64 | 8.60 | 1.47× |
+| 100 | Floating | 17.06 | 9.78 | 1.74× |
+| 101 | Ground | 13.39 | 8.49 | 1.58× |
+| 101 | Floating | 16.39 | 9.46 | 1.73× |
+| 256 | Ground | 27.27 | 16.84 | 1.62× |
+| 256 | Floating | 39.17 | 23.79 | 1.65× |
+| 512 | Ground | 57.01 | 42.11 | 1.35× |
+| 512 | Floating | 80.93 | 44.65 | 1.81× |
+| 1,024 | Ground | 106.54 | 65.72 | 1.62× |
+| 1,024 | Floating | 213.15 | 80.20 | 2.66× |
+
+For the 1,024-unknown floating ladder, the two sampled memory high-water marks
+were 7.12 and 7.35 MiB. The plan trades persistent, sweep-local slots for less
+repeated work. Measure the crossover again for different devices, frequency
+counts and hardware. Other circuits retain the general stamper.
+
+The first prototype gave a roughly 0.37 nV discrepancy in the common mode of
+the floating 512-unknown ladder at DC. Explicit zeros changed the sparse
+factorization order. The plan now keeps the capacitor slots and factors only
+active entries at such points. The regression test compares against fresh
+solves at zero and positive frequencies.
