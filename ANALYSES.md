@@ -1262,8 +1262,10 @@ evaluate to finite constants using the netlist parameters.
   destruction are iterative. Match on `&expr` when binding owned fields because `Expr`
   implements `Drop`.
 - [Nested E, G, F and H sources](spice-core/tests/integration_subcircuit_controlled.rs)
-  bind their terminals in the local instance. F and H can reference [local V, E or H
-  branches](spice-core/tests/integration_subcircuit_branches.rs) in either order.
+  bind their terminals in the local instance. F and H can sense [local V, E, H
+  or voltage-output B branches](spice-core/tests/integration_subcircuit_branches.rs)
+  in either order. A B current output has no sense branch. AC requires a
+  time-independent B voltage expression.
   [E sources](spice-core/tests/integration_vcvs.rs) now impose ideal voltage
   constraints with named branch currents. Conflicting constraints are errors.
   F and H now take positive current into the controlling source's positive

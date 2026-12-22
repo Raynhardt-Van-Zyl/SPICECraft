@@ -251,6 +251,7 @@ impl<'a> InstanceScope<'a> {
     ) -> Result<Self> {
         // F and H may precede their controlling voltage source. Resolve only
         // against this definition, even when an outer scope has the same name.
+        // The assembler checks a B card's output kind with its normal parser.
         let control_branches = call
             .definition
             .body
@@ -261,6 +262,7 @@ impl<'a> InstanceScope<'a> {
                     SubcircuitBodyKind::VoltageSource
                         | SubcircuitBodyKind::VoltageControlledVoltageSource
                         | SubcircuitBodyKind::CurrentControlledVoltageSource
+                        | SubcircuitBodyKind::BehavioralSource
                 )
             })
             .map(|element| (element.name.to_ascii_lowercase(), element))
@@ -303,7 +305,7 @@ impl<'a> InstanceScope<'a> {
             .copied()
             .ok_or_else(|| {
                 SpicError::Circuit(format!(
-                    "subcircuit element '{owner}' requires a local independent voltage source or E/H branch '{}'",
+                    "subcircuit element '{owner}' requires a local independent voltage source or E/H/B voltage branch '{}'",
                     self.element_name(name)
                 ))
             })?;

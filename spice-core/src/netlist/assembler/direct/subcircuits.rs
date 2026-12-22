@@ -93,8 +93,17 @@ impl SubcircuitAssembler<'_, '_> {
                 let branch = scope.element_name(&sense.name);
                 let [cp, cn] = [&sense.fields[1], &sense.fields[2]]
                     .map(|pin| self.circuit.reserve_node_index(&scope.sense_node_name(pin)));
-                // MNA resolves named E/H branches simultaneously, so do not
-                // follow an H chain here. Only a V card has an independent signal.
+                // MNA resolves named branches simultaneously. Check only the B
+                // output kind here, leaving its expression to normal assembly.
+                if sense.kind == SubcircuitBodyKind::BehavioralSource {
+                    let (is_current, _) =
+                        BehavioralSignal::split_assignment(&sense.fields[3..].join(" "));
+                    if is_current {
+                        return Err(SpicError::Circuit(format!(
+                            "subcircuit element '{name}' cannot sense behavioral current source '{branch}'"
+                        )));
+                    }
+                }
                 let signal = if sense.kind == SubcircuitBodyKind::VoltageSource {
                     let operands = sense.fields[3..]
                         .iter()
