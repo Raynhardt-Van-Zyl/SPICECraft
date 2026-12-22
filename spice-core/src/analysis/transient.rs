@@ -377,6 +377,7 @@ impl TransientAnalysis {
 
         let mut events = self.source_events(circuit)?;
         let reltol = controller.reltol;
+        let mut passive = None;
         // Preserve explicit TMAX startup intervals and fixed-grid runs.
         if startup == TransientStartup::UseInitialConditions
             && max_step.is_none()
@@ -397,6 +398,8 @@ impl TransientAnalysis {
                 events
                     .bounded
                     .add(0.0, -2.0 * reltol.ln() * tau, fraction * tau);
+            } else {
+                passive = startup::coupled::PassiveSteps::new(circuit, &solution_old, &state);
             }
         }
         events.bounded.finalize();
@@ -460,10 +463,31 @@ impl TransientAnalysis {
 
             // Only the source evaluation time changes during a trial.
             // Failed solves leave the accepted device histories untouched.
+            let initial = passive
+                .as_ref()
+                .filter(|_| t == 0.0 && step_dt > controller.min_timestep)
+                .map(|steps| (steps, state.clone()));
             state.time = t_next;
             match Self::solve_step(circuit, step_dt, &mut state, nonlinear) {
                 Ok(sol) => {
-                    let error = controller.compute_error(&sol, &solution_old, step_dt);
+                    if let Some((steps, initial)) = initial {
+                        if steps.needs_retry(circuit, &initial, &state, &sol, reltol) {
+                            let reduced = clamp_step(step_dt * controller.shrink_factor);
+                            if retries >= MAX_RETRIES || reduced >= step_dt {
+                                return Err(SpicError::Analysis(format!(
+                                    "passive startup error exceeds tolerance at step {step_dt:e} s after {retries} retries"
+                                )));
+                            }
+                            state = initial;
+                            dt = reduced;
+                            retries += 1;
+                            continue;
+                        }
+                    }
+                    let mut error = controller.compute_error(&sol, &solution_old, step_dt);
+                    if let Some(steps) = &mut passive {
+                        error = error.max(steps.accept(&sol, &state, step_dt, reltol));
+                    }
                     // Only a genuine clip should change the controller's dt.
                     let interval = if reaches_boundary && !aligned {
                         step_dt

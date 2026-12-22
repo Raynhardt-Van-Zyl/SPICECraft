@@ -958,14 +958,35 @@ targets at most `reltol × τ` for the first step and for backward Euler, or
 remaining excursion drops to `reltol²` of its initial size, the extra limit
 expires. Settled states skip it.
 
-The ordinary minimum step still applies and can limit accuracy. Fixed grids,
-disabled step growth, `reltol ≥ 1` and explicit `max_step` retain their prior
-startup intervals so measurements within a specified first Euler step
-remain reproducible. The estimate skips ideal voltage clamps, ports without
-a DC return to ground and unreliable test solves. Circuits with multiple
-storage elements, waveform sources, controlled sources or nonlinear devices
-use the existing controller and source events. The step budget and saved
-window are unchanged.
+For [several storage elements](spice-core/tests/coupled_startup.rs), the
+adaptive UIC controller checks the first Euler interval against two private
+Euler half steps. It compares capacitor voltages and signed inductor currents
+in the coordinates `sqrt(C) × V` and `sqrt(L) × I`. Twice the norm of the
+difference estimates the leading error in the full interval. The scale is
+the norm of the larger absolute excursion from the initial state per
+coordinate. A precharged, stationary capacitor therefore contributes zero.
+If the estimate exceeds `reltol` times that scale the controller restores
+the initial history and retries at a smaller step. The private estimates
+never reach callbacks. If a half step cannot be solved, the ordinary checked
+full step stands. The same 32-retry budget covers solver failures and
+startup rejections.
+
+After startup the controller also tracks changes in the slopes of these
+coordinates. Each pair of consecutive slopes gives a change per interval
+relative to the peak slope norm seen so far. This supplements the node
+voltage criterion when a small signal shares the circuit with a large
+constant voltage. Both criteria control the next step. The
+[convergence study](benchmarks/transient.md) shows the tradeoff between
+accuracy and accepted step count.
+
+The passive startup checks apply to native positive R, L and C elements
+with constant independent drives. Mutual couplings, waveform sources,
+custom devices, controlled sources and nonlinear devices keep the usual
+controller and source events. The single-storage DC estimate skips ideal
+voltage clamps, ports without a DC return to ground and unreliable test
+solves. The ordinary minimum step can limit accuracy. Fixed grids, disabled
+growth, `reltol ≥ 1` and an explicit `max_step` keep the requested startup
+policy. The saved window and total accepted step budget are unchanged.
 
 The [nonlinear solver](spice-core/tests/integration_transient_nonlinear.rs) iterates
 diodes, basic MOSFETs, JFETs, BJTs and threshold switches at each trial time, with a

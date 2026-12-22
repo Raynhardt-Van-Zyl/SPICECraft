@@ -1,20 +1,22 @@
 # Transient convergence with adaptive steps
 
-**A coarse first interval can dominate the whole trace.** In the underdamped
-RLC step response below, tightening `reltol` from `1e-3` to `1e-4` raised
-the trapezoidal step count from 3,398 to 10,012. Both errors at exactly
-12 µs rounded to 103.5 mV. Starting at 1 ns instead of 1 µs with
-`reltol=1e-3` reduced that error to 0.8075 µV in 6,619 steps.
+**The startup interval matters even on a long adaptive trace.** For the
+underdamped RLC step below, a 1 µs request once left 103.5 mV of error
+at 12 µs. The [passive startup check](../ANALYSES.md) reduced the first
+interval to 1.953 ns and the endpoint error to 0.625 µV. This cost 11,998
+accepted steps, up from 3,398 with the original trapezoidal controller
+at `reltol=1e-3`. Both runs have a 1 ns minimum.
 
 Run this [opt-in study](../spice-core/tests/transient_convergence.rs) from
-the repository root. It prints the table below and requires no external simulator.
+the repository root. It prints current results and requires no external simulator.
 
 ```sh
 cargo test --locked -q -p spice-core --test transient_convergence -- --ignored --nocapture --test-threads=1
 ```
 
-The measurements used the solver at `206970ba` with Rust 1.100.1 on Linux
-x86-64. Two runs agreed at the displayed precision. The test checks ordered,
+For the original table use [f7c64df](https://github.com/Raynhardt-Van-Zyl/SPICECraft/tree/f7c64dfd),
+which adds the study to the solver at `206970ba`. Measurements used Rust
+1.100.1 on Linux x86-64. The test checks ordered,
 finite output samples and complete grid coverage. The measured errors are observations
 so future solver changes can improve them.
 
@@ -77,7 +79,32 @@ As an independent check, ngspice 44.2 matched both RLC references at 1 and
 12 µs within 38 nV. The separate runs used `.options reltol=1e-7 abstol=1e-14
 vntol=1e-10`, `tran 1u 12u 0 0.2n UIC` and `linearize v(out)`.
 
-## Limits observed
+## Adaptive UIC with multiple storage elements
+
+The following rows replace the Ring results in the baseline table. All
+other rows were unchanged in this experiment. At `reltol=1e-3`, the worst
+trapezoidal error on the comparison grid fell from 266.8 mV to 1.963 µV.
+Tighter tolerances eventually reach the minimum step. Backward Euler still
+has a 1.841 mV worst error at the 1 ns floor. These observations apply to
+the specific step response above. They give no general bound for stiff or
+weakly excited modes.
+
+| Circuit | Method | reltol | Request (ns) | Steps | First (ns) | First error (V) | Worst error (V) | Interp (V) | Final error (V) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Ring | BackwardEuler | 1e-2 | 1000 | 1534 | 15.625 | 1.214e-4 | 1.420e-2 | 2.808e-5 | 1.202e-2 |
+| Ring | BackwardEuler | 1e-3 | 1000 | 11999 | 1.953 | 1.906e-6 | 1.841e-3 | 4.239e-8 | 1.566e-3 |
+| Ring | BackwardEuler | 1e-4 | 1000 | 12000 | 1.000 | 4.998e-7 | 1.841e-3 | 6.661e-16 | 1.566e-3 |
+| Ring | BackwardEuler | 1e-3 | 1 | 12000 | 1.000 | 4.998e-7 | 1.841e-3 | 6.661e-16 | 1.566e-3 |
+| Ring | Trapezoidal | 1e-2 | 1000 | 1533 | 15.625 | 1.214e-4 | 1.504e-4 | 2.982e-5 | 3.979e-5 |
+| Ring | Trapezoidal | 1e-3 | 1000 | 11998 | 1.953 | 1.906e-6 | 1.963e-6 | 6.030e-8 | 6.248e-7 |
+| Ring | Trapezoidal | 1e-4 | 1000 | 12000 | 1.000 | 4.998e-7 | 4.987e-7 | 6.661e-16 | 2.560e-7 |
+| Ring | Trapezoidal | 1e-3 | 1 | 12000 | 1.000 | 4.998e-7 | 4.987e-7 | 6.661e-16 | 2.560e-7 |
+| Ring | Gear | 1e-2 | 1000 | 1534 | 15.625 | 1.214e-4 | 1.746e-4 | 2.808e-5 | 7.568e-5 |
+| Ring | Gear | 1e-3 | 1000 | 11999 | 1.953 | 1.906e-6 | 2.702e-6 | 4.239e-8 | 1.200e-6 |
+| Ring | Gear | 1e-4 | 1000 | 12000 | 1.000 | 4.998e-7 | 1.227e-6 | 6.661e-16 | 6.977e-7 |
+| Ring | Gear | 1e-3 | 1 | 12000 | 1.000 | 4.998e-7 | 1.227e-6 | 6.661e-16 | 6.977e-7 |
+
+## Baseline limitations before the startup check
 
 - For both first-order loads the adaptive UIC limit shortens the initial
   interval. Backward Euler reaches the 1 ns floor by `reltol=1e-3`. Another
@@ -93,7 +120,7 @@ vntol=1e-10`, `tran 1u 12u 0 0.2n UIC` and `linearize v(out)`.
   **final** error still rises from 5.388 mV to 6.151 mV between `1e-3` and
   `1e-4`. A single endpoint is a poor proxy for accuracy over an oscillation.
 
-## Results
+## Original 42-case baseline
 
 | Circuit | Method | reltol | Request (ns) | Steps | First (ns) | First error (V) | Worst error (V) | Interp (V) | Final error (V) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
