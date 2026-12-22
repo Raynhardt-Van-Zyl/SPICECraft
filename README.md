@@ -49,6 +49,26 @@ temperature coefficients.
 cargo run --locked --quiet --bin spicecraft -- spice-core/examples/pt100.cir
 ```
 
+## Check a deck before simulation
+
+Use `--strict` when bringing a self-contained circuit into SPICECraft. For
+example, the following command reports the missing model on line 2 and
+writes no CSV.
+
+```sh
+printf 'I1 0 x 1m\nD1 x 0 Unknown\n.op\n' | cargo run --locked --quiet --bin spicecraft -- --strict -
+```
+
+Strict mode checks directives, requires declared device models, rejects
+unsupported model parameters such as diode breakdown voltage `BV`, and
+stops at the first `.END`. Put a title on a `.TITLE` or comment line.
+The CLI reads only the requested input. Combine `--strict` with
+`--workers N` in either order before the path or `-`.
+
+The default parser still accepts some undeclared models, skips unrecognized
+directives and can read cards after `.END`. See [strict input](ANALYSES.md#strict-input)
+for the Rust API, scope and limits.
+
 ## Run independent sweep points on multiple cores
 
 A single worker is the default. For a larger AC or `.STEP PARAM` sweep, try

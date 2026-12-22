@@ -3,6 +3,53 @@
 The kernel is pre-alpha. The checks below exercise specific models and operating ranges.
 They do not establish compatibility with every SPICE dialect or process model.
 
+## Strict input
+
+The CLI flag `--strict` and `SimulationSession::from_netlist_strict(text, source_name)`
+use the same checks as `parser::parse_prepared_netlist_strict`. The label
+`source_name` appears in diagnostics. Rust callers provide the input as a
+string. The parser never opens the label or any referenced file.
+
+```rust
+use spice_core::{engine::{AnalysisRequest, SimulationSession}, parser::parse_prepared_netlist_strict};
+
+fn main() -> spice_core::Result<()> {
+    let deck = "V1 x 0 1\nR1 x y 1k\nR2 y 0 1k\n.op\n.end\nR3 y 0 1k";
+    let prepared = parse_prepared_netlist_strict(deck, "divider.cir")?;
+    let mut session = SimulationSession::from_prepared(prepared.without_source_text())?;
+    let _result = session.run(AnalysisRequest::Infer)?;
+    Ok(())
+}
+```
+
+The example returns 0.5 V at `y`. Only the text through the first exact,
+case-insensitive `.END` reaches preparation. `.ENDS` closes a subcircuit.
+Comments and anything after the terminator cannot add components or
+change earlier parameters. Strict checks run before returning a prepared
+deck, so a refusal never reaches the CLI's CSV writer.
+
+- Use an explicit `.TITLE` or a `*` comment for a title. Keep subcircuit
+  definitions at top level and use `Xname pins... definition` for calls.
+- Supply model definitions in the same input at top level. Forward references
+  work. Model names must be unique ignoring case. Diodes, BJTs, MOSFETs,
+  JFETs and switches must name a compatible declaration. The parser checks
+  the final model fields against the [implemented subset](spice-core/src/parser/parser/strict/model_fields.rs).
+  A reverse-biased diode with `BV` or `IBV` fails because breakdown is unimplemented.
+- External libraries and includes, conditional directives, `.CONTROL`,
+  `.ENDC`, and unrecognized directives fail. The supported print form is
+  `.PRINT DISTO V(node)`. The CLI still runs one inferred analysis.
+- Strict diagnostics identify the source and one-based physical line.
+  Model errors inside devices identify the definition and, when reachable,
+  a representative instance path. Solver and existing analysis diagnostics
+  retain their own formats.
+
+These checks cover input structure and model binding. Passing them does
+not certify all device options or numerical accuracy. The compatibility
+entry points keep the legacy behavior, including skipping unknown directives,
+allowing generic models in some cases, ignoring some model fields, and
+processing cards after `.END` (one third of a volt at `y` above).
+Neither mode loads external netlists.
+
 ## DC operating point and sweeps
 
 The default DC iteration limit is 200 and the absolute voltage tolerance is 1 µV.
