@@ -245,6 +245,43 @@ pub struct ModelSpec {
     pub source_line: String,
 }
 
+/// Shared by strict ingestion, typed assembly and model sweep replay.
+/// Keep absence distinct from an explicit zero or an invalid coefficient.
+pub(crate) struct DiodeBreakdown {
+    pub bv: Option<f64>,
+    pub ibv: Option<f64>,
+    pub nbv: Option<f64>,
+}
+
+impl DiodeBreakdown {
+    pub fn read(parameters: &HashMap<String, f64>) -> Result<Self, (String, String)> {
+        let field = |name: &str, missing_bv: bool| {
+            let mut entries = parameters
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name));
+            let Some((token, &value)) = entries.next() else {
+                return Ok(None);
+            };
+            let reason = if entries.next().is_some() {
+                format!("repeated diode parameter {name}")
+            } else if missing_bv {
+                format!("diode parameter {name} requires BV")
+            } else if !value.is_finite() || value <= 0.0 {
+                format!("diode parameter {name} must be finite and positive")
+            } else {
+                return Ok(Some(value));
+            };
+            Err((token.clone(), reason))
+        };
+        let bv = field("BV", false)?;
+        Ok(Self {
+            bv,
+            ibv: field("IBV", bv.is_none())?,
+            nbv: field("NBV", bv.is_none())?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubcircuitSpec {
     pub name: String,

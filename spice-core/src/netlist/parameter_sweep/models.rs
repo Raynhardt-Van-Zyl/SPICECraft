@@ -129,7 +129,7 @@ fn active_parameter(
         ("NJF" | "NJFET" | "JFET" | "PJF" | "PJFET", "BEX") => !has("BETATCE"),
         // The resistor and JFET registries reject unrecognized parameters.
         ("R" | "RES" | "NJF" | "NJFET" | "JFET" | "PJF" | "PJFET", _) => true,
-        ("D" | "DIODE", "IS" | "N" | "RS" | "CJO" | "VJ" | "M" | "FC" | "TT" | "TNOM" | "EG" | "XTI" | "VT") => true,
+        ("D" | "DIODE", "IS" | "N" | "RS" | "BV" | "IBV" | "NBV" | "CJO" | "VJ" | "M" | "FC" | "TT" | "TNOM" | "EG" | "XTI" | "VT") => true,
         ("NPN" | "PNP", "IS" | "BF" | "BR" | "VJE" | "VJC" | "MJE" | "MJC" | "FC" | "CJE" | "CJC" | "TF" | "TR" | "VAF" | "VA" | "VAR" | "VB" | "TNOM" | "EG" | "XTI" | "XTB") => true,
         ("NMOS" | "PMOS", "IS" | "JS" | "VTO" | "KP" | "LAMBDA" | "GAMMA" | "PHI" | "TNOM" | "LD" | "CGSO" | "CGDO" | "CGBO" | "CBS" | "CBD" | "CJSW" | "PB" | "MJ" | "MJSW" | "FC") => true,
         _ => return Err(format!("parameter sweep does not support .MODEL '{}' parameter '{key}'", model.name)),

@@ -3,7 +3,7 @@ use crate::{
         BJTModel, BJTPolarity, Diode, Element, JFETModel, JFETPolarity, MosfetModel,
         MosfetPolarity, Resistor, JFET, VT,
     },
-    netlist::{ComponentPayload, ModelSpec, ResistorSpec},
+    netlist::{ComponentPayload, DiodeBreakdown, ModelSpec, ResistorSpec},
     Result, SpicError,
 };
 use std::collections::HashMap;
@@ -118,6 +118,12 @@ impl<'a> ModelRegistry<'a> {
         diode.is = model_parameter(model, &["IS", "JS"]).unwrap_or(diode.is);
         diode.n = model_parameter(model, &["N"]).unwrap_or(diode.n);
         diode.rs = model_parameter(model, &["RS"]).unwrap_or(0.0);
+        let reverse = DiodeBreakdown::read(&model.parameters).map_err(|(_, message)| {
+            SpicError::Circuit(format!("{message} in model '{}' for '{name}'", model.name))
+        })?;
+        diode.bv = reverse.bv;
+        diode.ibv = reverse.ibv.unwrap_or(diode.ibv);
+        diode.nbv = reverse.nbv;
         diode.cjo = model_parameter(model, &["CJO", "CJ0", "CJ"]).unwrap_or(diode.cjo);
         diode.vj = model_parameter(model, &["VJ", "PB"]).unwrap_or(diode.vj);
         diode.m = model_parameter(model, &["M", "MJ"]).unwrap_or(diode.m);
@@ -136,10 +142,18 @@ impl<'a> ModelRegistry<'a> {
             || !diode.rs.is_finite()
             || diode.rs < 0.0
         {
-            return Err(SpicError::Circuit(format!(
+            let mut message = format!(
                 "invalid diode parameters in model '{}' for '{name}'",
                 model.name
-            )));
+            );
+            if let Some(bv) = diode.bv {
+                message.push_str(&format!(
+                    " (BV={bv}, IBV={}, NBV={})",
+                    diode.ibv,
+                    diode.nbv.unwrap_or(diode.n)
+                ));
+            }
+            return Err(SpicError::Circuit(message));
         }
         Ok(diode)
     }

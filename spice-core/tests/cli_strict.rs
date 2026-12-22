@@ -53,9 +53,10 @@ fn strict_diagnostics_use_physical_stdin_lines_and_name_the_offending_card() {
     for (card, token) in [
         (".include missing.lib", ".include"),
         ("D1 out 0 AbsentDiode", "AbsentDiode"),
-        (".model DM D(BV=5)\nD1 out 0 DM", "BV"),
-        (".model DM D(IS=1p BV=5 IBV=1u)\nD1 out 0 DM", "BV"),
+        (".model DM D(BV=0)\nD1 out 0 DM", "BV"),
+        (".model DM D(BV=5 IBV=1u TCV=1m)\nD1 out 0 DM", "TCV"),
         (".model DM D(IBV=1u)\nD1 out 0 DM", "IBV"),
+        (".model DM D(NBV=2)\nD1 out 0 DM", "NBV"),
         (".if (1)\nR2 out 0 1k\n.else\nR3 out 0 2k\n.endif", ".if"),
         (".else", ".else"),
         (".control\nrun\n.endc", ".control"),

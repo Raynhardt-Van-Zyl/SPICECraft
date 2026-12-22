@@ -13,7 +13,7 @@ pub(super) fn validate(
         "D" | "DIODE" => (
             &[
                 "IS", "JS", "N", "RS", "CJO", "CJ0", "CJ", "VJ", "PB", "M", "MJ", "FC", "TT",
-                "TNOM", "EG", "XTI", "VT",
+                "TNOM", "EG", "XTI", "VT", "BV", "IBV", "NBV",
             ],
             &[],
         ),
@@ -79,6 +79,9 @@ pub(super) fn validate(
         };
         return Err((token.to_owned(), reason));
     }
+    if kind.eq_ignore_ascii_case("D") || kind.eq_ignore_ascii_case("DIODE") {
+        crate::netlist::DiodeBreakdown::read(parameters)?;
+    }
     Ok(())
 }
 
@@ -93,8 +96,8 @@ mod tests {
             ("res", "Tc1"),
             ("sw", "ron roff vt"),
             ("CSW", "RON ROFF IT"),
-            ("d", "IS N RS cjo VJ M FC TT TNOM EG XTI"),
-            ("Diode", "JS CJ0 PB MJ VT"),
+            ("d", "IS N RS cjo VJ M FC TT TNOM EG XTI BV"),
+            ("Diode", "JS CJ0 PB MJ VT bv IBV nBv"),
             ("NPN", "BF BR CJE CJC VJE VJC MJE MJC TF TR VAF VAR XTB"),
             ("pnp", "BETA PE PC ME MC VA VB"),
             ("nmos", "level Vt0 KP LD L W CGSO CGDO CGBO"),
@@ -116,8 +119,8 @@ mod tests {
             assert_eq!(validate(kind, &HashMap::new()).unwrap_err().0, kind);
         }
         for (kind, key) in [
-            ("D", "BV"),
-            ("diode", "ibv"),
+            ("D", "TCV"),
+            ("diode", "ibvl"),
             ("NPN", "IKF"),
             ("PNP", "RB"),
             ("PMOS", "TOX"),
