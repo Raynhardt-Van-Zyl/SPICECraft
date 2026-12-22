@@ -386,6 +386,12 @@ local device and node names with the instance path, such as `X1.Xfilter.mid`. Gr
 shared across instances. The legacy top-level definition-first form creates scoped nodes for
 its formal pins.
 
+A [local model](ANALYSES.md#subcircuit-model-scope) belongs to the definition
+that declares it. Different cells can use the same model name with different
+parameters. A separately defined child uses its own declarations and global
+models. The [temperature example](spice-core/tests/dialect/v1/local-shadow.cir)
+shows all three lookups in one circuit.
+
 Behavioral sources can use constants, global `.PARAM` values, and affine voltage and current
 references in DC operating points, source sweeps and transient analysis. For example, `BGAIN out 0 V={2*V(in)}`
 drives `out` to twice the voltage at `in`. `V(a,b)` is the voltage at `a` minus the voltage

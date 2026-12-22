@@ -1,0 +1,11 @@
+* Local model DX of the wrong type must hide the global diode declaration
+I1 0 a 1m
+.model DX D(IS=1p)
+.subckt cell p
+D1 p 0 DX
+.model dx R(TC1=0)
+.ends
+X1 a cell
+.op
+.end
+* REJECT 5 .SUBCKT cell D1 DX X1.D1

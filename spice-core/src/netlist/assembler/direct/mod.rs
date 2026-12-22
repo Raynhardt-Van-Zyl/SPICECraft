@@ -56,6 +56,17 @@ pub(super) fn assemble_typed_document(
         Ok(library) => library,
         Err(error) => return Some(Err(error)),
     };
+    let local_models = document
+        .subcircuits
+        .iter()
+        .filter(|definition| !definition.models.is_empty())
+        .map(|definition| {
+            (
+                definition.name.as_str(),
+                model_registry.with_locals(&definition.models),
+            )
+        })
+        .collect();
     // Forward references and device construction must see the same trial
     // values. Keep document indices stable for prepared behavioral sources.
     let components = || {
@@ -344,6 +355,7 @@ pub(super) fn assemble_typed_document(
                     component,
                     &subcircuit_library,
                     &model_registry,
+                    &local_models,
                     params,
                     &mut circuit,
                     &mut scope_names,

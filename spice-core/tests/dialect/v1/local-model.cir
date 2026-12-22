@@ -8,4 +8,5 @@ Rlow tap n 2k Fixed
 Xload Supply 0 cell
 .op
 .end
-* REJECT 4 .SUBCKT cell .model
+* CSV Supply,Xload.Tap
+* CSV 6,4

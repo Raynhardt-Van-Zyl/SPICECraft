@@ -151,12 +151,12 @@ impl<'a> super::NetlistParser<'a> {
         })
     }
 
-    pub(super) fn parse_models(
-        lines: &[&str],
+    pub(super) fn parse_models<'line>(
+        lines: impl ExactSizeIterator<Item = &'line str>,
         params: &HashMap<String, f64>,
         mut review: impl FnMut(usize, ModelResult<'_>) -> Result<ModelSpec>,
     ) -> Result<Vec<ModelSpec>> {
-        if lines.is_empty() {
+        if lines.len() == 0 {
             return Ok(Vec::new());
         }
         let context = EvalContext {
@@ -164,8 +164,7 @@ impl<'a> super::NetlistParser<'a> {
             ..EvalContext::default()
         };
         lines
-            .iter()
-            .map(|&line| {
+            .map(|line| {
                 let (name, kind, mut rest) = model_fields(line).map_err(|e| (line, e))?;
                 let parameters = model_parameters(name, kind, &mut rest, &context, |_, v| v)
                     .map_err(|e| (rest, e))?;
