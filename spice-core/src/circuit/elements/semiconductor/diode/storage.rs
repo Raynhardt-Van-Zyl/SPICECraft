@@ -19,9 +19,10 @@ impl Diode {
     /// accepted integration history, even if the outer step is retried.
     fn trial(&self, vd: f64, derivative: &Companion) -> Result<Trial> {
         let (is, nvt) = self.junction_parameters();
+        let reverse = self.breakdown((is, nvt));
         let depletion = self.depletion();
         let evaluate = |voltage: f64| {
-            let (current, g) = Self::intrinsic(voltage, (is, nvt));
+            let (current, g) = Self::intrinsic(voltage, (is, nvt), reverse);
             let (q, c) = depletion.charge_and_slope(voltage);
             let charge = self.tt.mul_add(current, q);
             Trial {
@@ -38,8 +39,9 @@ impl Diode {
             ))
         };
         let mut voltage = vd;
+        let mut bracket = None;
         if self.rs > 0.0 {
-            // The I(V) and Q(V) curves are increasing and convex. Their
+            // In forward bias the I(V) and Q(V) curves are increasing and convex. Their
             // tangent at zero bounds the root from above. In forward bias
             // the inverse Shockley law gives a second, often tighter bound.
             let zero = evaluate(0.0);
@@ -48,6 +50,12 @@ impl Diode {
             if drive > 0.0 && is > 0.0 {
                 let factor = derivative.slope.mul_add(self.tt, 1.0);
                 voltage = voltage.min(self.forward_bound(drive, is, nvt, factor));
+            } else if let Some(b) = reverse.filter(|_| drive < 0.) {
+                // The avalanche current has opposite curvature from the
+                // depletion charge. Keep each local Newton trial bracketed.
+                let factor = derivative.slope.mul_add(self.tt, 1.0);
+                voltage = b.lower_bound(drive, self.rs, is, factor);
+                bracket = Some((voltage, 0.));
             }
         }
         for _ in 0..64 {
@@ -63,7 +71,21 @@ impl Diode {
             if step.abs() <= 16.0 * f64::EPSILON * (nvt + voltage.abs()) {
                 return Ok(trial);
             }
-            voltage -= step;
+            let candidate = voltage - step;
+            voltage = if let Some((lo, hi)) = &mut bracket {
+                if residual > 0. {
+                    *hi = voltage;
+                } else {
+                    *lo = voltage;
+                }
+                if candidate > *lo && candidate < *hi {
+                    candidate
+                } else {
+                    lo.midpoint(*hi)
+                }
+            } else {
+                candidate
+            };
         }
         Err(error())
     }
@@ -120,7 +142,8 @@ impl Diode {
             let (vj, current) = if let Some(vj) = junction_ic {
                 // UIC sets the internal junction directly. Rs has already
                 // been accounted for in the time-zero terminal solution.
-                (vj, Self::intrinsic(vj, self.junction_parameters()).0)
+                let params = self.junction_parameters();
+                (vj, Self::intrinsic(vj, params, self.breakdown(params)).0)
             } else {
                 let (vj, current, _) = self.junction_solution(vd);
                 (vj, current)
