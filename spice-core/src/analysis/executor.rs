@@ -4,7 +4,8 @@ use crate::{Result, SpicError};
 use rayon::{prelude::*, ThreadPool, ThreadPoolBuilder};
 use std::ops::ControlFlow;
 
-/// A reusable worker pool for AC solves and prepared DC parameter trials.
+/// A reusable worker pool for AC solves, prepared DC parameter trials and
+/// seeded Monte Carlo trials on unchanged prepared sessions.
 ///
 /// The default executes on the calling thread. Larger budgets use a private
 /// Rayon pool. No global Rayon settings are changed. The budget sets the pool
@@ -50,7 +51,7 @@ impl SweepExecutor {
     // Query all the test threads that could have run a factorization.
     // Individual slots may move between those threads.
     #[cfg(test)]
-    pub(super) fn take_factorization_counts(&self) -> (usize, usize) {
+    pub(crate) fn take_factorization_counts(&self) -> (usize, usize) {
         use crate::solver::sparse_solver::take_factorization_counts;
         let Some(pool) = &self.pool else {
             return take_factorization_counts();

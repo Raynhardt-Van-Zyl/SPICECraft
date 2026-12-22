@@ -27,8 +27,8 @@ use crate::{
     analysis::{
         measure::BranchTraces, ACAnalysis, ACResult, DCAnalysis, DCSweepAnalysis,
         DistortionAnalysis, FourierAnalysis, MonteCarloAnalysis, NoiseAnalysis, ParamSweepAnalysis,
-        PoleZeroAnalysis, SensitivityAnalysis, SweepExecutor, TransferFunctionAnalysis,
-        TransientAnalysis, TransientSample, WorstCaseAnalysis,
+        PoleZeroAnalysis, SeededMonteCarloResult, SensitivityAnalysis, SweepExecutor,
+        TransferFunctionAnalysis, TransientAnalysis, TransientSample, WorstCaseAnalysis,
     },
     circuit::Circuit,
     export::{CsvExporter, RawFileWriter},
@@ -108,7 +108,8 @@ impl SimulationSession {
         }
     }
 
-    /// Set the worker count for AC solves and prepared parameter trials.
+    /// Set the worker count for AC solves, prepared parameter trials and
+    /// [seeded Monte Carlo](Self::run_seeded_monte_carlo) on prepared sessions.
     ///
     /// Sessions start with a single worker on the calling thread. Changing
     /// this setting leaves the circuit and prepared netlist intact. Other
@@ -126,11 +127,34 @@ impl SimulationSession {
         self.sweep_executor.workers()
     }
 
+    /// Run [seeded DC trials](MonteCarloAnalysis::run_seeded) in trial order.
+    ///
+    /// A session built with `from_netlist`, `from_netlist_strict` or
+    /// `from_prepared` can assemble private trials on its sweep workers.
+    /// Calling [`Self::circuit_mut`] permanently disables this optimization,
+    /// even without an edit. Other sessions and custom devices run serially
+    /// on the caller's circuit. The unseeded Monte Carlo request stays serial.
+    pub fn run_seeded_monte_carlo(
+        &mut self,
+        analysis: &MonteCarloAnalysis,
+        output_node: &str,
+        limit: Option<f64>,
+        seed: u64,
+    ) -> Result<SeededMonteCarloResult> {
+        let parallel = self
+            .prepared_origin
+            .as_ref()
+            .filter(|origin| origin.circuit_matches && self.sweep_workers() > 1)
+            .map(|origin| (origin.netlist.document(), &self.sweep_executor));
+        analysis.run_seeded_with_executor(&mut self.circuit, output_node, limit, seed, parallel)
+    }
+
     pub fn circuit(&self) -> &Circuit {
         &self.circuit
     }
 
-    /// Mutable access invalidates the session's prepared parameter sweep origin.
+    /// Mutable access invalidates the prepared parameter sweep origin and
+    /// makes subsequent seeded Monte Carlo runs use the live circuit serially.
     pub fn circuit_mut(&mut self) -> &mut Circuit {
         if let Some(origin) = &mut self.prepared_origin {
             origin.circuit_matches = false;
