@@ -93,8 +93,8 @@ gives 5.140889 V, the same as one file with the parts pasted in.
 - Include errors and strict checks name the source and its original line,
   followed by the chain of include cards, as in
   `parts/z.inc:4: … (included from bench.cir:3)`. A value that fails to
-  parse in a parameter, device, analysis or other directive keeps its
-  existing message without a line.
+  parse keeps its existing message without a line, except in a `.MODEL`
+  card.
 - One deck can nest 16 levels, expand 1,024 include cards and add 1,000,000
   lines or 16 MiB of text, counting repeated texts each time. A cycle fails
   at the card that closes it.
