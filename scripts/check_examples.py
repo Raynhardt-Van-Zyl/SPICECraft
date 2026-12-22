@@ -46,7 +46,7 @@ def main():
                 lines = zip_longest(default.splitlines(True), strict.splitlines(True))
                 first = next(i for i, (a, b) in enumerate(lines, 1) if a != b)
                 raise SystemExit(
-                    f"{path.name} differed in strict mode with {workers} workers at line {first}"
+                    f"{path.name} differed with --strict --workers {workers} at line {first}"
                 )
     print(f"Matched {len(decks)} decks in default and strict modes with 1 and 4 workers.")
 
