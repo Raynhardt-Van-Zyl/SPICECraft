@@ -107,3 +107,6 @@ impl ScalarPlan {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

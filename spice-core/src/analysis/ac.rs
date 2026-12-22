@@ -349,6 +349,9 @@ mod tests {
     };
     use num_complex::Complex64;
 
+    // In this bank all output nodes become independent once Vin is known.
+    const SCALAR: bool = cfg!(feature = "experimental-ac-scalar");
+
     fn high_pass_bank(unknowns: usize) -> Circuit {
         let mut circuit = Circuit::new("Parallel high-pass filters");
         let input = circuit.get_or_create_node("in");
@@ -377,8 +380,8 @@ mod tests {
         for unknowns in [99, 100, 101] {
             let circuit = high_pass_bank(unknowns);
             let sparse = unknowns >= 100;
-            // The full plan retains structural zeros, but DC uses its own
-            // active pattern so the factorization sees the same ordering.
+            // Numeric LU at DC needs its own active pattern. The scalar
+            // schedule instead skips the inactive capacitive couplings.
             assert_eq!(AcPlan::compile(&circuit).is_some(), sparse);
             for (start, patterns) in [(0., 2), (1., 1), (1., 1)] {
                 take_factorization_counts();
@@ -389,17 +392,33 @@ mod tests {
                 assert_eq!(results.len(), 5);
                 assert_eq!(
                     take_factorization_counts(),
-                    if sparse { (patterns, 5) } else { (0, 0) }
+                    if !sparse {
+                        (0, 0)
+                    } else if SCALAR {
+                        (1, 0)
+                    } else {
+                        (patterns, 5)
+                    }
                 );
                 for result in results {
                     let mut cold = MNAMatrixComplex::stamp_ac(&circuit, result.omega);
                     assert_eq!(cold.eq.num_nodes, unknowns);
                     let solved = cold.solve_ac().unwrap();
-                    assert_eq!(result.voltages, cold.node_solution(&solved));
-                    assert_eq!(
-                        result.branch_currents,
-                        cold.branch_current_solution(&solved)
-                    );
+                    if sparse && SCALAR {
+                        assert_eq!(result.voltages.len(), unknowns - 1);
+                        assert_eq!(result.branch_currents.len(), 1);
+                        for (v, reference) in result.voltages.iter().zip(solved.iter()) {
+                            assert!((v - reference).norm() < 1e-14);
+                        }
+                        let current = cold.branch_current_solution(&solved)["v1"];
+                        assert!((result.branch_currents["v1"] - current).norm() < 1e-14);
+                    } else {
+                        assert_eq!(result.voltages, cold.node_solution(&solved));
+                        assert_eq!(
+                            result.branch_currents,
+                            cold.branch_current_solution(&solved)
+                        );
+                    }
 
                     // Each capacitor drives a 1 kΩ load and the 1 pS node shunt.
                     let g = 1e-3 + 1e-12;
@@ -452,7 +471,10 @@ mod tests {
             take_factorization_counts();
             let results = sweep.run_with_executor(&circuit, &executor).unwrap();
             assert_eq!(take_factorization_counts(), (1, 0));
-            assert_eq!(executor.take_factorization_counts(), (fallback, points));
+            assert_eq!(
+                executor.take_factorization_counts(),
+                if SCALAR { (0, 0) } else { (fallback, points) }
+            );
             assert_eq!(results.len(), expected.len());
             for (actual, reference) in results.iter().zip(expected) {
                 assert_eq!(actual.frequency, reference.frequency);
@@ -482,10 +504,13 @@ mod tests {
             );
             assert_eq!(
                 take_factorization_counts(),
-                (1, if workers == 1 { 2 } else { 0 })
+                (1, if workers == 1 && !SCALAR { 2 } else { 0 })
             );
             if workers > 1 {
-                assert_eq!(executor.take_factorization_counts(), (0, 2));
+                assert_eq!(
+                    executor.take_factorization_counts(),
+                    (0, if SCALAR { 0 } else { 2 })
+                );
             }
         }
     }
