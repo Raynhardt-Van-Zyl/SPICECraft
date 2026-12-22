@@ -2,8 +2,10 @@ mod fixed_source;
 mod port;
 mod stepping;
 mod transfer;
+mod voltage_loop;
 pub(super) use port::Port;
 pub use transfer::{TFResult, TransferFunctionAnalysis};
+pub use voltage_loop::voltage_source_loop;
 
 use crate::circuit::elements::{
     uses_nonlinear_bias, BJTState, Capacitor, CurrentSource, Diode, DiodeState, ElementType,

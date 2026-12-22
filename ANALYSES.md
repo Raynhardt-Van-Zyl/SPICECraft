@@ -62,6 +62,23 @@ current switches select their resistance from the previous bias and must settle 
 the solver accepts the operating point. Current switches follow the transient convention
 of positive current delivered by the sensing voltage source.
 
+When a DC operating point returns `SpicError::SingularMatrix`, the CLI checks
+for a loop of ideal independent voltage sources. It also checks for a source
+connected from ground to itself when rejecting a deck with no other nodes.
+For example, `V1 Out 0 5` and `V2 Out 0 5`
+produce the path `0 --[-V1]--> Out --[+V2]--> 0`. A `+` follows a source from
+its positive terminal to its negative terminal. A `-` goes the other way.
+Equal parallel sources leave the current split undetermined. Conflicting
+voltages make the constraints impossible to satisfy. Check polarities,
+remove redundant sources or include the actual series impedance.
+
+Rust callers can use
+`spice_core::analysis::dc::voltage_source_loop(session.circuit())` after
+`SpicError::SingularMatrix`. The helper returns one signed path as a string,
+or `None` if it finds no such loop. It uses assembled connections and
+scoped names, so the path is independent of sweep values. Controlled
+sources, inductors and custom elements are outside this check.
+
 A [current-driven MOS1 follower](spice-core/tests/common/mos_follower.cir)
 can have a solvable initial matrix followed by a numerically singular
 linearization. In this case a DC solve may retry at half independent drive,
