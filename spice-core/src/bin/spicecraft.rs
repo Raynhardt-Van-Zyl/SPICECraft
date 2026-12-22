@@ -332,6 +332,14 @@ fn simulation_error(session: &SimulationSession, error: SpicError) -> io::Error 
     }
 }
 
+/// Probe and step-count writers pass simulation errors through as I/O errors.
+fn explain(session: &SimulationSession, error: io::Error) -> io::Error {
+    match error.downcast::<SpicError>() {
+        Ok(error) => simulation_error(session, error),
+        Err(error) => error,
+    }
+}
+
 fn read_text(path: &OsStr) -> io::Result<String> {
     fs::read_to_string(path).map_err(|error| {
         io::Error::new(error.kind(), format!("{}: {error}", path.to_string_lossy()))
@@ -401,7 +409,8 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
         return write_seeded_trials_csv(writer, &result);
     }
     if !request.ac_probes.is_empty() {
-        return write_ac_probe_csv(writer, &session, &request.ac_probes);
+        return write_ac_probe_csv(writer, &session, &request.ac_probes)
+            .map_err(|error| explain(&session, error));
     }
     if request.tran_stats {
         let mut counts = TransientStepCounts::default();
@@ -414,7 +423,8 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
                 &request.tran_probes,
                 &mut counts,
             )
-        };
+        }
+        .map_err(|error| explain(&session, error));
         // Publish actual work even after a late failure. Invalid probes and
         // analyses fail before integration and have no step data to report.
         if result.is_ok() || counts.attempted != 0 {
@@ -425,6 +435,7 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
         }
     } else if !request.tran_probes.is_empty() {
         write_transient_probe_csv(writer, &session, &request.tran_probes)
+            .map_err(|error| explain(&session, error))
     } else {
         let output = session
             .run(AnalysisRequest::Infer)

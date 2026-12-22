@@ -4,6 +4,7 @@
 use super::{
     Bias, Circuit, DCAnalysis, DVector, ElementState, HashMap, Iteration, MNAMatrix, VoltageSource,
 };
+use crate::circuit::Latches;
 use crate::stamping::EquationSystem;
 use crate::{Result, SpicError};
 use std::fmt::Write;
@@ -36,6 +37,8 @@ pub(super) struct Progress {
     shunt: Option<f64>,
     drive: Option<f64>,
     refused: Option<(usize, f64)>,
+    /// The search was repeated for the switch states of a solved bias.
+    switched: bool,
 }
 
 pub(super) fn can_recover(error: &SpicError) -> bool {
@@ -47,7 +50,8 @@ pub(super) fn can_recover(error: &SpicError) -> bool {
 
 /// `stamp` linearizes the circuit with its independent sources scaled by
 /// the last argument. Hysteretic switches keep their states in `initial`
-/// during the search. They settle before a bias is returned.
+/// during a search. They settle before a bias is returned. If the circuit
+/// has no ordinary solution in the states they move to, search once more there.
 pub(super) fn recover(
     analysis: &DCAnalysis,
     circuit: &Circuit,
@@ -63,27 +67,32 @@ pub(super) fn recover(
     let mut search = Search {
         analysis,
         circuit,
-        initial,
+        initial: initial.clone(),
         progress,
         limit,
+        unsettled: None,
         stamp,
     };
-    search
-        .remove_shunts()
-        .and_then(|seed| search.solve(&seed, ORIGINAL))
-        .and_then(|bias| search.accept(bias))
-        .or_else(|| {
-            let bias = search.raise_sources()?;
-            search.accept(bias)
-        })
+    search.run().or_else(|| {
+        let mut switched = initial.clone();
+        switched.switch_latches = search.unsettled.take()?;
+        *search.progress = Progress {
+            switched: true,
+            ..Progress::default()
+        };
+        search.initial = switched;
+        search.run()
+    })
 }
 
 struct Search<'a, F> {
     analysis: &'a DCAnalysis,
     circuit: &'a Circuit,
-    initial: &'a ElementState,
+    initial: ElementState,
     progress: &'a mut Progress,
     limit: usize,
+    /// Switch states in which a solved bias did not settle.
+    unsettled: Option<HashMap<usize, bool>>,
     stamp: F,
 }
 
@@ -91,6 +100,16 @@ impl<F> Search<'_, F>
 where
     F: FnMut(&ElementState, Option<&DVector<f64>>, f64) -> Result<MNAMatrix>,
 {
+    fn run(&mut self) -> Option<Bias> {
+        self.remove_shunts()
+            .and_then(|seed| self.solve(&seed, ORIGINAL))
+            .and_then(|bias| self.accept(bias))
+            .or_else(|| {
+                let bias = self.raise_sources()?;
+                self.accept(bias)
+            })
+    }
+
     fn solve(&mut self, seed: &ElementState, stage: Stage) -> Option<Bias> {
         let original = stage.shunt == 0.0 && stage.drive == 1.0;
         let mut newton = DCAnalysis {
@@ -128,13 +147,21 @@ where
 
     fn accept(&mut self, bias: Bias) -> Option<Bias> {
         let stamp = &mut self.stamp;
+        let mut latches = HashMap::new();
         // A switch that opens here can leave a node without a current path.
-        let bias = self
+        let settled = self
             .analysis
             .settle_latches(self.circuit, bias, |bias, previous| {
+                latches.clone_from(&bias.switch_latches);
                 stamp(bias, previous, 1.0)
-            })
-            .ok()?;
+            });
+        let bias = match settled {
+            Ok(bias) => bias,
+            Err(_) => {
+                self.unsettled = Some(latches);
+                return None;
+            }
+        };
         let refused = self.shunt_dependence(&bias);
         self.progress.refused = refused.or(self.progress.refused);
         refused.is_none().then_some(bias)
@@ -254,8 +281,8 @@ fn add_shunts(matrix: &mut MNAMatrix, circuit: &Circuit, conductance: f64) {
 /// Call after [`crate::SpicError::ConvergenceFailed`]. The report repeats the
 /// solve at the present element values, so after a failed sweep or trial it
 /// describes the nominal circuit. It names the node voltage with the largest
-/// change in the last ordinary Newton iteration, the elements at that node and
-/// how far each recovery method got. It also names a node whose voltage was
+/// change in the last iteration of the ordinary solve that failed, the elements
+/// at that node and how far each recovery method got. It also names a node whose voltage was
 /// refused because only the node shunts carry its current. The result is
 /// `None` if this circuit has an operating point, or fails for another reason.
 pub fn convergence_failure(circuit: &Circuit) -> Option<String> {
@@ -268,19 +295,34 @@ pub fn convergence_failure(circuit: &Circuit) -> Option<String> {
         return None;
     }
     let mut worst = (0, 0.0);
-    let iteration = Iteration {
-        released: None,
-        averaged: true,
-        watch: &mut |solution, previous| {
-            let change = |i: usize| previous.map_or(0.0, |p| (solution[i] - p[i]).abs());
-            worst = (0..solution.len())
-                .map(|i| (i, change(i)))
-                .fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
-        },
-    };
-    let _ = analysis.iterate(circuit, ElementState::new(), iteration, |bias, _| {
-        Ok(MNAMatrix::stamp_operating_point(circuit, bias))
-    });
+    let latches = Latches::of(circuit);
+    let mut state = ElementState::new();
+    let mut visited = Vec::new();
+    loop {
+        let iteration = Iteration {
+            released: None,
+            averaged: true,
+            watch: &mut |solution, previous| {
+                let change = |i: usize| previous.map_or(0.0, |p| (solution[i] - p[i]).abs());
+                worst = (0..solution.len())
+                    .map(|i| (i, change(i)))
+                    .fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
+            },
+        };
+        let solved = analysis.iterate(circuit, state, iteration, |bias, _| {
+            Ok(MNAMatrix::stamp_operating_point(circuit, bias))
+        });
+        let Ok((_, next)) = solved else { break };
+        // This run converged, so a later one failed: after switches with
+        // hysteresis followed this bias.
+        state = next;
+        let states = latches.next(&state);
+        if states == latches.held(&state) || visited.contains(&states) {
+            return None;
+        }
+        latches.set(&mut state, &states);
+        visited.push(states);
+    }
 
     let node = worst.0 + 1;
     let mut text = format!(
@@ -304,6 +346,9 @@ pub fn convergence_failure(circuit: &Circuit) -> Option<String> {
     .ok()?;
     if shown < connected.len() {
         write!(text, " and {} more", connected.len() - shown).ok()?;
+    }
+    if progress.switched {
+        text.push_str(". The searches failed after switches with hysteresis changed state");
     }
     match progress.shunt {
         Some(g) => write!(text, ". Shunt stepping converged down to {g:.1e} S"),

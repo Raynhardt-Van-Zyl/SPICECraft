@@ -224,25 +224,28 @@ then use that bias to solve at full drive. Each extra stage has a limit of
 200 iterations. Choosing a lower iteration budget disables recovery. Both
 stages must pass the ordinary convergence checks and satisfy signed source
 constraints and physical current balance, including the node shunts, to a
-scaled tolerance of 1e−8. A failed retry returns the original singularity.
+scaled tolerance of 1e−8.
 
 This fallback covers built-in resistors, independent sources and MOS1
 channels without body diodes. It requires a nonzero current drive, distinct
 ground-referenced voltage sources and fixed gate and bulk voltages. It
 leaves source values intact.
 
-Any other bias that ordinary Newton iteration misses goes through two bounded
-searches, in this order:
+If this retry fails, or ordinary Newton iteration misses any other bias, two
+bounded searches follow in this order:
 
-1. Shunt stepping adds a conductance from every node to ground, starting at
-   10 mS, and lowers it to 1 pS.
+1. Shunt stepping adds a conductance from every node to ground and lowers it to
+   1 pS. It starts at 10 mS, or up to 1 S if that is not enough.
 2. Source stepping raises all independent sources from zero.
 
 Each stage starts from the device biases of the last one. A failed stage is
 split, up to 60 stages for each search. Only a solution of the original
-equations is accepted, never one of a modified circuit. Every DC sweep point,
-trial and transient start is recovered by itself, so its result does not
-depend on its neighbors. A singular first matrix, transient Newton trials and
+equations is accepted, never one of a modified circuit. Switches with
+hysteresis keep their states during a search and settle afterwards. If they
+settle in states without an ordinary solution, both searches run once more
+there. Every DC sweep point, trial and transient start is recovered by itself.
+Its result does not depend on its neighbors, except for the switch states that
+a `.DC` sweep carries along. A singular first matrix, transient Newton trials and
 an iteration budget below 200 do not trigger a search. Biases that converge
 without help are unchanged.
 
@@ -251,23 +254,23 @@ node shunts. This applies to a node more than 1 kV beyond the sum of all
 independent source voltages. If doubling the shunts would move such a node by
 more than 1%, in a linear estimate at that bias, the original error is returned.
 The usual cause is a current source without a path, such as a transistor stage
-with an open supply. A high-voltage circuit is unaffected unless such a node has
-a resistance to ground of about 10 GΩ or more. In that case add the real leakage
-resistance.
+with an open supply. A high-voltage node with a resistance to ground well below
+10 GΩ passes, unless a high gain amplifies the effect of the shunts on another
+node. If a real node is refused, add its leakage resistance.
 
 The check covers recovered biases only. Ordinary Newton iteration can still
 return a voltage near I / 1 pS for a current source without a path, for example
 1e9 V for 1 mA. Treat such a voltage as a missing connection.
 
 [Recovery tests](spice-core/tests/integration_dc_recovery.rs) bias a
-seven-transistor CMOS follower over its input range and an operational
-amplifier macromodel with a loop gain in the millions. ngspice
+CMOS follower with eight transistors over its input range and an operational
+amplifier macromodel with a loop gain above 100,000. ngspice
 [gives the same voltages](NGSPICE.md#dc-recovery).
 
 If both searches fail, the original error remains. For
 `SpicError::ConvergenceFailed` the CLI adds the node that still moved most in the
-last ordinary iteration, the elements connected to it, the reach of each search and
-any refused voltage. Rust callers get this text from
+last iteration of the failed ordinary solve, the elements connected to it, the
+reach of each search and any refused voltage. Rust callers get this text from
 `spice_core::analysis::dc::convergence_failure(session.circuit())`. The call repeats
 the solve at the nominal DC values, which the text states. After a failed sweep point,
 trial or waveform start it can therefore describe another bias than the failed one. It

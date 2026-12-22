@@ -372,9 +372,10 @@ the exponential argument would change the result.
 
 ## DC recovery
 
-Two circuits need more than Newton iteration from the default start in both
-simulators. The [CMOS follower](spice-core/tests/common/cmos_follower.cir) has
-seven level 1 transistors. The [macromodel](spice-core/tests/common/tl07x.cir)
+SPICECraft needs its [recovery searches](ANALYSES.md#dc-operating-point-and-sweeps)
+to bias two circuits. The
+[CMOS follower](spice-core/tests/common/cmos_follower.cir) has eight level 1
+transistors and needs them at most inputs. The [macromodel](spice-core/tests/common/tl07x.cir)
 follows the published TL07x structure with JFET inputs, diode clamps and gains
 up to 5 million. Its polynomial sources are written as separate linear ones.
 The [tests](spice-core/tests/ngspice_reference/dc_recovery.rs) compare internal

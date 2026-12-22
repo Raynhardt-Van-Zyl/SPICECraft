@@ -77,15 +77,15 @@ fn recovery_does_not_depend_on_neighboring_trials_or_workers() {
             .map(|row| row.iter().map(|v| v.to_bits()).collect::<Vec<_>>())
             .collect::<Vec<_>>()
     };
-    let forward = run("0.5 1.25 2 2.75 3.5", 1);
-    assert_eq!(forward, run("0.5 1.25 2 2.75 3.5", 4));
-    let mut backward = run("3.5 2.75 2 1.25 0.5", 1);
+    let forward = run("0.5 1.25 2 2.25 2.5", 1);
+    assert_eq!(forward, run("0.5 1.25 2 2.25 2.5", 4));
+    let mut backward = run("2.5 2.25 2 1.25 0.5", 1);
     backward.reverse();
     assert_eq!(forward, backward);
 }
 
 #[test]
-fn a_clamped_macromodel_with_a_gain_of_millions_is_biased() {
+fn a_clamped_macromodel_with_high_loop_gain_is_biased() {
     for (input, load) in [(1., "10k"), (-3., "10k"), (0.01, "2k")] {
         let deck = TL07X
             .replace("VI in 0 1", &format!("VI in 0 {input}"))
@@ -190,6 +190,36 @@ fn a_bias_that_only_the_node_shunts_support_is_refused() {
         let refused = format!("A solution with {node} = ");
         assert!(report.contains(&refused), "{report}");
     }
+}
+
+#[test]
+fn a_failure_after_a_switch_opened_describes_the_open_circuit() {
+    // The closed switch grounds e. Its control then opens it.
+    let tail = "S1 e 0 s 0 SS ON\nVs s 0 0\n.model SS SW(RON=1 ROFF=1T VT=1 VH=.5)\n";
+    let report =
+        |deck: &str| convergence_failure(&parse_netlist(deck).unwrap()).unwrap_or_default();
+    let settled = report(&format!("{OPEN_BASE}{tail}"));
+    for part in [
+        "after switches with hysteresis changed state",
+        "A solution with V(e) = -1.7e8 V was refused",
+    ] {
+        assert!(settled.contains(part), "{settled}");
+    }
+    // With the switch closed the ordinary solve converges. Its last change
+    // is below the voltage tolerance.
+    let (_, change) = settled.split_once("still changed by ").unwrap();
+    let change: f64 = change.split_once(' ').unwrap().0.parse().unwrap();
+    assert!(change > 1e-3, "{settled}");
+}
+
+#[test]
+fn recovery_continues_in_the_states_that_switches_settle_in() {
+    // S1 bypasses the follower's output stage until its control opens it.
+    let follower = FOLLOWER.replace("IB b 0 20u", "RB b 0 204k");
+    let tail = "S1 o 0 s 0 SS ON\nVs s 0 0\n.model SS SW(RON=1 ROFF=1T VT=1 VH=.5)\n";
+    let circuit = parse_netlist(&format!("{follower}{tail}")).unwrap();
+    let nodes = DCAnalysis::new().run(&circuit).unwrap();
+    assert!((voltage(&circuit, &nodes, "o") - 2.5).abs() < 1e-5);
 }
 
 #[test]
