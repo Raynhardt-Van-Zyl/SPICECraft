@@ -193,6 +193,7 @@ fn unavailable_and_malformed_names_fail_at_the_card_without_reading_the_host() {
         ("''", "has an empty path component"),
         ("a b", "takes one source name"),
         ("a\"b", "takes one source name"),
+        ("a'b", "takes one source name"),
         ("", "needs a source name"),
         ("; a.inc", "needs a source name"),
     ] {
@@ -292,6 +293,7 @@ fn continuation_errors_use_authored_line_numbers() {
         ("pad", "*\n*\n*\n*"),
         ("orphan", ".subckt s a\nR1 a 0 1\n.ends\n+ 2"),
         ("start", "* a comment is not a card\n+ 1k"),
+        ("note", "; nor is this\n+ 1k"),
     ]);
     assert_eq!(
         refusal(".inc pad\nR1 a 0\n+ ; none", &includes),
@@ -305,6 +307,8 @@ fn continuation_errors_use_authored_line_numbers() {
         refusal("R1 a 0\n.inc start", &includes),
         "start:2: continuation '+' cannot cross an include boundary (included from bench.cir:2)"
     );
+    assert!(refusal("R1 a 0\n.inc note", &includes)
+        .starts_with("note:2: continuation '+' cannot cross an include boundary"));
     // Neither the include card nor the card before it can be extended.
     assert_eq!(
         refusal("R1 a 0\n.inc pad\n\n+ 1k", &includes),
@@ -334,6 +338,11 @@ fn definitions_and_the_deck_end_stay_within_one_source() {
             ".inc p",
             "* p\n .EnD ; stop",
             "p:2: an included source cannot end the deck with .END (included from bench.cir:1)",
+        ),
+        (
+            ".inc p",
+            ".end;stop",
+            "p:1: an included source cannot end the deck with .END (included from bench.cir:1)",
         ),
         (
             ".subckt s a\n.inc p\n.ends",
@@ -442,10 +451,12 @@ fn cycles_and_every_expansion_limit_are_reported() {
         error,
         "b:1: included text exceeds 1000000 lines (included from bench.cir:4)"
     );
-    let wide = format!("*{}", "x".repeat(IncludeSources::MAX_BYTES));
-    let error = refusal(".inc wide", &sources(&[("wide", &wide)]));
+    let wide = format!("*{}", "x".repeat(IncludeSources::MAX_BYTES - 1));
+    let includes = sources(&[("wide", &wide), ("b", "*")]);
+    let deck = "R1 a 0 1\n.inc wide";
+    assert!(parse_prepared_netlist_strict_with_includes(deck, DECK, &includes).is_ok());
     assert_eq!(
-        error,
-        "wide:1: included text exceeds 16777216 bytes (included from bench.cir:1)"
+        refusal(&format!("{deck}\n.inc b"), &includes),
+        "b:1: included text exceeds 16777216 bytes (included from bench.cir:3)"
     );
 }

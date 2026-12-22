@@ -92,8 +92,9 @@ gives 5.140889 V, the same as one file with the parts pasted in.
   in the deck. An include inside a definition can supply local models.
 - Include errors and strict checks name the source and its original line,
   followed by the chain of include cards, as in
-  `parts/z.inc:4: … (included from bench.cir:3)`. A malformed `.PARAM`,
-  device value or analysis card keeps its existing message without a line.
+  `parts/z.inc:4: … (included from bench.cir:3)`. A value that fails to
+  parse in a parameter, device, analysis or other directive keeps its
+  existing message without a line.
 - One deck can nest 16 levels, expand 1,024 include cards and add 1,000,000
   lines or 16 MiB of text, counting repeated texts each time. A cycle fails
   at the card that closes it.
