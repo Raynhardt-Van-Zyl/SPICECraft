@@ -725,6 +725,27 @@ visible. This API skips reports and exports. It keeps integration history,
 solver state and source events without building a voltage trace. Copy only
 the probe values you want to retain.
 
+### Selected transient columns
+
+`export::write_transient_probe_csv(&mut writer, &session, &["V(out)", "I(V1)", "V(in,out)"])`
+and the repeatable [CLI option](README.md#stream-selected-transient-probes)
+`--tran-probe EXPR` stream this header followed by accepted samples in time order.
+
+```csv
+Time (s),V(out) (V),I(V1) (A),"V(in,out) (V)"
+```
+
+Use one `.TRAN` without reports, controls or AC probes. The deck supplies
+the startup mode, output window and maximum step. `V(a,b)` means V(a) − V(b).
+`I(name)` needs a named branch such as a voltage source or inductor. Its
+positive direction enters the first terminal. Scoped names are accepted.
+AC projections such as `VM` and `IR` are unavailable in this mode.
+
+The exporter reuses a single row and preserves enough digits to recover
+each `f64`. It checks the first sample before writing a header. A later
+calculation error leaves only complete earlier rows. An I/O failure can
+truncate a row. The CLI exits nonzero on a solver or probe error.
+
 ## Transient and spectral analyses
 
 A transient run must reach its requested stop time. It allows 100,000 accepted steps

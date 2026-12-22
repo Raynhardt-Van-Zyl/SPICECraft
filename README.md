@@ -109,12 +109,30 @@ target/release/spicecraft --strict --workers 4 \
 
 Use a deck with one `.AC` and no reports. A calculation error can leave
 earlier rows on standard output. Check the exit status before using a CSV
-as a complete sweep. See [probe syntax and units](ANALYSES.md#incremental-ac-results)
+as a complete sweep. See [probe syntax and units](ANALYSES.md#selected-ac-columns)
 and the [memory comparison](benchmarks/README.md#selected-ac-probes).
 
 A [Python example](workflows/rc_lowpass/README.md) compares all 21 samples
 with the ideal RC response and plots gain and phase. It estimates a cutoff
 of 159.126 Hz from the sweep, compared with 159.155 Hz analytically.
+
+## Stream selected transient probes
+
+This RC circuit starts with a discharged capacitor. Stream the output
+voltage, signed supply current and voltage across the resistor as the
+capacitor charges.
+
+```sh
+printf 'V1 in 0 1\nR1 in out 1k\nC1 out 0 1n\n.TRAN 100n 3u UIC\n' | \
+  target/release/spicecraft --strict --tran-probe 'V(out)' \
+  --tran-probe 'I(V1)' --tran-probe 'V(in,out)' -
+```
+
+Time is in seconds. The initial supply current is about −1 mA because
+the source delivers current. Use one `.TRAN` with no reports and keep AC
+probes in a separate run. Check the exit status before using the full
+trace. See [transient CSV](ANALYSES.md#selected-transient-columns) and the
+[long ramp comparison](benchmarks/README.md#transient-memory-and-current-balance).
 
 ## Compare diode recovery times
 
