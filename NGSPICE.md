@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 127 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,810 scalar
+The 128 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,812 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -106,6 +106,7 @@ control commands or output conventions.
 | NJF and PJF `.DISTO` in saturation and the ohmic region | 1e−12 relative on frequency and 1 ppm on each harmonic peak amplitude |
 | RC voltage after charging for 1 ms | 0.1 mV absolute |
 | Single RC and RL charging and discharge with a coarse `.TRAN 1u 10u UIC`, 16 voltages | 1 µV absolute |
+| Series RLC with `.TRAN 1u 12u UIC`, endpoint `V(out)` and `I(L1)` | 3 µV and 3 nA absolute |
 | RC and RL startup in `.TRAN` with and without `UIC`, 96 voltage samples | 5 µV absolute |
 | Node voltages specified by `.IC`, two `.OP` and 40 transient samples | 10 nV for `.OP`, 5 µV for `.TRAN` |
 | Reverse-biased diode with `.IC`, `UIC` and 500 Ω series resistance, four terminal voltages | 10 nV absolute |
@@ -793,6 +794,14 @@ time constant. A 1 V source charges the load through 1 kΩ. Separate tests
 discharge a 1 nF capacitor or 1 mH inductor using reversed initial conditions.
 At 1, 2, 5 and 10 µs, the output must agree with both the analytic exponential
 and an ngspice run with a 1 ns maximum step.
+
+The [underdamped RLC test](spice-core/tests/coupled_startup.rs) drives a
+200 Ω resistor, 1 mH inductor and 1 nF capacitor in series with 1 V.
+SPICECraft requests an initial 1 µs step with `UIC`. The ngspice reference
+uses `tran 1n 12u 0 0.2n UIC`. Both runs read the last accepted sample at
+12 µs directly. The capacitor voltage is about 0.774 V and the signed
+inductor current has reversed to about −177.49 µA. The 1 kΩ characteristic
+impedance relates the 3 µV and 3 nA tolerances.
 
 The damped sine tests use a 1 kHz carrier with a 90° phase and a damping rate
 of 10⁶ s⁻¹. A 1 mA source charges a 1 nF capacitor from zero with `UIC`.
