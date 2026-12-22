@@ -9,6 +9,8 @@ The [diode AC comparison](diode_ac.md) checks terminal phasors and signed
 supply currents against an independent junction calculation.
 The [JFET and MOS1 study](fet_ac.md) checks the gain of every amplifier
 and the signed currents of all three shared voltage sources.
+The [bipolar study](bjt_ac.md) checks common-emitter gains, charge
+feedback and signed base and supply currents.
 The [controlled-source study](controlled_ac.md) checks E, F, G and H
 amplifier stages with reactive loads and forward current references.
 Use [dc_source.py](dc_source.py) to compare fixed-matrix sweeps against

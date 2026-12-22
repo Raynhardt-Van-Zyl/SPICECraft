@@ -259,6 +259,7 @@ fn inactive_slots_and_singular_numeric_blocks_decline() {
         columns: CachedSymbolic::for_columns(2, vec![0, 2, 4], vec![0, 1, 0, 1]).unwrap(),
         base: vec![Complex64::ONE; 4],
         reactive_slots: vec![],
+        bjts: vec![],
     };
     // Full structural rank does not certify two identical numeric rows.
     plan.equations.rhs[0] = Complex64::ONE;

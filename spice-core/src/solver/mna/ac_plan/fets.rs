@@ -20,42 +20,6 @@ fn bias(circuit: &Circuit) -> ElementState {
     DCAnalysis::new().operating_point_state(circuit).unwrap().1
 }
 
-fn bits(z: Complex64) -> (u64, u64) {
-    (z.re.to_bits(), z.im.to_bits())
-}
-
-fn check_point(
-    circuit: &Circuit,
-    state: &ElementState,
-    plan: &AcPlan,
-    omega: f64,
-    solution: &DVector<Complex64>,
-) {
-    let mut cold = MNAMatrixComplex::stamp_ac_operating_point(circuit, omega, state);
-    let expected = cold.solve_ac().unwrap();
-    #[cfg(feature = "experimental-ac-scalar")]
-    let scalar = plan.scalar.is_some();
-    #[cfg(not(feature = "experimental-ac-scalar"))]
-    let scalar = false;
-    if scalar {
-        assert_eq!(solution.len(), expected.len());
-        for (x, y) in solution.iter().zip(expected.iter()) {
-            assert!((x - y).norm() < 1e-14);
-        }
-    } else {
-        assert_eq!(solution.map(bits), expected.map(bits));
-    }
-    assert_eq!(plan.equations.rhs.map(bits), cold.eq.rhs.map(bits));
-    let values = plan.coefficients(omega).unwrap();
-    for (r, c, value) in plan.columns.ac_entries(&values) {
-        if value != Complex64::ZERO {
-            let stamped = cold.eq.matrix_entries.remove(&(r, c)).unwrap();
-            assert_eq!(bits(value), bits(stamped), "row {r}, col {c}, ω={omega}");
-        }
-    }
-    assert!(cold.eq.matrix_entries.is_empty());
-}
-
 #[test]
 fn coincident_gate_capacitances_keep_separate_adds_and_share_one_pattern() {
     let sweep = ACAnalysis::new(0., 3.7e7, 5).with_sweep_mode(ACSweepMode::Linear);

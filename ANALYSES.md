@@ -732,9 +732,9 @@ and parameter sweeps of coupling coefficients remain unsupported.
 
 A sparse AC sweep with more than one point can compile its matrix layout
 once for built-in resistors, capacitors, inductors, disjoint winding pairs,
-diodes, JFETs, MOS1 devices, independent sources and linear controlled
-sources. At least one device
-must contribute a frequency-dependent term. The default threshold is 100 unknowns
+diodes, BJTs, JFETs, MOS1 devices, independent sources and linear controlled
+sources. At least one device must contribute a frequency-dependent term.
+The default threshold is 100 unknowns
 including independent and controlled voltage source currents, inductor
 currents and private diode anodes.
 The plan retains a constant right-hand side, branch indices and compressed
@@ -756,8 +756,8 @@ The JFET plan uses the two gate-junction capacitances at the sweep bias.
 MOS1 uses the gate overlaps and body-junction capacitances. Each physical
 branch contributes separately, including when the body and source share
 a node. The ordinary and compiled paths use the same small-signal
-derivatives. JFETs with internal series resistance, VDMOS and bipolar
-transistors do not enter this plan. See the
+derivatives. JFETs with internal series resistance and VDMOS do not enter
+this plan. See the
 [mixed amplifier benchmark](benchmarks/fet_ac.md) for measurements.
 
 With the opt-in Cargo feature `experimental-ac-scalar`, a compiled sweep
@@ -767,6 +767,15 @@ standard factorization. The scalar path checks every original equation
 and falls back to LU for a lost or unsafe pivot or a failed verification.
 Results can differ in the last bits. See the [measured cases and limits](benchmarks/ac_scalar.md).
 The default build keeps the existing LU solver.
+
+The BJT plan keeps three charge derivatives at the operating point.
+These are the base-emitter and base-collector capacitances and the
+dependence of base-emitter charge on base-collector voltage. At each
+frequency it scales these terms separately before accumulating the
+collector, base and emitter equations. This preserves the ordinary
+stamping order even with tied terminals and overlapping capacitances.
+The [common-emitter benchmark](benchmarks/bjt_ac.md) checks collector
+gains and signed base and supply currents.
 
 For linear controlled sources, the plan retains the frequency-independent
 E, F, G and H contributions. E and H add branch current unknowns. Named F

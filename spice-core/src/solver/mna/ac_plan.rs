@@ -2,6 +2,8 @@
 //! linear controlled sources and supported fixed-bias semiconductors.
 
 #[cfg(test)]
+mod bjts;
+#[cfg(test)]
 mod block_profile;
 #[cfg(test)]
 mod controlled;
@@ -21,7 +23,7 @@ use crate::{
     circuit::{
         elements::{
             Capacitor, CurrentSource, Diode, Inductor, Mosfet, MutualInductor, Resistor,
-            VoltageSource, CCCS, CCVS, JFET, VCCS, VCVS,
+            VoltageSource, BJT, CCCS, CCVS, JFET, VCCS, VCVS,
         },
         Circuit, ElementState,
     },
@@ -41,6 +43,16 @@ pub(crate) struct AcPlan {
     base: Vec<Complex64>,
     // Slot and signed coefficient of jω in the stamped matrix.
     reactive_slots: Vec<(usize, f64)>,
+    // Interleave local BJT Jacobians without widening every passive slot.
+    bjts: Vec<BjtUpdate>,
+}
+
+struct BjtUpdate {
+    // Number of ordinary reactive contributions preceding this device.
+    before: usize,
+    slopes: [f64; 3],
+    // Row-major C/B/E slots. Ground and inactive cells use usize::MAX.
+    slots: [[usize; 3]; 3],
 }
 
 impl AcPlan {
@@ -58,6 +70,7 @@ impl AcPlan {
             Coil(&'a Inductor),
             Pair(&'a MutualInductor),
             Junction(usize),
+            Bjt(&'a BJT, f64, f64),
         }
         // Keep every physical branch separate. Even within one transistor
         // several branches can reach the same slot when terminals are tied.
@@ -141,6 +154,24 @@ impl AcPlan {
                     nodes += usize::from(diode.rs > 0.);
                     reactive.push(Reactive::Junction(id));
                 }
+            } else if kind == TypeId::of::<BJT>() {
+                let q = element.as_any().downcast_ref::<BJT>()?;
+                let state = bias?.bjt_state(id)?;
+                if !state.vbe.is_finite()
+                    || !state.vbc.is_finite()
+                    || !q.model.valid_temperature_model()
+                    || [q.node_c, q.node_b, q.node_e]
+                        .into_iter()
+                        .any(|n| n >= circuit.node_count())
+                {
+                    return None;
+                }
+                if [q.model.cje, q.model.cjc, q.model.tf, q.model.tr]
+                    .into_iter()
+                    .any(|c| c != 0.)
+                {
+                    reactive.push(Reactive::Bjt(q, state.vbe, state.vbc));
+                }
             } else if kind == TypeId::of::<JFET>() {
                 let j = element.as_any().downcast_ref::<JFET>()?;
                 // DC records the limited gate voltages in physical GS, GD
@@ -204,6 +235,7 @@ impl AcPlan {
         }
         let mut fixed = std::mem::take(&mut equations.matrix_entries);
         let mut contributions = Vec::new();
+        let mut pending_bjts = Vec::new();
         for device in reactive {
             let value = match device {
                 Reactive::Cap(p, n, c) => {
@@ -230,6 +262,32 @@ impl AcPlan {
                     }
                     equations.stamp_capacitor(anode, diode.node_n, 1.);
                     c
+                }
+                Reactive::Bjt(q, vbe, vbc) => {
+                    let slopes = q.ac_charge_slopes(vbe, vbc);
+                    if !slopes.into_iter().all(f64::is_finite) {
+                        return None;
+                    }
+                    // Positive unit slopes mark all potentially active cells.
+                    // Signed Early terms can cancel at one frequency but round
+                    // differently at another. Preserve repeated tied-pin adds.
+                    let active = slopes.map(|c| if c == 0. { 0. } else { 1. });
+                    let mask = BJT::ac_susceptances(active, 1.);
+                    let pins = [q.node_c, q.node_b, q.node_e];
+                    let mut cells = [[None; 3]; 3];
+                    for (i, row) in pins.into_iter().enumerate() {
+                        for (j, col) in pins.into_iter().enumerate() {
+                            if row != 0 && col != 0 && mask[i][j] != 0. {
+                                let coord = (row - 1, col - 1);
+                                fixed.entry(coord).or_insert(Complex64::ZERO);
+                                cells[i][j] = Some(coord);
+                            }
+                        }
+                    }
+                    if cells.iter().flatten().any(Option::is_some) {
+                        pending_bjts.push((contributions.len(), slopes, cells));
+                    }
+                    continue;
                 }
                 Reactive::Coil(coil) => {
                     // The static stamp already has both signed incidences.
@@ -264,7 +322,7 @@ impl AcPlan {
             }
         }
         // A nonzero transit time can yield no capacitance at this bias.
-        if contributions.is_empty() {
+        if contributions.is_empty() && pending_bjts.is_empty() {
             return None;
         }
         let mut coordinates: Vec<_> = fixed.keys().copied().collect();
@@ -280,13 +338,29 @@ impl AcPlan {
         for col in 0..nodes {
             starts[col + 1] += starts[col];
         }
+        let slot = |(row, col): (usize, usize)| {
+            let offset = rows[starts[col]..starts[col + 1]]
+                .binary_search(&row)
+                .ok()?;
+            Some(starts[col] + offset)
+        };
         let mut reactive_slots = Vec::with_capacity(contributions.len());
-        for ((row, col), coefficient) in contributions {
-            let index = starts[col]
-                + rows[starts[col]..starts[col + 1]]
-                    .binary_search(&row)
-                    .ok()?;
-            reactive_slots.push((index, coefficient));
+        for (coordinate, coefficient) in contributions {
+            reactive_slots.push((slot(coordinate)?, coefficient));
+        }
+        let mut bjts = Vec::with_capacity(pending_bjts.len());
+        for (before, slopes, cells) in pending_bjts {
+            let mut slots = [[usize::MAX; 3]; 3];
+            for (entry, cell) in slots.iter_mut().flatten().zip(cells.into_iter().flatten()) {
+                if let Some(coordinate) = cell {
+                    *entry = slot(coordinate)?;
+                }
+            }
+            bjts.push(BjtUpdate {
+                before,
+                slopes,
+                slots,
+            });
         }
         let columns = CachedSymbolic::for_columns(nodes, starts, rows).ok()?;
         Some(Self {
@@ -296,6 +370,7 @@ impl AcPlan {
             columns,
             base,
             reactive_slots,
+            bjts,
         })
     }
 
@@ -303,9 +378,25 @@ impl AcPlan {
         let mut values = self.base.clone();
         // Keep the original device order when several capacitors contribute
         // to one slot. Pre-summing capacitances changes floating point results.
-        for &(slot, coefficient) in &self.reactive_slots {
-            values[slot].im += omega * coefficient;
+        let add = |values: &mut [Complex64], terms: &[(usize, f64)]| {
+            for &(slot, coefficient) in terms {
+                values[slot].im += omega * coefficient;
+            }
+        };
+        let mut start = 0;
+        for q in &self.bjts {
+            add(&mut values, &self.reactive_slots[start..q.before]);
+            start = q.before;
+            let y = BJT::ac_susceptances(q.slopes, omega);
+            for (slots, row) in q.slots.iter().zip(y) {
+                for (&slot, value) in slots.iter().zip(row) {
+                    if slot != usize::MAX {
+                        values[slot].im += value;
+                    }
+                }
+            }
         }
+        add(&mut values, &self.reactive_slots[start..]);
         if values.iter().any(|v| !v.is_finite()) {
             if let Some((row, col, _)) = self
                 .columns
@@ -383,4 +474,42 @@ fn divide(rhs: Complex64, pivot: Complex64) -> Complex64 {
     }
     let scale = pivot.re.abs().max(pivot.im.abs());
     (rhs / scale) / (pivot / scale)
+}
+
+// Compare every active stamp bit even when an experimental solve is enabled.
+#[cfg(test)]
+fn check_point(
+    circuit: &Circuit,
+    state: &ElementState,
+    plan: &AcPlan,
+    omega: f64,
+    solution: &DVector<Complex64>,
+) {
+    fn bits(z: Complex64) -> (u64, u64) {
+        (z.re.to_bits(), z.im.to_bits())
+    }
+
+    let mut cold = MNAMatrixComplex::stamp_ac_operating_point(circuit, omega, state);
+    let expected = cold.solve_ac().unwrap();
+    #[cfg(feature = "experimental-ac-scalar")]
+    let scalar = plan.scalar.is_some();
+    #[cfg(not(feature = "experimental-ac-scalar"))]
+    let scalar = false;
+    if scalar {
+        assert_eq!(solution.len(), expected.len());
+        for (x, y) in solution.iter().zip(expected.iter()) {
+            assert!((x - y).norm() < 1e-14);
+        }
+    } else {
+        assert_eq!(solution.map(bits), expected.map(bits));
+    }
+    assert_eq!(plan.equations.rhs.map(bits), cold.eq.rhs.map(bits));
+    let values = plan.coefficients(omega).unwrap();
+    for (r, c, value) in plan.columns.ac_entries(&values) {
+        if value != Complex64::ZERO {
+            let stamped = cold.eq.matrix_entries.remove(&(r, c)).unwrap();
+            assert_eq!(bits(value), bits(stamped), "row {r}, col {c}, ω={omega}");
+        }
+    }
+    assert!(cold.eq.matrix_entries.is_empty());
 }
