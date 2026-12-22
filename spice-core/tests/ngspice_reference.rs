@@ -1057,6 +1057,47 @@ fn diode_operating_point_and_temperature() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn diode_breakdown_clamp_dc_and_ac() {
+    for (temp, model) in [
+        (27, "IS=1e-14 IBV=1m"),
+        (27, "IS=1e-14 N=1.5"),
+        (27, "IS=1u N=1.5 NBV=2 IBV=500u RS=10 TT=1u"),
+        (-40, "IS=1n TNOM=35 RS=100 TT=1u"),
+        (100, "IS=1n TNOM=35 RS=100 TT=1u"),
+    ] {
+        // Ground the anode. Supply current is negative, while an increasing
+        // drive raises the cathode by the clamp's incremental voltage gain.
+        let deck = format!(
+            "* Reverse diode clamp\n.temp {temp}\nV1 in 0 DC 10 AC 1\nR1 in out 1k\n\
+             D1 0 out DZ\n.model DZ D(BV=5.1 {model})\n"
+        );
+        let session = SimulationSession::from_netlist_strict(&deck, "clamp.cir").unwrap();
+        let circuit = session.circuit();
+        let out = circuit.get_node_index("out").unwrap() - 1;
+        let (dc, state) = DCAnalysis::new().operating_point_state(circuit).unwrap();
+        let ac = ACAnalysis::new(1e5, 1e5, 1).run(circuit).unwrap();
+        let gain = ac[0].voltages[out];
+        let [bias, current, re, im] = ngspice(
+            &deck,
+            "op\nac lin 1 100k 100k",
+            ["op1.out", "op1.v1#branch", "real(v(out))", "imag(v(out))"],
+        );
+        let label = format!("clamp {temp} °C {model}");
+        compare(&format!("{label} DC V"), dc[out], bias, 1e-6, 0.);
+        compare(
+            &format!("{label} supply A"),
+            state.branch_currents["v1"],
+            current,
+            1e-9,
+            0.,
+        );
+        compare(&format!("{label} real gain"), gain.re, re, 1e-11, 5e-6);
+        compare(&format!("{label} imaginary gain"), gain.im, im, 1e-11, 5e-6);
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn diode_operating_points_with_temp_directive() {
     const CELL: &str = "* Current-driven diode in a subcircuit\nI1 0 out 1m\nX1 out cell\n\
         .SUBCKT cell n\nD1 n 0 DM\n.ENDS\n\
