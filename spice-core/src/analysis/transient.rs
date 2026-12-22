@@ -549,10 +549,7 @@ impl TransientAnalysis {
                             continue;
                         }
                     }
-                    let mut error = controller.compute_error(&sol, &solution_old, step_dt);
-                    if let Some(steps) = &mut passive {
-                        error = error.max(steps.accept(&sol, &state, step_dt, reltol));
-                    }
+                    let error = controller.compute_error(&sol, &solution_old, step_dt);
                     // Only a genuine clip should change the controller's dt.
                     let interval = if reaches_boundary && !aligned {
                         step_dt
@@ -564,7 +561,12 @@ impl TransientAnalysis {
                     } else {
                         step_dt - increment
                     };
-                    dt = clamp_step(controller.suggest_timestep(interval, error));
+                    dt = clamp_step(match &mut passive {
+                        Some(steps) => {
+                            steps.next_step(&sol, &state, step_dt, interval, error, controller)
+                        }
+                        None => controller.suggest_timestep(interval, error),
+                    });
                     // Step growth on a flat plateau says nothing about the
                     // slope on the other side of a source corner. Resume at
                     // most at the initial step without growing a shorter retry.

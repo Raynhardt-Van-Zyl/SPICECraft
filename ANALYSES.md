@@ -902,13 +902,23 @@ never reach callbacks. If a half step cannot be solved, the ordinary checked
 full step stands. The same 32-retry budget covers solver failures and
 startup rejections.
 
-After startup the controller also tracks changes in the slopes of these
-coordinates. Each pair of consecutive slopes gives a change per interval
-relative to the peak slope norm seen so far. This supplements the node
-voltage criterion when a small signal shares the circuit with a large
-constant voltage. Both criteria control the next step. The
-[convergence study](benchmarks/transient.md) shows the tradeoff between
-accuracy and accepted step count.
+After startup the controller tracks changes in the slopes of these
+coordinates. It subtracts the rounding uncertainty of both intervals and
+normalizes by the current slope norm, with a floor of `sqrt(reltol)` times
+the peak slope norm. This also covers small signals next to a large
+constant rail. It uses the larger of this estimate and the ordinary
+voltage change to select the next interval.
+
+For a small phase advance `z`, the leading relative phase error on a
+uniform grid is approximately `z²/12` for trapezoidal integration and
+`z²/3` for Gear. After obtaining two slopes, the controller uses the
+observed change as a proxy for `z` and targets a relative phase error
+of `reltol²`, applying a two-thirds safety factor to the proposed step.
+Growth and shrinkage stay within the configured limits. Backward Euler
+keeps the first-order change criterion. This estimate is heuristic on
+variable grids and multimode circuits. The
+[convergence study](benchmarks/transient.md) reports errors and costs
+for each method.
 
 The passive startup checks apply to native positive R, L and C elements
 with constant independent drives. Mutual couplings, waveform sources,

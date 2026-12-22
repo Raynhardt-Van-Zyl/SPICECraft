@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     analysis::{TransientAnalysis, TransientStepCounts},
-    solver::IntegrationMethod,
+    solver::{IntegrationMethod, TimestepController},
 };
 use std::any::Any;
 
@@ -31,6 +31,7 @@ struct Storage {
     initial: f64,
     last: f64,
     slope: f64,
+    slope_noise: f64,
 }
 
 impl Storage {
@@ -84,6 +85,7 @@ impl PassiveSteps {
                 initial,
                 last: initial,
                 slope: 0.,
+                slope_noise: 0.,
             });
         }
         (storage.len() >= 2).then_some(Self {
@@ -165,33 +167,59 @@ impl PassiveSteps {
         Ok(difference > (0.5 * reltol) * scale)
     }
 
-    /// The ordinary voltage controller can miss a small signal beside a
-    /// fixed rail. Also limit changes in the slope of the storage state,
-    /// measured relative to its largest slope so far. A linear ramp can
-    /// grow immediately after we have two intervals to compare.
-    pub(in crate::analysis::transient) fn accept(
+    /// For a small modal advance z, the leading relative phase errors
+    /// of trapezoidal and constant-step BDF2 are z²/12 and z²/3. Use the
+    /// larger observed change as a proxy for z and target reltol² with
+    /// a two-thirds safety factor. This is a heuristic on variable grids.
+    pub(in crate::analysis::transient) fn next_step(
         &mut self,
         v: &DVector<f64>,
         state: &ElementState,
         dt: f64,
-        reltol: f64,
+        interval: f64,
+        voltage_change: f64,
+        controller: &TimestepController,
     ) -> f64 {
+        let first = self.previous_step.is_none();
+        let reltol = controller.reltol;
+        let change = voltage_change.max(self.accept(v, state, dt, reltol));
+        let scaled = change
+            / match state.integration.method {
+                IntegrationMethod::Trapezoidal => 12_f64.sqrt(),
+                IntegrationMethod::Gear => 3_f64.sqrt(),
+                IntegrationMethod::BackwardEuler => 1.,
+            };
+        if first || state.integration.method == IntegrationMethod::BackwardEuler {
+            return controller.suggest_timestep(interval, scaled);
+        }
+        let factor =
+            ((2. / 3.) * reltol / scaled).clamp(controller.shrink_factor, controller.grow_factor);
+        interval * factor
+    }
+
+    /// The voltage controller can miss small signals beside fixed rails.
+    /// Compare changes in slope to the current slope norm with a floor
+    /// based on the peak, so a decaying mode can eventually take long steps.
+    fn accept(&mut self, v: &DVector<f64>, state: &ElementState, dt: f64, reltol: f64) -> f64 {
         let mut change = 0_f64;
         let mut speed = 0_f64;
         for s in &mut self.storage {
             let Some(value) = s.probe.read(v, state) else {
                 continue;
             };
-            let delta = value - s.last;
+            // Differencing nearly equal samples amplifies rounding by 1/dt.
+            // Discount the uncertainty of both secants before measuring
+            // curvature. Clipping each slope separately can create false
+            // curvature when a nearly constant signal crosses the floor.
+            let resolution = 64. * f64::EPSILON * value.abs().max(s.last.abs());
+            let slope_noise = s.weight * resolution / dt;
+            let slope = s.weight * (value - s.last) / dt;
+            let bend = ((slope - s.slope).abs() - slope_noise - s.slope_noise).max(0.);
+            change = change.hypot(bend);
+            speed = speed.hypot((slope.abs() - slope_noise).max(0.));
             s.last = value;
-            let slope = if delta.abs() <= s.roundoff() {
-                0.
-            } else {
-                s.weight * delta / dt
-            };
-            change = change.hypot(slope - s.slope);
-            speed = speed.hypot(slope);
             s.slope = slope;
+            s.slope_noise = slope_noise;
         }
         let previous = self.previous_step.replace(dt);
         self.peak_slope = self.peak_slope.max(speed);
@@ -201,7 +229,7 @@ impl PassiveSteps {
         // Consecutive secant slopes are centered (dt + previous) / 2
         // apart. Estimate their relative change over the current interval.
         match previous {
-            Some(h) => (change / self.peak_slope) * (2. / (1. + h / dt)),
+            Some(h) => (change / speed.max(self.peak_slope * reltol.sqrt())) * (2. / (1. + h / dt)),
             None => reltol,
         }
     }
