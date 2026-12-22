@@ -22,7 +22,7 @@ pub(crate) struct NetlistCatalog {
 
 impl<'a> NetlistParser<'a> {
     pub(crate) fn collect_catalog(&self) -> Result<NetlistCatalog> {
-        let catalog = self.collect_catalog_impl(false, |_, model| model)?;
+        let catalog = self.collect_catalog_impl(false, super::models::unlocated)?;
         if let Some(message) = catalog.malformed_analysis {
             return Err(SpicError::Parse(message));
         }
@@ -30,13 +30,13 @@ impl<'a> NetlistParser<'a> {
     }
 
     pub(super) fn collect_prepared_catalog(&self) -> Result<NetlistCatalog> {
-        self.collect_catalog_impl(true, |_, model| model)
+        self.collect_catalog_impl(true, super::models::unlocated)
     }
 
     pub(super) fn collect_catalog_impl(
         &self,
         prepared: bool,
-        review_model: impl FnMut(usize, Result<ModelSpec>) -> Result<ModelSpec>,
+        review_model: impl FnMut(usize, super::models::ModelResult<'_>) -> Result<ModelSpec>,
     ) -> Result<NetlistCatalog> {
         let mut params: HashMap<String, f64> = HashMap::new();
         let mut subcircuit_defs = Vec::new();

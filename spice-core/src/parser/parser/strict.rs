@@ -36,10 +36,8 @@ impl Card<'_> {
     // Fields borrow slices of the card. Use the exact occurrence even
     // if a node shares the same spelling as the offending operand.
     fn field_error(&self, field: &str, message: impl std::fmt::Display) -> SpicError {
-        self.at(
-            field.as_ptr() as usize - self.text.as_ptr() as usize,
-            message,
-        )
+        let offset = self.text.substr_range(field).map_or(0, |range| range.start);
+        self.at(offset, message)
     }
 
     fn at(&self, offset: usize, message: impl std::fmt::Display) -> SpicError {
@@ -200,8 +198,8 @@ pub(in crate::parser) fn prepare(input: &str, source: &str) -> Result<PreparedNe
     let mut kinds = HashMap::new();
     let catalog = parser.collect_catalog_impl(true, |index, parsed| {
         let card = &models[index];
-        let model = parsed.map_err(|e| match e {
-            SpicError::Parse(message) => card.error(message),
+        let model = parsed.map_err(|(fragment, e)| match e {
+            SpicError::Parse(message) => card.field_error(fragment, message),
             other => other,
         })?;
         let key = model.name.to_uppercase();

@@ -192,3 +192,17 @@ fn lossy_lines_require_recognized_inline_assignments() {
         SimulationSession::from_netlist_strict(&deck, FILE).unwrap();
     }
 }
+
+#[test]
+fn failed_model_expressions_point_to_the_authored_assignment() {
+    rejected(
+        " .model DM D(IS=1p ; TT irrelevant\n* note\n+ TT={missing})\nI1 0 x 1m\nD1 x 0 DM",
+        3,
+        &["DM", "TT", "missing"],
+    );
+    rejected(
+        ".model Z D(\n + IS=1p\n + IS={missing}\n + IS=1n)",
+        3,
+        &["Z", "IS", "missing"],
+    );
+}
