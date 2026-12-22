@@ -74,14 +74,16 @@ name. For example, the [split clamp](spice-core/examples/includes/clamp.cir)
 takes its subcircuit and diode model from two shared files.
 
 ```sh
-cd spice-core/examples/includes
 cargo run --locked --quiet --bin spicecraft -- --strict \
-  --include parts/clamp.inc=parts/clamp.inc \
-  --include parts/diodes.inc=parts/diodes.inc clamp.cir
+  --include parts/clamp.inc=spice-core/examples/includes/parts/clamp.inc \
+  --include parts/diodes.inc=spice-core/examples/includes/parts/diodes.inc \
+  spice-core/examples/includes/clamp.cir
 ```
 
-The rail settles at 5.140889 V. A name on the left matches the path in the
-deck. An include that you did not bind is an error, even if the file exists.
+The rail settles at 5.140889 V. The name on the left is the include path
+resolved from the deck's directory. `parts/clamp.inc` asks for `diodes.inc`,
+so that text is bound as `parts/diodes.inc`. An include that you did not bind
+is an error, even if the file exists.
 See [supplied includes](ANALYSES.md#supplied-includes) for the limits. Combine `--strict` with
 `--workers N` in either order before the path or `-`.
 

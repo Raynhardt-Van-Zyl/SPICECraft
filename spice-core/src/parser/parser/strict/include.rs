@@ -83,16 +83,18 @@ fn keyword(card: &str) -> &str {
 }
 
 fn operand(card: &str) -> std::result::Result<&str, &'static str> {
-    let text = card.split_once(';').map_or(card, |(text, _)| text);
-    let text = text[keyword(card).len()..].trim();
+    let text = card[keyword(card).len()..].trim();
+    // Quotes protect a semicolon in the name. Outside them it starts a comment.
     for quote in ['"', '\''] {
         if let Some(rest) = text.strip_prefix(quote) {
             return rest
-                .strip_suffix(quote)
-                .filter(|name| !name.contains(quote))
+                .split_once(quote)
+                .filter(|(_, tail)| tail.is_empty() || tail.trim_start().starts_with(';'))
+                .map(|(name, _)| name)
                 .ok_or("has mismatched quotes");
         }
     }
+    let text = text.split_once(';').map_or(text, |(text, _)| text).trim();
     if text.is_empty() {
         return Err("needs a source name");
     }

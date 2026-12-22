@@ -35,7 +35,8 @@ rejects .CONTROL and any .INCLUDE without opening the file it names.
 
 Repeat --include NAME=FILE with --strict to supply the text for .INC and
 .INCLUDE cards. NAME is the path the deck uses, relative to the deck and
-with '/' separators. A name inside an included text is relative to that text.
+with '/' separators. It ends at the first '='. A name inside an included
+text is relative to that text.
 Each FILE comes from this command line. A deck cannot open any other file.
 
 Use --workers N for .AC, .STEP PARAM, .STEP TEMP and seeded Monte Carlo trials

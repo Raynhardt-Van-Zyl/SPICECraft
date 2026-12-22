@@ -75,22 +75,25 @@ fn main() -> spice_core::Result<()> {
 
 `parser::parse_prepared_netlist_strict_with_includes` returns the prepared
 deck instead. On the command line, bind each name to a file with
-`--strict --include NAME=FILE`. The [split clamp](spice-core/examples/includes/clamp.cir)
+`--strict --include NAME=FILE`. The first `=` ends the name, so a name that
+contains one needs the Rust API. The [split clamp](spice-core/examples/includes/clamp.cir)
 gives 5.140889 V, the same as one file with the parts pasted in.
 
 - A name is a case-sensitive relative path with `/` separators. The deck
   sits at a virtual root and a reference starts from the directory of the
   source that contains it. `.` and `..` are resolved as text. A name that
   leaves the root, an absolute path, a backslash or a drive letter fails.
-  Quote a name that contains spaces.
+  Quote a name that contains spaces or a semicolon.
 - Each card is replaced by its text at that position. The prepared deck is
   self-contained, so parameter and temperature trials work after
   `without_source_text()`. Supplied texts that no card names are ignored.
 - A `+` line cannot continue a card across the start or end of an include.
   A `.SUBCKT` must close in the source that opened it, and `.END` belongs
   in the deck. An include inside a definition can supply local models.
-- Errors name the source and its original line, followed by the chain of
-  include cards, as in `parts/z.inc:4: … (included from bench.cir:3)`.
+- Include errors and strict checks name the source and its original line,
+  followed by the chain of include cards, as in
+  `parts/z.inc:4: … (included from bench.cir:3)`. A malformed `.PARAM`,
+  device value or analysis card keeps its existing message without a line.
 - One deck can nest 16 levels, expand 1,024 include cards and add 1,000,000
   lines or 16 MiB of text, counting repeated texts each time. A cycle fails
   at the card that closes it.

@@ -187,6 +187,9 @@ fn unavailable_and_malformed_names_fail_at_the_card_without_reading_the_host() {
         ("'a b", "has mismatched quotes"),
         ("\"", "has mismatched quotes"),
         ("\"a\" b\"", "has mismatched quotes"),
+        ("\"a;b", "has mismatched quotes"),
+        ("\"a\"b", "has mismatched quotes"),
+        ("a;b.inc", "include source 'a' was not supplied"),
         ("''", "has an empty path component"),
         ("a b", "takes one source name"),
         ("a\"b", "takes one source name"),
@@ -209,6 +212,23 @@ fn unavailable_and_malformed_names_fail_at_the_card_without_reading_the_host() {
         message(parse_prepared_netlist_strict(".inc a.inc", DECK)),
         "bench.cir:1: external file access disabled for '.inc a.inc'"
     );
+}
+
+#[test]
+fn quotes_protect_a_semicolon_in_a_name_but_not_after_it() {
+    let parts = sources(&[("p/a;b.inc", "V1 a 0 1")]);
+    for card in [
+        "\"p/a;b.inc\"",
+        "'p/a;b.inc'",
+        "'p/a;b.inc';note",
+        "\"p/a;b.inc\" ; a \"quoted\" note",
+    ] {
+        assert_matches_flat(
+            &format!("R1 a 0 1k\n.inc {card}\n.op"),
+            &parts,
+            "R1 a 0 1k\nV1 a 0 1\n.op",
+        );
+    }
 }
 
 #[test]
