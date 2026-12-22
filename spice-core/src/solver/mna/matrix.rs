@@ -10,9 +10,12 @@ use crate::circuit::{Circuit, ElementState};
 use crate::solver::SparseSolver;
 use crate::stamping::{ComplexEquationSystem, EquationSystem};
 use crate::{Result, SpicError};
-use nalgebra::DVector;
+use nalgebra::{DVector, Dyn, LU};
 use num_complex::Complex64;
 use std::collections::HashMap;
+
+#[cfg(test)]
+mod fixed_dc_tests;
 
 // Allocate every named branch before resolving controls, independent of the
 // netlist order. Unnamed CCVS sensing uses the resistive companion instead.
@@ -82,6 +85,59 @@ pub struct MNAMatrix {
     pub config: SolverConfig,
     sparse_solver: Option<SparseSolver>,
     stamp_error: Option<String>,
+}
+
+type SparseSolve = Box<dyn Fn(&DVector<f64>) -> DVector<f64>>;
+
+enum RealFactor {
+    Dense(LU<f64, Dyn, Dyn>),
+    Sparse(SparseSolve),
+}
+
+impl RealFactor {
+    fn new(equations: &EquationSystem, sparse: Option<&mut SparseSolver>) -> Result<Self> {
+        #[cfg(test)]
+        fixed_dc_tests::count_factorization();
+        if let Some(solver) = sparse {
+            let solve =
+                solver.factor_real_entries(equations.num_nodes, equations.sparse_entries())?;
+            Ok(Self::Sparse(Box::new(solve)))
+        } else {
+            Ok(Self::Dense(equations.dense_matrix().lu()))
+        }
+    }
+
+    fn solve(&self, rhs: &DVector<f64>) -> Result<DVector<f64>> {
+        match self {
+            Self::Dense(lu) => lu.solve(rhs).ok_or(SpicError::SingularMatrix),
+            Self::Sparse(solve) => Ok(solve(rhs)),
+        }
+    }
+}
+
+/// A numeric LU can serve more than one drive only while the stamped
+/// coefficients are fixed. This borrow permits changes to the RHS alone.
+pub(crate) struct FixedDc<'a> {
+    matrix: &'a mut MNAMatrix,
+    factor: Option<RealFactor>,
+}
+
+impl FixedDc<'_> {
+    pub(crate) fn matrix(&self) -> &MNAMatrix {
+        self.matrix
+    }
+
+    pub(crate) fn rhs_mut(&mut self) -> &mut [f64] {
+        self.matrix.eq.rhs.as_mut_slice()
+    }
+
+    pub(crate) fn solve(&mut self) -> Result<DVector<f64>> {
+        let sparse = self
+            .matrix
+            .config
+            .should_use_sparse(self.matrix.eq.num_nodes);
+        self.matrix.solve_real(sparse, &mut self.factor)
+    }
 }
 
 impl MNAMatrix {
@@ -228,7 +284,14 @@ impl MNAMatrix {
 
     /// Solve and verify the real DC equations with the configured backend.
     pub fn solve_dc(&mut self) -> Result<DVector<f64>> {
-        self.solve_real(self.config.should_use_sparse(self.eq.num_nodes))
+        self.fixed_dc().solve()
+    }
+
+    pub(crate) fn fixed_dc(&mut self) -> FixedDc<'_> {
+        FixedDc {
+            matrix: self,
+            factor: None,
+        }
     }
 
     pub(crate) fn solve_dc_trial(&mut self) -> Result<DVector<f64>> {
@@ -237,10 +300,14 @@ impl MNAMatrix {
 
     /// Solve and verify the real DC equations with the sparse backend.
     pub fn solve_dc_sparse(&mut self) -> Result<DVector<f64>> {
-        self.solve_real(true)
+        self.solve_real(true, &mut None)
     }
 
-    fn solve_real(&mut self, sparse: bool) -> Result<DVector<f64>> {
+    fn solve_real(
+        &mut self,
+        sparse: bool,
+        factor: &mut Option<RealFactor>,
+    ) -> Result<DVector<f64>> {
         if let Some(message) = &self.stamp_error {
             return Err(crate::SpicError::Analysis(message.clone()));
         }
@@ -251,7 +318,9 @@ impl MNAMatrix {
             return Ok(DVector::zeros(0));
         }
 
-        if sparse {
+        #[cfg(test)]
+        fixed_dc_tests::count_drive();
+        let mut solver = if sparse {
             let solver = self
                 .sparse_solver
                 .get_or_insert_with(|| SparseSolver::new(size));
@@ -259,21 +328,16 @@ impl MNAMatrix {
             if solver.n() != size {
                 solver.invalidate();
             }
-            let solve = solver.factor_real_entries(size, original.sparse_entries())?;
-            solve_real_verified(
-                original,
-                move |rhs| Ok(solve(rhs)),
-                |scaled| solver.solve_real_entries(size, scaled.sparse_entries(), &scaled.rhs),
-            )
+            Some(solver)
         } else {
-            let factor = |input: &EquationSystem| {
-                let lu = input.dense_matrix().lu();
-                move |rhs: &DVector<f64>| lu.solve(rhs).ok_or(SpicError::SingularMatrix)
-            };
-            solve_real_verified(original, factor(original), |scaled| {
-                factor(scaled)(&scaled.rhs)
-            })
+            None
+        };
+        if factor.is_none() {
+            *factor = Some(RealFactor::new(original, solver.as_deref_mut())?);
         }
+        solve_real_verified(original, factor, |scaled| {
+            RealFactor::new(scaled, solver)?.solve(&scaled.rhs)
+        })
     }
 
     pub fn invalidate_sparse(&mut self) {
@@ -289,12 +353,13 @@ impl MNAMatrix {
 
 fn solve_real_verified(
     original: &EquationSystem,
-    solve: impl Fn(&DVector<f64>) -> Result<DVector<f64>>,
+    factor: &mut Option<RealFactor>,
     solve_scaled: impl FnOnce(&EquationSystem) -> Result<DVector<f64>>,
 ) -> Result<DVector<f64>> {
     solve_verified(
         &original.rhs,
-        solve,
+        factor,
+        RealFactor::solve,
         |x| real_residual::verify_candidate(original, x),
         |x| real_residual::correction_rhs(original, x),
         || solve_scaled(&equilibrate(original)?).ok(),
@@ -307,21 +372,24 @@ fn solve_ac_verified(
 ) -> Result<DVector<Complex64>> {
     solve_verified(
         &original.rhs,
-        solve,
+        &mut Some(solve),
+        |solve, rhs| solve(rhs),
         |x| real_residual::verify_ac_candidate(original, x),
         |x| real_residual::ac_correction_rhs(original, x),
         || None,
     )
 }
 
-fn solve_verified<T: nalgebra::ComplexField>(
+fn solve_verified<T: nalgebra::ComplexField, F>(
     rhs: &DVector<T>,
-    solve: impl Fn(&DVector<T>) -> Result<DVector<T>>,
+    factor: &mut Option<F>,
+    solve: impl Fn(&F, &DVector<T>) -> Result<DVector<T>>,
     verify: impl Fn(&mut DVector<T>) -> Result<()>,
     correction_rhs: impl Fn(&DVector<T>) -> Option<DVector<T>>,
     fallback: impl FnOnce() -> Option<DVector<T>>,
 ) -> Result<DVector<T>> {
-    let mut solution = solve(rhs)?;
+    let lu = factor.as_ref().expect("factorized before verification");
+    let mut solution = solve(lu, rhs)?;
     let Err(error) = verify(&mut solution) else {
         return Ok(solution);
     };
@@ -338,7 +406,7 @@ fn solve_verified<T: nalgebra::ComplexField>(
         let Some(residual) = correction_rhs(&solution) else {
             break;
         };
-        let Ok(delta) = solve(&residual) else {
+        let Ok(delta) = solve(lu, &residual) else {
             break;
         };
         if delta.len() != rhs.len() || delta.iter().any(|value| !value.is_finite()) {
@@ -353,8 +421,9 @@ fn solve_verified<T: nalgebra::ComplexField>(
             return Ok(solution);
         }
     }
-    // Release the original LU before building another factorization.
-    drop(solve);
+    // Release the original LU before retrying. Row scaling depends on the
+    // current RHS, so the scaled factors must never serve another drive.
+    *factor = None;
     if let Some(mut candidate) = fallback() {
         if verify(&mut candidate).is_ok() {
             return Ok(candidate);

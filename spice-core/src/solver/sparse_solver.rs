@@ -85,12 +85,12 @@ impl SparseSolver {
         self.solve_entries(n, entries, rhs)
     }
 
-    /// Keep the numeric LU local to a single real solve and its corrections.
+    /// The owned numeric LU is valid only for these exact coefficients.
     pub(super) fn factor_real_entries<I>(
         &mut self,
         n: usize,
         entries: I,
-    ) -> crate::Result<impl Fn(&DVector<f64>) -> DVector<f64>>
+    ) -> crate::Result<impl Fn(&DVector<f64>) -> DVector<f64> + 'static>
     where
         I: IntoIterator<Item = (usize, usize, f64)>,
     {
@@ -148,7 +148,7 @@ impl SparseSolver {
         &mut self,
         n: usize,
         entries: I,
-    ) -> crate::Result<impl Fn(&DVector<T>) -> DVector<T>>
+    ) -> crate::Result<impl Fn(&DVector<T>) -> DVector<T> + 'static>
     where
         T: ComplexField + num_traits::Zero + Copy + PartialEq + nalgebra::Scalar,
         I: IntoIterator<Item = (usize, usize, T)>,

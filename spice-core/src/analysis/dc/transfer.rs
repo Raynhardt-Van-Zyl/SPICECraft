@@ -118,21 +118,22 @@ impl TransferFunctionAnalysis {
         };
         let (_, state) = dc.operating_point_state(circuit)?;
         let mut matrix = MNAMatrix::stamp_operating_point(circuit, &state);
-        let response = input.drive(&mut matrix)?;
-        let input_impedance = input.impedance(&matrix, &response)?;
+        let mut system = matrix.fixed_dc();
+        let response = input.drive_fixed(&mut system)?;
+        let input_impedance = input.impedance(system.matrix(), &response)?;
         if !input_impedance.is_finite() {
             return Err(SpicError::Analysis(format!(
                 "Non-finite input impedance at '{input_source}'"
             )));
         }
-        let gain = output.measure(&matrix, &response)?;
+        let gain = output.measure(system.matrix(), &response)?;
         let output_impedance = if input == output {
             input_impedance
         } else if matches!(output, Port::Nodes(p, n) if p == n) {
             0.0
         } else {
-            let test = output.drive(&mut matrix)?;
-            output.impedance(&matrix, &test)?
+            let test = output.drive_fixed(&mut system)?;
+            output.impedance(system.matrix(), &test)?
         };
         if !gain.is_finite() || !output_impedance.is_finite() {
             return Err(SpicError::Analysis(format!(
