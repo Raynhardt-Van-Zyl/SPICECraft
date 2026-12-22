@@ -173,8 +173,13 @@ impl Diode {
         let (is, nvt) = self.junction_parameters();
         let previous = old.map_or_else(|| junction::initial_bias(is, nvt), |d| d.voltage);
         if let Some(b) = self.breakdown((is, nvt)).filter(|b| raw < -b.knee) {
-            let limited = junction::limit_forward(-raw - b.knee, -previous - b.knee, is, b.scale);
-            return -b.knee - limited;
+            let excess = -raw - b.knee;
+            let limited = junction::limit_forward(excess, -previous - b.knee, is, b.scale);
+            return if limited == excess {
+                raw
+            } else {
+                -b.knee - limited
+            };
         }
         junction::limit_forward(raw, previous, is, nvt)
     }
