@@ -629,7 +629,7 @@ See the [AC tests](spice-core/tests/integration_ac_verification.rs).
 [Affine behavioral sources](spice-core/tests/integration_behavioral_ac.rs) contribute
 their linear coefficients to the AC matrix. DC offsets affect the bias but contribute
 no AC drive. Signed current references support independent voltage sources, inductors,
-E and named H branches and behavioral voltage sources with live references. Ideal affine sources transfer
+E and named H branches and stationary behavioral voltage sources. Ideal affine sources transfer
 noise and can change poles and zeros through feedback. Expressions combining time with
 live references are unsupported in AC.
 
@@ -1072,8 +1072,11 @@ The session saves each requested branch once alongside the voltages.
 Use `AnalysisRequest::Infer` for these reports. Standalone `DCSweepResult`
 and `TransientResult` contain only voltages and their coordinates. The
 [branch types listed for AC](#ac-branch-currents) work in both analyses.
-Transient reports also accept scalar and time-only behavioral voltage
-sources, which have no named current in DC or AC.
+A scalar behavioral voltage source has a signed branch current in DC and
+transient reports. A time-only source uses its value at time zero in DC.
+The scalar model keeps a 1 µΩ series resistor. In an equivalent circuit
+with an ideal source followed by that resistor, measure the current into
+the ideal source's positive terminal.
 
 ### Measuring DC and AC sweeps
 
@@ -1121,7 +1124,11 @@ Any of these probes can share a `FIND … WHEN` request with a voltage probe.
 
 Current flows into the first terminal of the named branch. AC reports
 can read independent voltage sources, inductors, E sources, H sources with
-named controls and behavioral voltage sources with live references.
+named controls and stationary behavioral voltage sources. For a scalar
+behavioral voltage the constant offset supplies no AC excitation. An
+external drive can still send AC current through its 1 µΩ resistance.
+Time-only behavioral voltages retain their passive AC equivalent without
+a named branch.
 Names are case-insensitive and can include a subcircuit path such as
 `I(Xstage.Eamp)`. To measure a resistor current, insert a 0 V source
 in series and probe its current. An unavailable branch fails the report.

@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 126 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,806 scalar
+The 127 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,810 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -95,6 +95,7 @@ control commands or output conventions.
 | RC ladder output and equivalent input noise from 10 Hz to 100 kHz | 1 ppm relative in V/√Hz or A/√Hz |
 | RC ladder transfer for voltage and current inputs over the same frequencies | 1e−8 relative per complex component in V/V or V/A |
 | Flat and nested E, G, F and H sources in DC, AC at 1 kHz and transient analysis | 20 nV per output component and 2 pA per AC sense current component |
+| Scalar behavioral voltage and explicit series equivalent | 1 fV absolute on DC voltage and 0.1 nA on DC current and each AC current component |
 | E source with a 1 µΩ load, including its signed AC branch current | 1e−8 relative per DC, AC and transient component |
 | Affine voltage source with current feedback at 200 Hz | 2 nV on output voltage and 2 pA on sense current, per component |
 | RLC conjugate poles, RC ladder poles and finite zero | Larger of 1e−6 rad/s and 1e−7 relative per component |
@@ -400,6 +401,13 @@ even a small output resistance measurable. A 1 µV DC input must produce
 2 µV across the load. At 1 kHz the same input amplitude has a 45° phase
 shift and the source supplies 2 A peak. The transient input changes from
 2 µV to −1 µV between 1 µs and 2 µs.
+
+The scalar behavioral voltage check uses a 2 µV offset and a 1 µΩ feed
+resistor. The reference deck represents the SPICECraft model with an ideal
+2 µV source in series with another 1 µΩ resistor. With zero DC feed, the
+source delivers 1 A. The 2 µV AC feed at 45° instead sends 1 A into the
+source. The test compares output voltage and all three signed current
+components. It qualifies the series model only.
 
 ## Explicit temperature
 

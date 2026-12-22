@@ -460,3 +460,55 @@ fn parameter_sweep_refuses_stale_behavioral_parameter_snapshots() {
     );
     assert_eq!(params["GAIN"], 3.0);
 }
+
+#[test]
+fn scalar_branches_keep_current_sign_and_series_resistance_at_dc() {
+    for (source, sign) in [("out 0 V={2+TIME}", -1.), ("0 out V=-2", 1.)] {
+        let circuit = parse_netlist(&format!(
+            "Bprobe copy 0 V={{1u*I(Bsupply)}}\nBsupply {source}\nRload out 0 1u\n"
+        ))
+        .unwrap();
+        let out = circuit.get_node_index("out").unwrap() - 1;
+        let copy = circuit.get_node_index("copy").unwrap() - 1;
+        for sparse in [false, true] {
+            let mut mna = MNAMatrix::stamp_dc(&circuit);
+            let full = if sparse {
+                mna.solve_dc_sparse()
+            } else {
+                mna.solve_dc()
+            }
+            .unwrap();
+            close(full[out], 1., 1e-10);
+            close(full[copy], sign, 1e-10);
+            close(
+                mna.branch_current_solution(&full)["bsupply"],
+                sign * 1e6,
+                1e-4,
+            );
+        }
+    }
+}
+
+#[test]
+fn scalar_voltage_keeps_finite_final_values_before_branch_extraction() {
+    for (expr, expected) in [("IF(q,SQRT(q-1),2)", 2.), ("1+1e-250*1e-90", 1.)] {
+        let circuit =
+            parse_netlist(&format!(".param q=0\nB1 out 0 V={{{expr}}}\nR1 out 0 1k\n")).unwrap();
+        let mut matrix = MNAMatrix::stamp_dc(&circuit);
+        let solution = matrix.solve_dc().unwrap();
+        let conductance = 1e-3 + 1e-12;
+        let v = expected / (1. + 1e-6 * conductance);
+        close(solution[0], v, 1e-12);
+        close(
+            matrix.branch_current_solution(&solution)["b1"],
+            -v * conductance,
+            1e-14,
+        );
+        let point = spice_core::analysis::ACAnalysis::new(1., 1., 1)
+            .run(&circuit)
+            .unwrap()
+            .remove(0);
+        assert_eq!(point.voltages[0].norm(), 0.);
+        assert_eq!(point.branch_currents["b1"].norm(), 0.);
+    }
+}
