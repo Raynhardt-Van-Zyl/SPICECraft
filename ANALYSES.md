@@ -863,6 +863,37 @@ each `f64`. It checks the first sample before writing a header. A later
 calculation error leaves only complete earlier rows. An I/O failure can
 truncate a row. The CLI exits nonzero on a solver or probe error.
 
+### Transient step statistics
+
+`spicecraft --tran-stats file.cir` streams the ordinary all-node CSV and
+writes one space-separated line of counters to standard error. Add
+`--tran-probe` to select columns. Both forms require a single transient
+analysis without reports or a control block. A later failure can leave a
+partial CSV and the work counts up to the failure. Always check the exit
+status. A request that fails validation before integration has no counts.
+
+| Field | Meaning |
+| --- | --- |
+| `attempted` | Full intervals submitted, including retries |
+| `accepted` | Committed intervals, including those before the saved window |
+| `rejected` | Attempted minus accepted, including a terminal failed trial |
+| `startup_rejections` | Rejections caused by the passive startup error estimate |
+| `estimate_solves` | Additional private half steps attempted during startup |
+| `unavailable_estimates` | Optional estimates that could not be evaluated |
+| `startup_at_minimum` | The multi-storage adaptive startup accepted its first interval at or below the minimum step without a half-step check on that interval |
+
+The time-zero point adds no steps. Private estimates produce no rows and
+do not advance the accepted clock. A minimum-step flag indicates that
+the accepted interval went unchecked. It does not quantify voltage error.
+Check convergence using the [winding study](benchmarks/passive_mutual.md)
+as a guide.
+
+Rust callers can pass a mutable `TransientStepCounts` to
+`SimulationSession::visit_transient_with_counts`,
+`export::write_transient_csv_with_counts` or
+`export::write_transient_probe_csv_with_counts`. Each call resets the
+counts and leaves them available after early cancellation or failure.
+
 ## Transient and spectral analyses
 
 A transient run must reach its requested stop time. It allows 100,000 accepted steps

@@ -1,8 +1,11 @@
 //! Run a netlist or seeded DC study and write the result as CSV.
 use spice_core::{
-    analysis::{dc::voltage_source_loop, MonteCarloAnalysis, SweepExecutor},
+    analysis::{dc::voltage_source_loop, MonteCarloAnalysis, SweepExecutor, TransientStepCounts},
     engine::{AnalysisRequest, SimulationSession},
-    export::{write_ac_probe_csv, write_csv, write_seeded_trials_csv, write_transient_probe_csv},
+    export::{
+        write_ac_probe_csv, write_csv, write_seeded_trials_csv, write_transient_csv_with_counts,
+        write_transient_probe_csv, write_transient_probe_csv_with_counts,
+    },
     netlist::AnalysisSpec,
     SpicError,
 };
@@ -15,7 +18,8 @@ use std::{
 };
 
 const HELP: &str = "\
-Usage: spicecraft [--strict] [--workers N] [--ac-probe EXPR | --tran-probe EXPR]... <netlist.cir | ->
+Usage: spicecraft [--strict] [--workers N] [--ac-probe EXPR]... <netlist.cir | ->
+       spicecraft [--strict] [--workers N] [--tran-stats] [--tran-probe EXPR]... <netlist.cir | ->
        spicecraft [--strict] [--workers N] --monte-carlo NODE --runs N
                   --tolerance FRACTION --seed U64 [--upper-limit VOLTS] <netlist.cir | ->
 
@@ -36,6 +40,8 @@ Set --runs from 1 to 1000000, --tolerance to a nonnegative fraction
 
 Repeat --ac-probe EXPR for AC columns such as V(out), VP(out) or IR(V1).
 Repeat --tran-probe EXPR for transient V(out), V(in,out) or I(V1).
+Use --tran-stats to print step counts to stderr for a single .TRAN
+with or without selected columns. Keep reports in a separate run.
 Use one probe mode with one matching analysis and no reports.
 CSV rows stream in order. A late error can leave partial output.
 
@@ -75,6 +81,7 @@ struct Request<'a> {
     workers: usize,
     ac_probes: Vec<&'a str>,
     tran_probes: Vec<&'a str>,
+    tran_stats: bool,
     study: Option<TrialStudy<'a>>,
 }
 
@@ -159,6 +166,7 @@ impl<'a> Request<'a> {
                     | b"--strict"
                     | b"--ac-probe"
                     | b"--tran-probe"
+                    | b"--tran-stats"
                     | b"--monte-carlo"
                     | b"--runs"
                     | b"--seed"
@@ -171,12 +179,14 @@ impl<'a> Request<'a> {
         let mut trials = None;
         let mut ac_probes = Vec::new();
         let mut tran_probes = Vec::new();
+        let mut tran_stats = false;
         let mut strict = false;
         let mut workers = None;
         let mut options = options.iter();
         while let Some(option) = options.next() {
             match option.to_str() {
                 Some("--strict") if !strict => strict = true,
+                Some("--tran-stats") if !tran_stats => tran_stats = true,
                 Some(flag @ ("--ac-probe" | "--tran-probe")) => {
                     let expr = options
                         .next()
@@ -216,6 +226,11 @@ impl<'a> Request<'a> {
                 _ => return Err(HELP.into()),
             }
         }
+        if tran_stats && (!ac_probes.is_empty() || trials.is_some()) {
+            return Err(
+                "spicecraft: --tran-stats cannot be combined with AC probes or Monte Carlo".into(),
+            );
+        }
         if !ac_probes.is_empty() && !tran_probes.is_empty() {
             return Err("spicecraft: cannot combine --ac-probe and --tran-probe".into());
         }
@@ -229,6 +244,7 @@ impl<'a> Request<'a> {
             workers: workers.unwrap_or(1),
             ac_probes,
             tran_probes,
+            tran_stats,
         })
     }
 }
@@ -306,11 +322,47 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
     if !request.ac_probes.is_empty() {
         return write_ac_probe_csv(writer, &session, &request.ac_probes);
     }
-    if !request.tran_probes.is_empty() {
-        return write_transient_probe_csv(writer, &session, &request.tran_probes);
+    if request.tran_stats {
+        let mut counts = TransientStepCounts::default();
+        let result = if request.tran_probes.is_empty() {
+            write_transient_csv_with_counts(writer, &session, &mut counts)
+        } else {
+            write_transient_probe_csv_with_counts(
+                writer,
+                &session,
+                &request.tran_probes,
+                &mut counts,
+            )
+        };
+        // Publish actual work even after a late failure. Invalid probes and
+        // analyses fail before integration and have no step data to report.
+        if result.is_ok() || counts.attempted != 0 {
+            let report = write_step_counts(&mut io::stderr().lock(), &counts);
+            result.and(report)
+        } else {
+            result
+        }
+    } else if !request.tran_probes.is_empty() {
+        write_transient_probe_csv(writer, &session, &request.tran_probes)
+    } else {
+        let output = session
+            .run(AnalysisRequest::Infer)
+            .map_err(|error| simulation_error(&session, error))?;
+        write_csv(writer, &output)
     }
-    let output = session
-        .run(AnalysisRequest::Infer)
-        .map_err(|error| simulation_error(&session, error))?;
-    write_csv(writer, &output)
+}
+
+fn write_step_counts(writer: &mut impl Write, counts: &TransientStepCounts) -> io::Result<()> {
+    writeln!(
+        writer,
+        "transient attempted={} accepted={} rejected={} startup_rejections={} \
+         estimate_solves={} unavailable_estimates={} startup_at_minimum={}",
+        counts.attempted,
+        counts.accepted,
+        counts.rejected(),
+        counts.startup_rejections,
+        counts.estimate_solves,
+        counts.unavailable_estimates,
+        counts.startup_at_minimum,
+    )
 }
