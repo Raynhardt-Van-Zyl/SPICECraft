@@ -191,6 +191,33 @@ The engine holds the frequency grid (one `f64` per point), solver workspaces
 and at most one batch of result rows. A callback that keeps every row will
 still use memory proportional to the full trace.
 
+### Selected AC columns
+
+`export::write_ac_probe_csv(&mut writer, &session, &["V(out)", "IR(V1)"])`
+and the repeatable CLI option `--ac-probe EXPR` use the same projections as
+AC measurements. Use one `.AC` with no other analyses, reports or controls.
+Columns follow argument order after frequency in Hz. Use parentheses and
+quote each expression in the shell.
+
+| Voltage | Branch current | Quantity and unit |
+| --- | --- | --- |
+| `V(out)`, `VM(out)` | `I(V1)`, `IM(V1)` | Magnitude in V or A |
+| `VR(a,b)`, `VI(a,b)` | `IR(V1)`, `II(V1)` | Real or imaginary component in V or A |
+| `VP(out)` | `IP(V1)` | Principal phase in radians |
+| `VDB(out)` | `IDB(V1)` | 20 log₁₀ of magnitude relative to 1 V or 1 A |
+
+Any voltage projection can take two nodes. The solver subtracts their
+complex voltages before projection. A current needs a named MNA branch
+such as a voltage source. Its positive direction runs from the positive
+terminal to the negative terminal. Phase and dB are undefined at zero.
+The default full CSV still reports node phase in degrees.
+
+Each numeric column uses scientific notation with enough digits to read
+back the original `f64`. The writer checks a whole sample before emitting
+it, starting with the header and first sample. A later solver or projection
+error leaves a prefix. An I/O failure can truncate a row. Only the output
+is filtered. Each solve still checks the full system.
+
 ## DC sensitivity
 
 Use `.SENS` to find how one DC output changes with each independent supply

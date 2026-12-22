@@ -92,6 +92,23 @@ on the caller thread and stop when a probe crosses a threshold.
 See the [execution details](ANALYSES.md#sweep-workers) and
 [reproducible benchmarks](benchmarks/README.md).
 
+## Stream selected AC probes
+
+To process a long sweep as it runs, specify each desired column in order.
+This example emits output magnitude in volts, phase in radians and the real
+component of supply branch current in amperes.
+
+```sh
+target/release/spicecraft --strict --workers 4 \
+  --ac-probe 'V(out)' --ac-probe 'VP(out)' --ac-probe 'IR(V1)' \
+  spice-core/examples/rc_lowpass.cir
+```
+
+Use a deck with one `.AC` and no reports. A calculation error can leave
+earlier rows on standard output. Check the exit status before using a CSV
+as a complete sweep. See [probe syntax and units](ANALYSES.md#incremental-ac-results)
+and the [memory comparison](benchmarks/README.md#selected-ac-probes).
+
 ## Compare diode recovery times
 
 The [reverse recovery example](spice-core/examples/diode_recovery.cir) drives
