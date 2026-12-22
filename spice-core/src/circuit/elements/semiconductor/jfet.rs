@@ -355,20 +355,30 @@ impl JFET {
                 }
             }
         });
-        for (branch, voltage) in self.storage_at_bias(0, bias) {
-            let (_, c, _) = branch.linearize(voltage, 0.0);
-            eq.stamp_capacitor(branch.p, branch.n, omega * c);
+        for (p, n, c) in self.ac_capacitances([bias.vgs, bias.vgd]) {
+            eq.stamp_capacitor(p, n, omega * c);
         }
+    }
+
+    /// Physical GS and GD tangents, in the order of the ordinary AC stamp.
+    pub(crate) fn ac_capacitances(
+        &self,
+        gate: [f64; 2],
+    ) -> impl Iterator<Item = (usize, usize, f64)> {
+        self.storage_at_bias(0, gate).map(|(branch, voltage)| {
+            let (_, c, _) = branch.linearize(voltage, 0.0);
+            (branch.p, branch.n, c)
+        })
     }
 
     fn storage_at_bias(
         &self,
         id: usize,
-        bias: Bias,
+        gate: [f64; 2],
     ) -> impl Iterator<Item = (JunctionBranch, f64)> {
         self.junction_capacitors(id)
             .into_iter()
-            .zip([bias.vgs, bias.vgd])
+            .zip(gate)
             .filter(|(branch, _)| branch.active())
     }
 }
@@ -433,7 +443,7 @@ impl Element for JFET {
     ) -> crate::Result<()> {
         let tangent = self.bias(bias, Some(id));
         self.stamp_real(eq, tangent);
-        for (branch, voltage) in self.storage_at_bias(id, tangent) {
+        for (branch, voltage) in self.storage_at_bias(id, [tangent.vgs, tangent.vgd]) {
             branch.stamp(eq, dt, accepted, voltage, 0.0);
         }
         Ok(())
