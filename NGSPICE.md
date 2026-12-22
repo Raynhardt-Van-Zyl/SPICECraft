@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 120 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,772 scalar
+The 121 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,774 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -59,6 +59,7 @@ control commands or output conventions.
 | Forward-biased NJF and PJF gate junctions | 2 µV absolute on DC bias and 5 ppm on AC voltage at 1 kHz |
 | Strong forward gate bias at −180, −150 and 27 °C, 56 voltage samples | 2 µV absolute for DC and transient, 1 ppm relative for AC |
 | NJF and PJF with `.TEMP` at −40, 85 and 125 °C | 1 µV on DC output, 1 ppm per complex gain component at 1 kHz and 10 ppm on signed gate currents |
+| Current-driven MOS1 follower, DC drain and source voltages | 1 nV absolute |
 | MOS1 output voltage at −20, 20, 60 and 100 °C | 1 µV absolute through 60 °C and 5 µV at 100 °C |
 | MOS1 output voltage at 0, 0.5 and 1 V reverse body bias | 1 µV absolute |
 | MOS1 gate and body gains at 1 Hz and 27 °C | 1 ppm relative on signed real gain |
