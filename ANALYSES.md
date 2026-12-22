@@ -98,8 +98,9 @@ series with the branch to measure, with its positive terminal on the incoming si
 | `CSW` for `W` elements | `RON`, `ROFF`, `IT` in amperes | 1 Ω, 1 TΩ, 0 A |
 
 A switch conducts through `RON` when its control exceeds the threshold. At exactly the
-threshold it stays off, while ngspice conducts, so a switch with the default threshold
-and an idle control differs. Set a positive `VT` or `IT` to avoid the tie. Strict input
+threshold it stays off, while ngspice conducts in an operating point, so a switch with
+the default threshold and an idle control differs. Set a positive `VT` or `IT` to avoid
+the tie. Strict input
 refuses `IT` on `SW` and `VT` on `CSW`.
 
 When a DC operating point returns `SpicError::SingularMatrix`, the CLI checks
