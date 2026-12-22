@@ -28,7 +28,8 @@ use crate::{
         measure::BranchTraces, ACAnalysis, ACResult, DCAnalysis, DCSweepAnalysis,
         DistortionAnalysis, FourierAnalysis, MonteCarloAnalysis, NoiseAnalysis, ParamSweepAnalysis,
         PoleZeroAnalysis, SeededMonteCarloResult, SensitivityAnalysis, SweepExecutor,
-        TransferFunctionAnalysis, TransientAnalysis, TransientSample, WorstCaseAnalysis,
+        TransferFunctionAnalysis, TransientAnalysis, TransientSample, TransientStepCounts,
+        WorstCaseAnalysis,
     },
     circuit::Circuit,
     export::{CsvExporter, RawFileWriter},
@@ -260,9 +261,32 @@ impl SimulationSession {
         request: AnalysisRequest,
         visit: impl FnMut(TransientSample<'_>) -> Result<ControlFlow<()>>,
     ) -> Result<ControlFlow<()>> {
+        self.visit_transient_with_counts(request, &mut TransientStepCounts::default(), visit)
+    }
+
+    /// Like [`Self::visit_transient`], recording transient work for this call.
+    ///
+    /// Resets `counts` before validating the request. Counts include intervals
+    /// before the saved window and remain available after cancellation or an
+    /// error. A committed interval counts even if its callback fails. See
+    /// [`TransientStepCounts::startup_at_minimum`] for an indication that the
+    /// controller skipped the first accepted step's private error estimate.
+    pub fn visit_transient_with_counts(
+        &self,
+        request: AnalysisRequest,
+        counts: &mut TransientStepCounts,
+        visit: impl FnMut(TransientSample<'_>) -> Result<ControlFlow<()>>,
+    ) -> Result<ControlFlow<()>> {
+        *counts = TransientStepCounts::default();
         let run = request.transient_run()?;
-        run.analysis
-            .visit_window(&self.circuit, run.start, run.max_step, run.startup, visit)
+        run.analysis.visit_window_with_counts(
+            &self.circuit,
+            run.start,
+            run.max_step,
+            run.startup,
+            counts,
+            visit,
+        )
     }
 
     /// Visit verified AC points in frequency order without retaining a trace.

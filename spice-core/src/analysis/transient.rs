@@ -277,6 +277,11 @@ pub struct TransientStepCounts {
     pub estimate_solves: usize,
     /// Optional estimates that could not be evaluated for an otherwise valid step.
     pub unavailable_estimates: usize,
+    /// Adaptive UIC for a passive network with multiple storage elements
+    /// accepted its first interval at or below the configured minimum step.
+    /// The controller skipped the private error estimate for that interval.
+    /// This flag describes the step selection and makes no accuracy claim.
+    pub startup_at_minimum: bool,
 }
 
 impl TransientStepCounts {
@@ -666,6 +671,9 @@ impl TransientAnalysis {
                 }
             }
 
+            if counts.accepted == 0 {
+                counts.startup_at_minimum = passive.is_some() && step_dt <= controller.min_timestep;
+            }
             counts.accepted += 1;
             if t >= start_time && visit(&solution_old, &state)?.is_break() {
                 return Ok(ControlFlow::Break(()));
