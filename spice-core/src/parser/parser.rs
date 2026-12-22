@@ -241,6 +241,15 @@ fn looks_like_title_line(line: &str, params: &HashMap<String, f64>) -> bool {
         Bjt => return fields.len() < 5,
         Jfet => return fields.len() < 4,
         LossyTransmissionLine => return fields.len() < 5,
+        // Two winding names identify a K card even if its coefficient is
+        // missing or misspelled and none of the names contains a digit.
+        MutualInductor
+            if fields
+                .get(1..3)
+                .is_some_and(|coils| coils.iter().all(|name| name.starts_with(['L', 'l']))) =>
+        {
+            return false;
+        }
         CurrentControlledCurrentSource | CurrentControlledVoltageSource => 4,
         VoltageControlledVoltageSource | VoltageControlledCurrentSource => 5,
         Resistor | Capacitor | Inductor | MutualInductor | BehavioralSource | VoltageSource
@@ -432,11 +441,14 @@ fn component_payload(
                 length: line_params.length,
             }
         }
-        ComponentKind::MutualInductor if fields.len() >= 4 => ComponentPayload::MutualInductor {
-            primary: fields[1].to_string(),
-            secondary: fields[2].to_string(),
-            coupling: NetlistParser::eval_param_value(fields[3], parameters),
-        },
+        ComponentKind::MutualInductor => {
+            let coupling = NetlistParser::parse_coupling(fields, parameters)?;
+            ComponentPayload::MutualInductor {
+                primary: fields[1].to_string(),
+                secondary: fields[2].to_string(),
+                coupling,
+            }
+        }
         _ => ComponentPayload::Raw,
     })
 }

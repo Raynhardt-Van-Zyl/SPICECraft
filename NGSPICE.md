@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 121 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,776 scalar
+The 122 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,778 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -97,6 +97,7 @@ control commands or output conventions.
 | NJF and PJF charge redistribution at 27 and 85 °C, eight gate samples per circuit | 5 µV absolute |
 | Diode-clamped RC pulse, 7 samples during charging, clamping and discharge | 10 µV absolute |
 | Antiparallel diode clipper, 12 samples with ±10 V drive | 10 µV absolute |
+| Two coupled 1 mH windings, `K={0.5 + 0.3}`, real and imaginary secondary voltage at 1 kHz | 20 pV absolute |
 | Two coupled 1 mH windings with 10 Ω resistors, 6 samples | 5 µV absolute |
 
 The linear tests allow for SPICECraft's 1 pS node shunts. The semiconductor tests

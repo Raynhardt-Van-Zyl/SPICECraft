@@ -178,6 +178,30 @@ impl<'a> super::NetlistParser<'a> {
         ))
     }
 
+    pub(crate) fn parse_coupling(
+        parts: &[&str],
+        params: &HashMap<String, f64>,
+    ) -> crate::Result<f64> {
+        let name = parts[0];
+        if parts.len() < 4 {
+            return Err(crate::SpicError::Parse(format!(
+                "'{name}' requires two inductor names and a coupling coefficient"
+            )));
+        }
+        let operand = parts[3..].join(" ");
+        let coupling = Self::scalar_value(&operand, params).map_err(|error| {
+            crate::SpicError::Parse(format!(
+                "invalid coupling '{operand}' for '{name}': {error}"
+            ))
+        })?;
+        if !(-1.0..=1.0).contains(&coupling) {
+            return Err(crate::SpicError::Parse(format!(
+                "coupling '{operand}' for '{name}' must be between -1 and 1"
+            )));
+        }
+        Ok(coupling)
+    }
+
     pub(crate) fn parse_controlled_gain(
         parts: &[&str],
         start: usize,
