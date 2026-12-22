@@ -1105,9 +1105,25 @@ variable grids and multimode circuits. The
 for each method.
 
 The passive startup checks apply to native positive R, L and C elements
-with constant independent drives. Mutual couplings, waveform sources,
-custom devices, controlled sources and nonlinear devices keep the usual
-controller and source events. The single-storage DC estimate skips ideal
+with constant independent drives. Disjoint pairs of coupled inductors also
+qualify when the stored mutual inductance agrees with both live winding
+values and remains strictly below perfect coupling in magnitude. The
+controller tracks each winding current separately, so nearly cancelling
+fluxes cannot hide a fast change in current. The weighted coordinates omit
+mutual energy and serve only as step control signals.
+
+The [winding study](benchmarks/passive_mutual.md) covers both signs of
+coupling and a shorted secondary. At `|K| = 0.99`, two equally loaded
+1 mH windings with 1 kΩ terminations have modes at 10 ns and 1.99 µs.
+Near unity, even the default minimum step can be too long. At
+`|K| = 0.9999` the fast mode lasts 100 ps, so starting at 20 ns with
+a 20 ps minimum leads to about 7.3 mV peak error on a 1 V drive. Reduce
+the initial step or set a smaller `timestep_controller.min_timestep` and
+check convergence at successively finer resolutions.
+
+Overlapping pairs, ideal coupling, inconsistent winding values, waveform
+sources, custom devices, controlled sources and nonlinear devices keep the
+usual controller and source events. The single-storage DC estimate skips ideal
 voltage clamps, ports without a DC return to ground and unreliable test
 solves. The ordinary minimum step can limit accuracy. Fixed grids, disabled
 growth, `reltol ≥ 1` and an explicit `max_step` keep the requested startup
