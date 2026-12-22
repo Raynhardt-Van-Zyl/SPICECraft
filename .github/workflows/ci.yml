@@ -58,5 +58,10 @@ jobs:
           done
           cmp target/rc-1.svg target/rc-4.svg
       - run: cargo test --locked --workspace --doc
+      - name: Check the experimental triangular AC solve and phasor comparisons
+        run: |
+          cargo test --locked -p spice-core --features experimental-ac-scalar --lib \
+            --test compiled_ac --test compiled_fet_ac --test compiled_diode_ac
+          python3 -B -m unittest discover -s benchmarks -p test_ac_compare.py
       - name: Exercise the optional sparse DC block solve
         run: cargo test --locked -p spice-core --features experimental-dc-batch --test integration_dc_source_reuse
