@@ -11,6 +11,8 @@ mod fets;
 mod partition;
 #[cfg(test)]
 mod profile;
+#[cfg(feature = "experimental-ac-scalar")]
+mod scalar;
 
 use super::{matrix::solve_ac_verified, real_residual::AcSystem, MNAMatrixComplex, SolverConfig};
 use crate::{
@@ -32,6 +34,8 @@ use std::any::TypeId;
 pub(crate) struct AcPlan {
     pub(crate) equations: ComplexEquationSystem,
     columns: CachedSymbolic,
+    #[cfg(feature = "experimental-ac-scalar")]
+    scalar: Option<scalar::ScalarPlan>,
     base: Vec<Complex64>,
     // Slot and signed coefficient of jω in the stamped matrix.
     reactive_slots: Vec<(usize, f64)>,
@@ -265,6 +269,8 @@ impl AcPlan {
         let columns = CachedSymbolic::for_columns(nodes, starts, rows).ok()?;
         Some(Self {
             equations,
+            #[cfg(feature = "experimental-ac-scalar")]
+            scalar: scalar::ScalarPlan::compile(columns.pattern()),
             columns,
             base,
             reactive_slots,
@@ -302,6 +308,15 @@ impl AcPlan {
             plan: self,
             values: &values,
         };
+        #[cfg(feature = "experimental-ac-scalar")]
+        if let Some(scalar) = &self.scalar {
+            // A failed shortcut must never replace an ordinary solution or
+            // diagnostic. This includes a pivot that vanished at this point.
+            if let Ok(solution) = scalar.solve(&point) {
+                return Ok(solution);
+            }
+        }
+
         // The structural pattern includes reactive slots even at DC. Factoring
         // explicit zeros can change the ordering and move a floating common
         // mode. Match the ordinary solver's active coordinates exactly when
@@ -335,4 +350,15 @@ impl AcSystem for Point<'_> {
         // The compiled layout already traverses columns in order.
         self.sparse_entries()
     }
+}
+
+// Normalize before complex division so squaring the pivot neither
+// overflows nor underflows. Callers exclude zero pivots.
+#[cfg(any(test, feature = "experimental-ac-scalar"))]
+fn divide(rhs: Complex64, pivot: Complex64) -> Complex64 {
+    if pivot.im == 0. {
+        return rhs / pivot.re;
+    }
+    let scale = pivot.re.abs().max(pivot.im.abs());
+    (rhs / scale) / (pivot / scale)
 }

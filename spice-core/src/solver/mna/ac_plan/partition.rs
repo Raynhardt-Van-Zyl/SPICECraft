@@ -33,7 +33,7 @@ struct Block {
 
 impl<'a> PartitionPlan<'a> {
     pub(super) fn compile(plan: &'a AcPlan) -> Option<Self> {
-        let pattern = plan.columns.profile_pattern();
+        let pattern = plan.columns.pattern();
         let partition = blocks::analyze(pattern)?;
         // Ideal voltage constraints often match off the diagonal. Invert
         // the matching to find the equations belonging to each set of columns.
@@ -201,16 +201,6 @@ impl Level {
     }
 }
 
-// Normalize before complex division so squaring the pivot neither
-// overflows nor underflows. The inactive-slot check excludes zero pivots.
-fn divide(rhs: Complex64, pivot: Complex64) -> Complex64 {
-    if pivot.im == 0. {
-        return rhs / pivot.re;
-    }
-    let scale = pivot.re.abs().max(pivot.im.abs());
-    (rhs / scale) / (pivot / scale)
-}
-
 #[test]
 fn matched_source_drives_scalars_and_noncontiguous_blocks_in_parallel() {
     // Allocate both arms' input nodes before their output nodes. Each
@@ -264,6 +254,8 @@ fn matched_source_drives_scalars_and_noncontiguous_blocks_in_parallel() {
 fn inactive_slots_and_singular_numeric_blocks_decline() {
     let mut plan = AcPlan {
         equations: ComplexEquationSystem::new(2),
+        #[cfg(feature = "experimental-ac-scalar")]
+        scalar: None,
         columns: CachedSymbolic::for_columns(2, vec![0, 2, 4], vec![0, 1, 0, 1]).unwrap(),
         base: vec![Complex64::ONE; 4],
         reactive_slots: vec![],
