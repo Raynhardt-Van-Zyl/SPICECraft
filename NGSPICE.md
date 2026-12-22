@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 125 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,790 scalar
+The 126 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,806 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -104,6 +104,7 @@ control commands or output conventions.
 | Diode `.DISTO` with LIN, DEC and OCT sweeps and explicit `DISTOF1` sources | 1e−12 relative on frequency and 100 ppm on each harmonic peak amplitude |
 | NJF and PJF `.DISTO` in saturation and the ohmic region | 1e−12 relative on frequency and 1 ppm on each harmonic peak amplitude |
 | RC voltage after charging for 1 ms | 0.1 mV absolute |
+| Single RC and RL charging and discharge with a coarse `.TRAN 1u 10u UIC`, 16 voltages | 1 µV absolute |
 | RC and RL startup in `.TRAN` with and without `UIC`, 96 voltage samples | 5 µV absolute |
 | Node voltages specified by `.IC`, two `.OP` and 40 transient samples | 10 nV for `.OP`, 5 µV for `.TRAN` |
 | Reverse-biased diode with `.IC`, `UIC` and 500 Ω series resistance, four terminal voltages | 10 nV absolute |
@@ -778,6 +779,12 @@ voltage holds at 3.5 V until oscillation and damping begin at 100 µs. The
 test compares samples at 99 and 101 µs and checks the exact delay against
 the formula to avoid interpolating across the change in slope. A subsequent
 operating point still gives 4 V.
+
+The single RC and RL tests request an initial step equal to the 1 µs
+time constant. A 1 V source charges the load through 1 kΩ. Separate tests
+discharge a 1 nF capacitor or 1 mH inductor using reversed initial conditions.
+At 1, 2, 5 and 10 µs, the output must agree with both the analytic exponential
+and an ngspice run with a 1 ns maximum step.
 
 The damped sine tests use a 1 kHz carrier with a 90° phase and a damping rate
 of 10⁶ s⁻¹. A 1 mA source charges a 1 nF capacitor from zero with `UIC`.
