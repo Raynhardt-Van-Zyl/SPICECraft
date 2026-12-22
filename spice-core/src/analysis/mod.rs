@@ -40,7 +40,7 @@ pub use pz::{PZResult, PoleZeroAnalysis, PoleZeroInput, PoleZeroRoots, PoleZeroS
 pub use sens::{
     parse_sens_directive, CurrentSensResult, SensResult, SensValue, SensitivityAnalysis,
 };
-pub use transient::{TransientAnalysis, TransientSample, TransientStartup};
+pub use transient::{TransientAnalysis, TransientSample, TransientStartup, TransientStepCounts};
 
 use crate::circuit::Circuit;
 use crate::Result;
