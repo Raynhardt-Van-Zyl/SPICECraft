@@ -351,6 +351,7 @@ mod tests {
     fn library_expands_standard_instance_with_case_insensitive_formal_bindings() {
         let subcircuit = SubcircuitSpec {
             name: "NOR".to_string(),
+            models: Vec::new(),
             external_nodes: vec!["a".to_string(), "b".to_string(), "y".to_string()],
             body: vec![SubcircuitBodySpec::parse("R1 Y 0 1k").expect("body element")],
         };
