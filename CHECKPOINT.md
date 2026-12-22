@@ -30,10 +30,11 @@ should count 723 of 1,024 trials at or below 5.1 V.
 
 ## Verified integration checkpoint
 
-At [fe87dc5](https://github.com/Raynhardt-Van-Zyl/SPICECraft/tree/fe87dc5c24f989f0344a111bb53e4845a29674aa)
-the preview matches the tested tree of [#96](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/96).
-The local run passed 1,374 ordinary checks including doctests and
-129 ngspice tests with 2,832 scalar comparisons. The 31 bundled decks
+At [673e168](https://github.com/Raynhardt-Van-Zyl/SPICECraft/tree/673e168aed196490804cf971f0b14afa5cdb8afb)
+the preview includes the engine work through
+[#104](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/104).
+The local run passed 1,424 ordinary checks including doctests and
+131 ngspice tests with 2,856 scalar comparisons. The 31 bundled decks
 produced identical CSV under default settings, strict serial execution
 and strict execution with four workers. The Python RC client reproduced
 the [checked response plot](workflows/rc_lowpass/response.svg) with one
@@ -50,6 +51,26 @@ derivatives. The avalanche noise model remains unqualified.
 target/release/spicecraft --strict spice-core/tests/dialect/v1/breakdown.cir
 ```
 
+For a coupled winding startup check, run the
+[step statistics example](README.md#inspect-transient-step-counts). Expect
+2,099 accepted intervals, ten rejections and 20 extra solves with
+`startup_at_minimum=true`. The flag means that the first accepted step
+skipped an error estimate at the lower bound. For the much tighter
+`k=0.9999` case the [waveform comparison](benchmarks/passive_mutual.md)
+shows why the minimum can dominate the error.
+
+The following checks compare the opt-in sparse DC feature, the local
+model scope example and an original solver against the compiled diode
+plan. Use a separate baseline binary as described in the
+[diode benchmark](benchmarks/diode_ac.md).
+
+```sh
+cargo test --locked --features experimental-dc-batch --test integration_dc_source_reuse
+target/release/spicecraft --strict spice-core/tests/dialect/v1/local-shadow.cir
+python3 -B benchmarks/diode_ac.py --baseline ../ac-before/target/release/spicecraft \
+  --candidate target/release/spicecraft --pairs 2
+```
+
 To isolate an experiment in an existing clone, start with a clean worktree.
 
 ```sh
@@ -63,10 +84,10 @@ git log --first-parent --oneline -8
 
 | Area | Current boundary | Next evidence |
 | --- | --- | --- |
-| [Strict import](DIALECT.md) | Opt in with `--strict`. The versioned matrix lists the qualified construct and rejection cases. | Add a runnable deck to the matrix when changing model or hierarchy behavior. Compare typed and text input. |
-| [Sparse AC](benchmarks/ac_layout.md) | The caller builds a plan once for eligible circuits. Workers share columns and symbolic analysis, with private numeric state. Custom stamps stay on the caller. | Compare fresh, compiled and parallel phasors and branch currents, including DC where active entries disappear. Extend the checked factor fill replay to meshes and different sparse orderings. |
-| [DC and transfer](ANALYSES.md#dc-operating-point-and-sweeps) | Reuse factors only when the matrix stays fixed. Limited MOS continuation checks both nonlinear current balance and signed constraints. | Keep cold-solve, singularity and source-restoration tests alongside optimizations. |
-| [Transient integration](ANALYSES.md#transient-and-spectral-analyses) | The adaptive UIC controller checks the first Euler trial on eligible passive networks. [Step counts](benchmarks/transient.md) expose private work and rejection. | Qualify local error rejection for coupled windings and stiff switching. Keep exact phase, energy and step count comparisons. |
+| [Strict import](DIALECT.md) | Opt in with `--strict`. The versioned matrix covers local model shadowing, binding and wrong-type rejection. | Add a runnable deck to the matrix when changing model or hierarchy behavior. Compare typed and text input. |
+| [Sparse AC](benchmarks/ac_layout.md) | The caller builds a plan once for eligible circuits including [biased diodes](benchmarks/diode_ac.md). Workers share columns and symbolic analysis, with private numeric state. Custom stamps stay on the caller. | Compare fresh, compiled and parallel phasors and branch currents, including DC where active entries disappear. Extend the checked factor fill replay to meshes and different sparse orderings. |
+| [DC and transfer](ANALYSES.md#dc-operating-point-and-sweeps) | Reuse factors only when the matrix stays fixed. [Block solves](benchmarks/dc_batch.md) remain opt-in. The [real residual](benchmarks/real_residual.md) uses a guarded single pass and falls back for extreme exponents. | Keep cold-solve, singularity and source-restoration tests alongside optimizations. |
+| [Transient integration](ANALYSES.md#transient-and-spectral-analyses) | Adaptive UIC startup checks eligible passive networks including [winding pairs](benchmarks/passive_mutual.md). [Step counts](ANALYSES.md#transient-step-statistics) expose private work and rejection. | Quantify step floor effects and extend coverage to stiff switching. Keep exact phase, energy and step count comparisons. |
 | [Sparse transient reuse](benchmarks/transient_sparse.md) | Stamp every trial. Reuse numeric LU only for identical coordinates and coefficient bits. | Measure the cost of comparing changed matrices. Check rollback, scaled solves and peak live factors. |
 | [Seeded Monte Carlo](ANALYSES.md#seeded-monte-carlo) | Prepared sessions reuse private circuits per worker job. Draws, summary statistics and earliest errors follow input order. | Check replay when adding device types, distributions or a different scheduler. Preserve unsigned seed precision and signed voltage thresholds. |
 | [Ordered outputs](ANALYSES.md#sweep-workers) | AC and transient visitors can stop early. Previous callbacks remain observable on cancellation or error. | Check long sweeps for memory growth, partial output and deterministic failure order. |
