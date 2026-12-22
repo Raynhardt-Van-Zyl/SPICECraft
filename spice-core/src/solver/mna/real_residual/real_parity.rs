@@ -76,10 +76,17 @@ fn the_product_range_controls_the_fast_path() {
     for (a, x, b, fast) in [
         (pow(-800), pow(400), pow(400), true),
         (pow(800), pow(-400), pow(-400), true),
-        (pow(-800).next_down(), pow(400), 0., false),
+        (pow(-800).next_down(), pow(400), 0., true),
         (pow(801), pow(-400), 0., false),
         (pow(401), 0., pow(401), false),
-        (pow(-401), 1., 0., false),
+        (pow(-401), 1., 0., true),
+        (pow(-900), 1., pow(70), true),
+        (pow(-900), 1., pow(71), false),
+        (pow(-901), 1., 0., false),
+        (pow(-570), 1., pow(400), true),
+        (pow(-571), 1., pow(400), false),
+        (pow(-1022), pow(122), 0., true),
+        (pow(-1022).next_down(), pow(123), 0., false),
         (pow(401), 1., 0., false),
         (f64::MAX, -0., 0., true),
         (f64::from_bits(1), 0., 0., true),
@@ -117,6 +124,20 @@ fn cancellation_at_the_scale_limits_and_extreme_fallbacks() {
         }
         assert_same_rows(&system, &DVector::from_vec(vec![x, x, lo, 1.]), ordinary);
     }
+}
+
+#[test]
+fn an_extreme_diode_term_can_cancel_at_the_normal_boundary() {
+    let mut system = EquationSystem::new(4);
+    let lo = 2.0_f64.powi(-900);
+    let hi = 2.0_f64.powi(70);
+    for (column, g) in [hi, -hi, lo.next_up(), -lo].into_iter().enumerate() {
+        system.matrix_entries.insert((0, column), g);
+    }
+    let x = DVector::from_element(4, 1.);
+    assert_same_rows(&system, &x, true);
+    let row = &ordinary_rows(&system, &x).unwrap()[0];
+    assert_eq!((row.sum + row.correction).abs(), f64::MIN_POSITIVE);
 }
 
 #[test]
@@ -262,7 +283,12 @@ fn diode_ladder(rail: f64) -> (EquationSystem, DVector<f64>) {
 fn profile_reverse_diode() {
     use std::collections::{hash_map::RandomState, HashMap};
 
-    let mut cases = [diode_ladder(1.), diode_ladder(3.3), diode_ladder(10.)];
+    let mut cases = [
+        diode_ladder(1.),
+        diode_ladder(3.3),
+        diode_ladder(10.),
+        diode_ladder(16.),
+    ];
     let keys = cases[0]
         .0
         .matrix_entries
@@ -270,14 +296,14 @@ fn profile_reverse_diode() {
         .copied()
         .collect::<Vec<_>>();
     assert_eq!(keys.len(), cases[1].0.matrix_entries.len());
-    // Only the two small off-diagonal conductances at 10 V should
+    // Only the two small off-diagonal conductances at 16 V should
     // trigger the fallback. The 3.3 V case used to be excluded too.
-    let mut probe = cases[2].0.clone();
+    let mut probe = cases[3].0.clone();
     probe
         .matrix_entries
         .retain(|_, g| g.abs() >= 2.0_f64.powi(-200));
-    assert!(ordinary_rows(&probe, &cases[2].1).is_some());
-    let mut samples = [[0.; 10]; 31];
+    assert!(ordinary_rows(&probe, &cases[3].1).is_some());
+    let mut samples = [[0.; 13]; 31];
     for (round, sample) in samples.iter_mut().enumerate() {
         // Fresh order per pair, identical entry order for both voltages.
         let state = RandomState::new();
@@ -293,18 +319,19 @@ fn profile_reverse_diode() {
                 .keys()
                 .eq(system.matrix_entries.keys()));
         }
-        let mut tiny = cases[2]
+        let mut tiny = cases[3]
             .0
             .sparse_entries()
             .enumerate()
             .filter(|(_, (_, _, value))| value.abs() < 2.0_f64.powi(-200));
         let (index, (_, _, g)) = tiny.next().unwrap();
-        assert!((1e-182..1e-179).contains(&g.abs()));
+        assert!((1e-283..1e-279).contains(&g.abs()));
         assert_eq!(tiny.count(), 1);
-        sample[9] = 100. * index as f64 / keys.len() as f64;
-        for i in [round % 3, (round + 1) % 3, (round + 2) % 3] {
+        sample[12] = 100. * index as f64 / keys.len() as f64;
+        for offset in 0..cases.len() {
+            let i = (round + offset) % cases.len();
             let (a, x) = &cases[i];
-            assert_same_rows(a, x, i != 2);
+            assert_same_rows(a, x, i != 3);
             let [old, new] = median_ns_per_row(a, x);
             sample[3 * i..3 * i + 3].copy_from_slice(&[old, new, old / new]);
         }
@@ -319,7 +346,10 @@ fn profile_reverse_diode() {
         "10 V two passes (ns/row)",
         "10 V guarded (ns/row)",
         "10 V ratio",
-        "10 V before first outlier (%)",
+        "16 V two passes (ns/row)",
+        "16 V guarded (ns/row)",
+        "16 V ratio",
+        "16 V before first outlier (%)",
     ]
     .iter()
     .enumerate()

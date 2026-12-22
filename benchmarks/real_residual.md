@@ -27,12 +27,12 @@ Xeon Platinum 8573C container with rustc 1.100.1 produced these observations.
 
 | Case | Unknowns | Two passes (ns/row) | Guarded path (ns/row) | Ratio |
 | --- | ---: | ---: | ---: | ---: |
-| DC | 8 | 39.26 | 20.71 | 1.90× |
-| DC | 128 | 40.51 | 20.29 | 2.00× |
-| DC | 2,048 | 50.73 | 27.74 | 1.83× |
-| Transient | 128 | 46.72 | 20.44 | 2.29× |
-| Transient | 2,048 | 54.11 | 24.56 | 2.20× |
-| Subnormal fallback | 128 | 39.65 | 43.17 | 0.92× |
+| DC | 8 | 38.90 | 24.41 | 1.59× |
+| DC | 128 | 39.84 | 23.76 | 1.68× |
+| DC | 2,048 | 44.97 | 24.56 | 1.83× |
+| Transient | 128 | 42.46 | 23.42 | 1.81× |
+| Transient | 2,048 | 48.54 | 25.30 | 1.92× |
+| Subnormal fallback | 128 | 39.11 | 43.65 | 0.90× |
 
 Timings vary with hardware, load and the sparse table's iteration order.
 The ratio applies only to residual checking. The share of total simulation
@@ -55,38 +55,55 @@ The engine solves the operating point and stamps the linearized system
 before timing. The 2,048 unknowns include the voltage source current.
 Neither diode terminal is ground, so the two off-diagonal entries retain
 the diode's small-signal conductance. Its magnitude is about 6.26 × 10⁻³⁰ S
-at 1 V and 1.50 × 10⁻⁶⁸ S at 3.3 V. Only the latter triggers the fallback.
+at 1 V and 1.50 × 10⁻⁶⁸ S at 3.3 V. The [first version of this
+benchmark](https://github.com/Raynhardt-Van-Zyl/SPICECraft/blob/0e331e7cb1a9919fa7de4aa633006ac00146a1b3/benchmarks/real_residual.md)
+found that the 3.3 V case triggered a full restart of verification, taking
+about 22% longer at the median than the original two-pass check. That
+version measured a 1.93× gain at 1 V.
 
-The benchmark uses 31 independently keyed sparse maps. Each pair of
-voltages shares one traversal order. The benchmark alternates which
-voltage goes first. The table gives percentiles across the 31 seven-round
-medians from a run pinned to one CPU on the same machine. Ratios divide
-the two-pass median by the guarded median **within each map** before
-taking percentiles.
+The current version checks the exponent of each product and the spread
+in scale across the system. It keeps the 1 V, 3.3 V and 10 V cases in one
+pass. At 16 V, the tiny but representable diode terms still trigger a
+restart. This is a tradeoff. The added range checks have a cost even at
+1 V, and very small conductances can still make verification slower.
 
-| Rail | Statistic | p10 | p50 | p90 |
-| --- | --- | ---: | ---: | ---: |
-| 1 V | Two passes (ns/row) | 42.355 | 43.952 | 46.555 |
-| 1 V | Guarded (ns/row) | 21.793 | 22.510 | 25.106 |
-| 1 V | Ratio | 1.812× | 1.930× | 2.040× |
-| 3.3 V | Two passes (ns/row) | 43.197 | 44.736 | 47.513 |
-| 3.3 V | Guarded (ns/row) | 49.596 | 54.210 | 63.297 |
-| 3.3 V | Ratio | 0.709× | 0.823× | 0.925× |
-| 3.3 V | Entries before first outlier (%) | 2.573 | 31.151 | 66.846 |
+Run with `taskset -c 2` before the command above to pin the harness to
+logical CPU 2 on Linux. The four voltages share the same traversal order
+within each of 31 independently keyed sparse maps. The harness rotates
+the starting voltage. It checks all row fields bit for bit before timing.
+The ratios divide the two-pass median by the guarded median **within
+each map** before taking percentiles. Each median covers seven rounds.
 
-At 3.3 V, the guarded verifier took about 22% longer at the median.
-A repeat with 31 fresh map orders yielded median ratios of 1.926× at
-1 V and 0.823× at 3.3 V. These figures measure residual verification alone.
+| Rail | Two passes (median ns/row) | Guarded (median ns/row) | Ratio p10 | Ratio p50 | Ratio p90 | Repeat p50 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 V | 44.960 | 24.944 | 1.724× | 1.787× | 1.901× | 1.798× |
+| 3.3 V | 44.587 | 24.538 | 1.715× | 1.817× | 1.932× | 1.814× |
+| 10 V | 45.495 | 25.187 | 1.728× | 1.827× | 1.932× | 1.798× |
+| 16 V | 44.668 | 56.929 | 0.732× | 0.829× | 0.930× | 0.846× |
+
+At 16 V the first extreme conductance appeared after 4.9%, 32.5% and
+69.4% of entries at the 10th, 50th and 90th percentiles. The repeat used
+31 fresh traversal orders. The timing excludes solving and file I/O.
 
 ## Numerical scope
 
-When all nonzero operands have binary exponents from −200 through 200,
-the verifier accumulates each row in one matrix pass. It applies the
-same exact power-of-two normalization to the final sum, compensation and
-magnitude. Even cancellation down to a single 2⁻⁴⁵² increment remains normal
-after the largest downward shift of 400 bits. The acceptance tolerance,
-order of accumulation and sorted refinement pass are unchanged.
+The one-pass algorithm requires finite solutions and right-hand sides
+whose nonzero values have binary exponents from −400 through 400.
+Each nonzero matrix product must have normal operands and an exponent
+sum `e` from −900 through 400. Its rounded value is a multiple of
+`2^(e−52)`. Treat −400 as a conservative lower bound for the right-hand
+side exponents and take the minimum of that bound and all product
+exponent sums. Call this minimum `low`.
 
-Out-of-range operands trigger the original two-pass calculation. This
-repeats some work, especially when the first extreme value occurs late
-in the matrix.
+The original check divides each contribution by the power of two given
+by its row's maximum exponent `high`. The one-pass algorithm defers that
+division until it has accumulated the sum, compensation and absolute
+magnitude in the same order. It requires `high − low ≤ 970` in every
+row. Even cancellation to one increment then leaves at least
+`2^(low−52−high) ≥ 2^(−1022)`, the smallest normal binary64 value.
+The power-of-two scaling therefore preserves the intermediate rounding.
+A test reaches this exact boundary and compares all fields.
+
+Out-of-range or invalid inputs return to the full-range calculation. The
+acceptance tolerance, original error diagnostics and sorted refinement
+pass are unchanged.

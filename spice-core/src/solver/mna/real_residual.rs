@@ -340,13 +340,13 @@ pub(super) fn correction_rhs(
 }
 
 // For ordinary scales we can postpone each row's exact power-of-two shift
-// until after summation. Bound the sum of the coefficient and solution
-// exponents to [-400, 400]. This keeps small conductances eligible even
-// when a coefficient by itself is far outside ordinary solution scales.
-// Products are below 2^402 and multiples of 2^-452 after rounding. Cancellation
-// preserves that grid. A shift of at most 400 bits leaves ample room for
-// summing a usize-sized row, and the smallest nonzero result is >= 2^-852.
-// Thus the shift commutes with every rounding in the original accumulation.
+// until after summation. Bound solution and RHS exponents to [-400, 400]
+// and the sum of the two operand exponents of every product to [-900, 400].
+// This admits small off-diagonal conductances in reverse-biased devices.
+// A rounded product is below 2^402 and an integer multiple of 2^(e - 52),
+// where e is that exponent sum. All intermediate sums and corrections
+// stay on the finest such grid, including after cancellation. Even a
+// usize-sized row has headroom at the top of this range.
 fn ordinary_rows(equations: &EquationSystem, solution: &DVector<f64>) -> Option<Vec<RowResidual>> {
     // This range also excludes the zero/subnormal and nonfinite exponent fields.
     let exponent = |value: f64| ((value.abs().to_bits() >> 52) as i32) - 1023;
@@ -371,17 +371,21 @@ fn ordinary_rows(equations: &EquationSystem, solution: &DVector<f64>) -> Option<
             row.magnitude = rhs.abs();
         }
     }
+    // Use one conservative lower bound for the whole system. It also
+    // covers every RHS entry, without adding a field to the row array.
+    let mut lowest = -400;
     for (i, j, coefficient) in equations.sparse_entries() {
         let row = rows.get_mut(i)?;
         let value = *x.get(j)?;
         if coefficient != 0.0 && value != 0.0 {
-            // For a bounded solution exponent, the reserved exponent
-            // fields of a nonfinite or subnormal coefficient (1024 or
-            // -1023 after subtracting the bias) cannot pass this test.
-            let product = exponent(coefficient) + exponent(value);
-            if !bounded(product) {
+            // The exponent field of a nonfinite coefficient (1024)
+            // cannot pass the upper bound even with the smallest x.
+            let e = exponent(coefficient);
+            let product = e + exponent(value);
+            if e == -1023 || !(-900..=400).contains(&product) {
                 return None;
             }
+            lowest = lowest.min(product);
             row.exponent = row.exponent.max(product);
             row.accumulate(-coefficient * value);
         } else if !coefficient.is_finite() {
@@ -390,6 +394,12 @@ fn ordinary_rows(equations: &EquationSystem, solution: &DVector<f64>) -> Option<
         }
     }
     for row in &mut rows {
+        // Moving the row scale through every rounded operation is exact
+        // only when even the smallest grid increment stays normal.
+        // 2^(lowest - 52 - row.exponent) must be at least 2^-1022.
+        if row.exponent > lowest + 970 {
+            return None;
+        }
         if row.exponent != i32::MIN {
             let scale = f64::from_bits(((1023 - row.exponent) as u64) << 52);
             row.sum *= scale;
