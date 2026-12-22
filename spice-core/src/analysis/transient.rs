@@ -27,9 +27,34 @@ struct SourceEvents {
     // Sines may need a shorter step than the controller floor. Ramps
     // and passive UIC decay retain the ordinary minimum step.
     sines: StepLimits,
+    sine_extrema: Vec<SineExtrema>,
     bounded: StepLimits,
     // One-shot step bounds after a PWL startup or a discontinuity.
     pwl_restarts: Vec<(f64, f64)>,
+}
+
+// Smooth turning points need no Euler restart. Keep one clock per drive,
+// independent of the number of cycles and how soon a visitor may stop.
+struct SineExtrema {
+    frequency: f64,
+    first_turn: f64,
+}
+
+impl SineExtrema {
+    fn new(frequency: f64, phase_deg: f64) -> Self {
+        let phase = (phase_deg % 180.0) * frequency.signum() / 360.0;
+        Self {
+            frequency: frequency.abs(),
+            first_turn: (0.25 - phase).rem_euclid(0.5),
+        }
+    }
+
+    fn next(&self, time: f64) -> f64 {
+        // Extrema repeat every half cycle. Compute each one from the origin
+        // to avoid accumulating roundoff over many cycles.
+        let index = (2.0 * (time * self.frequency - self.first_turn)).floor() + 1.0;
+        (self.first_turn + 0.5 * index) / self.frequency
+    }
 }
 
 /// Keep only the currently visible limits in the inner loop. Delays and
@@ -68,6 +93,33 @@ impl StepLimits {
 }
 
 impl SourceEvents {
+    fn sine_extremum(&self, time: f64, end: f64, controller: &TimestepController) -> Option<f64> {
+        // At a peak, a small net voltage change can hide curvature. Sample
+        // the turning point without creating a short interval next to an
+        // existing sample, a hard event, the output start or the stop time.
+        let min_step = controller.min_timestep;
+        if time == 0.0 || end - time < 2.0 * min_step {
+            return None;
+        }
+        self.sine_extrema
+            .iter()
+            .filter_map(|drive| {
+                let peak = drive.next(time);
+                let left = peak - time;
+                let right = end - peak;
+                if left < min_step || right < min_step {
+                    return None;
+                }
+                // Linear interpolation loses at most ω²·left·right/2 of
+                // the amplitude here. Keep peaks already resolved to the
+                // same order as the initial Euler bound on the drive area.
+                let bound =
+                    (left * drive.frequency) * (right * drive.frequency) * (TAU * TAU / 2.0);
+                (bound > controller.reltol.powi(2)).then_some(peak)
+            })
+            .min_by(f64::total_cmp)
+    }
+
     fn schedule_jumps(&mut self, waveform: &SourceWaveform, times: &[f64]) {
         let SourceWaveform::Pulse { rise, fall, .. } = waveform else {
             return;
@@ -437,16 +489,15 @@ impl TransientAnalysis {
             startup == TransientStartup::UseInitialConditions,
         )?;
 
-        let mut events = self.source_events(circuit)?;
         let reltol = controller.reltol;
         let mut passive = None;
         // Preserve explicit TMAX startup intervals and fixed-grid runs.
-        if startup == TransientStartup::UseInitialConditions
-            && max_step.is_none()
+        let adaptive_start = max_step.is_none()
             && step_ceiling > controller.min_timestep
             && controller.grow_factor > 1.0
-            && reltol < 1.0
-        {
+            && reltol < 1.0;
+        let mut events = self.source_events(circuit, adaptive_start)?;
+        if startup == TransientStartup::UseInitialConditions && adaptive_start {
             if let Some(tau) = startup::passive_decay(circuit, &state, reltol) {
                 // For exp(−t/τ), global error scales like (h/τ)^order.
                 // Always begin with Euler, then use the selected order
@@ -511,6 +562,9 @@ impl TransientAnalysis {
             // events retain independent samples. Never lengthen a retry.
             let increment = dt - roundoff;
             let target = t + increment;
+            if let Some(peak) = events.sine_extremum(t, target.min(boundary), controller) {
+                boundary = peak;
+            }
             let precision = boundary * f64::EPSILON;
             let tolerance =
                 (precision * (counts.accepted + 1) as f64).min(dt * f64::EPSILON.sqrt());
@@ -640,10 +694,11 @@ impl TransientAnalysis {
 
     fn schedule_sine(
         &self,
-        limits: &mut StepLimits,
+        events: &mut SourceEvents,
         waveform: &SourceWaveform,
         name: &str,
         reactive: bool,
+        adaptive_start: bool,
     ) -> Result<()> {
         let SourceWaveform::Sin {
             offset,
@@ -678,10 +733,32 @@ impl TransientAnalysis {
         let rate = frequency.hypot(damping / TAU);
         let mut step = ((8.0 * reltol).sqrt() / TAU / rate).min((1.0 / 16.0) / frequency.abs());
         let mut end = self.stop_time;
+        // The initial Euler step integrates the drive at its right endpoint.
+        // For an undamped sine of amplitude A the area error is at most
+        // |A·ω|·h²/2.
+        // Limit ωh to reltol, and resolve a rising lobe cut short by STOP.
+        // Damped sources retain their existing envelope bound on all grids.
+        if reactive && start == 0.0 && (damping != 0.0 || adaptive_start) {
+            let first = (reltol / TAU / rate).min(reltol * self.stop_time);
+            let first = first.max(0.0_f64.next_up());
+            // On very short runs, avoid making ΔV/h or ΔI/h inaccurate
+            // through cancellation against a bias, or underflowing the
+            // incremental drive area. Keep the ordinary cycle bound.
+            let initial = waveform.value_at(0.0);
+            let change = (waveform.value_at(first) - initial).abs();
+            let resolved = change * reltol > f64::EPSILON * initial.abs()
+                && change * first >= f64::MIN_POSITIVE;
+            if damping != 0.0 || resolved {
+                events.sines.add(0.0, first, first);
+                if damping == 0.0 && delay == 0.0 {
+                    events
+                        .sine_extrema
+                        .push(SineExtrema::new(frequency, phase_deg));
+                }
+            }
+        }
         if damping != 0.0 {
-            // Resolve the decay itself even if the first trial spans its
-            // entire duration. The first Euler step also samples the source
-            // only at the right endpoint, giving a first-order area error.
+            // Resolve the decay itself even if a trial spans its entire duration.
             step = step.min(reltol.sqrt() / damping.abs());
             if reactive {
                 // A run ending partway through the first decay can see only
@@ -689,11 +766,6 @@ impl TransientAnalysis {
                 // ramp even if it lies below the voltage tolerance.
                 let visible_step = reltol.sqrt() * (self.stop_time - start);
                 step = step.min(visible_step.max(start.next_up() - start));
-                if start == 0.0 {
-                    let first = (reltol / TAU / rate).min(reltol * self.stop_time);
-                    let first = first.max(0.0_f64.next_up());
-                    limits.add(0.0, first, first);
-                }
             }
             if damping > 0.0 {
                 // Even if the next step spans the rest of the run, the
@@ -709,11 +781,11 @@ impl TransientAnalysis {
                 "transient sine {name} cannot be resolved within the {MAX_STEPS} step limit"
             )));
         }
-        limits.add(start, end, step);
+        events.sines.add(start, end, step);
         Ok(())
     }
 
-    fn source_events(&self, circuit: &Circuit) -> Result<SourceEvents> {
+    fn source_events(&self, circuit: &Circuit, adaptive_start: bool) -> Result<SourceEvents> {
         let mut events = SourceEvents::default();
         let reactive = circuit.elements().iter().enumerate().any(|(id, element)| {
             let device = element.as_any();
@@ -737,7 +809,13 @@ impl TransientAnalysis {
                 });
 
             if let Some(waveform) = waveform {
-                self.schedule_sine(&mut events.sines, waveform, element.get_name(), reactive)?;
+                self.schedule_sine(
+                    &mut events,
+                    waveform,
+                    element.get_name(),
+                    reactive,
+                    adaptive_start,
+                )?;
                 // Each pulse cycle needs at least one step. Refuse excessive
                 // requests before expanding the periodic source into a vector.
                 if waveform.pulse_cycles_until(self.stop_time) > MAX_STEPS + 1 {

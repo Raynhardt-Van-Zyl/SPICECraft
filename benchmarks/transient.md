@@ -194,3 +194,34 @@ accepted intervals and agreed with the shunted exponential within 1 pV.
 | Resonance | Gear | 1e-3 | 1000 | 11830 | 89.443 | 5.779e-4 | 3.915e-3 | 4.554e-5 | 7.351e-4 |
 | Resonance | Gear | 1e-4 | 1000 | 11951 | 28.284 | 1.871e-5 | 3.939e-4 | 1.331e-6 | 7.446e-5 |
 | Resonance | Gear | 1e-3 | 1 | 12000 | 1.000 | 8.331e-10 | 5.370e-6 | 7.550e-15 | 4.381e-6 |
+
+## Resonance with a shorter sine startup interval
+
+The solver at `8ce57a22` adds a [first-step limit](../spice-core/tests/integration_sine_startup.rs)
+for adaptive runs with an undamped sine already active at zero. With
+`reltol=1e-3` and a 1 µs request, the first interval fell from 89.443 ns
+to 1 ns. The trapezoidal worst error fell from 3.429 mV to 1.250 µV in
+12,000 accepted steps, up from 11,830. Gear's worst error fell from
+3.915 mV to 5.370 µV.
+
+Backward Euler's worst error fell from 7.446 mV to 6.561 mV, but its
+endpoint error rose from 5.388 mV to 6.238 mV. It remains first order
+throughout the run. At `reltol=1e-4`, the first interval is 0.1 ns while
+the controller retains its 1 ns minimum for regular steps. Samples shift
+off the comparison grid, and the trapezoidal worst error rises slightly
+to 1.462 µV.
+
+| Circuit | Method | reltol | Request (ns) | Steps | First (ns) | First error (V) | Worst error (V) | Interp (V) | Final error (V) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Resonance | BackwardEuler | 1e-2 | 1000 | 3272 | 10.000 | 8.313e-7 | 2.619e-2 | 4.780e-6 | 2.050e-2 |
+| Resonance | BackwardEuler | 1e-3 | 1000 | 12000 | 1.000 | 8.331e-10 | 6.561e-3 | 7.550e-15 | 6.238e-3 |
+| Resonance | BackwardEuler | 1e-4 | 1000 | 12001 | 0.100 | 8.330e-13 | 6.561e-3 | 1.377e-7 | 6.238e-3 |
+| Resonance | BackwardEuler | 1e-3 | 1 | 12000 | 1.000 | 8.331e-10 | 6.561e-3 | 7.550e-15 | 6.238e-3 |
+| Resonance | Trapezoidal | 1e-2 | 1000 | 3272 | 10.000 | 8.313e-7 | 4.197e-5 | 4.779e-6 | 8.135e-6 |
+| Resonance | Trapezoidal | 1e-3 | 1000 | 12000 | 1.000 | 8.331e-10 | 1.250e-6 | 7.550e-15 | 1.039e-6 |
+| Resonance | Trapezoidal | 1e-4 | 1000 | 12001 | 0.100 | 8.330e-13 | 1.462e-6 | 1.377e-7 | 1.127e-6 |
+| Resonance | Trapezoidal | 1e-3 | 1 | 12000 | 1.000 | 8.331e-10 | 1.250e-6 | 7.550e-15 | 1.039e-6 |
+| Resonance | Gear | 1e-2 | 1000 | 3272 | 10.000 | 8.313e-7 | 6.903e-5 | 4.779e-6 | 5.736e-5 |
+| Resonance | Gear | 1e-3 | 1000 | 12000 | 1.000 | 8.331e-10 | 5.370e-6 | 7.550e-15 | 4.381e-6 |
+| Resonance | Gear | 1e-4 | 1000 | 12001 | 0.100 | 8.330e-13 | 5.431e-6 | 1.377e-7 | 4.380e-6 |
+| Resonance | Gear | 1e-3 | 1 | 12000 | 1.000 | 8.331e-10 | 5.370e-6 | 7.550e-15 | 4.381e-6 |
