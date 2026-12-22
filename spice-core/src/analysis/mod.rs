@@ -30,7 +30,7 @@ pub use fourier::{
 pub use measure::{MeasureEvaluator, MeasureResult, MeasureType, Measurement};
 pub use monte_carlo::{
     parse_monte_carlo_directive, parse_wcase_directive, MonteCarloAnalysis, MonteCarloResult,
-    WorstCaseAnalysis, WorstCaseResult,
+    SeededMonteCarloResult, WorstCaseAnalysis, WorstCaseResult,
 };
 pub use noise::{
     InputNoiseResult, NoiseAnalysis, NoiseContribution, NoiseInputKind, NoiseResult, NoiseType,

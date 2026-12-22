@@ -1,8 +1,14 @@
 use super::dc::{perturb_dc_voltage, solve_dc_voltage, validate_dc_trial_value};
-use crate::{circuit::Circuit, solver::MNAMatrix, Result, SpicError};
+use super::SweepExecutor;
+use crate::{
+    circuit::Circuit,
+    netlist::{assemble_document, NetlistDocument},
+    solver::MNAMatrix,
+    Result, SpicError,
+};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MonteCarloResult {
     pub runs: usize,
     pub mean: f64,
@@ -14,7 +20,19 @@ pub struct MonteCarloResult {
     pub output_name: String,
 }
 
-#[derive(Debug, Clone)]
+/// A reproducible DC run, with statistics computed in trial order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeededMonteCarloResult {
+    pub seed: u64,
+    pub tolerance: f64,
+    /// Inclusive upper voltage limit for yield. Without a limit yield is 100%.
+    pub limit: Option<f64>,
+    /// Signed node voltages in volts, indexed by zero-based trial number.
+    pub voltages: Vec<f64>,
+    pub summary: MonteCarloResult,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct HistogramBin {
     pub low: f64,
     pub high: f64,
@@ -66,6 +84,65 @@ impl MonteCarloAnalysis {
         output_node: &str,
         limit: Option<f64>,
     ) -> Result<MonteCarloResult> {
+        let values = self.samples(circuit, output_node, limit, None, None)?;
+        self.summarize(output_node, limit, &values)
+    }
+
+    /// Run seeded DC trials on the caller thread. For parallel trials use
+    /// [`SimulationSession::run_seeded_monte_carlo`](crate::engine::SimulationSession::run_seeded_monte_carlo).
+    ///
+    /// Each trial starts at nominal values. The multiplier is
+    /// `1 + tolerance * (2 * u - 1)` with finite nonnegative fractional tolerance.
+    /// For trial `t` and assembled element `i` (both zero-based), `u` is the high
+    /// 53 bits of SplitMix64 output `t * element_count + i` divided by 2^53,
+    /// starting from `seed`. Every element occupies a slot, even a fixed device.
+    ///
+    /// As in [`Self::run`], this varies R, C, L and signed independent DC source
+    /// values via the element scalar interface. Source pins stay in their
+    /// declared order. Model parameters, controlled gains, waveforms and AC
+    /// settings stay fixed. Custom elements participate through `get_value`
+    /// and `set_value`. The first trial error is returned after restoration.
+    pub fn run_seeded(
+        &self,
+        circuit: &mut Circuit,
+        output_node: &str,
+        limit: Option<f64>,
+        seed: u64,
+    ) -> Result<SeededMonteCarloResult> {
+        self.run_seeded_with_executor(circuit, output_node, limit, seed, None)
+    }
+
+    pub(crate) fn run_seeded_with_executor(
+        &self,
+        circuit: &mut Circuit,
+        output_node: &str,
+        limit: Option<f64>,
+        seed: u64,
+        parallel: Option<(&NetlistDocument, &SweepExecutor)>,
+    ) -> Result<SeededMonteCarloResult> {
+        if !self.tolerance.is_finite() || self.tolerance < 0.0 {
+            return Err(SpicError::Analysis(
+                "Monte Carlo tolerance must be finite and nonnegative".into(),
+            ));
+        }
+        let voltages = self.samples(circuit, output_node, limit, Some(seed), parallel)?;
+        Ok(SeededMonteCarloResult {
+            seed,
+            tolerance: self.tolerance,
+            limit,
+            summary: self.summarize(output_node, limit, &voltages)?,
+            voltages,
+        })
+    }
+
+    fn samples(
+        &self,
+        circuit: &mut Circuit,
+        output_node: &str,
+        limit: Option<f64>,
+        seed: Option<u64>,
+        parallel: Option<(&NetlistDocument, &SweepExecutor)>,
+    ) -> Result<Vec<f64>> {
         if self.runs == 0 {
             return Err(SpicError::Analysis(
                 "Monte Carlo analysis requires at least one run".into(),
@@ -84,19 +161,17 @@ impl MonteCarloAnalysis {
         values
             .try_reserve_exact(self.runs)
             .map_err(|_| SpicError::Analysis("cannot allocate Monte Carlo samples".into()))?;
-        let mut min = f64::MAX;
-        let mut max = f64::MIN;
-
         let base_values: Vec<f64> = circuit.elements().iter().map(|e| e.get_value()).collect();
-        let mut trial_values = Vec::with_capacity(base_values.len());
-
-        for _ in 0..self.runs {
+        let sample = |circuit: &mut Circuit, trial_values: &mut Vec<f64>, trial: usize| {
             trial_values.clear();
-            for (elem, &base) in circuit.elements().iter().zip(&base_values) {
-                let variation = 1.0 + self.tolerance * (2.0 * fast_random() - 1.0);
+            for (i, (elem, &base)) in circuit.elements().iter().zip(&base_values).enumerate() {
+                let u = seed.map_or_else(fast_random, |seed| {
+                    seeded_uniform(seed, trial, base_values.len(), i)
+                });
+                let variation = 1.0 + self.tolerance * (2.0 * u - 1.0);
                 trial_values.push(validate_dc_trial_value(elem.as_ref(), base * variation)?);
             }
-            for (elem, &value) in circuit.elements_mut().iter_mut().zip(&trial_values) {
+            for (elem, &value) in circuit.elements_mut().iter_mut().zip(trial_values.iter()) {
                 elem.set_value(value);
             }
 
@@ -105,13 +180,35 @@ impl MonteCarloAnalysis {
                 elem.set_value(value);
             }
 
-            let voltage = voltage?;
-            values.push(voltage);
-            min = min.min(voltage);
-            max = max.max(voltage);
-        }
+            voltage
+        };
 
-        let (mean, std_dev) = Self::mean_and_std_dev(&values, min.abs().max(max.abs()))?;
+        if let Some((document, executor)) = parallel {
+            // The session only supplies the unchanged document that built this
+            // circuit. Each worker assembles a private circuit in the same order.
+            executor.map_into_with_state(0..self.runs, &mut values, |scratch, trial| {
+                let mut local = assemble_document(document)?.circuit;
+                sample(&mut local, scratch, trial)
+            })?;
+        } else {
+            let mut scratch = Vec::with_capacity(base_values.len());
+            for trial in 0..self.runs {
+                values.push(sample(circuit, &mut scratch, trial)?);
+            }
+        }
+        Ok(values)
+    }
+
+    fn summarize(
+        &self,
+        output_node: &str,
+        limit: Option<f64>,
+        values: &[f64],
+    ) -> Result<MonteCarloResult> {
+        let (min, max) = values.iter().fold((f64::MAX, f64::MIN), |(min, max), &v| {
+            (min.min(v), max.max(v))
+        });
+        let (mean, std_dev) = Self::mean_and_std_dev(values, min.abs().max(max.abs()))?;
 
         let yield_percent = if let Some(lim) = limit {
             let pass_count = values.iter().filter(|&&v| v <= lim).count();
@@ -120,7 +217,7 @@ impl MonteCarloAnalysis {
             100.0
         };
 
-        let histogram = Self::compute_histogram(&values, min, max, 10);
+        let histogram = Self::compute_histogram(values, min, max, 10);
 
         Ok(MonteCarloResult {
             runs: self.runs,
@@ -288,6 +385,19 @@ impl WorstCaseAnalysis {
             output_name: output_node.to_string(),
         })
     }
+}
+
+// SplitMix64, with direct access to each draw in the serial stream. The
+// first output mixes seed + gamma. All state arithmetic wraps modulo 2^64.
+fn seeded_uniform(seed: u64, trial: usize, width: usize, element: usize) -> f64 {
+    let index = (trial as u64)
+        .wrapping_mul(width as u64)
+        .wrapping_add(element as u64);
+    let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(index.wrapping_add(1)));
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    (z >> 11) as f64 / (1_u64 << 53) as f64
 }
 
 fn fast_random() -> f64 {

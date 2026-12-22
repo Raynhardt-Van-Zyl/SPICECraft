@@ -173,6 +173,7 @@ sharing one host should divide their CPU and memory budget across sessions.
 | --- | --- | --- |
 | AC including AC measurement reports | Solve owned complex matrices, extract phasors and signed currents | Generate the grid, compute at most one DC bias, stamp devices in order, evaluate reports |
 | Prepared DC parameter sweep | Assemble and solve each parameter trial with its own circuit and device state | Validate the requested parameter and grid, preserve input order and repetitions |
+| [Seeded Monte Carlo](#seeded-monte-carlo) with an unchanged prepared session | Assemble, perturb and solve a private DC circuit per trial | Validate inputs, collect signed voltages and compute statistics in trial order |
 | DC source, resistor and temperature sweeps, transients and other analyses | None through this setting | Existing execution and restoration behavior |
 
 Each AC call stamps batches of up to N systems. Parameter trials use
@@ -202,6 +203,54 @@ Low-level callers can reuse `analysis::SweepExecutor::new(N)?` with
 `ACAnalysis::run_with_executor`, `ParamSweepAnalysis::sweep_step_with_executor`
 or `ParamSweepAnalysis::sweep_prepared_with_executor`. The existing methods
 remain serial and custom devices retain the original `Element` interface.
+
+### Seeded Monte Carlo
+
+Use the Rust API to repeat a component tolerance study. This example
+reports the fraction of outputs at or below 5.1 V for a divider with ±5%
+variation on both resistors and the independent supply.
+
+```rust
+use spice_core::{analysis::MonteCarloAnalysis, engine::SimulationSession};
+
+fn main() -> spice_core::Result<()> {
+    let mut session = SimulationSession::from_netlist(
+        "V1 in 0 10\nR1 in out 1k\nR2 out 0 1k\n",
+    )?;
+    session.set_sweep_workers(4)?;
+    let study = MonteCarloAnalysis::new().with_runs(1000).with_tolerance(0.05);
+    let result = session.run_seeded_monte_carlo(&study, "out", Some(5.1), 42)?;
+    println!("trial 0 = {} V, yield = {}%", result.voltages[0], result.summary.yield_percent);
+    Ok(())
+}
+```
+
+Each trial multiplies nominal R, C, L and independent DC source values by
+`1 + tolerance * (2*u - 1)`. The fractional tolerance must be finite and
+nonnegative. Source values are signed. Voltage uses the first terminal
+relative to the second, and positive current flows from first to second.
+A tolerance above 1 can reverse a source. Controlled gains, model
+parameters, AC settings and waveforms stay fixed. Each trial solves a
+fresh DC bias. An invalid draw such as a negative resistance fails the
+run without clipping or resampling.
+
+The uniform draw `u` in [0, 1) uses the high 53 bits of a SplitMix64 output
+divided by 2^53. For seed `s`, zero-based trial `t` and assembled element
+`i` among `n` elements, use output `t*n+i` starting at output zero from
+state `s`. Even fixed elements occupy a slot. Keep the same assembled
+order and count to replay a study. Increasing the trial count or changing
+workers preserves the earlier draws. Results retain the seed, tolerance,
+limit, one signed voltage per trial and the usual statistics. Yield defaults
+to 100% without a limit. Failures return the first error in trial order.
+
+Sessions from `from_netlist`, `from_netlist_strict` or `from_prepared` can
+use workers in batches of up to N. Calling `circuit_mut()` permanently
+selects serial execution for this study, even if nothing is changed.
+Other sessions and `MonteCarloAnalysis::run_seeded` use the live circuit
+serially. Custom scalar devices participate through `get_value` and
+`set_value`. Scalar values are restored after success or error. The existing
+`AnalysisRequest::MonteCarlo` and `MonteCarloAnalysis::run` stay unseeded
+and serial.
 
 ### Incremental AC results
 

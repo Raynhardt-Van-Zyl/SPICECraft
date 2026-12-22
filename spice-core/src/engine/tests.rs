@@ -3,6 +3,38 @@ use crate::analysis::ACSweepMode;
 use nalgebra::DVector;
 
 #[test]
+fn seeded_monte_carlo_uses_private_workers_until_mutable_access() {
+    use crate::solver::sparse_solver::take_factorization_counts;
+    use std::fmt::Write;
+
+    // Above the sparse solver threshold, one numeric factorization per trial.
+    let mut deck = String::from("I1 0 n1 1m\n");
+    for i in 1..=110 {
+        writeln!(deck, "R{i} n{i} 0 1k").unwrap();
+    }
+    let mut session = SimulationSession::from_netlist(&deck).unwrap();
+    session.set_sweep_workers(2).unwrap();
+    let study = MonteCarloAnalysis::new().with_runs(5);
+    take_factorization_counts();
+    let parallel = session
+        .run_seeded_monte_carlo(&study, "n1", None, 42)
+        .unwrap();
+    assert_eq!(
+        session.sweep_executor.take_factorization_counts().1,
+        study.runs
+    );
+    assert_eq!(take_factorization_counts().1, 0);
+
+    session.circuit_mut();
+    let serial = session
+        .run_seeded_monte_carlo(&study, "n1", None, 42)
+        .unwrap();
+    assert_eq!(session.sweep_executor.take_factorization_counts().1, 0);
+    assert_eq!(take_factorization_counts().1, study.runs);
+    assert_eq!(parallel, serial);
+}
+
+#[test]
 fn session_runs_inferred_ac_from_directive() {
     let mut session = SimulationSession::from_netlist(
         "Engine AC\nV1 in 0 AC 1\nR1 in out 1k\nC1 out 0 1u\n.AC LIN 3 1 5\n.END\n",
