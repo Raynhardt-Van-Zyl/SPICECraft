@@ -48,7 +48,7 @@ fn replay(circuit: &Circuit, method: IntegrationMethod, grid: &[f64], reuse: boo
             // The manual profile isolates symbolic reuse, even when a change
             // in integration order happens to cancel a change in timestep.
             workspace.forget_numeric();
-            TransientAnalysis::solve_step(circuit, dt, &mut state, false, &mut workspace).unwrap()
+            TransientAnalysis::solve_linear_step(circuit, dt, &mut state, &mut workspace).unwrap()
         } else {
             let mut matrix = MNAMatrix::stamp_transient(circuit, dt, &state, &state).unwrap();
             let solution = matrix.solve_dc().unwrap();

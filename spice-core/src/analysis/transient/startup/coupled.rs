@@ -174,11 +174,11 @@ impl PassiveSteps {
         // half-step stamp releases the full-step LU before factoring. The
         // second Euler half-step can then use the first half-step's LU.
         counts.estimate_solves += 1;
-        let middle = TransientAnalysis::solve_step(circuit, h, &mut fine, false, workspace)?;
+        let middle = TransientAnalysis::solve_linear_step(circuit, h, &mut fine, workspace)?;
         TransientAnalysis::update_device_state(circuit, &middle, h, &mut fine, false)?;
         fine.time = full.time;
         counts.estimate_solves += 1;
-        let refined = TransientAnalysis::solve_step(circuit, h, &mut fine, false, workspace)?;
+        let refined = TransientAnalysis::solve_linear_step(circuit, h, &mut fine, workspace)?;
 
         // Compare changes in (sqrt(C) * Vc, sqrt(L) * Il). The components
         // share units and a steady, already charged device cannot mask a

@@ -1058,6 +1058,20 @@ previous interval. The separation targets one millionth of the smaller of
 the initial step and the adjacent event intervals, subject to floating-point
 resolution. Integration restarts with backward Euler after the jump.
 
+For a circuit with storage and a threshold switch, a trial that changes
+the switch resistance can straddle an edge. The solver bisects the
+interval before committing device history. The target width is one
+millionth of the smaller of the initial step and the first detected
+interval, subject to a limit of 16 floating-point spacings at the edge.
+An ideal pulse already has a separate left sample. The first step
+after the change uses backward Euler. Rejected trials count towards
+`--tran-stats` and never appear in the waveform.
+
+A switch that changes twice between samples can evade detection. Bound
+the maximum step for brief excursions, and check the minimum step when
+a new conducting path introduces a fast pole. The [switch study](benchmarks/switch_events.md)
+compares charging and discharging traces with an exact RC model.
+
 A [delayed sine source](spice-core/tests/integration_sine_bias.rs) holds
 `offset + amplitude × sin(phase)` until its delay expires. The phase is
 in degrees. Both damping and oscillation begin at that instant. For example,

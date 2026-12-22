@@ -7,7 +7,7 @@ use crate::circuit::elements::{
     ElementState, ElementStateKey, ElementStateSlot, Inductor, MosfetState, SourceWaveform,
     VoltageSource, BSIM3, VDMOS,
 };
-use crate::circuit::Circuit;
+use crate::circuit::{Circuit, CurrentControlledSwitch, VoltageControlledSwitch};
 use crate::solver::integration::BreakpointTable;
 use crate::solver::{mna::TransientWorkspace, IntegrationMethod, MNAMatrix, TimestepController};
 use crate::{Result, SpicError};
@@ -19,7 +19,11 @@ const MAX_STEPS: usize = 100_000;
 const MAX_RETRIES: usize = 32;
 
 #[derive(Default)]
-struct SourceEvents {
+struct SourceEvents<'a> {
+    // Only switches in circuits with storage need a step on each side
+    // of a conductance change. Keep the ordinary resistive grid intact.
+    switches: Vec<Switch<'a>>,
+    switch_bracket: Option<SwitchBracket>,
     breakpoints: BreakpointTable,
     // Right-continuous source jumps need a sample on each side in a
     // reactive circuit. Repeated PWL knots already sample the left limit.
@@ -31,6 +35,27 @@ struct SourceEvents {
     bounded: StepLimits,
     // One-shot step bounds after a PWL startup or a discontinuity.
     pwl_restarts: Vec<(f64, f64)>,
+}
+
+// Once the first trial changes a switch's conductance, retain its
+// local time scale through retries and accepted steps on the old side.
+struct SwitchBracket {
+    end: f64,
+    resolution: f64,
+}
+
+enum Switch<'a> {
+    Voltage(&'a VoltageControlledSwitch),
+    Current(&'a CurrentControlledSwitch),
+}
+
+impl Switch<'_> {
+    fn resistance(&self, state: &ElementState) -> f64 {
+        match self {
+            Self::Voltage(s) => s.resistance_for_control(s.control_voltage(state)),
+            Self::Current(s) => s.resistance_for_state(Some(state)),
+        }
+    }
 }
 
 // Smooth turning points need no Euler restart. Keep one clock per drive,
@@ -92,7 +117,27 @@ impl StepLimits {
     }
 }
 
-impl SourceEvents {
+impl SourceEvents<'_> {
+    // Like an ideal pulse jump, a switch edge can be narrower than
+    // the controller minimum. An existing pulse jump already has a
+    // clipped left limit, so don't scale that interval down twice.
+    fn refine_switch(&mut self, end: f64, step: f64, initial: f64, pulse_jump: bool) -> bool {
+        let edge = self.switch_bracket.get_or_insert_with(|| {
+            let scale = if pulse_jump {
+                initial
+            } else {
+                initial.min(step)
+            };
+            SwitchBracket {
+                end,
+                resolution: 1e-6 * scale,
+            }
+        });
+        edge.end = end;
+        let spacing = end - end.next_down();
+        step > edge.resolution.max(16. * spacing)
+    }
+
     // A clipped interval may span only one representable time. Shrinking
     // it again can stall immediately or on the next compensated addition.
     // No later boundary lies before next_up. Ramp limits already allow
@@ -581,6 +626,9 @@ impl TransientAnalysis {
                 boundary =
                     events.before_jump(boundary, t, previous_event, clamp_step(self.time_step));
             }
+            if let Some(edge) = &events.switch_bracket {
+                boundary = boundary.min(edge.end);
+            }
             if t < start_time {
                 boundary = boundary.min(start_time);
             }
@@ -619,7 +667,45 @@ impl TransientAnalysis {
                 .map(|steps| (steps, state.clone()));
             state.time = t_next;
             counts.attempted += 1;
-            match Self::solve_step(circuit, step_dt, &mut state, nonlinear, &mut workspace) {
+            let mut switched = false;
+            let trial = if nonlinear {
+                match Self::solve_nonlinear_step(circuit, step_dt, &state) {
+                    Ok((solution, bias)) => {
+                        switched = events
+                            .switches
+                            .iter()
+                            .any(|s| s.resistance(&state) != s.resistance(&bias));
+                        // A converged right endpoint does not locate the
+                        // topology change. Bisect before accepting any of
+                        // its voltages, branch currents or device history.
+                        if switched
+                            && events.refine_switch(
+                                t_next,
+                                step_dt,
+                                clamp_step(self.time_step),
+                                jump == Some(t_next),
+                            )
+                        {
+                            if retries >= MAX_RETRIES {
+                                return Err(SpicError::Analysis(format!(
+                                    "transient switch transition at t={t_next:e} s not resolved after {retries} retries"
+                                )));
+                            }
+                            state.time = t;
+                            roundoff = 0.;
+                            dt = step_dt * 0.5;
+                            retries += 1;
+                            continue;
+                        }
+                        state = bias;
+                        Ok(solution)
+                    }
+                    Err(error) => Err(error),
+                }
+            } else {
+                Self::solve_linear_step(circuit, step_dt, &mut state, &mut workspace)
+            };
+            match trial {
                 Ok(sol) => {
                     if let Some((steps, initial)) = initial {
                         if steps.needs_retry(
@@ -671,7 +757,20 @@ impl TransientAnalysis {
                     retries = 0;
                     t = t_next;
                     Self::update_device_state(circuit, &sol, step_dt, &mut state, false)?;
-                    if jump == Some(t) {
+                    if events
+                        .switch_bracket
+                        .as_ref()
+                        .is_some_and(|edge| edge.end == t)
+                    {
+                        events.switch_bracket = None;
+                    }
+                    if switched {
+                        // Keep the first Euler interval after the edge
+                        // short too, even on an otherwise fixed grid.
+                        roundoff = 0.;
+                        dt = dt.min(step_dt).max(t.next_up() - t).min(step_ceiling);
+                    }
+                    if jump == Some(t) || switched {
                         // Do not reuse an impulse as a trapezoidal derivative
                         // or a Gear history sample on the new plateau.
                         state.integration.previous_step = None;
@@ -702,9 +801,12 @@ impl TransientAnalysis {
             if t >= start_time && visit(&solution_old, &state)?.is_break() {
                 return Ok(ControlFlow::Break(()));
             }
-            // Only adjust the next proposal after committing a boundary
-            // and resetting roundoff. Never lengthen a failed trial or retry.
-            if reaches_boundary && t < self.stop_time {
+            // A resolved switch can keep the controller at the clock
+            // spacing for several intervals after the Euler restart.
+            // Guard accepted proposals only, never failed trials or retries.
+            let adjacent = !events.switches.is_empty() && step_dt <= t.next_up() - t;
+            if (reaches_boundary || adjacent) && t < self.stop_time {
+                roundoff = 0.;
                 dt = events.step_after_boundary(t, step_dt, dt, step_ceiling)?;
             }
         }
@@ -712,33 +814,35 @@ impl TransientAnalysis {
         Ok(ControlFlow::Continue(()))
     }
 
-    fn solve_step(
+    fn solve_nonlinear_step(
+        circuit: &Circuit,
+        step: f64,
+        state: &ElementState,
+    ) -> Result<(DVector<f64>, ElementState)> {
+        // Keep the candidate junction voltages and switch controls separate
+        // from the accepted capacitor voltages and inductor currents.
+        let mut dc = DCAnalysis::new();
+        dc.newton.vntol = 1e-9;
+        dc.solve_bias(circuit, state.clone(), |bias, _| {
+            MNAMatrix::stamp_transient(circuit, step, state, bias)
+        })
+    }
+
+    fn solve_linear_step(
         circuit: &Circuit,
         step: f64,
         state: &mut ElementState,
-        nonlinear: bool,
         workspace: &mut TransientWorkspace,
     ) -> Result<DVector<f64>> {
-        let stamp = |bias: &ElementState| MNAMatrix::stamp_transient(circuit, step, state, bias);
-        if nonlinear {
-            // Keep the candidate junction voltages and switch controls separate
-            // from the accepted capacitor voltages and inductor currents.
-            let mut dc = DCAnalysis::new();
-            dc.newton.vntol = 1e-9;
-            let (solution, bias) = dc.solve_bias(circuit, state.clone(), |bias, _| stamp(bias))?;
-            // Commit only a converged bias, including the switch controls.
-            *state = bias;
-            Ok(solution)
-        } else {
-            let (nodes, currents) = workspace.solve(stamp(state)?)?;
-            state.branch_currents = currents;
-            Ok(nodes)
-        }
+        let matrix = MNAMatrix::stamp_transient(circuit, step, state, state)?;
+        let (nodes, currents) = workspace.solve(matrix)?;
+        state.branch_currents = currents;
+        Ok(nodes)
     }
 
     fn schedule_sine(
         &self,
-        events: &mut SourceEvents,
+        events: &mut SourceEvents<'_>,
         waveform: &SourceWaveform,
         name: &str,
         reactive: bool,
@@ -829,7 +933,11 @@ impl TransientAnalysis {
         Ok(())
     }
 
-    fn source_events(&self, circuit: &Circuit, adaptive_start: bool) -> Result<SourceEvents> {
+    fn source_events<'a>(
+        &self,
+        circuit: &'a Circuit,
+        adaptive_start: bool,
+    ) -> Result<SourceEvents<'a>> {
         let mut events = SourceEvents::default();
         let reactive = circuit.elements().iter().enumerate().any(|(id, element)| {
             let device = element.as_any();
@@ -841,6 +949,14 @@ impl TransientAnalysis {
                 || junction_capacitors(element.as_ref(), id).next().is_some()
         });
         for element in circuit.elements() {
+            if reactive {
+                let device = element.as_ref() as &dyn std::any::Any;
+                if let Some(s) = device.downcast_ref::<VoltageControlledSwitch>() {
+                    events.switches.push(Switch::Voltage(s));
+                } else if let Some(s) = device.downcast_ref::<CurrentControlledSwitch>() {
+                    events.switches.push(Switch::Current(s));
+                }
+            }
             let waveform = element
                 .as_any()
                 .downcast_ref::<VoltageSource>()
@@ -1052,6 +1168,8 @@ impl TransientResult {
 
 #[cfg(test)]
 mod sparse;
+#[cfg(test)]
+mod switches;
 #[cfg(test)]
 mod tests {
     use super::*;

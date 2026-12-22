@@ -104,6 +104,8 @@ between runs, so this comparison makes no claim about solver speed.
 
 ## Transient memory and current balance
 
+The [switch study](switch_events.md) checks charge and discharge at a
+known crossing and compares step counts and saved-sample errors.
 The [sparse transient comparison](transient_sparse.md) measures symbolic
 reuse on RLC filters with changing step sizes and numeric LU reuse on
 fixed grids. It includes a changing-coefficient control and checks
