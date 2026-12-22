@@ -1,4 +1,6 @@
 //! Optional comparisons against the ngspice executable. See NGSPICE.md.
+#[path = "ngspice_reference/dc_recovery.rs"]
+mod dc_recovery;
 #[path = "ngspice_reference/jfet_forward.rs"]
 mod jfet_forward;
 #[path = "ngspice_reference/meas_current.rs"]

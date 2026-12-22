@@ -1,0 +1,15 @@
+* Two-stage CMOS amplifier as a unity-gain follower
+VDD d 0 5
+VP ip 0 2.5
+IB b 0 20u
+M8 b b d d p W=20u L=1u
+M5 t b d d p W=20u L=1u
+M1 x o t d p W=50u L=1u
+M2 y ip t d p W=50u L=1u
+M3 x x 0 0 n W=10u L=1u
+M4 y x 0 0 n W=10u L=1u
+M6 o y 0 0 n W=100u L=1u
+M7 o b d d p W=100u L=1u
+CC y o 2p
+.model n NMOS(VTO=.7 KP=100u LAMBDA=.02)
+.model p PMOS(VTO=-.7 KP=40u LAMBDA=.02)

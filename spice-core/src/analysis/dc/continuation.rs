@@ -1,7 +1,10 @@
 //! Bounded continuation to a bias that the ordinary Newton iteration
 //! misses. Every stage solves a modified circuit from the device biases of
 //! the last one. Only a solution of the original equations is returned.
-use super::{Bias, Circuit, DCAnalysis, DVector, ElementState, Iteration, MNAMatrix};
+use super::{
+    Bias, Circuit, CurrentSource, DCAnalysis, DVector, ElementState, Iteration, MNAMatrix,
+};
+use crate::stamping::EquationSystem;
 use crate::{Result, SpicError};
 use std::fmt::Write;
 
@@ -85,12 +88,25 @@ pub(super) fn recover(
                 .ok()
         })
     };
-    if let Some(seed) = remove_shunts(initial, progress, &mut solve) {
-        if let Some(bias) = solve(&seed, ORIGINAL) {
-            return Some(bias);
-        }
-    }
-    raise_sources(initial, progress, &mut solve)
+    remove_shunts(initial, progress, &mut solve)
+        .and_then(|seed| solve(&seed, ORIGINAL))
+        .filter(|bias| !leans_on_shunts(circuit, &bias.0))
+        .or_else(|| raise_sources(initial, progress, &mut solve))
+        .filter(|bias| !leans_on_shunts(circuit, &bias.0))
+}
+
+/// Without a current path, the node shunts of 1 pS alone balance a current
+/// source, at a voltage near I/GMIN. A long search that ends there has
+/// found a broken circuit, not its operating point.
+fn leans_on_shunts(circuit: &Circuit, nodes: &DVector<f64>) -> bool {
+    let driven: f64 = circuit
+        .elements()
+        .iter()
+        .filter_map(|e| e.as_any().downcast_ref::<CurrentSource>())
+        .map(|i| i.value.abs())
+        .sum();
+    let shunted: f64 = nodes.iter().map(|v| EquationSystem::GMIN * v.abs()).sum();
+    nodes.amax() > 1e3 && shunted > 0.01 * driven
 }
 
 fn remove_shunts(

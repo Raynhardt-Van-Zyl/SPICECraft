@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 137 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,951 scalar
+The 139 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,012 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -60,6 +60,8 @@ control commands or output conventions.
 | Switches with a hold band, `.DC` control sweeps in both directions, and an `ON` flag at five controls | 10 nV absolute |
 | Switches in two subcircuit instances, `.DC` control sweeps in both directions | 20 nV absolute |
 | Off switch with the default `ROFF`, both control types | 1 nV absolute, with the 1 pS node shunt accounted for |
+| CMOS follower at 13 inputs from 0.5 to 3.5 V, 52 node voltages | 0.1 µV absolute |
+| Operational amplifier macromodel as a follower, nine node voltages | 1 µV absolute |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
 | Local, sibling and global models with a nested call, four diode and four resistor operating points | 0.5 µV for diodes and 20 nV for resistors |
 | Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |
@@ -367,6 +369,16 @@ the exponential argument would change the result.
   A supply sweep from 0 to 5 V in 0.5 V steps checks both terminal voltages.
   Their sum must equal the supply voltage within 10 nV, and the diode
   current must match the current in the lower resistor within 10 nA.
+
+## DC recovery
+
+Two circuits need more than Newton iteration from the default start in both
+simulators. The [CMOS follower](spice-core/tests/common/cmos_follower.cir) has
+seven level 1 transistors. The [macromodel](spice-core/tests/common/tl07x.cir)
+follows the published TL07x structure with JFET inputs, diode clamps and gains
+up to 5 million. Its polynomial sources are written as separate linear ones.
+The [tests](spice-core/tests/ngspice_reference/dc_recovery.rs) compare internal
+nodes as well as the output.
 
 ## DC sensitivity
 

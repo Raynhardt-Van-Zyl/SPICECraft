@@ -129,6 +129,8 @@ pub(super) fn perturb_dc_output(
 
 type Bias = (DVector<f64>, ElementState);
 
+type Watch<'a> = dyn FnMut(&DVector<f64>, Option<&DVector<f64>>) + 'a;
+
 /// How one Newton run treats its trials.
 struct Iteration<'a> {
     /// Hysteretic switches that follow every trial instead of being held.
@@ -136,7 +138,7 @@ struct Iteration<'a> {
     /// Average later trials with the previous one.
     averaged: bool,
     /// Sees each unconverged trial and the one before.
-    watch: &'a mut dyn FnMut(&DVector<f64>, Option<&DVector<f64>>),
+    watch: &'a mut Watch<'a>,
 }
 
 /// Linearize with every independent source scaled by `drive`.

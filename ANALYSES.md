@@ -229,8 +229,36 @@ scaled tolerance of 1e−8. A failed retry returns the original singularity.
 This fallback covers built-in resistors, independent sources and MOS1
 channels without body diodes. It requires a nonzero current drive, distinct
 ground-referenced voltage sources and fixed gate and bulk voltages. It
-leaves source values intact. A singular first matrix and transient Newton
-trials do not trigger this retry.
+leaves source values intact.
+
+Any other bias that ordinary Newton iteration misses goes through two bounded
+searches, in this order:
+
+1. Shunt stepping adds a conductance from every node to ground, starting at
+   10 mS, and lowers it to 1 pS.
+2. Source stepping raises all independent sources from zero.
+
+Each stage starts from the device biases of the last one. A failed stage is
+split, up to 60 stages for each search. Only a solution of the original
+equations is accepted, never one of a modified circuit. A solution above 1 kV
+that relies on the 1 pS node shunts to absorb a current source is refused,
+since it indicates a missing current path. Every DC sweep point, trial and
+transient operating point is recovered by itself, so its result does not
+depend on its neighbors. A singular first matrix, transient Newton trials and
+an iteration budget below 200 do not trigger a search. Biases that converge
+without help are unchanged.
+
+[Recovery tests](spice-core/tests/integration_dc_recovery.rs) bias a
+seven-transistor CMOS follower over its input range and an operational
+amplifier macromodel with a loop gain in the millions. ngspice
+[gives the same voltages](NGSPICE.md#dc-recovery).
+
+If both searches fail, the original error remains. The CLI then adds the node
+that still moved most in the last ordinary iteration, the elements connected
+to it and the reach of each search. Rust callers get this text from
+`spice_core::analysis::dc::convergence_failure(session.circuit())` after
+`SpicError::ConvergenceFailed`. The call repeats the solve and returns `None`
+if the circuit has an operating point, for example after a failed sweep trial.
 
 The [diode](spice-core/tests/diode_forward_bias.rs),
 [BJT](spice-core/tests/bjt_forward_bias.rs), MOSFET body and JFET gate

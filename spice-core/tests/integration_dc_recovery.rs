@@ -1,0 +1,145 @@
+//! Biases that ordinary Newton iteration misses from its default start.
+use spice_core::{
+    analysis::{
+        dc::convergence_failure, DCAnalysis, DCSweepAnalysis, TransientAnalysis, TransientStartup,
+    },
+    circuit::Circuit,
+    engine::{AnalysisRequest, RunOutput, SimulationSession},
+    parser::parse_netlist,
+    SpicError,
+};
+
+const FOLLOWER: &str = include_str!("common/cmos_follower.cir");
+const TL07X: &str = include_str!("common/tl07x.cir");
+const OPEN_BASE: &str = "Vdd in 0 5\nR1 in a 1T\nR2 a c 1k\nR3 c b 100k\nQ1 c b e Q\nIe e 0 1m\n\
+                         .model Q NPN(IS=1e-15 BF=100)\n";
+
+fn voltage(circuit: &Circuit, nodes: &nalgebra::DVector<f64>, name: &str) -> f64 {
+    nodes[circuit.get_node_index(name).unwrap() - 1]
+}
+
+/// Check KCL and the square law of each stage from the node voltages alone.
+fn check_follower(circuit: &Circuit, nodes: &nalgebra::DVector<f64>, input: f64) {
+    let v = |name| voltage(circuit, nodes, name);
+    let ids = |k: f64, over: f64, vds: f64| {
+        let lambda = 1. + 0.02 * vds;
+        if vds < over {
+            k * (over - vds / 2.) * vds * lambda
+        } else {
+            k / 2. * over * over * lambda
+        }
+    };
+    let p = |ratio: f64, s: f64, g: f64, d: f64| ids(40e-6 * ratio, s - g - 0.7, s - d);
+    let n = |ratio: f64, g: f64, d: f64| ids(100e-6 * ratio, g - 0.7, d);
+    let (b, t, x, y, o) = (v("b"), v("t"), v("x"), v("y"), v("o"));
+    assert!((v("ip") - input).abs() < 1e-12);
+    for (name, into, out) in [
+        ("b", p(20., 5., b, b), 20e-6),
+        ("t", p(20., 5., b, t), p(50., t, o, x) + p(50., t, input, y)),
+        ("x", p(50., t, o, x), n(10., x, x)),
+        ("y", p(50., t, input, y), n(10., x, y)),
+        ("o", p(100., 5., b, o), n(100., y, o)),
+    ] {
+        assert!(
+            (into - out).abs() < 2e-10,
+            "{name}: {into:e} {out:e} at {input}"
+        );
+    }
+}
+
+#[test]
+fn a_two_stage_amplifier_is_biased_across_its_input_range() {
+    let mut circuit = parse_netlist(FOLLOWER).unwrap();
+    let sweep = DCSweepAnalysis::new()
+        .sweep_1d(&mut circuit, "VP", 0.5, 3.5, 13)
+        .unwrap();
+    assert_eq!(sweep.node_voltages.len(), 13);
+    for (&input, nodes) in sweep.source_values.iter().zip(&sweep.node_voltages) {
+        check_follower(&circuit, nodes, input);
+        assert!((voltage(&circuit, nodes, "o") - input).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn recovery_does_not_depend_on_neighboring_trials_or_workers() {
+    let deck = FOLLOWER.replace("VP ip 0 2.5", "VP ip 0 {x}");
+    let run = |range: &str, workers: usize| {
+        let deck = format!("{deck}.param x=2.5\n.step PARAM x LIST {range}\n.op\n");
+        let mut session = SimulationSession::from_netlist(&deck).unwrap();
+        session.set_sweep_workers(workers).unwrap();
+        let RunOutput::ParameterSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected a parameter sweep");
+        };
+        result
+            .node_voltages
+            .iter()
+            .map(|row| row.iter().map(|v| v.to_bits()).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    };
+    let forward = run("0.5 1.25 2 2.75 3.5", 1);
+    assert_eq!(forward, run("0.5 1.25 2 2.75 3.5", 4));
+    let mut backward = run("3.5 2.75 2 1.25 0.5", 1);
+    backward.reverse();
+    assert_eq!(forward, backward);
+}
+
+#[test]
+fn a_clamped_macromodel_with_a_gain_of_millions_is_biased() {
+    for (input, load) in [(1., "10k"), (-3., "10k"), (0.01, "2k")] {
+        let deck = TL07X
+            .replace("VI in 0 1", &format!("VI in 0 {input}"))
+            .replace("RL out 0 10k", &format!("RL out 0 {load}"));
+        let circuit = parse_netlist(&deck).unwrap();
+        let nodes = DCAnalysis::new().run(&circuit).unwrap();
+        let error = voltage(&circuit, &nodes, "out") - input;
+        assert!(error.abs() < 2e-4, "{input} {load}: {error:e}");
+    }
+}
+
+#[test]
+fn a_transient_starts_from_the_recovered_bias() {
+    let deck = FOLLOWER.replace("VP ip 0 2.5", "VP ip 0 PULSE(2 2.1 1u 10n 10n 5u 20u)");
+    let circuit = parse_netlist(&deck).unwrap();
+    let trace = TransientAnalysis::new(4e-6, 1e-8)
+        .run_window_with_startup(&circuit, 0., None, TransientStartup::OperatingPoint)
+        .unwrap();
+    check_follower(&circuit, &trace.voltages[0], 2.);
+    let last = trace.voltages.last().unwrap();
+    assert!((voltage(&circuit, last, "o") - 2.1).abs() < 1e-3);
+}
+
+#[test]
+fn a_reduced_iteration_budget_disables_recovery() {
+    let circuit = parse_netlist(FOLLOWER).unwrap();
+    let mut dc = DCAnalysis::new();
+    dc.newton.max_iterations -= 1;
+    assert!(matches!(
+        dc.run(&circuit),
+        Err(SpicError::ConvergenceFailed { iterations: 199 })
+    ));
+}
+
+#[test]
+fn a_failure_names_the_node_its_elements_and_the_reach_of_each_method() {
+    let circuit = parse_netlist(OPEN_BASE).unwrap();
+    assert!(matches!(
+        DCAnalysis::new().run(&circuit),
+        Err(SpicError::ConvergenceFailed { iterations: 200 })
+    ));
+    let report = convergence_failure(&circuit).unwrap();
+    for part in [
+        "V(e) still changed by",
+        "Q1, Ie",
+        "Shunt stepping",
+        "source stepping",
+    ] {
+        assert!(report.contains(part), "{report}");
+    }
+    assert_eq!(convergence_failure(&circuit), Some(report));
+
+    // Nothing to explain for a bias that exists or a topology error.
+    for deck in [FOLLOWER, "V1 a 0 1\nV2 a 0 2\nR1 a 0 1\n"] {
+        assert_eq!(convergence_failure(&parse_netlist(deck).unwrap()), None);
+    }
+}

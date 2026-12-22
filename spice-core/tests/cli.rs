@@ -421,3 +421,20 @@ fn reverse_recovery_example_reports_voltage_and_added_delay() {
     }
     assert_eq!(rows.next(), None);
 }
+
+#[test]
+fn a_missing_bias_is_explained_after_the_recovery_attempts() {
+    let output = pipe(
+        "* No supply for the follower\nVdd in 0 5\nR1 in a 1T\nR2 a c 1k\nR3 c b 100k\n\
+         Q1 c b e Q\nIe e 0 1m\n.model Q NPN(IS=1e-15 BF=100)\n.op\n.end\n",
+    );
+    assert!(!output.status.success() && output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    for part in [
+        "Convergence failed after 200 iterations. V(e) still changed by",
+        "Connected elements: Q1, Ie.",
+        "Shunt stepping converged down to",
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+}
