@@ -4,8 +4,8 @@ use crate::{Result, SpicError};
 use rayon::{prelude::*, ThreadPool, ThreadPoolBuilder};
 use std::ops::ControlFlow;
 
-/// A reusable worker pool for AC solves, prepared DC parameter trials and
-/// seeded Monte Carlo trials on unchanged prepared sessions.
+/// A reusable worker pool for AC solves, prepared DC parameter trials,
+/// temperature steps and seeded Monte Carlo on unchanged prepared sessions.
 ///
 /// The default executes on the calling thread. Larger budgets use a private
 /// Rayon pool. No global Rayon settings are changed. The budget sets the pool

@@ -35,6 +35,8 @@ jobs:
         run: python3 scripts/check_examples.py target/debug/spicecraft
       - name: Compare serial and parallel sweep results
         run: python3 benchmarks/sweeps.py --smoke target/debug/spicecraft
+      - name: Verify temperature worker ordering and nonlinear operating points
+        run: python3 -B benchmarks/temperature.py --smoke target/debug/spicecraft
       - name: Check seeded trial replay against resistor ladders
         run: cargo run --locked --quiet -p spice-core --example monte_carlo_bench -- --smoke
       - name: Verify the Python divider study
