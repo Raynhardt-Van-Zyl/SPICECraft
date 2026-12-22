@@ -45,6 +45,7 @@ fn triangular([p, a, q]: [f64; 3], rhs: [f64; 2]) -> AcPlan {
         columns,
         base: vec![p.into(), a.into(), q.into()],
         reactive_slots: vec![],
+        bjts: vec![],
     }
 }
 
