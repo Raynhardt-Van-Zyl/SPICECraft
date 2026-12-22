@@ -479,11 +479,22 @@ impl MNAMatrixComplex {
     }
 
     pub fn solve_ac(&mut self) -> Result<DVector<Complex64>> {
-        self.solve_complex(self.config.should_use_sparse(self.eq.num_nodes))
+        self.solve_complex(self.config.should_use_sparse(self.eq.num_nodes), None)
+    }
+
+    /// An AC sweep can keep one sparse solver across newly stamped matrices.
+    pub(crate) fn solve_ac_with_workspace(
+        &mut self,
+        workspace: &mut SparseSolver,
+    ) -> Result<DVector<Complex64>> {
+        self.solve_complex(
+            self.config.should_use_sparse(self.eq.num_nodes),
+            Some(workspace),
+        )
     }
 
     pub fn solve_ac_sparse(&mut self) -> Result<DVector<Complex64>> {
-        self.solve_complex(true)
+        self.solve_complex(true, None)
     }
 
     /// Analyses that inspect the matrix directly must also surface any
@@ -521,7 +532,11 @@ impl MNAMatrixComplex {
         Ok(())
     }
 
-    fn solve_complex(&mut self, sparse: bool) -> Result<DVector<Complex64>> {
+    fn solve_complex(
+        &mut self,
+        sparse: bool,
+        workspace: Option<&mut SparseSolver>,
+    ) -> Result<DVector<Complex64>> {
         self.validate_complex()?;
         let n = self.eq.num_nodes;
         if n == 0 {
@@ -529,9 +544,10 @@ impl MNAMatrixComplex {
         }
 
         if sparse {
-            let solver = self
-                .sparse_solver
-                .get_or_insert_with(|| SparseSolver::new(n));
+            let solver = workspace.unwrap_or_else(|| {
+                self.sparse_solver
+                    .get_or_insert_with(|| SparseSolver::new(n))
+            });
             if solver.n() != n {
                 solver.invalidate();
             }

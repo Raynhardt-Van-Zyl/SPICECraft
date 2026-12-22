@@ -44,6 +44,21 @@ impl SweepExecutor {
             .map_or(1, ThreadPool::current_num_threads)
     }
 
+    // Query all the test threads that could have run a factorization.
+    // Individual slots may move between those threads.
+    #[cfg(test)]
+    pub(super) fn take_factorization_counts(&self) -> (usize, usize) {
+        use crate::solver::sparse_solver::take_factorization_counts;
+        let Some(pool) = &self.pool else {
+            return take_factorization_counts();
+        };
+        pool.broadcast(|_| take_factorization_counts())
+            .into_iter()
+            .fold((0, 0), |(s, n), (symbolic, numeric)| {
+                (s + symbolic, n + numeric)
+            })
+    }
+
     // Parameter trials start from an immutable prepared netlist, so a worker
     // can pull a new job as soon as it finishes. Write directly to the final
     // preallocated slots. find_map_first selects by input order even if
@@ -77,9 +92,21 @@ impl SweepExecutor {
         failure.map_or(Ok(()), Err)
     }
 
+    pub(crate) fn map_into<I, T, F>(&self, inputs: I, output: &mut Vec<T>, compute: F) -> Result<()>
+    where
+        I: Iterator,
+        I::Item: Send,
+        T: Send,
+        F: Fn(I::Item) -> Result<T> + Sync + Send,
+    {
+        self.map_into_with_state(inputs, output, |_: &mut (), item| compute(item))
+    }
+
     // Only owned work items cross the thread boundary. The iterator stays
     // on the caller, where it may borrow custom elements that are not Sync.
-    pub(crate) fn map_into<I, T, F>(
+    // State belongs to a slot for one call. Rayon may schedule that slot
+    // on different threads in successive batches.
+    pub(crate) fn map_into_with_state<I, T, S, F>(
         &self,
         mut inputs: I,
         output: &mut Vec<T>,
@@ -89,11 +116,13 @@ impl SweepExecutor {
         I: Iterator,
         I::Item: Send,
         T: Send,
-        F: Fn(I::Item) -> Result<T> + Sync + Send,
+        S: Default + Send,
+        F: Fn(&mut S, I::Item) -> Result<T> + Sync + Send,
     {
         let Some(pool) = &self.pool else {
+            let mut state = S::default();
             for item in inputs {
-                output.push(compute(item)?);
+                output.push(compute(&mut state, item)?);
             }
             return Ok(());
         };
@@ -102,14 +131,14 @@ impl SweepExecutor {
         // writes one exclusive slot. Join before reading in input order.
         let compute = &compute;
         let mut slots = Vec::with_capacity(self.workers());
-        slots.resize_with(self.workers(), || None);
+        slots.resize_with(self.workers(), || (S::default(), None));
         loop {
             pool.in_place_scope(|scope| {
-                for (slot, item) in slots.iter_mut().zip(inputs.by_ref()) {
-                    scope.spawn(move |_| *slot = Some(compute(item)));
+                for ((state, slot), item) in slots.iter_mut().zip(inputs.by_ref()) {
+                    scope.spawn(move |_| *slot = Some(compute(state, item)));
                 }
             });
-            for slot in &mut slots {
+            for (_, slot) in &mut slots {
                 let Some(result) = slot.take() else {
                     return Ok(());
                 };
@@ -123,6 +152,35 @@ impl SweepExecutor {
 mod tests {
     use super::*;
     use std::{cell::Cell, thread};
+
+    #[test]
+    fn slot_state_is_exclusive_across_batches_and_reset_after_a_failure() {
+        for workers in [1, 3] {
+            let executor = SweepExecutor::new(workers).unwrap();
+            for fail in [true, false] {
+                let mut output = Vec::new();
+                let result =
+                    executor.map_into_with_state(0..8, &mut output, |state: &mut Vec<usize>, i| {
+                        assert_eq!(state.len(), i / workers);
+                        if let Some(previous) = state.last() {
+                            assert_eq!(*previous + workers, i);
+                        }
+                        state.push(i);
+                        if fail && i >= 4 {
+                            return Err(SpicError::Analysis(i.to_string()));
+                        }
+                        Ok(i)
+                    });
+                if fail {
+                    assert!(matches!(result, Err(SpicError::Analysis(msg)) if msg == "4"));
+                    assert_eq!(output, [0, 1, 2, 3]);
+                } else {
+                    result.unwrap();
+                    assert_eq!(output, (0..8).collect::<Vec<_>>());
+                }
+            }
+        }
+    }
 
     #[test]
     fn serial_execution_stops_immediately_without_leaving_the_caller() {

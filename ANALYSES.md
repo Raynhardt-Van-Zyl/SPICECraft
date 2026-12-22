@@ -99,6 +99,14 @@ The first failure in input order determines the result. No later AC batch
 starts after a failure and no partial report or CSV is published. Custom
 AC elements can be stamped beyond a failing frequency within its batch.
 
+Each position in an AC batch keeps a private sparse solver for that sweep.
+The next batch reuses the symbolic LU analysis at that position when the
+matrix dimensions and nonzero locations match. Every frequency still gets
+fresh numeric factors and a residual check. For example, eight frequencies
+with a fixed sparse pattern require one symbolic analysis in serial or
+three with three workers. Both runs perform eight numeric factorizations.
+A zero-frequency point can change the pattern when a capacitor drops out.
+
 The worker count sets a pool size. Nested sparse work, concurrent API
 calls and the complete result vectors can increase peak memory. Floating-point comparisons should use
 physical tolerances, especially for ill-conditioned circuits.

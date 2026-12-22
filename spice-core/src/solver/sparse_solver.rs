@@ -8,6 +8,18 @@ use faer::Col;
 use nalgebra::{DMatrix, DVector};
 use num_complex::Complex64;
 
+// Keep counts local to each test thread or private sweep pool.
+#[cfg(test)]
+thread_local! {
+    static SYMBOLIC_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static NUMERIC_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_factorization_counts() -> (usize, usize) {
+    (SYMBOLIC_CALLS.take(), NUMERIC_CALLS.take())
+}
+
 #[derive(Debug, Clone)]
 pub struct SparseSolver {
     n: usize,
@@ -164,8 +176,14 @@ impl SparseSolver {
             .filter(|entry| entry.matches(sparse.symbolic()));
         let symbolic = match cached {
             Some(entry) => entry.lu.clone(),
-            None => SymbolicLu::try_new(sparse.symbolic()).map_err(map_faer_error)?,
+            None => {
+                #[cfg(test)]
+                SYMBOLIC_CALLS.set(SYMBOLIC_CALLS.get() + 1);
+                SymbolicLu::try_new(sparse.symbolic()).map_err(map_faer_error)?
+            }
         };
+        #[cfg(test)]
+        NUMERIC_CALLS.set(NUMERIC_CALLS.get() + 1);
         let lu =
             Lu::try_new_with_symbolic(symbolic.clone(), sparse.as_ref()).map_err(map_lu_error)?;
 

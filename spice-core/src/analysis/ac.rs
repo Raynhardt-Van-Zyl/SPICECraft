@@ -1,6 +1,6 @@
 use crate::analysis::{ACResult, DCAnalysis, SweepExecutor};
 use crate::circuit::{Circuit, ElementType};
-use crate::solver::MNAMatrixComplex;
+use crate::solver::{MNAMatrixComplex, SparseSolver};
 use crate::{Result, SpicError};
 use std::f64::consts::TAU;
 
@@ -190,20 +190,30 @@ impl ACAnalysis {
             };
             (frequency, omega, mna)
         });
-        executor.map_into(systems, &mut results, |(frequency, omega, mut mna)| {
-            let solution = mna.solve_ac().map_err(|error| match error {
-                SpicError::Analysis(reason) => {
-                    SpicError::Analysis(format!("AC at {frequency} Hz: {reason}"))
-                }
-                other => SpicError::Solver(format!("AC solve failed at {frequency} Hz: {other}")),
-            })?;
-            Ok(ACResult {
-                frequency,
-                omega,
-                voltages: mna.node_solution(&solution),
-                branch_currents: mna.branch_current_solution(&solution),
-            })
-        })?;
+        // Each slot keeps its own symbolic analysis across batches. Stamps
+        // and numeric factors still reflect the current frequency.
+        executor.map_into_with_state(
+            systems,
+            &mut results,
+            |workspace: &mut SparseSolver, (frequency, omega, mut mna)| {
+                let solution =
+                    mna.solve_ac_with_workspace(workspace)
+                        .map_err(|error| match error {
+                            SpicError::Analysis(reason) => {
+                                SpicError::Analysis(format!("AC at {frequency} Hz: {reason}"))
+                            }
+                            other => SpicError::Solver(format!(
+                                "AC solve failed at {frequency} Hz: {other}"
+                            )),
+                        })?;
+                Ok(ACResult {
+                    frequency,
+                    omega,
+                    voltages: mna.node_solution(&solution),
+                    branch_currents: mna.branch_current_solution(&solution),
+                })
+            },
+        )?;
         Ok(results)
     }
 }
@@ -266,6 +276,114 @@ pub fn octave_freq_points(start: f64, end: f64, points: usize) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        circuit::elements::{Capacitor, Resistor, VoltageSource},
+        solver::sparse_solver::take_factorization_counts,
+    };
+    use num_complex::Complex64;
+
+    fn high_pass_bank(unknowns: usize) -> Circuit {
+        let mut circuit = Circuit::new("Parallel high-pass filters");
+        let input = circuit.get_or_create_node("in");
+        circuit.add_element(Box::new(VoltageSource::ac("V1", input, 0, 1., 0.)));
+        // The input voltage and V1 current account for two unknowns.
+        for i in 0..unknowns - 2 {
+            let output = circuit.get_or_create_node(&format!("out{i}"));
+            circuit.add_element(Box::new(Capacitor::new(
+                format!("C{i}"),
+                input,
+                output,
+                1e-7,
+            )));
+            circuit.add_element(Box::new(Resistor::new(format!("R{i}"), output, 0, 1e3)));
+        }
+        circuit
+    }
+
+    #[test]
+    fn ac_sweep_reuses_only_symbolic_analysis_and_matches_cold_solves() {
+        for unknowns in [99, 100, 101] {
+            let circuit = high_pass_bank(unknowns);
+            let sparse = unknowns >= 100;
+            // Zero hertz removes the capacitors' off-diagonal entries.
+            // Positive frequencies then have one stable pattern per run.
+            for (start, patterns) in [(0., 2), (1., 1), (1., 1)] {
+                take_factorization_counts();
+                let results = ACAnalysis::new(start, 2_000., 5)
+                    .with_sweep_mode(ACSweepMode::Linear)
+                    .run(&circuit)
+                    .unwrap();
+                assert_eq!(results.len(), 5);
+                assert_eq!(
+                    take_factorization_counts(),
+                    if sparse { (patterns, 5) } else { (0, 0) }
+                );
+                for result in results {
+                    let mut cold = MNAMatrixComplex::stamp_ac(&circuit, result.omega);
+                    assert_eq!(cold.eq.num_nodes, unknowns);
+                    let solved = cold.solve_ac().unwrap();
+                    assert_eq!(result.voltages, cold.node_solution(&solved));
+                    assert_eq!(
+                        result.branch_currents,
+                        cold.branch_current_solution(&solved)
+                    );
+
+                    // Each capacitor drives a 1 kΩ load and the 1 pS node shunt.
+                    let g = 1e-3 + 1e-12;
+                    let yc = Complex64::new(0., result.omega * 1e-7);
+                    let output = yc / (g + yc);
+                    let current = -(unknowns as f64 - 2.) * g * output - 1e-12;
+                    assert!((result.voltages[1] - output).norm() < 1e-12);
+                    assert!((result.branch_currents["v1"] - current).norm() < 1e-12);
+                }
+                assert_eq!(
+                    take_factorization_counts(),
+                    if sparse { (5, 5) } else { (0, 0) }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_parallel_sweep_analyzes_each_active_slot_once_per_pattern() {
+        let circuit = high_pass_bank(101);
+        let executor = SweepExecutor::new(3).unwrap();
+        // Two full batches and a partial batch. A new sweep starts cold,
+        // even on the same pool. A DC point changes only the first slot.
+        for (start, points, patterns) in [(1., 8, 3), (1., 8, 3), (0., 8, 4), (1., 2, 2)] {
+            let sweep = ACAnalysis::new(start, 2_000., points).with_sweep_mode(ACSweepMode::Linear);
+            let expected = sweep.run(&circuit).unwrap();
+            let actual = sweep.run_with_executor(&circuit, &executor).unwrap();
+            assert_eq!(executor.take_factorization_counts(), (patterns, points));
+            assert_eq!(actual.len(), expected.len());
+            for (sample, reference) in actual.iter().zip(expected) {
+                assert_eq!(sample.frequency, reference.frequency);
+                assert_eq!(sample.voltages, reference.voltages);
+                assert_eq!(sample.branch_currents, reference.branch_currents);
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_sweep_validates_each_stamp_before_reusing_the_pattern() {
+        let mut circuit = high_pass_bank(100);
+        let node = circuit.get_or_create_node("overflow");
+        circuit.add_element(Box::new(Capacitor::new("Cbig", node, 0, 1e306)));
+        // The first two points are finite. Both subsequent stamps overflow.
+        for workers in [1, 2] {
+            let executor = SweepExecutor::new(workers).unwrap();
+            executor.take_factorization_counts();
+            let error = ACAnalysis::new(1., 1_000., 4)
+                .run_with_executor(&circuit, &executor)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("100 Hz") && error.contains("non-finite"),
+                "{error}"
+            );
+            assert_eq!(executor.take_factorization_counts(), (workers, 2));
+        }
+    }
 
     fn assert_close(actual: f64, expected: f64) {
         assert!(
