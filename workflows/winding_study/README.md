@@ -47,6 +47,35 @@ the error almost fourfold and cost 887 additional accepted intervals.
 At 0.999 coupling the fast mode is ten times slower and a checked first
 interval already meets the target with a 1 ns request.
 
+## Keep the original step and extend the run
+
+Use the CLI's `--tran-min-step` option to lower the adaptive minimum without
+also lowering the growth ceiling. The following study keeps `TSTEP = 20 ns`
+and extends the stop time to **2 µs**. It runs six minima at `k = 0.9999`.
+It accepts the same `--reverse`, `--binary` and `--csv` options. CSV adds
+a `minimum_ps` column. The CLI itself takes the minimum in seconds.
+
+```sh
+python3 workflows/winding_study/winding_study.py --sweep-minimum
+python3 workflows/winding_study/winding_study.py --sweep-minimum --reverse --csv
+```
+
+| Minimum (ps) | First (ps) | Accepted | At minimum | Peak Vs error (µV) |
+| ---: | ---: | ---: | :---: | ---: |
+| 20 | 20 | 231 | yes | 7301.290 |
+| 5 | 5 | 339 | yes | 575.764 |
+| 1 | 1 | 783 | yes | 24.588 |
+| 0.25 | 0.25 | 2005 | yes | 1.556 |
+| 0.1 | 0.1526 | 2123 | no | 0.868 |
+| 0.05 | 0.1526 | 2123 | no | 0.868 |
+
+At 0.1 ps the controller accepts a step above the minimum after 17
+rejections and 36 half-step solves. Halving the minimum again leaves the
+trajectory unchanged. In contrast, reducing `TSTEP` itself to 0.125 ps
+limits growth to 12.5 ps and exhausts the 100,000-step budget before
+2 µs. See the [solver limits](../../ANALYSES.md#transient-step-statistics).
+The results here apply to the specified circuit and saved samples only.
+
 ## Inspect the coarse run
 
 ```sh
@@ -80,7 +109,7 @@ I2 = −Y Vs
 
 The fast time constant is about 100 ps at `k = 0.9999`. Peak error means
 the largest absolute difference for each probe at its own run's sample
-times. The 20 ns window covers startup and misses long-term settling.
+times. The default 20 ns window covers startup and misses long-term settling.
 Peaks between samples can go undetected. Explicit `TMAX` changes startup
 behavior. Keep it omitted to reproduce the study. See the
 [longer winding benchmark](../../benchmarks/passive_mutual.md) for limits.

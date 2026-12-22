@@ -16,6 +16,8 @@ STUDY = (
     (0.9999, (20000, 5000, 1000, 100, 0.25, 0.125)),
     (0.999, (20000, 2000, 1000, 100)),
 )
+# Vary the floor while leaving TSTEP and the growth ceiling unchanged.
+FLOORS = ((0.9999, (20, 5, 1, 0.25, 0.1, 0.05)),)
 PROBES = ("V(p)", "V(s)", "I(L1)", "I(L2)")
 HEADER = ["Time (s)", "V(p) (V)", "V(s) (V)", "I(L1) (A)", "I(L2) (A)"]
 COUNTERS = (
@@ -54,7 +56,7 @@ def read_stats(stderr):
     return {**counts, "startup_at_minimum": minimum == "true"}
 
 
-def summarize(trace, stderr, k, step_ps):
+def summarize(trace, stderr, k, step_ps, stop=20e-9):
     stats = read_stats(stderr)
     rows = csv.reader(io.StringIO(trace), strict=True)
     if next(rows, None) != HEADER:
@@ -80,8 +82,8 @@ def summarize(trace, stderr, k, step_ps):
             peaks[j] = max(peaks[j], abs(actual - expected))
         previous = t
         samples += 1
-    if first is None or previous != 20e-9 or samples != stats["accepted"] + 1:
-        raise ValueError("expected time zero and all accepted intervals through 20 ns")
+    if first is None or previous != stop or samples != stats["accepted"] + 1:
+        raise ValueError(f"expected time zero and all accepted intervals through {stop} s")
     peak_v, peak_i = max(peaks[:2]), max(peaks[2:])
     if peak_v > 10e-3 or peak_i > 10e-6:
         raise ValueError("error exceeds 1% of the 1 V or 1 mA drive scale")
@@ -94,7 +96,7 @@ def summarize(trace, stderr, k, step_ps):
     }
 
 
-def study(binary, reverse):
+def study(binary, reverse, sweep_minimum=False):
     deck = DECK.read_text(encoding="utf-8")
     if deck.count(PARAMETERS) != 1:
         raise ValueError(f"expected {PARAMETERS} in {DECK}")
@@ -102,20 +104,27 @@ def study(binary, reverse):
     for probe in PROBES:
         command.extend(["--tran-probe", probe])
     results = []
-    for magnitude, steps in STUDY:
+    if sweep_minimum:
+        deck = deck.replace(".tran {step} 20n UIC", ".tran {step} 2u UIC")
+    for magnitude, steps in (FLOORS if sweep_minimum else STUDY):
         k = -magnitude if reverse else magnitude
         for step in steps:
-            case = deck.replace(PARAMETERS, f".param coupling={k} step={step}p")
-            run = subprocess.run([*command, "-"], input=case, encoding="utf-8",
+            tstep = 20000 if sweep_minimum else step
+            case = deck.replace(PARAMETERS, f".param coupling={k} step={tstep}p")
+            options = ["--tran-min-step", f"{step}e-12"] if sweep_minimum else []
+            run = subprocess.run([*command, *options, "-"], input=case, encoding="utf-8",
                                  capture_output=True, timeout=30)
             if run.returncode:
                 raise ValueError(f"spicecraft exited {run.returncode}  {run.stderr.strip()}")
             try:
-                result = summarize(run.stdout, run.stderr, k, step)
+                result = summarize(run.stdout, run.stderr, k, tstep, 2e-6 if sweep_minimum else 20e-9)
+                if sweep_minimum:
+                    result["minimum_ps"] = step
                 if step in steps[-2:] and not result["target_met"]:
                     raise ValueError("fine trace exceeds 4 µV or 4 nA")
             except (ValueError, csv.Error) as error:
-                raise ValueError(f"k={k}, step={step} ps  {error}") from error
+                parameter = "minimum" if sweep_minimum else "step"
+                raise ValueError(f"k={k}, {parameter}={step} ps  {error}") from error
             results.append(result)
     return results
 
@@ -125,27 +134,34 @@ def main(argv=None):
     parser.add_argument("--binary", type=Path, default=BINARY, help="path to spicecraft")
     parser.add_argument("--reverse", action="store_true", help="reverse coupling polarity")
     parser.add_argument("--csv", action="store_true", help="write the full summary as CSV")
+    parser.add_argument("--sweep-minimum", action="store_true",
+                        help="hold TSTEP at 20 ns and vary the minimum over a 2 µs run")
     args = parser.parse_args(argv)
     try:
-        rows = study(args.binary, args.reverse)
+        rows = study(args.binary, args.reverse, args.sweep_minimum)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"Winding study failed  {error}\n")
 
+    varied = "the minimum step" if args.sweep_minimum else "TSTEP"
     if any(row["startup_at_minimum"] for row in rows):
         print("Caution  The first interval at the minimum step skipped its half-step check. "
-              "Compare peak errors as TSTEP decreases.", file=sys.stderr)
+              f"Compare peak errors as {varied} decreases.", file=sys.stderr)
     if args.csv:
         writer = csv.DictWriter(sys.stdout, fieldnames=list(rows[0]), lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
         return
 
+    if args.sweep_minimum:
+        print("TSTEP fixed at 20 ns over 2 µs. Floor is the configured minimum step.")
+    heading = "floor" if args.sweep_minimum else "TSTEP"
     print("Steps in ps, first I2 in µA, peak errors in µV and nA. Target 4 µV and 4 nA.")
-    print("      k    TSTEP    first  accept reject   min  first I2        Vp        Vs        I1        I2  target")
+    print(f"      k    {heading}    first  accept reject   min  first I2        Vp        Vs        I1        I2  target")
     for row in rows:
+        setting = row["minimum_ps"] if args.sweep_minimum else row["tstep_ps"]
         minimum = "yes" if row["startup_at_minimum"] else "no"
         status = "pass" if row["target_met"] else "refine"
-        print(f"{row['coupling']:7.4f} {row['tstep_ps']:8g} {row['first_ps']:8.4g} "
+        print(f"{row['coupling']:7.4f} {setting:8g} {row['first_ps']:8.4g} "
               f"{row['accepted']:7} {row['rejected']:6} {minimum:>5} "
               f"{row['first_i2_uA']:9.3f} {row['peak_vp_uV']:9.3f} {row['peak_vs_uV']:9.3f} "
               f"{row['peak_i1_nA']:9.3f} {row['peak_i2_nA']:9.3f}  {status}")

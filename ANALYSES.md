@@ -732,9 +732,11 @@ and parameter sweeps of coupling coefficients remain unsupported.
 
 A sparse AC sweep with more than one point can compile its matrix layout
 once for built-in resistors, capacitors, inductors, disjoint winding pairs,
-diodes, JFETs, MOS1 devices and independent sources. At least one device
+diodes, JFETs, MOS1 devices, independent sources and linear controlled
+sources. At least one device
 must contribute a frequency-dependent term. The default threshold is 100 unknowns
-including voltage source and inductor currents and private diode anodes.
+including independent and controlled voltage source currents, inductor
+currents and private diode anodes.
 The plan retains a constant right-hand side, branch indices and compressed
 columns. Each frequency gets its own values and numerical LU. Inductors
 keep their signed branch currents at DC, where their `−jωL` diagonal terms
@@ -766,9 +768,16 @@ and falls back to LU for a lost or unsafe pivot or a failed verification.
 Results can differ in the last bits. See the [measured cases and limits](benchmarks/ac_scalar.md).
 The default build keeps the existing LU solver.
 
+For linear controlled sources, the plan retains the frequency-independent
+E, F, G and H contributions. E and H add branch current unknowns. Named F
+and H controls can refer to a later voltage branch or inductor. Each new
+frequency still solves for the actual control current, including at DC.
+Programmatic F and H devices with unnamed resistive sensing use ordinary
+stamping. See the [controlled-source comparison](benchmarks/controlled_ac.md).
+
 For [K cards](#mutual-inductance), the plan reserves both `−jωM` entries
-of each pair with nonzero mutual inductance. Shared windings, controlled
-sources and custom devices use ordinary stamping. Direct edits to inductor
+of each pair with nonzero mutual inductance. Shared windings and custom
+devices use ordinary stamping. Direct edits to inductor
 values preserve the stored mutual inductance and also use ordinary stamping
 if it differs from `k × √(L1 × L2)`. Reassemble the netlist to recompute it.
 The [sparse AC benchmarks](benchmarks/ac_layout.md) show how to reproduce
@@ -938,6 +947,22 @@ do not advance the accepted clock. A minimum-step flag indicates that
 the accepted interval went unchecked. It does not quantify voltage error.
 Check convergence using the [winding study](benchmarks/passive_mutual.md)
 as a guide.
+
+For one transient run without reports or controls, use
+`--tran-min-step SECONDS` with or without probes and counters. The
+argument is a positive finite decimal number in seconds, for example
+`1e-13`. SPICE suffixes such as `0.1p` are only for deck values.
+The override must not exceed the request's default lower bound,
+`min(TSTEP, max(1 ps, TSTEP / 1000))`. The solver retains the requested
+initial step, growth ceiling, explicit maximum, retry limit and step
+budget. Event and window boundaries can still clip individual intervals.
+An explicit `TMAX` continues to disable passive startup estimation.
+
+In Rust, `session.set_transient_min_step(Some(1e-13))?` applies to
+subsequent transient requests, including those used for reports. The
+setter validates finite positive seconds and each request checks its
+own bound. Read the override with `session.transient_min_step()` and
+restore the default with `session.set_transient_min_step(None)?`.
 
 Rust callers can pass a mutable `TransientStepCounts` to
 `SimulationSession::visit_transient_with_counts`,
@@ -1172,8 +1197,9 @@ coupling and a shorted secondary. At `|K| = 0.99`, two equally loaded
 Near unity, even the default minimum step can be too long. At
 `|K| = 0.9999` the fast mode lasts 100 ps, so starting at 20 ns with
 a 20 ps minimum leads to about 7.3 mV peak error on a 1 V drive. Reduce
-the initial step or set a smaller `timestep_controller.min_timestep` and
-check convergence at successively finer resolutions.
+the initial step or set a smaller minimum with `--tran-min-step` or
+`timestep_controller.min_timestep`. The [minimum step study](workflows/winding_study#keep-the-original-step-and-extend-the-run)
+checks convergence without reducing the later growth ceiling.
 
 Overlapping pairs, ideal coupling, inconsistent winding values, waveform
 sources, custom devices, controlled sources and nonlinear devices keep the
