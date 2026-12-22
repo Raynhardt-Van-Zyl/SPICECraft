@@ -87,6 +87,8 @@ A Rust client can call `session.set_sweep_workers(4)?` before running a
 `SimulationSession`. The pool is private to the session. Set the count back
 to 1 to execute on the caller thread. Other analyses keep their existing
 execution order. Small sweeps may finish faster with a single worker.
+For a large frequency sweep, [visit AC results](ANALYSES.md#incremental-ac-results)
+on the caller thread and stop when a probe crosses a threshold.
 See the [execution details](ANALYSES.md#sweep-workers) and
 [reproducible benchmarks](benchmarks/README.md).
 

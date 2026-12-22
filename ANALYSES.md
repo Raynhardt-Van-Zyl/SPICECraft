@@ -171,6 +171,26 @@ Low-level callers can reuse `analysis::SweepExecutor::new(N)?` with
 or `ParamSweepAnalysis::sweep_prepared_with_executor`. The existing methods
 remain serial and custom devices retain the original `Element` interface.
 
+### Incremental AC results
+
+`SimulationSession::visit_ac(request, callback)` delivers each verified
+`ACResult` in frequency order on the caller thread. The callback can borrow
+local state. Use an explicit `Ac` or `AcPerInterval` request, or call
+`AnalysisRequest::infer_from_specs(session.analyses())` to select a deck's
+AC sweep. See the [Rust example](spice-core/src/engine.rs) for a low-pass
+filter that ends the sweep at the first sample below half power.
+
+Return `Ok(ControlFlow::Continue(()))` for the next point or
+`Ok(ControlFlow::Break(()))` to stop successfully. The method returns the
+final control flow. The first solver or callback error in sweep order stops
+delivery. A break discards the rest of that batch, including any later errors.
+Previous callback effects remain visible. For all-or-error results, measurement
+reports and exports, use the existing session run methods.
+
+The engine holds the frequency grid (one `f64` per point), solver workspaces
+and at most one batch of result rows. A callback that keeps every row will
+still use memory proportional to the full trace.
+
 ## DC sensitivity
 
 Use `.SENS` to find how one DC output changes with each independent supply

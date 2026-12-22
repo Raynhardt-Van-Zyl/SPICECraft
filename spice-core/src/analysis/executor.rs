@@ -2,12 +2,15 @@
 
 use crate::{Result, SpicError};
 use rayon::{prelude::*, ThreadPool, ThreadPoolBuilder};
+use std::ops::ControlFlow;
 
 /// A reusable worker pool for AC solves and prepared DC parameter trials.
 ///
 /// The default executes on the calling thread. Larger budgets use a private
 /// Rayon pool. No global Rayon settings are changed. The budget sets the pool
-/// size and the AC batch size per call. Result buffers still hold the full grid.
+/// size and the AC batch size per call. Collecting APIs retain all rows.
+/// A session can instead deliver AC rows incrementally with
+/// [`SimulationSession::visit_ac`](crate::engine::SimulationSession::visit_ac).
 #[derive(Default)]
 pub struct SweepExecutor {
     pool: Option<ThreadPool>,
@@ -108,7 +111,7 @@ impl SweepExecutor {
     // on different threads in successive batches.
     pub(crate) fn map_into_with_state<I, T, S, F>(
         &self,
-        mut inputs: I,
+        inputs: I,
         output: &mut Vec<T>,
         compute: F,
     ) -> Result<()>
@@ -119,12 +122,40 @@ impl SweepExecutor {
         S: Default + Send,
         F: Fn(&mut S, I::Item) -> Result<T> + Sync + Send,
     {
+        self.visit_with_state(
+            inputs,
+            |row| {
+                output.push(row);
+                Ok(ControlFlow::Continue(()))
+            },
+            compute,
+        )
+        .map(|_| ())
+    }
+
+    // Deliver each row on the caller thread. A break, callback failure, or
+    // failed solve ends delivery before the next input or batch is polled.
+    pub(crate) fn visit_with_state<I, T, S, F>(
+        &self,
+        mut inputs: I,
+        mut visit: impl FnMut(T) -> Result<ControlFlow<()>>,
+        compute: F,
+    ) -> Result<ControlFlow<()>>
+    where
+        I: Iterator,
+        I::Item: Send,
+        T: Send,
+        S: Default + Send,
+        F: Fn(&mut S, I::Item) -> Result<T> + Sync + Send,
+    {
         let Some(pool) = &self.pool else {
             let mut state = S::default();
             for item in inputs {
-                output.push(compute(&mut state, item)?);
+                if visit(compute(&mut state, item)?)?.is_break() {
+                    return Ok(ControlFlow::Break(()));
+                }
             }
-            return Ok(());
+            return Ok(ControlFlow::Continue(()));
         };
         // Dispatch each owned system as soon as it is stamped, so workers
         // can solve while the caller prepares later points. Each worker
@@ -140,9 +171,11 @@ impl SweepExecutor {
             });
             for (_, slot) in &mut slots {
                 let Some(result) = slot.take() else {
-                    return Ok(());
+                    return Ok(ControlFlow::Continue(()));
                 };
-                output.push(result?);
+                if visit(result?)?.is_break() {
+                    return Ok(ControlFlow::Break(()));
+                }
             }
         }
     }
@@ -152,6 +185,36 @@ impl SweepExecutor {
 mod tests {
     use super::*;
     use std::{cell::Cell, thread};
+
+    #[test]
+    fn streaming_rows_live_for_at_most_one_batch() {
+        use std::sync::Arc;
+        for workers in [1, 4] {
+            let executor = SweepExecutor::new(workers).unwrap();
+            let lifetime = Arc::new(());
+            for stop in [Some(10), None] {
+                let mut count = 0;
+                let status = executor
+                    .visit_with_state(
+                        0..103,
+                        |(index, _row)| {
+                            assert_eq!(count, index);
+                            assert!(Arc::strong_count(&lifetime) <= 1 + workers);
+                            count += 1;
+                            if Some(count) == stop {
+                                return Ok(ControlFlow::Break(()));
+                            }
+                            Ok(ControlFlow::Continue(()))
+                        },
+                        |_: &mut (), index| Ok((index, Arc::clone(&lifetime))),
+                    )
+                    .unwrap();
+                assert_eq!(status.is_break(), stop.is_some());
+                assert_eq!(count, stop.unwrap_or(103));
+                assert_eq!(Arc::strong_count(&lifetime), 1);
+            }
+        }
+    }
 
     #[test]
     fn slot_state_is_exclusive_across_batches_and_reset_after_a_failure() {

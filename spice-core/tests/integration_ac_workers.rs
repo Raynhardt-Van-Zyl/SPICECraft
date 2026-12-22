@@ -162,3 +162,33 @@ fn first_frequency_error_is_deterministic_and_stops_later_batches() {
         assert!((3..3 + workers.workers()).contains(&stamps.borrow().len()));
     }
 }
+
+#[test]
+fn ac_visitor_break_stops_at_the_caller_and_never_stamps_another_batch() {
+    use std::ops::ControlFlow::{Break, Continue};
+    for workers in [1, 3] {
+        let mut session =
+            SimulationSession::from_netlist("V1 in 0 AC 1\nR1 in out 1k\n.AC LIN 13 100 1300")
+                .unwrap();
+        let out = session.circuit().get_node_index("out").unwrap();
+        let stamps = add_probe(session.circuit_mut(), out, 1e-6);
+        session.set_sweep_workers(workers).unwrap();
+        let request = AnalysisRequest::infer_from_specs(session.analyses());
+        let caller = thread::current().id();
+        let delivered = Rc::new(RefCell::new(Vec::new()));
+        let flow = session
+            .visit_ac(request, |point| {
+                assert_eq!(thread::current().id(), caller);
+                delivered.borrow_mut().push(point.frequency);
+                Ok(if point.frequency == 400. {
+                    Break(())
+                } else {
+                    Continue(())
+                })
+            })
+            .unwrap();
+        assert_eq!(flow, Break(()));
+        assert_eq!(&*delivered.borrow(), &[100., 200., 300., 400.]);
+        assert_eq!(stamps.borrow().len(), if workers == 1 { 4 } else { 6 });
+    }
+}
