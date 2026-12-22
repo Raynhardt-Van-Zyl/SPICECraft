@@ -801,9 +801,12 @@ impl TransientAnalysis {
             if t >= start_time && visit(&solution_old, &state)?.is_break() {
                 return Ok(ControlFlow::Break(()));
             }
-            // Only adjust the next proposal after committing a boundary
-            // and resetting roundoff. Never lengthen a failed trial or retry.
-            if reaches_boundary && t < self.stop_time {
+            // A resolved switch can keep the controller at the clock
+            // spacing for several intervals after the Euler restart.
+            // Guard accepted proposals only, never failed trials or retries.
+            let adjacent = !events.switches.is_empty() && step_dt <= t.next_up() - t;
+            if (reaches_boundary || adjacent) && t < self.stop_time {
+                roundoff = 0.;
                 dt = events.step_after_boundary(t, step_dt, dt, step_ceiling)?;
             }
         }
@@ -1165,6 +1168,8 @@ impl TransientResult {
 
 #[cfg(test)]
 mod sparse;
+#[cfg(test)]
+mod switches;
 #[cfg(test)]
 mod tests {
     use super::*;
