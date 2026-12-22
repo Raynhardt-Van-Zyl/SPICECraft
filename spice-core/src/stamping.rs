@@ -43,7 +43,7 @@ impl EquationSystem {
     pub(crate) fn add_auxiliary_unknown(&mut self) -> usize {
         let idx = self.num_nodes;
         self.num_nodes += 1;
-        self.rhs = resize_real_vector(&self.rhs, self.num_nodes);
+        resize_rhs(&mut self.rhs, self.num_nodes);
         idx
     }
 
@@ -170,7 +170,7 @@ impl ComplexEquationSystem {
     pub(crate) fn allocate_branch(&mut self) -> usize {
         let idx = self.num_nodes;
         self.num_nodes += 1;
-        self.rhs = resize_complex_vector(&self.rhs, self.num_nodes);
+        resize_rhs(&mut self.rhs, self.num_nodes);
         idx
     }
 
@@ -182,7 +182,7 @@ impl ComplexEquationSystem {
             self.diode_anodes.insert(id, self.num_nodes);
         }
         if self.rhs.len() != self.num_nodes {
-            self.rhs = resize_complex_vector(&self.rhs, self.num_nodes);
+            resize_rhs(&mut self.rhs, self.num_nodes);
         }
     }
 
@@ -273,18 +273,13 @@ impl ComplexEquationSystem {
     }
 }
 
-fn resize_real_vector(vector: &DVector<f64>, len: usize) -> DVector<f64> {
-    let mut resized = DVector::zeros(len);
-    for idx in 0..vector.len().min(len) {
-        resized[idx] = vector[idx];
+// DVector::extend keeps the backing Vec's spare capacity and updates the row
+// count immediately, including when a custom stamp adds a branch mid-assembly.
+fn resize_rhs<T: nalgebra::Scalar + Default>(rhs: &mut DVector<T>, len: usize) {
+    if len >= rhs.len() {
+        rhs.extend(std::iter::repeat_n(T::default(), len - rhs.len()));
+    } else {
+        // Only possible if a caller replaced the public RHS or dimension.
+        rhs.resize_vertically_mut(len, T::default());
     }
-    resized
-}
-
-fn resize_complex_vector(vector: &DVector<Complex64>, len: usize) -> DVector<Complex64> {
-    let mut resized = DVector::zeros(len);
-    for idx in 0..vector.len().min(len) {
-        resized[idx] = vector[idx];
-    }
-    resized
 }
