@@ -75,6 +75,7 @@ impl CachedSymbolic {
             self.lu.clone(),
             SparseColMatRef::new(self.pattern.as_ref(), values),
         )
+        .map(SparseFactor::into_solver)
     }
 
     pub(super) fn ac_entries<'a>(
@@ -160,7 +161,7 @@ impl SparseSolver {
         &mut self,
         n: usize,
         entries: I,
-    ) -> crate::Result<impl Fn(&DVector<f64>) -> DVector<f64> + 'static>
+    ) -> crate::Result<SparseFactor<f64>>
     where
         I: IntoIterator<Item = (usize, usize, f64)>,
     {
@@ -188,6 +189,7 @@ impl SparseSolver {
         I: IntoIterator<Item = (usize, usize, Complex64)>,
     {
         self.factor_sparse_entries(n, entries)
+            .map(SparseFactor::into_solver)
     }
 
     fn solve_entries<T, I>(
@@ -211,14 +213,14 @@ impl SparseSolver {
             return Ok(DVector::zeros(0));
         }
         let solve = self.factor_sparse_entries(n, entries)?;
-        Ok(solve(rhs))
+        Ok(solve.solve(rhs))
     }
 
     fn factor_sparse_entries<T, I>(
         &mut self,
         n: usize,
         entries: I,
-    ) -> crate::Result<impl Fn(&DVector<T>) -> DVector<T> + 'static>
+    ) -> crate::Result<SparseFactor<T>>
     where
         T: ComplexField + num_traits::Zero + Copy + PartialEq + nalgebra::Scalar,
         I: IntoIterator<Item = (usize, usize, T)>,
@@ -265,7 +267,7 @@ fn analyze(pattern: SymbolicSparseColMatRef<'_, usize>) -> crate::Result<Symboli
 fn factor_values<T>(
     symbolic: SymbolicLu<usize>,
     sparse: SparseColMatRef<'_, usize, T>,
-) -> crate::Result<impl Fn(&DVector<T>) -> DVector<T>>
+) -> crate::Result<SparseFactor<T>>
 where
     T: ComplexField + Copy + nalgebra::Scalar,
 {
@@ -279,13 +281,43 @@ where
         PEAK_FACTORS.set(PEAK_FACTORS.get().max(live));
         handle
     });
-    Ok(move |rhs: &DVector<T>| {
+    Ok(SparseFactor {
+        lu,
         #[cfg(test)]
-        let _lifetime = &handle;
-        let rhs_col = Col::from_fn(rhs.len(), |i| rhs[i]);
-        let solution = lu.solve(rhs_col.as_ref());
-        DVector::from_iterator(solution.nrows(), (0..solution.nrows()).map(|i| solution[i]))
+        _lifetime: handle,
     })
+}
+
+/// An owned LU for one fixed stamped system.
+pub(super) struct SparseFactor<T> {
+    lu: Lu<usize, T>,
+    #[cfg(test)]
+    _lifetime: std::sync::Arc<()>,
+}
+
+impl<T: ComplexField + Copy + nalgebra::Scalar> SparseFactor<T> {
+    pub(super) fn solve(&self, rhs: &DVector<T>) -> DVector<T> {
+        let rhs_col = Col::from_fn(rhs.len(), |i| rhs[i]);
+        let solution = self.lu.solve(rhs_col.as_ref());
+        DVector::from_iterator(solution.nrows(), (0..solution.nrows()).map(|i| solution[i]))
+    }
+
+    fn into_solver(self) -> impl Fn(&DVector<T>) -> DVector<T> {
+        move |rhs| self.solve(rhs)
+    }
+}
+
+#[cfg(any(test, feature = "experimental-dc-batch"))]
+impl SparseFactor<f64> {
+    /// The caller validates the size of every column before this solve.
+    pub(super) fn solve_batch(
+        &self,
+        columns: &[DVector<f64>],
+    ) -> impl Iterator<Item = DVector<f64>> + 'static {
+        let mut block = faer::Mat::from_fn(columns[0].len(), columns.len(), |i, j| columns[j][i]);
+        self.lu.solve_in_place(block.as_mut());
+        (0..block.ncols()).map(move |j| DVector::from_column_slice(block.col_as_slice(j)))
+    }
 }
 
 impl Default for SparseSolver {

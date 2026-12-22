@@ -7,7 +7,7 @@ use crate::circuit::elements::{
     uses_nonlinear_bias, Inductor, Resistor, VoltageSource, CCCS, CCVS, VCVS,
 };
 use crate::circuit::{Circuit, ElementState};
-use crate::solver::SparseSolver;
+use crate::solver::{sparse_solver::SparseFactor, SparseSolver};
 use crate::stamping::{ComplexEquationSystem, EquationSystem};
 use crate::{Result, SpicError};
 use nalgebra::{DVector, Dyn, LU};
@@ -87,7 +87,7 @@ pub struct MNAMatrix {
     stamp_error: Option<String>,
 }
 
-type SparseSolve = Box<dyn Fn(&DVector<f64>) -> DVector<f64>>;
+type SparseSolve = Box<SparseFactor<f64>>;
 
 /// One integration run owns at most one previous sparse factorization.
 #[derive(Default)]
@@ -172,7 +172,7 @@ impl RealFactor {
     fn solve(&self, rhs: &DVector<f64>) -> Result<DVector<f64>> {
         match self {
             Self::Dense(lu) => lu.solve(rhs).ok_or(SpicError::SingularMatrix),
-            Self::Sparse(solve) => Ok(solve(rhs)),
+            Self::Sparse(solve) => Ok(solve.solve(rhs)),
         }
     }
 }
@@ -199,6 +199,52 @@ impl FixedDc<'_> {
             .config
             .should_use_sparse(self.matrix.eq.num_nodes);
         self.matrix.solve_real(sparse, &mut self.factor, None)
+    }
+
+    /// Solve a bounded group of independent drives in their original order.
+    /// Only a verified scalar solve can initialize the LU. This also checks
+    /// the fixed matrix and the first drive before making a batch.
+    /// On high-fill matrices faer can round a multi-column solve differently
+    /// from separate scalar solves. Every column still needs its own check.
+    #[cfg(any(test, feature = "experimental-dc-batch"))]
+    pub(crate) fn solve_batch(&mut self, rhs: Vec<DVector<f64>>) -> Result<Vec<DVector<f64>>> {
+        let mut solutions = Vec::with_capacity(rhs.len());
+        let mut drives = rhs.into_iter();
+        if self.factor.is_none() {
+            if let Some(first) = drives.next() {
+                self.matrix.eq.rhs = first;
+                solutions.push(self.solve()?);
+            }
+        }
+        let remaining = drives.as_slice();
+        if let Some(RealFactor::Sparse(lu)) = &self.factor {
+            let n = self.matrix.eq.num_nodes;
+            if (2..=8).contains(&remaining.len())
+                && remaining
+                    .iter()
+                    .all(|column| column.len() == n && column.iter().all(|x| x.is_finite()))
+            {
+                #[cfg(test)]
+                fixed_dc_tests::count_batch();
+                for mut solution in lu.solve_batch(remaining) {
+                    self.matrix.eq.rhs = drives.next().expect("one RHS per solution");
+                    if real_residual::verify_candidate(&self.matrix.eq, &mut solution).is_err() {
+                        // Refinement and equilibration can discard the LU.
+                        // Replay this and all later drives in scalar order.
+                        solutions.push(self.solve()?);
+                        break;
+                    }
+                    #[cfg(test)]
+                    fixed_dc_tests::count_drive();
+                    solutions.push(solution);
+                }
+            }
+        }
+        for drive in drives {
+            self.matrix.eq.rhs = drive;
+            solutions.push(self.solve()?);
+        }
+        Ok(solutions)
     }
 }
 
