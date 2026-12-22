@@ -39,6 +39,9 @@ fn each_source_adds_its_constant_and_linear_terms() {
         // Missing gains are zero. So are the nonlinear ones here.
         ("E1 o 0 POLY(2) a 0 b 0 1 10", 21.),
         ("E1 o 0 POLY(1) a 0 0 3 0 0 0", 6.),
+        ("E1 o 0 POLY(2) (a,0) (b,0) (1) ( 10 ) (-5e+0)", 6.),
+        // A node of that name on a plain card, 0 V here.
+        ("E1 o 0 a poly (3)\nRP poly 0 1", 6.),
         // Currents of 2 and 3 mA, into 1 kohm for the current outputs.
         ("G1 0 o POLY(2) a 0 b 0 1m 1m 2m", 9.),
         ("F1 0 o POLY(2) VM VN 1m 10 -5", 1. + 20. - 15.),
@@ -142,13 +145,20 @@ fn unsupported_polynomials_name_the_card_and_the_reason() {
         ("E1 o 0 POLY(0) 5", "invalid number of controls '0'"),
         ("E1 o 0 POLY(1 a 0 0 5", "missing ')'"),
         ("H1 o 0 POLY(1) VM 0 zz", "invalid coefficient 'zz'"),
-        // ngspice reads these as two coefficients.
+        // ngspice reads only the leading number of these.
         ("E1 o 0 POLY(2) a 0 b 0 1 10-5", "'10-5' in braces"),
         ("E1 o 0 POLY(1) a 0 1 2*k", "'2*k' in braces"),
         ("E1 (o 0) POLY(1) (a 0) 0 5", OUTPUTS),
         ("G1 (o,0) POLY(1) (a,0) 0 5", OUTPUTS),
         ("F1 (0 o) poly (1) VM 0 5", OUTPUTS),
         ("H1 o,0 POLY(1) VM 0 5", OUTPUTS),
+        ("E1 (o 0)POLY(1) (a,0) 0 5", OUTPUTS),
+        ("E1 o,0,POLY(1) a 0 0 5", OUTPUTS),
+        ("G1 (0,o)POLY (1) (a 0) 0 5m", OUTPUTS),
+        ("E1 o 0,Poly(1) (a,0) 0 5", OUTPUTS),
+        ("E1 o 0 POLY(1) a 0 1e-3e-2 1", "'1e-3e-2' in braces"),
+        ("E1 o 0 POLY(1) a 0 10ke-5 1", "'10ke-5' in braces"),
+        ("E1 o 0 POLY(1) a 0 {k}-{k} 1", "'{k}-{k}' in braces"),
         ("E1 o 0 x POLY(1) a 0 0 5", OUTPUTS),
     ] {
         let deck = format!("* poly\n.param k=1\n{CONTROLS}{card}\nRL o 0 1k\n.op\n.end\n");

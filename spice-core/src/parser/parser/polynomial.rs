@@ -7,25 +7,34 @@ use crate::{
 };
 use std::collections::HashMap;
 
+const GROUPING: [char; 3] = ['(', ')', ','];
+
 impl NetlistParser<'_> {
-    /// Find `POLY (` on an E, F, G or H card. Return the index of its field
-    /// and the text after the word. Parentheses around the output nodes can
-    /// move it from its place after them.
-    fn polynomial_operand(fields: &[&str]) -> Option<(usize, String)> {
+    /// Find `POLY (` on an E, F, G or H card. Return the text before the
+    /// word and the text from the parenthesis on. Parentheses and commas
+    /// around the output nodes can touch the word.
+    fn polynomial_operand(fields: &[&str]) -> Option<(String, String)> {
         if !fields
             .first()?
             .starts_with(['E', 'F', 'G', 'H', 'e', 'f', 'g', 'h'])
         {
             return None;
         }
-        (2..fields.len()).find_map(|index| {
-            let word = fields[index].get(..4)?;
-            if !word.eq_ignore_ascii_case("POLY") {
-                return None;
-            }
-            let text = fields[index..].join(" ")[4..].trim_start().to_string();
-            text.starts_with('(').then_some((index, text))
-        })
+        let text = fields[1..].join(" ");
+        let (start, operand) = text.char_indices().find_map(|(start, _)| {
+            let word = text.get(start..start + 4)?;
+            let operand = text[start + 4..].trim_start();
+            let separate = text[..start].ends_with([' ', ')', ',']);
+            (separate && word.eq_ignore_ascii_case("POLY") && operand.starts_with('('))
+                .then_some((start, operand))
+        })?;
+        let outputs = text[..start].trim_end();
+        // A plain card may end with a node `poly` and a gain in parentheses.
+        let gain = operand.find(')') == Some(operand.len() - 1);
+        if gain && outputs.split(' ').count() == 3 && !outputs.contains(GROUPING) {
+            return None;
+        }
+        Some((outputs.to_string(), operand.to_string()))
     }
 
     pub(crate) fn is_polynomial(fields: &[&str]) -> bool {
@@ -38,11 +47,10 @@ impl NetlistParser<'_> {
         fields: &[&str],
         params: &HashMap<String, f64>,
     ) -> Option<Result<(bool, Expr)>> {
-        let (index, text) = Self::polynomial_operand(fields)?;
+        let (outputs, text) = Self::polynomial_operand(fields)?;
         let name = fields[0];
         let kind = name.as_bytes()[0].to_ascii_uppercase();
-        let grouped = |node: &&str| node.contains(['(', ')', ',']);
-        let source = if index != 3 || fields[1..3].iter().any(grouped) {
+        let source = if outputs.contains(GROUPING) || outputs.split(' ').count() != 2 {
             Err("write two output nodes before POLY, without parentheses or commas".into())
         } else {
             polynomial(&text, matches!(kind, b'E' | b'G'), params)
@@ -158,20 +166,27 @@ fn has_parameter(expression: &Expr) -> bool {
         .is_err()
 }
 
-/// A number, a parameter, or an expression in braces or quotes. ngspice
-/// reads bare arithmetic such as `10-5` as two coefficients.
+/// A number, a parameter, or an expression in braces or quotes. Of bare
+/// arithmetic such as `10-5`, ngspice reads only the leading number.
 fn is_single_value(operand: &str) -> bool {
-    if operand.starts_with(['{', '\'']) {
-        return operand.ends_with(['}', '\'']);
+    let inner = |open: char, close: char| operand.strip_prefix(open)?.strip_suffix(close);
+    if let Some(expression) = inner('{', '}').or_else(|| inner('\'', '\'')) {
+        return !expression.contains(['{', '}', '\'']);
     }
-    let body = operand.strip_prefix(['+', '-']).unwrap_or(operand);
-    let number = body.starts_with(|c: char| c.is_ascii_digit() || c == '.');
-    let mut previous = ' ';
-    body.chars().all(|c| {
-        let exponent = number && matches!(previous, 'e' | 'E') && matches!(c, '+' | '-');
-        previous = c;
-        exponent || c.is_alphanumeric() || matches!(c, '.' | '_')
-    })
+    if let Some(value) = inner('(', ')') {
+        return is_single_value(value.trim());
+    }
+    let mut rest = operand.strip_prefix(['+', '-']).unwrap_or(operand);
+    let number = rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if number.len() < rest.len() {
+        // Only an exponent right after the digits may carry a sign.
+        rest = number;
+        if let Some(exponent) = rest.strip_prefix(['e', 'E']) {
+            rest = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        }
+    }
+    rest.chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_'))
 }
 
 /// Split at spaces and commas outside braces, parentheses and quotes.
