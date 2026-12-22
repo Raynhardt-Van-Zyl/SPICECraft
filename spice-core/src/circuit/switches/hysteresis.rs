@@ -102,7 +102,13 @@ impl HystereticSwitch {
 }
 
 fn band(name: &str, threshold: f64, half_width: f64) -> Result<[f64; 2]> {
-    let limits = [threshold - half_width, threshold + half_width];
+    // Decimal thresholds rarely add up exactly. A control written as the
+    // same decimal limit must hold, so widen the band by a few roundings.
+    let margin = 4. * f64::EPSILON * (threshold.abs() + half_width);
+    let limits = [
+        threshold - half_width - margin,
+        threshold + half_width + margin,
+    ];
     if half_width >= 0. && limits.iter().all(|v| v.is_finite()) {
         return Ok(limits);
     }
@@ -198,9 +204,15 @@ impl<'a> Latches<'a> {
 
     /// States selected by the controls of a converged bias.
     pub(crate) fn next(&self, bias: &ElementState) -> Vec<bool> {
+        self.select(bias, &self.held(bias))
+    }
+
+    /// States selected by the controls of `bias`, starting from `states`.
+    pub(crate) fn select(&self, bias: &ElementState, states: &[bool]) -> Vec<bool> {
         self.0
             .iter()
-            .map(|(id, s)| s.next(bias, s.is_on(bias, *id)))
+            .zip(states)
+            .map(|((_, s), &on)| s.next(bias, on))
             .collect()
     }
 

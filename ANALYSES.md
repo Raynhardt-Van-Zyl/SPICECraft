@@ -178,8 +178,11 @@ ngspice 44.2 ignores `ON` on `W`. Without a band they have no effect. `IC=` and 
 A solve holds the states until the circuit converges, then changes every switch whose
 control lies outside its band and solves again. An intermediate Newton iterate cannot
 latch a switch, which it can in ngspice. The analysis fails if these changes repeat, as
-they do at the operating point of a relaxation oscillator. Run it with `.TRAN ... UIC`. A bistable circuit settles in the state that the flags select. If
-several settled states exist, the result is one of them, not a search over all.
+they do at the operating point of a relaxation oscillator. Run it with `.TRAN ... UIC`.
+A symmetric pair of cross-coupled switches can fail in the same way. Give them opposite
+flags to select one side. If several settled states exist, the result is the one reached
+from the flags, not a search over all. When no solution exists with the switches held,
+the solver lets them follow the controls instead.
 
 The [hysteresis tests](spice-core/tests/switch_hysteresis.rs) check both directions of
 a sweep, trials in different orders and worker counts, and an oscillator against its
@@ -1173,8 +1176,10 @@ can end the recovery immediately. An explicit maximum or a fixed grid
 keeps the short Euler step and skips this extended recovery.
 
 With a hold band, the first accepted sample past a limit fixes the new
-state, even if the control returns inside the band. The solver also samples
-the turning points of `SIN` sources in such a circuit.
+state, even if the control returns inside the band. In such a circuit the
+solver locates crossings without storage too, and samples the turning
+points of each `SIN` source. It does not search the sum of several sources
+or the right side of a `PWL` jump, which `PULSE` samples exactly.
 
 A switch that changes twice between samples can evade detection. Bound
 the maximum step for brief excursions, and check the minimum step when

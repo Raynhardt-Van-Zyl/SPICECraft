@@ -90,6 +90,15 @@ impl ModelBindings {
                     model.name
                 ))
             })?;
+            let switch = ["SW", "CSW"]
+                .iter()
+                .any(|kind| model.kind.eq_ignore_ascii_case(kind));
+            if switch && value < 0. && matches!(key.as_str(), "RON" | "ROFF") {
+                return Err(SpicError::Analysis(format!(
+                    "parameter sweep .MODEL '{}' {key} must not be negative, got {value}",
+                    model.name
+                )));
+            }
             model.parameters.insert(key.clone(), value);
         }
         Ok(Some(models))
@@ -130,8 +139,10 @@ fn active_parameter(
         ("NJF" | "NJFET" | "JFET" | "PJF" | "PJFET", "TCV") => !has("VTOTC"),
         ("NJF" | "NJFET" | "JFET" | "PJF" | "PJFET", "BEX") => !has("BETATCE"),
         ("SW", "VTH") => !has("VT"),
-        ("CSW", "ITH") => !has("IT"),
-        ("SW", "RON" | "ROFF" | "VT" | "VH") | ("CSW", "RON" | "ROFF" | "IT" | "IH") => true,
+        // The registry also reads a voltage threshold on CSW, and first.
+        ("CSW", "IT") => !has("VT") && !has("VTH"),
+        ("CSW", "ITH") => !has("VT") && !has("VTH") && !has("IT"),
+        ("SW", "RON" | "ROFF" | "VT" | "VH") | ("CSW", "RON" | "ROFF" | "IH") => true,
         // The resistor and JFET registries reject unrecognized parameters.
         ("R" | "RES" | "NJF" | "NJFET" | "JFET" | "PJF" | "PJFET", _) => true,
         ("D" | "DIODE", "IS" | "N" | "RS" | "BV" | "IBV" | "NBV" | "CJO" | "VJ" | "M" | "FC" | "TT" | "TNOM" | "EG" | "XTI" | "VT") => true,

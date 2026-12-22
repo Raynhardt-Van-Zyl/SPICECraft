@@ -7,8 +7,8 @@ use spice_core::{
     circuit::{Circuit, CurrentControlledSwitch, HystereticSwitch, VoltageControlledSwitch},
     engine::{AnalysisRequest, RunOutput, SimulationSession},
     export::write_csv,
-    netlist::DcSweepRange,
-    parser::{parse_netlist, parse_prepared_netlist},
+    netlist::{assemble_document_with_source_fallback, DcSweepRange},
+    parser::{parse_netlist, parse_prepared_netlist, NetlistParser},
     solver::IntegrationMethod,
     SpicError,
 };
@@ -559,4 +559,207 @@ fn monte_carlo_trials_do_not_share_a_state() {
     let on: Vec<_> = runs[0].voltages.iter().map(|&v| v < 0.75).collect();
     let first = on.iter().position(|&on| on).unwrap();
     assert!(on[first..].iter().any(|on| !on));
+}
+
+#[test]
+fn switches_out_of_band_change_together() {
+    // S1 pulls a low, which must leave S2 open and b high, which keeps S3 on.
+    let chain = parse_netlist(
+        "Vs in 0 1\nRs in out 1k\nVc c 0 2\nVp p 0 2\nR1 p a 1k\nS1 a 0 c 0 M\nR2 p b 1k\n\
+         S2 b 0 a 0 M OFF\nS3 out 0 b 0 M ON\n.model M SW(RON=1 ROFF=1G VT=1 VH=.5)\n",
+    )
+    .unwrap();
+    let bias = DCAnalysis::new().run(&chain).unwrap();
+    for (name, expected) in [("a", 2. / 1001.), ("b", 2.), ("out", 1. / 1001.)] {
+        assert!((bias[node(&chain, name)] - expected).abs() < 1e-5, "{name}");
+    }
+
+    // A cross-coupled pair alternates between both on and both off unless
+    // the flags break the symmetry.
+    let latch = |flag: &str| {
+        let circuit = parse_netlist(&format!(
+            "Vp p 0 2\nR1 p a 1k\nR2 p b 1k\nS1 a 0 b 0 M {flag}\nS2 b 0 a 0 M\n\
+             .model M SW(RON=1 ROFF=1G VT=1 VH=.5)\n"
+        ))
+        .unwrap();
+        DCAnalysis::new()
+            .run(&circuit)
+            .map(|v| (v[node(&circuit, "a")], v[node(&circuit, "b")]))
+    };
+    let error = latch("").unwrap_err().to_string();
+    assert!(error.contains("do not settle"), "{error}");
+    let (a, b) = latch("ON").unwrap();
+    assert!((a - 2. / 1001.).abs() < 1e-5 && (b - 2.).abs() < 1e-5);
+}
+
+#[test]
+fn a_resistive_ramp_crosses_two_switches_in_order() {
+    // S1 closes at 1.2 V and halves b, which never reaches the 1.5 V of S2.
+    let deck = "Vin in 0 PULSE(0 2 1u 100n 100n 5u 20u)\nRb in b 1k\nS1 b 0 in 0 MA\n\
+                Vs s 0 1\nRs s out 1k\nS2 out 0 b 0 MB\n\
+                .model MA SW(RON=1k ROFF=1G VT=1 VH=.2)\n\
+                .model MB SW(RON=1k ROFF=1G VT=.8 VH=.7)\n";
+    for extra in ["", "C1 out 0 1p\n"] {
+        let circuit = parse_netlist(&format!("{deck}{extra}")).unwrap();
+        let (b, out) = (node(&circuit, "b"), node(&circuit, "out"));
+        for step in [1e-6, 1e-7, 1e-8] {
+            let trace = TransientAnalysis::new(5e-6, step)
+                .run_window_with_startup(&circuit, 0., None, TransientStartup::OperatingPoint)
+                .unwrap();
+            let peak = trace.voltages.iter().map(|v| v[b]).fold(0., f64::max);
+            assert!((peak - 1.2).abs() < 1e-4, "{extra} {step:e} {peak}");
+            assert!(trace.voltages.iter().all(|v| v[out] > 0.99999));
+        }
+    }
+}
+
+#[test]
+fn an_impossible_initial_state_does_not_block_the_bias() {
+    // With S1 open, only the off resistance feeds the 1 mA emitter drain.
+    let deck = "Vdd vdd 0 5\nS1 vdd a c 0 M @\nVc c 0 5\nRc a cc 1k\nRb cc b 100k\nQ1 cc b e Q\n\
+                Ie e 0 1m\n.model Q NPN(IS=1e-15 BF=100)\n.model M SW(RON=1 VT=1 VH=.5)\n";
+    let run = |flag: &str, control: &str| {
+        let text = deck.replace('@', flag).replace("Vc c 0 5", control);
+        let circuit = parse_netlist(&text).unwrap();
+        let bias = DCAnalysis::new().run(&circuit);
+        bias.map(|v| [v[node(&circuit, "cc")], v[node(&circuit, "e")]])
+    };
+    let on = run("ON", "Vc c 0 5").unwrap();
+    assert!((on[0] - 3.999).abs() < 1e-5 && (on[1] - 2.294484).abs() < 1e-5);
+    let settled = run("", "Vc c 0 5").unwrap();
+    for (actual, expected) in settled.into_iter().zip(on) {
+        assert!((actual - expected).abs() < 1e-6, "{settled:?}");
+    }
+    // Inside the band the flag still decides, so OFF has no solution here.
+    assert!(run("ON", "Vc c 0 1").is_ok());
+    assert!(matches!(
+        run("OFF", "Vc c 0 1"),
+        Err(SpicError::ConvergenceFailed { .. })
+    ));
+}
+
+#[test]
+fn decimal_limits_hold_even_if_their_sum_rounds() {
+    for (threshold, width) in [(0.7, 0.1), (0.8, 0.1), (0.3, 0.1), (1.1, 0.2), (2.3, 0.4)] {
+        let limit = |sign: f64| format!("{:.1}", threshold + sign * width);
+        for (control, flag) in [(limit(1.), "OFF"), (limit(-1.), "ON")] {
+            let deck = format!(
+                "Vs in 0 1\nRs in out 1k\nVc c 0 {control}\nS1 out 0 c 0 M {flag}\n\
+                 .model M SW(RON=1k ROFF=1G VT={threshold} VH={width})\n"
+            );
+            let on = operating_point(&parse_netlist(&deck).unwrap());
+            assert_eq!(on, flag == "ON", "{deck}");
+        }
+    }
+}
+
+#[test]
+fn a_sine_crest_inside_the_first_or_a_very_short_step_latches() {
+    // Damped crest at 110 ns, undamped at 56 ns, both from a phase offset.
+    for control in ["SIN(0 1.02388 100k 0 1e5 77)", "SIN(0 1.0001 100k 0 0 88)"] {
+        for load in ["", "\nCs out 0 1p"] {
+            for limit in [None, Some(1e-7)] {
+                let control = format!("Vc c 0 {control}{load}");
+                assert!(
+                    latched(&control, "1", 1e-6, 3e-6, limit),
+                    "{control} {limit:?}"
+                );
+            }
+        }
+    }
+    // The output interval spans ten cycles. The first crest is 1.00015 V.
+    let control = "Vc c 0 SIN(0 1.0253390543428482 10k 0 1000 0)";
+    assert!(latched(control, "1", 1e-3, 1e-3, None));
+}
+
+#[test]
+fn a_transient_starts_from_the_settled_or_classified_state() {
+    // The bias closes S1 through its own feedback and leaves it in band.
+    let circuit = parse_netlist(
+        "Vp p 0 1\nR1 p a 1k\nS1 a b a 0 M\nR2 b 0 1.5k\nCa a 0 1n\n\
+         .model M SW(RON=1 ROFF=1G VT=.6 VH=.2)\n",
+    )
+    .unwrap();
+    let trace = TransientAnalysis::new(5e-6, 1e-6)
+        .run_window_with_startup(&circuit, 0., None, TransientStartup::OperatingPoint)
+        .unwrap();
+    let a = node(&circuit, "a");
+    assert!(trace
+        .voltages
+        .iter()
+        .all(|v| (v[a] - 1501. / 2501.).abs() < 1e-6));
+
+    for (initial, flag, expected) in [
+        (0.2, "ON", false),
+        (0.5, "ON", true),
+        (0.5, "OFF", false),
+        (0.8, "OFF", true),
+    ] {
+        let circuit = parse_netlist(&format!(
+            "Vs in 0 1\nRs in out 1k\nC1 c 0 1n IC={initial}\nRc c 0 1G\nS1 out 0 c 0 M {flag}\n\
+             .model M SW(RON=1k ROFF=1G VT=.5 VH=.2)\n"
+        ))
+        .unwrap();
+        let trace = TransientAnalysis::new(3e-6, 1e-6)
+            .run_window_with_startup(&circuit, 0., None, TransientStartup::UseInitialConditions)
+            .unwrap();
+        let on = states(&circuit, &trace.voltages[1..]);
+        assert!(on.iter().all(|&on| on == expected), "{initial} {flag}");
+    }
+
+    // A zero start classifies a zero control, whatever the flag says.
+    let circuit = parse_netlist(&voltage_deck(1., "ON")).unwrap();
+    let trace = TransientAnalysis::new(3e-6, 1e-6)
+        .run_window_with_startup(&circuit, 0., None, TransientStartup::Zero)
+        .unwrap();
+    assert!(!is_on(
+        trace.voltages.last().unwrap()[node(&circuit, "out")]
+    ));
+}
+
+#[test]
+fn the_source_text_fallback_reads_the_same_flags_and_bands() {
+    // Only the text path assembles a diode without a model name.
+    for deck in [voltage_deck as fn(f64, &str) -> String, current_deck] {
+        for (control, flag) in [(1., "ON"), (1., "OFF"), (1.8, ""), (0.2, "ON")] {
+            let text = format!("{}D1 0 in\n", deck(control, flag));
+            let document = NetlistParser::new(&text).parse_document().unwrap();
+            let circuit = assemble_document_with_source_fallback(&document)
+                .unwrap()
+                .circuit;
+            let expected = control > 1.5 || (flag == "ON" && control >= 0.5);
+            assert_eq!(operating_point(&circuit), expected, "{control} {flag}");
+        }
+    }
+}
+
+#[test]
+fn compatibility_input_ignores_the_other_band_parameter() {
+    let voltage = voltage_deck(1.2, "ON").replace("VH=.5", "IH=.5");
+    assert!(operating_point(&parse_netlist(&voltage).unwrap()));
+    let voltage = voltage_deck(0.8, "ON").replace("VH=.5", "IH=.5");
+    assert!(!operating_point(&parse_netlist(&voltage).unwrap()));
+}
+
+#[test]
+fn a_model_sweep_refuses_shadowed_targets_and_negative_resistance() {
+    let error = |model: &str, list: &str| {
+        let deck = format!(
+            ".param x=1k\nVs in 0 1\nRs in out 1k\nVc c 0 2\nS1 out 0 c 0 M\n.model M {model}\n\
+             .step PARAM x LIST {list}\n"
+        );
+        SimulationSession::from_prepared(parse_prepared_netlist(&deck).unwrap())
+            .and_then(|mut session| session.run(AnalysisRequest::Infer))
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    };
+    for shadowed in ["CSW(VT=1 IT={x})", "CSW(VTH=1 ITH={x})", "SW(VT=1 VTH={x})"] {
+        assert!(error(shadowed, "1 2").contains("not used"), "{shadowed}");
+    }
+    let message = error("SW(RON={x} VT=1)", "1k -1k");
+    assert!(
+        message.contains("RON must not be negative, got -1000"),
+        "{message}"
+    );
 }

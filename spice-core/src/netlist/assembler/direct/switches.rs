@@ -11,8 +11,7 @@ pub(super) fn add_voltage_controlled_switch(
     node_map: &mut HashMap<String, usize>,
     model_registry: &ModelRegistry<'_>,
     component: &crate::netlist::ComponentSpec,
-    control_positive: &str,
-    control_negative: &str,
+    [control_positive, control_negative]: [&str; 2],
     model_name: &str,
     initially_on: bool,
 ) -> Result<()> {

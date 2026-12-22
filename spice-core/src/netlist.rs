@@ -295,9 +295,9 @@ pub(crate) fn switch_hysteresis(
     parameters: &HashMap<String, f64>,
 ) -> Result<f64, (String, String)> {
     let kind = kind.to_ascii_uppercase();
-    let (own, other, thresholds) = match kind.as_str() {
-        "CSW" => ("IH", "VH", ["IT", "ITH"]),
-        _ => ("VH", "IH", ["VT", "VTH"]),
+    let (own, thresholds) = match kind.as_str() {
+        "CSW" => ("IH", ["IT", "ITH"]),
+        _ => ("VH", ["VT", "VTH"]),
     };
     let find = |name: &str| {
         parameters
@@ -305,10 +305,6 @@ pub(crate) fn switch_hysteresis(
             .filter(|(key, _)| key.eq_ignore_ascii_case(name))
             .min_by_key(|(key, _)| *key)
     };
-    if let Some((token, _)) = find(other) {
-        let reason = format!("unsupported {kind} model parameter '{token}'");
-        return Err((token.clone(), reason));
-    }
     let Some((token, &half_width)) = find(own) else {
         return Ok(0.);
     };

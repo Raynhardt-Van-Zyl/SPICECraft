@@ -23,7 +23,9 @@ struct SourceEvents<'a> {
     // Only switches in circuits with storage need a step on each side
     // of a conductance change. Keep the ordinary resistive grid intact.
     switches: Vec<Switch<'a>>,
-    reactive: bool,
+    // A switch with hysteresis remembers a missed crossing, even in a
+    // resistive circuit. Locate its transitions with or without storage.
+    latching: bool,
     switch_bracket: Option<SwitchBracket>,
     breakpoints: BreakpointTable,
     // Right-continuous source jumps need a sample on each side in a
@@ -221,13 +223,20 @@ impl SourceEvents<'_> {
         // At a peak, a small net voltage change can hide curvature. Sample
         // the turning point without creating a short interval next to an
         // existing sample, a hard event, the output start or the stop time.
-        let min_step = controller.min_timestep;
-        if time == 0.0 || end - time < 2.0 * min_step {
+        // A reactive run starts with a tiny Euler step before any peak.
+        if time == 0.0 && !self.latching {
             return None;
         }
         self.sine_extrema
             .iter()
             .filter_map(|drive| {
+                // The sine bound can undercut the controller minimum. For
+                // a latch, a gap of 1e-4 cycles loses 2e-7 of the peak.
+                let min_step = if self.latching {
+                    controller.min_timestep.min(1e-4 / drive.frequency)
+                } else {
+                    controller.min_timestep
+                };
                 let peak = drive.next(time);
                 let left = peak - time;
                 let right = end - peak;
@@ -729,7 +738,7 @@ impl TransientAnalysis {
                 match Self::solve_nonlinear_step(circuit, step_dt, &state) {
                     Ok((solution, bias)) => {
                         let latched = latches.crossed(&bias);
-                        switched = (latched && events.reactive)
+                        switched = latched
                             || events
                                 .switches
                                 .iter()
@@ -1048,8 +1057,11 @@ impl TransientAnalysis {
         circuit: &'a Circuit,
         adaptive_start: bool,
     ) -> Result<SourceEvents<'a>> {
-        let mut events = SourceEvents::default();
         let latching = !Latches::of(circuit).is_empty();
+        let mut events = SourceEvents {
+            latching,
+            ..SourceEvents::default()
+        };
         let reactive = circuit.elements().iter().enumerate().any(|(id, element)| {
             let device = element.as_any();
             device.is::<Capacitor>()
@@ -1059,7 +1071,6 @@ impl TransientAnalysis {
                     .is_some_and(Diode::has_storage)
                 || junction_capacitors(element.as_ref(), id).next().is_some()
         });
-        events.reactive = reactive;
         for element in circuit.elements() {
             if reactive {
                 let device = element.as_ref() as &dyn std::any::Any;
@@ -1131,7 +1142,7 @@ impl TransientAnalysis {
                 } else {
                     waveform.breakpoints_until(self.stop_time)
                 };
-                if reactive {
+                if reactive || latching {
                     events.schedule_jumps(waveform, &times);
                 }
                 let bp = &mut events.breakpoints;
