@@ -408,6 +408,8 @@ fn emission_coefficients_without_leakage_have_no_effect() {
     for params in ["NE=0 NC=0", "NE=-1", "ISC=0 NC=-1"] {
         assert_eq!(clamped("NPN", 1., params, "", [0.8, -2.]), plain);
     }
+    let knee = |unused: &str| clamped("NPN", 1., &format!("IKF=5m {unused}"), "", [0.8, -2.]);
+    assert_eq!(knee("NE=0 NC=0"), knee(""));
 }
 
 #[test]

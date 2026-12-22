@@ -46,7 +46,14 @@ impl Default for Modulation {
 }
 
 impl GummelPoon {
-    pub fn new(bjt: BJT, base: BaseCharge) -> Self {
+    pub fn new(bjt: BJT, mut base: BaseCharge) -> Self {
+        // An emission coefficient has no effect without its leakage. Keep a
+        // placeholder in the card from reaching the exponentials.
+        for (leakage, emission) in [(base.ise, &mut base.ne), (base.isc, &mut base.nc)] {
+            if leakage == 0.0 {
+                *emission = 1.0;
+            }
+        }
         Self { bjt, base }
     }
 }
