@@ -49,6 +49,7 @@ jobs:
           python3 -B -m unittest discover -s workflows/winding_study
           python3 -B workflows/winding_study/winding_study.py --binary target/debug/spicecraft
           python3 -B workflows/winding_study/winding_study.py --binary target/debug/spicecraft --reverse
+          python3 -B workflows/winding_study/winding_study.py --binary target/debug/spicecraft --sweep-minimum
       - name: Verify the Python filter workflow
         run: |
           python3 -B -m unittest discover -s workflows/rc_lowpass
