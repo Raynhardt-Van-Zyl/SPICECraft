@@ -4,6 +4,7 @@ mod control;
 mod directives;
 mod lines;
 mod models;
+mod polynomial;
 mod prepass;
 mod resistors;
 mod sources;
@@ -314,7 +315,10 @@ fn looks_like_title_line(line: &str, params: &HashMap<String, f64>) -> bool {
 }
 
 fn component_pins(kind: &ComponentKind, fields: &[&str]) -> Vec<String> {
-    let pin_count = kind.pin_count_hint();
+    let pin_count = match kind {
+        _ if NetlistParser::is_polynomial(fields) => 2,
+        kind => kind.pin_count_hint(),
+    };
     if pin_count == usize::MAX {
         fields
             .iter()
@@ -338,6 +342,9 @@ fn component_payload(
     parameters: &HashMap<String, f64>,
     models: &[ModelSpec],
 ) -> Result<ComponentPayload> {
+    if let Some(source) = NetlistParser::polynomial_source(fields, parameters) {
+        return source.map(|_| ComponentPayload::Raw);
+    }
     Ok(match kind {
         ComponentKind::Resistor if fields.len() >= 4 => {
             let resistor = NetlistParser::parse_resistor(fields, parameters, |name| {

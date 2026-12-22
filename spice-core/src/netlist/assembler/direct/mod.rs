@@ -28,6 +28,7 @@ use crate::{
         ComponentKind, ComponentPayload, ComponentSpec, ControlSpec, LossyLineParams,
         NetlistDocument, SubcircuitPassiveKind as PassiveKind, SwitchControlSpec,
     },
+    parser::NetlistParser,
     Result, SpicError,
 };
 use std::collections::HashMap;
@@ -331,7 +332,14 @@ pub(super) fn assemble_typed_document(
                     coupling,
                 },
             ) => couplings.add(&mut circuit, &component.name, primary, secondary, *coupling),
-            (ComponentKind::BehavioralSource, ComponentPayload::Raw) => {
+            (
+                ComponentKind::BehavioralSource
+                | ComponentKind::VoltageControlledVoltageSource
+                | ComponentKind::VoltageControlledCurrentSource
+                | ComponentKind::CurrentControlledCurrentSource
+                | ComponentKind::CurrentControlledVoltageSource,
+                ComponentPayload::Raw,
+            ) if is_expression_source(component) => {
                 if let Some(values) = trial {
                     let Some(signal) = values.behavioral.get(&index) else {
                         return Some(Err(SpicError::Circuit(format!(
@@ -350,12 +358,12 @@ pub(super) fn assemble_typed_document(
                         },
                     )
                 } else {
-                    let fields = component
-                        .raw_fields
-                        .iter()
-                        .map(String::as_str)
-                        .collect::<Vec<_>>();
-                    assemble_behavioral_source(&fields, params, &mut circuit, &mut node_map)
+                    assemble_behavioral_source(
+                        &raw_fields(component),
+                        params,
+                        &mut circuit,
+                        &mut node_map,
+                    )
                 }
             }
             (ComponentKind::SubcircuitInstance, ComponentPayload::Raw) => {
@@ -418,9 +426,7 @@ pub(super) fn assemble_typed_document(
     }
 
     // A legacy-only card must not hide an invalid typed device or hierarchy.
-    if !components()
-        .all(|(_, component, payload)| supports_direct_assembly(&component.kind, payload))
-    {
+    if !components().all(|(_, component, payload)| supports_direct_assembly(component, payload)) {
         return None;
     }
 
@@ -468,80 +474,95 @@ fn collect_voltage_sources<'a>(
         .collect()
 }
 
-pub(super) fn supports_direct_assembly(kind: &ComponentKind, payload: &ComponentPayload) -> bool {
-    matches!(
-        (kind, payload),
-        (
-            ComponentKind::Resistor | ComponentKind::Capacitor | ComponentKind::Inductor,
-            ComponentPayload::Passive { .. }
-        ) | (
-            ComponentKind::Resistor,
-            ComponentPayload::TemperatureResistor(_)
-        ) | (
-            ComponentKind::Capacitor | ComponentKind::Inductor,
-            ComponentPayload::InitializedPassive { .. }
-        ) | (
-            ComponentKind::VoltageSource | ComponentKind::CurrentSource,
-            ComponentPayload::IndependentSource { .. }
-        ) | (
-            ComponentKind::VoltageControlledVoltageSource
-                | ComponentKind::VoltageControlledCurrentSource,
-            ComponentPayload::ControlledSource {
-                control: ControlSpec::Voltage { .. },
-                ..
-            }
-        ) | (
-            ComponentKind::CurrentControlledCurrentSource
-                | ComponentKind::CurrentControlledVoltageSource,
-            ComponentPayload::ControlledSource {
-                control: ControlSpec::Current { .. },
-                ..
-            }
-        ) | (
-            ComponentKind::VoltageControlledSwitch,
-            ComponentPayload::Switch {
-                control: SwitchControlSpec::Voltage { .. },
-                ..
-            } | ComponentPayload::InitiallyOnSwitch {
-                control: SwitchControlSpec::Voltage { .. },
-                ..
-            }
-        ) | (
-            ComponentKind::CurrentControlledSwitch,
-            ComponentPayload::Switch {
-                control: SwitchControlSpec::Current { .. },
-                ..
-            } | ComponentPayload::InitiallyOnSwitch {
-                control: SwitchControlSpec::Current { .. },
-                ..
-            }
-        ) | (ComponentKind::Diode, ComponentPayload::Diode { .. })
-            | (ComponentKind::Mosfet, ComponentPayload::Mosfet { .. })
-            | (ComponentKind::Bjt, ComponentPayload::Bjt { .. })
-            | (
-                ComponentKind::Jfet,
-                ComponentPayload::Jfet { .. } | ComponentPayload::ScaledJfet { .. }
-            )
-            | (
-                ComponentKind::LosslessTransmissionLine,
-                ComponentPayload::TransmissionLine {
-                    characteristic_impedance: Some(_),
+/// A card whose value is an expression: a B source, or a `POLY` form of the
+/// linear controlled sources.
+fn is_expression_source(component: &ComponentSpec) -> bool {
+    component.payload == ComponentPayload::Raw
+        && (component.kind == ComponentKind::BehavioralSource
+            || NetlistParser::is_polynomial(&raw_fields(component)))
+}
+
+fn raw_fields(component: &ComponentSpec) -> Vec<&str> {
+    component.raw_fields.iter().map(String::as_str).collect()
+}
+
+pub(super) fn supports_direct_assembly(
+    component: &ComponentSpec,
+    payload: &ComponentPayload,
+) -> bool {
+    is_expression_source(component)
+        || matches!(
+            (&component.kind, payload),
+            (
+                ComponentKind::Resistor | ComponentKind::Capacitor | ComponentKind::Inductor,
+                ComponentPayload::Passive { .. }
+            ) | (
+                ComponentKind::Resistor,
+                ComponentPayload::TemperatureResistor(_)
+            ) | (
+                ComponentKind::Capacitor | ComponentKind::Inductor,
+                ComponentPayload::InitializedPassive { .. }
+            ) | (
+                ComponentKind::VoltageSource | ComponentKind::CurrentSource,
+                ComponentPayload::IndependentSource { .. }
+            ) | (
+                ComponentKind::VoltageControlledVoltageSource
+                    | ComponentKind::VoltageControlledCurrentSource,
+                ComponentPayload::ControlledSource {
+                    control: ControlSpec::Voltage { .. },
                     ..
                 }
-            )
-            | (
-                ComponentKind::LossyTransmissionLine,
-                ComponentPayload::LossyTransmissionLine { .. }
-            )
-            | (
-                ComponentKind::MutualInductor,
-                ComponentPayload::MutualInductor { .. }
-            )
-            | (ComponentKind::BehavioralSource, ComponentPayload::Raw)
-            | (ComponentKind::SubcircuitInstance, ComponentPayload::Raw)
-            | (
-                ComponentKind::VoltageControlledSwitch | ComponentKind::CurrentControlledSwitch,
-                ComponentPayload::Raw
-            )
-    )
+            ) | (
+                ComponentKind::CurrentControlledCurrentSource
+                    | ComponentKind::CurrentControlledVoltageSource,
+                ComponentPayload::ControlledSource {
+                    control: ControlSpec::Current { .. },
+                    ..
+                }
+            ) | (
+                ComponentKind::VoltageControlledSwitch,
+                ComponentPayload::Switch {
+                    control: SwitchControlSpec::Voltage { .. },
+                    ..
+                } | ComponentPayload::InitiallyOnSwitch {
+                    control: SwitchControlSpec::Voltage { .. },
+                    ..
+                }
+            ) | (
+                ComponentKind::CurrentControlledSwitch,
+                ComponentPayload::Switch {
+                    control: SwitchControlSpec::Current { .. },
+                    ..
+                } | ComponentPayload::InitiallyOnSwitch {
+                    control: SwitchControlSpec::Current { .. },
+                    ..
+                }
+            ) | (ComponentKind::Diode, ComponentPayload::Diode { .. })
+                | (ComponentKind::Mosfet, ComponentPayload::Mosfet { .. })
+                | (ComponentKind::Bjt, ComponentPayload::Bjt { .. })
+                | (
+                    ComponentKind::Jfet,
+                    ComponentPayload::Jfet { .. } | ComponentPayload::ScaledJfet { .. }
+                )
+                | (
+                    ComponentKind::LosslessTransmissionLine,
+                    ComponentPayload::TransmissionLine {
+                        characteristic_impedance: Some(_),
+                        ..
+                    }
+                )
+                | (
+                    ComponentKind::LossyTransmissionLine,
+                    ComponentPayload::LossyTransmissionLine { .. }
+                )
+                | (
+                    ComponentKind::MutualInductor,
+                    ComponentPayload::MutualInductor { .. }
+                )
+                | (ComponentKind::SubcircuitInstance, ComponentPayload::Raw)
+                | (
+                    ComponentKind::VoltageControlledSwitch | ComponentKind::CurrentControlledSwitch,
+                    ComponentPayload::Raw
+                )
+        )
 }

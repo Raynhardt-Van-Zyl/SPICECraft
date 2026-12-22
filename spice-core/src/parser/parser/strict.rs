@@ -337,6 +337,12 @@ impl Card<'_> {
             let get = |scope| models.get(&scope)?.get(&key);
             get(self.scope).or_else(|| get(None)).map(String::as_str)
         };
+        if let Some(source) = NetlistParser::polynomial_source(&fields, params) {
+            return source.map(|_| ()).map_err(|error| match error {
+                SpicError::Parse(message) => self.error(message),
+                other => other,
+            });
+        }
         let (index, allowed): (usize, &[&str]) = match component {
             Resistor if fields.len() > 4 => {
                 // Use the assembler's disambiguation for spaced expressions

@@ -74,6 +74,15 @@ impl<'a> NetlistParser<'a> {
             if parts.is_empty() {
                 continue;
             }
+            if Self::is_polynomial(&parts) {
+                behavioral::assemble_behavioral_source(
+                    &parts,
+                    &params,
+                    &mut flattened,
+                    &mut node_map,
+                )?;
+                continue;
+            }
 
             let element_id = parts[0].to_uppercase();
             let first_char = element_id.chars().next().unwrap_or(' ');
