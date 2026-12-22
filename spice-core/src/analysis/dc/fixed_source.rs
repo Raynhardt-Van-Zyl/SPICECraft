@@ -72,12 +72,7 @@ pub(super) fn prepare(
 }
 
 impl Drive {
-    pub(super) fn solve(
-        &mut self,
-        system: &mut FixedDc<'_>,
-        trial: &Circuit,
-        record: Option<&mut StateRecorder<'_>>,
-    ) -> Result<DVector<f64>> {
+    fn apply(&mut self, system: &mut FixedDc<'_>, trial: &Circuit) {
         match self {
             // Only this source contributes to its branch equation. Match
             // add_rhs on a fresh row even when the trial is negative zero.
@@ -94,6 +89,41 @@ impl Drive {
                 system.rhs_mut()[..nodes.num_nodes].copy_from_slice(nodes.rhs.as_slice());
             }
         }
+    }
+
+    /// Multiple drives may use a different floating-point evaluation order
+    /// inside the sparse backend. Keep this opt-in and preserve the scalar
+    /// path for recordings, where a callback may fail before the next trial.
+    #[cfg(feature = "experimental-dc-batch")]
+    pub(super) fn solve_many(
+        &mut self,
+        system: &mut FixedDc<'_>,
+        circuit: &mut Circuit,
+        target: DcTarget,
+        values: &[f64],
+        output: &mut Vec<DVector<f64>>,
+    ) -> Result<()> {
+        for chunk in values.chunks(8) {
+            let mut rhs = Vec::with_capacity(chunk.len());
+            target.for_each(circuit, chunk, |trial| {
+                self.apply(system, trial);
+                rhs.push(system.matrix().eq.rhs.clone());
+                Ok(())
+            })?;
+            for solution in system.solve_batch(rhs)? {
+                output.push(system.matrix().node_solution(&solution));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn solve(
+        &mut self,
+        system: &mut FixedDc<'_>,
+        trial: &Circuit,
+        record: Option<&mut StateRecorder<'_>>,
+    ) -> Result<DVector<f64>> {
+        self.apply(system, trial);
         let solution = system.solve()?;
         if let Some(record) = record {
             let mut state = ElementState::new();
