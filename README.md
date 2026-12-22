@@ -179,6 +179,10 @@ CSV goes to standard output. The [step counts](ANALYSES.md#transient-step-statis
 go to standard error. If `startup_at_minimum=true`, the controller
 reached its minimum step before it could check the accepted initial
 interval. Repeat with a finer initial step and compare the results.
+The [winding study](workflows/winding_study) checks voltages and signed
+currents against the two analytical decay modes at every saved time. Run
+`python3 workflows/winding_study/winding_study.py` after a release build.
+Use `--reverse` to reverse coupling or `--csv` to export the step study.
 
 ## Compare diode recovery times
 
