@@ -21,7 +21,7 @@ fn mirrored_amplifiers_share_the_same_signed_gain_and_pole() {
             if sign < 0.0 {
                 deck = deck
                     .replace("NJF(", "PJF(")
-                    .replace("0 10\n", "0 -10\n")
+                    .replace("supply 0 10", "supply 0 -10")
                     .replace("DC -0.5", "DC 0.5");
             }
             if reverse {
