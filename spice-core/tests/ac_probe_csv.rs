@@ -98,8 +98,14 @@ fn bad_options_probes_and_ambiguous_decks_never_write_headers() {
         vec!["--ac-probe=V(out)"],
         vec!["--ac-probe", "--strict"],
     ] {
-        let output = run(&args, DECK);
+        // Usage errors can exit before the parent has written to stdin.
+        let output = Command::new(env!("CARGO_BIN_EXE_spicecraft"))
+            .args(args)
+            .arg("-")
+            .output()
+            .unwrap();
         assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(!output.stderr.is_empty());
         assert!(output.stdout.is_empty());
     }
     for name in [

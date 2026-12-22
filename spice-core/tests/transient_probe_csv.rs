@@ -109,8 +109,14 @@ fn malformed_or_mixed_requests_fail_before_the_header() {
         vec!["--tran-probe", "V(out)", "--ac-probe", "V(out)"],
         vec!["--ac-probe", "V(out)", "--tran-probe", "V(out)"],
     ] {
-        let output = cli(&args, deck);
+        // Usage errors can exit before the parent has written to stdin.
+        let output = Command::new(env!("CARGO_BIN_EXE_spicecraft"))
+            .args(args)
+            .arg("-")
+            .output()
+            .unwrap();
         assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(!output.stderr.is_empty());
         assert!(output.stdout.is_empty());
     }
     for expr in [
