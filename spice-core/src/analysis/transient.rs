@@ -44,6 +44,50 @@ struct SwitchBracket {
     resolution: f64,
 }
 
+// A single Euler restart can leave a fast pole almost at its old voltage.
+// Jumping straight to the normal minimum then makes trapezoidal integration
+// alternate across the new equilibrium. Resolve the first part of the decay
+// without requiring device-specific time constants or private error estimates.
+struct SwitchRestart {
+    start: f64,
+    first_step: f64,
+    fraction: f64,
+    remaining: usize,
+}
+
+impl SwitchRestart {
+    const MAX_STEPS: usize = 512;
+
+    fn new(start: f64, first_step: f64, controller: &TimestepController) -> Self {
+        // At one time constant after the edge, aim for a step of order
+        // sqrt(reltol) times that constant. For exceptionally small steps
+        // or tolerances, allow enough geometric growth to get back to the
+        // normal minimum within the budget. Avoid overflowing min / first.
+        let recovery =
+            ((controller.min_timestep.ln() - first_step.ln()) / Self::MAX_STEPS as f64).exp_m1();
+        Self {
+            start,
+            first_step,
+            fraction: controller.reltol.sqrt().max(recovery),
+            remaining: Self::MAX_STEPS,
+        }
+    }
+
+    fn next_step(&mut self, time: f64, suggested: f64, minimum: f64) -> f64 {
+        // Count accepted intervals, including clips to other boundaries.
+        self.remaining -= 1;
+        if self.remaining == 0 {
+            return minimum;
+        }
+        // Advance the temporary minimum with elapsed time. Bound growth
+        // above it too: a large unrelated voltage can hide this transient
+        // from the controller's whole-solution norm.
+        let floor =
+            (self.first_step + (time - self.start) * self.fraction).max(time.next_up() - time);
+        suggested.clamp(floor, 2. * floor).min(minimum)
+    }
+}
+
 enum Switch<'a> {
     Voltage(&'a VoltageControlledSwitch),
     Current(&'a CurrentControlledSwitch),
@@ -591,6 +635,7 @@ impl TransientAnalysis {
         }
         events.bounded.finalize();
         let mut previous_event = 0.0;
+        let mut restart: Option<SwitchRestart> = None;
 
         if start_time == 0.0 && visit(&solution_old, &state)?.is_break() {
             return Ok(ControlFlow::Break(()));
@@ -741,12 +786,30 @@ impl TransientAnalysis {
                     } else {
                         step_dt - increment
                     };
-                    dt = clamp_step(match &mut passive {
+                    let suggested = match &mut passive {
                         Some(steps) => {
                             steps.next_step(&sol, &state, step_dt, interval, error, controller)
                         }
                         None => controller.suggest_timestep(interval, error),
-                    });
+                    };
+                    Self::update_device_state(circuit, &sol, step_dt, &mut state, false)?;
+                    // Check the first Euler interval, when the accepted
+                    // derivatives belong entirely to the new topology.
+                    // An idle, unrelated LC network needs no further clips.
+                    if restart.as_ref().is_some_and(|r| r.start == t)
+                        && state.integration.passive_storage_unchanged()
+                    {
+                        restart = None;
+                    }
+                    dt = if let Some(ramp) = &mut restart {
+                        let step = ramp.next_step(t_next, suggested, controller.min_timestep);
+                        if step == controller.min_timestep {
+                            restart = None;
+                        }
+                        step
+                    } else {
+                        clamp_step(suggested)
+                    };
                     // Step growth on a flat plateau says nothing about the
                     // slope on the other side of a source corner. Resume at
                     // most at the initial step without growing a shorter retry.
@@ -756,7 +819,6 @@ impl TransientAnalysis {
                     }
                     retries = 0;
                     t = t_next;
-                    Self::update_device_state(circuit, &sol, step_dt, &mut state, false)?;
                     if events
                         .switch_bracket
                         .as_ref()
@@ -769,6 +831,10 @@ impl TransientAnalysis {
                         // short too, even on an otherwise fixed grid.
                         roundoff = 0.;
                         dt = dt.min(step_dt).max(t.next_up() - t).min(step_ceiling);
+                        // Preserve fixed grids and explicit TMAX. Only an
+                        // adaptive run may extend this sub-minimum restart.
+                        restart = (adaptive_start && dt < controller.min_timestep)
+                            .then(|| SwitchRestart::new(t, dt, controller));
                     }
                     if jump == Some(t) || switched {
                         // Do not reuse an impulse as a trapezoidal derivative

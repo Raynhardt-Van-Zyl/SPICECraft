@@ -1067,6 +1067,14 @@ An ideal pulse already has a separate left sample. The first step
 after the change uses backward Euler. Rejected trials count towards
 `--tran-stats` and never appear in the waveform.
 
+On adaptive runs without an explicit maximum, the next few intervals
+can be shorter than the normal controller minimum. They grow with elapsed
+time after the edge, up to the normal minimum or a limit of 512 accepted
+intervals. This avoids a large step while a [fast RC load](benchmarks/switch_poles.md)
+is still settling. Unchanged passive storage with exactly zero derivatives
+can end the recovery immediately. An explicit maximum or a fixed grid
+keeps the short Euler step and skips this extended recovery.
+
 A switch that changes twice between samples can evade detection. Bound
 the maximum step for brief excursions, and check the minimum step when
 a new conducting path introduces a fast pole. The [switch study](benchmarks/switch_events.md)

@@ -111,3 +111,89 @@ fn the_clock_keeps_advancing_after_a_one_spacing_switch_and_euler_restart() {
     assert_eq!(trace.time_points.last(), Some(&stop));
     assert!(trace.time_points.windows(2).all(|w| w[0].next_up() == w[1]));
 }
+
+#[test]
+fn recovery_expires_even_if_other_events_keep_clipping_the_proposal() {
+    let controller = TimestepController {
+        reltol: 1e-12,
+        ..TimestepController::default()
+    };
+    let minimum = controller.min_timestep;
+    let first = minimum * 1e-6;
+    let mut restart = SwitchRestart::new(0., first, &controller);
+    // An unrelated clock keeps advancing by just one edge interval.
+    for i in 1..SwitchRestart::MAX_STEPS {
+        let dt = restart.next_step(i as f64 * first, first, minimum);
+        assert!(dt >= first && dt < minimum);
+    }
+    assert_eq!(
+        restart.next_step(SwitchRestart::MAX_STEPS as f64 * first, first, minimum),
+        minimum
+    );
+}
+
+#[test]
+fn an_idle_auxiliary_network_does_not_force_a_restart_ramp_per_edge() {
+    // Sixteen edges. Extending every restart exhausts the 100k step budget
+    // on a longer train, even though neither storage element is driven.
+    let circuit = parse_netlist(
+        "Vs vdd 0 1\nVg g 0 PULSE(0 1 250n 0 0 500n 1u)\nS1 vdd out g 0 SW1\n\
+         .model SW1 SW(RON=10 ROFF=1e12 VT=.5)\nR1 out 0 1k\n\
+         Raux aux 0 1k\nCaux aux 0 100p\nLaux other 0 1m",
+    )
+    .unwrap();
+    let trace = TransientAnalysis::new(8e-6, 10e-9)
+        .run_window_with_startup(&circuit, 0., None, TransientStartup::OperatingPoint)
+        .unwrap();
+    assert!(trace.time_points.len() < 600);
+    let out = circuit.get_node_index("out").unwrap() - 1;
+    assert_eq!(
+        trace
+            .voltages
+            .windows(2)
+            .filter(|rows| (rows[0][out] > 0.5) != (rows[1][out] > 0.5))
+            .count(),
+        16
+    );
+}
+
+#[test]
+fn a_stationary_sample_does_not_silence_voltage_or_charge_history() {
+    let mut history = ElementState::default().integration;
+    history.accept_inductor("L1", 0., f64::MIN_POSITIVE);
+    assert!(!history.passive_storage_unchanged());
+    history.accept_inductor("L1", 0., 0.);
+    assert!(history.passive_storage_unchanged());
+    history.accept_capacitor(CapacitorKey::Discrete(1), 1., 1., 0.);
+    history.accept_capacitor(CapacitorKey::Discrete(1), 1., 1., f64::MIN_POSITIVE);
+    assert!(!history.passive_storage_unchanged());
+    history.accept_capacitor(CapacitorKey::Discrete(1), 1., 1., f64::MIN_POSITIVE);
+    assert!(history.passive_storage_unchanged());
+    history.accept_charge(CapacitorKey::Diode(2), 1., 0.);
+    assert!(!history.passive_storage_unchanged());
+}
+
+#[test]
+fn explicit_maximum_and_fixed_grid_resume_normally_after_the_short_euler_step() {
+    let circuit = parse_netlist(
+        "Vs vdd 0 1\nVg g 0 PWL(0 0 200n 1)\nS1 vdd out g 0 SW1\n\
+         .model SW1 SW(RON=1 ROFF=1e12 VT=.525)\nR1 out 0 100k\nC1 out 0 1n",
+    )
+    .unwrap();
+    let gate = circuit.get_node_index("g").unwrap() - 1;
+    for maximum in [None, Some(2e-9)] {
+        let mut analysis = TransientAnalysis::new(110e-9, 2e-9);
+        if maximum.is_none() {
+            analysis.timestep_controller.min_timestep = analysis.time_step;
+            analysis.timestep_controller.max_timestep = analysis.time_step;
+        }
+        let trace = analysis
+            .run_window_with_startup(&circuit, 0., maximum, TransientStartup::OperatingPoint)
+            .unwrap();
+        let i = trace.voltages.iter().position(|v| v[gate] > 0.525).unwrap();
+        let times = &trace.time_points[i..];
+        let minimum = analysis.timestep_controller.min_timestep;
+        assert!(times[1] - times[0] < minimum);
+        assert!((times[2] - times[1] - minimum).abs() < times[2] * f64::EPSILON);
+    }
+}

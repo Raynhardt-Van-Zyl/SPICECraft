@@ -108,6 +108,8 @@ An endpoint comparison can miss a brief excursion that returns to the
 same state between samples. Bound the maximum step to resolve the drive.
 After a threshold crossing the circuit itself can have much faster poles.
 The original event bracket alone does not control this later error.
+The [subsequent adaptive restart](switch_poles.md) addresses fast settling
+and measures the cost of the extra steps.
 
 For example, change the supply above to 1 V and the capacitor to 100 fF.
 The new time constant is about 100 fs. In the measured candidate the
