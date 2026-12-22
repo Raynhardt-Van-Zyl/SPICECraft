@@ -1,8 +1,10 @@
-//! One immutable sparse AC layout per sweep of native RLC networks and
-//! fixed-bias diodes, JFETs and MOS1 devices. Each run owns its layout.
+//! One immutable sparse AC layout per sweep of native RLC networks,
+//! linear controlled sources and supported fixed-bias semiconductors.
 
 #[cfg(test)]
 mod block_profile;
+#[cfg(test)]
+mod controlled;
 #[cfg(test)]
 mod diodes;
 #[cfg(test)]
@@ -19,7 +21,7 @@ use crate::{
     circuit::{
         elements::{
             Capacitor, CurrentSource, Diode, Inductor, Mosfet, MutualInductor, Resistor,
-            VoltageSource, JFET,
+            VoltageSource, CCCS, CCVS, JFET, VCCS, VCVS,
         },
         Circuit, ElementState,
     },
@@ -87,8 +89,25 @@ impl AcPlan {
         let mut coupled = false;
         for (id, element) in circuit.elements().iter().enumerate() {
             let kind = element.as_ref().type_id();
-            if kind == TypeId::of::<VoltageSource>() {
+            // Linear E/F/G/H stamps are frequency independent. Leave the
+            // unnamed resistive sense models on the ordinary path. The
+            // checked zero-frequency stamp resolves all named controls
+            // against the complete branch registry, including forward refs.
+            if kind == TypeId::of::<VoltageSource>() || kind == TypeId::of::<VCVS>() {
                 nodes += 1;
+            } else if kind == TypeId::of::<CCVS>() {
+                element
+                    .as_any()
+                    .downcast_ref::<CCVS>()?
+                    .sense_source_name
+                    .as_ref()?;
+                nodes += 1;
+            } else if kind == TypeId::of::<CCCS>() {
+                element
+                    .as_any()
+                    .downcast_ref::<CCCS>()?
+                    .sense_source_name
+                    .as_ref()?;
             } else if kind == TypeId::of::<Capacitor>() {
                 let cap = element.as_any().downcast_ref::<Capacitor>()?;
                 if cap.value != 0. && cap.node_p != cap.node_n {
@@ -149,7 +168,10 @@ impl AcPlan {
                     return None;
                 }
                 add_storage(&mut reactive, m.ac_capacitances(body))?;
-            } else if kind != TypeId::of::<Resistor>() && kind != TypeId::of::<CurrentSource>() {
+            } else if kind != TypeId::of::<Resistor>()
+                && kind != TypeId::of::<CurrentSource>()
+                && kind != TypeId::of::<VCCS>()
+            {
                 return None;
             }
         }
