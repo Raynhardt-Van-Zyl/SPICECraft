@@ -10,7 +10,7 @@ give the expected result and how you derived it. Have the pull request independe
 and keep CI green before merging.
 
 Use stable Rust for the kernel and Python 3 for the examples. The
-[engine checkpoint](CHECKPOINT.md) lists the preview branch, external
+[engine checkpoint](CHECKPOINT.md) covers the state of `main`, external
 reference checks and commands for reproducing the performance tests.
 
 ```sh
