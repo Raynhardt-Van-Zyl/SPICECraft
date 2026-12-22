@@ -1,0 +1,7 @@
+* Command language embedded in the deck
+V1 in 0 1
+.control
+op
+.endc
+.end
+* REJECT 3 .control

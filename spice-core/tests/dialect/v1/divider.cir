@@ -1,0 +1,9 @@
+* Flat divider. The extra shunt after .END must have no effect.
+V1 Supply 0 6
+Rtop Supply Tap 1k
+Rlow tap 0 2k
+.op
+.end
+Rextra Tap 0 1k
+* CSV Supply,Tap
+* CSV 6,4

@@ -1,0 +1,9 @@
+* RC low-pass filter with a 2 V AC input
+Vin in 0 AC 2
+R1 in out 1k
+C1 out 0 1u
+.ac lin 2 100 200
+.end
+* CSV Frequency (Hz),in_mag (V),in_phase (deg),out_mag (V),out_phase (deg)
+* CSV 100,2,0,1.6934660319296608,-32.14190763534206
+* CSV 200,2,0,1.2453539845989998,-51.48811274603342

@@ -1,0 +1,10 @@
+* Conditional component selection
+V1 in 0 1
+.if (1)
+R1 in 0 1k
+.else
+R2 in 0 2k
+.endif
+.op
+.end
+* REJECT 3 .if
