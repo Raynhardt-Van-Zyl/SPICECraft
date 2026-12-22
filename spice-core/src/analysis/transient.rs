@@ -695,9 +695,6 @@ impl TransientAnalysis {
                 state.integration.previous_step = None;
                 step_limit = step_limit.min(limit);
             }
-            if state.integration.initial_charge_overshoots(dt) {
-                state.integration.previous_step = None;
-            }
             dt = dt.min(clamp_step(step_limit.max(t.next_up() - t)));
             let event = events.breakpoints.next_breakpoint(t);
             let jump = events.jumps.next_breakpoint(t);
@@ -737,6 +734,11 @@ impl TransientAnalysis {
                 return Err(SpicError::Analysis(format!(
                     "transient step {dt:e} s cannot advance time at t={t:e} s"
                 )));
+            }
+
+            // The step length decides which history term a method uses.
+            if state.integration.initial_charge_overshoots(step_dt) {
+                state.integration.previous_step = None;
             }
 
             // Only the source evaluation time changes during a trial.

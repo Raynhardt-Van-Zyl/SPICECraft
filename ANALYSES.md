@@ -1362,9 +1362,12 @@ check step-size changes, coupled windings, rejected steps and convergence order.
 With `UIC`, a capacitor can force a junction far into conduction. A
 [5 V step into a base](spice-core/tests/integration_uic_discharge.rs) through a
 capacitor with zero initial voltage starts that junction at 5 V. Its diffusion charge
-then drops by a large factor in one step, and a second-order method would reverse it.
-Such a step uses backward Euler, for as long as diffusion has dominated the charge of
-that junction since time zero. Other starts are unaffected.
+then drops by a large factor in one step. A second-order method would continue that
+discharge and reverse the charge. The whole circuit therefore takes a backward Euler
+step while the last rate would change the charge of such a junction by more than 1%.
+This ends once the junction turns off or gains charge. It concerns only junctions with
+`TT`, `TF` or `TR` that start above 0.1 V in forward bias. Other storage that the first
+step does not resolve can still overshoot once. A smaller maximum step prevents that.
 
 For [single RC and RL circuits](spice-core/tests/integration_uic_passive.rs)
 with `UIC`, constant independent drives and no explicit maximum step, the

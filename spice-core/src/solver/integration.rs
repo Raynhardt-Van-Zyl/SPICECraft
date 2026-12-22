@@ -19,7 +19,7 @@ pub(crate) struct IntegrationHistory {
     pub method: IntegrationMethod,
     pub previous_step: Option<f64>,
     capacitors: std::collections::HashMap<CapacitorKey, Sample>,
-    // Junctions whose diffusion charge has dominated since time zero.
+    // Junctions that conducted at time zero and have lost charge since.
     flooded: std::collections::HashSet<CapacitorKey>,
     inductors: std::collections::HashMap<String, Sample>,
 }
@@ -61,21 +61,22 @@ impl IntegrationHistory {
             && self.inductors.values().all(idle)
     }
 
-    /// A bias found by an operating-point solve has no excess charge.
+    /// A bias found by an operating-point solve is in equilibrium.
     pub fn forget_initial_charge(&mut self) {
         self.flooded.clear();
     }
 
-    /// Decide whether the history of a second-order step would reverse the
-    /// charge of a junction that conducted at time zero. Initial conditions
-    /// can force it to any voltage, and its charge then drops by a large
-    /// factor in one step. The next trial would need a charge that no
-    /// voltage provides.
+    /// Decide whether a second-order step would carry on the discharge of a
+    /// junction that conducted at time zero. Initial conditions can force it
+    /// to any voltage. One Euler step then removes most of its charge, and
+    /// the mean current of that step says nothing about the next one. Used
+    /// as a derivative it can reverse the charge or start a growing ringing.
     pub fn initial_charge_overshoots(&self, dt: f64) -> bool {
+        const SETTLED: f64 = 0.01;
         self.flooded.iter().any(|key| {
             self.capacitors.get(key).is_some_and(|&old| {
                 let next = self.companion(1.0, dt, old);
-                (next.previous + next.offset / next.slope) * old.previous < 0.0
+                (next.offset / next.slope).abs() > SETTLED * old.previous.abs()
             })
         })
     }
@@ -133,9 +134,11 @@ impl IntegrationHistory {
         )
     }
 
-    /// `diffusion` is the part of the charge that conduction maintains.
-    pub fn accept_charge(&mut self, id: CapacitorKey, dt: f64, charge: f64, diffusion: f64) {
-        if diffusion.abs() <= (charge - diffusion).abs() {
+    /// `conducting` marks a junction with a diffusion charge in forward bias.
+    /// Its initial discharge ends when it turns off or gains charge.
+    pub fn accept_charge(&mut self, id: CapacitorKey, dt: f64, charge: f64, conducting: bool) {
+        let grows = |old: &Sample| charge.abs() >= old.previous.abs();
+        if !conducting || self.capacitors.get(&id).is_some_and(grows) {
             self.flooded.remove(&id);
         } else if !self.capacitors.contains_key(&id) {
             self.flooded.insert(id);
@@ -417,5 +420,40 @@ impl TimestepController {
             }
         }
         dt_no_breakpoint
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const JUNCTION: CapacitorKey = CapacitorKey::Diode(0);
+
+    /// A trapezoidal history after unit steps with these charges.
+    fn history(samples: &[(f64, bool)]) -> IntegrationHistory {
+        let mut history = IntegrationHistory::default();
+        for &(charge, conducting) in samples {
+            history.accept_charge(JUNCTION, 1., charge, conducting);
+            history.previous_step = Some(1.);
+        }
+        history
+    }
+
+    #[test]
+    fn only_the_initial_discharge_of_a_conducting_junction_restarts_euler() {
+        let restarts = |samples: &[(f64, bool)]| history(samples).initial_charge_overshoots(1.);
+        assert!(restarts(&[(100., true), (3., true)]));
+        assert!(restarts(&[(-100., true), (-3., true)]));
+        // The last rate changes the charge by less than 1%.
+        assert!(!restarts(&[(100., true), (99.5, true)]));
+        // It started in reverse bias, or turned off or gained charge since.
+        assert!(!restarts(&[(-1., false), (100., true), (3., true)]));
+        assert!(!restarts(&[(100., true), (3., false), (1., true)]));
+        assert!(!restarts(&[(3., true), (100., true), (3., true)]));
+
+        let mut equilibrium = history(&[(100., true)]);
+        equilibrium.forget_initial_charge();
+        equilibrium.accept_charge(JUNCTION, 1., 3., true);
+        assert!(!equilibrium.initial_charge_overshoots(1.));
     }
 }

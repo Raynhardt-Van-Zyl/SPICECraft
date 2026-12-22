@@ -1,6 +1,7 @@
 //! Dynamic diode current at one trial step. The internal junction is
 //! eliminated locally without exposing extra nodes in the time trace.
 
+use super::super::depletion::CONDUCTING;
 use super::{CapacitorKey, Diode, ElementState};
 use crate::solver::integration::Companion;
 use crate::stamping::EquationSystem;
@@ -11,7 +12,6 @@ struct Trial {
     current: f64,
     slope: f64,
     charge: f64,
-    diffusion: f64,
 }
 
 impl Diode {
@@ -31,7 +31,6 @@ impl Diode {
                 current: current + derivative.evaluate(charge),
                 slope: derivative.slope.mul_add(self.tt.mul_add(g, c), g),
                 charge,
-                diffusion: self.tt * current,
             }
         };
         let error = || {
@@ -137,7 +136,7 @@ impl Diode {
         junction_ic: Option<f64>,
     ) -> Result<()> {
         let key = CapacitorKey::Diode(id);
-        let (charge, diffusion) = if state.time == 0.0 {
+        let (charge, voltage) = if state.time == 0.0 {
             // There is no displacement current at equilibrium. A trial step
             // from zero charge would introduce an artificial drop across Rs
             // that depends on the first timestep.
@@ -158,13 +157,14 @@ impl Diode {
                     self.name
                 )));
             }
-            (charge, self.tt * current)
+            (charge, vj)
         } else {
             let derivative = state.integration.capacitor(key, 1.0, dt, 0.0);
             let trial = self.trial(vd, &derivative)?;
-            (trial.charge, trial.diffusion)
+            (trial.charge, trial.voltage)
         };
-        state.integration.accept_charge(key, dt, charge, diffusion);
+        let conducting = self.tt > 0.0 && voltage > CONDUCTING;
+        state.integration.accept_charge(key, dt, charge, conducting);
         Ok(())
     }
 }
