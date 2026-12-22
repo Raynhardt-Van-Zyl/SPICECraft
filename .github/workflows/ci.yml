@@ -30,6 +30,8 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --all-targets
+      - name: Check bundled decks with default and strict execution
+        run: python3 scripts/check_examples.py target/debug/spicecraft
       - name: Compare serial and parallel sweep results
         run: python3 benchmarks/sweeps.py --smoke target/debug/spicecraft
       - name: Verify the Python filter workflow
