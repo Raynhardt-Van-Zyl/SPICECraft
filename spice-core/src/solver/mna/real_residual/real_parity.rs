@@ -171,8 +171,6 @@ fn malformed_inputs_retain_validation_order_even_for_zero_products() {
 #[test]
 #[ignore = "release microbenchmark for repeated verification of the same sparse system"]
 fn profile_real_residual() {
-    use std::{hint::black_box, time::Instant};
-
     for (label, n, history, extreme) in [
         ("DC", 8, 0., false),
         ("DC", 128, 0., false),
@@ -201,35 +199,136 @@ fn profile_real_residual() {
         }
         assert_same_rows(&system, &x, !extreme);
 
-        let repetitions = 131072 / n;
-        let measure = |optimized| {
-            let start = Instant::now();
-            for _ in 0..repetitions {
-                let (a, x) = (black_box(&system), black_box(&x));
-                let rows = if optimized {
-                    verification_rows(a, x)
-                } else {
-                    residual_rows(a, x, a.sparse_entries())
-                }
-                .unwrap();
-                assert!(black_box(&rows).iter().all(RowResidual::is_small));
-            }
-            start.elapsed().as_secs_f64() * 1e9 / (repetitions * n) as f64
-        };
-        let mut samples = [[0.; 2]; 7];
-        for (round, pair) in samples.iter_mut().enumerate() {
-            for i in [round % 2, 1 - round % 2] {
-                pair[i] = measure(i == 1);
-            }
-        }
-        let [old, new] = [0, 1].map(|i| {
-            let mut times = samples.map(|pair| pair[i]);
-            times.sort_by(f64::total_cmp);
-            times[3]
-        });
+        let [old, new] = median_ns_per_row(&system, &x);
         eprintln!(
             "{label:8} {n:4} rows: median {old:.2} -> {new:.2} ns/row ({:.2}x)",
             old / new
+        );
+    }
+    profile_reverse_diode();
+}
+
+fn median_ns_per_row(system: &EquationSystem, x: &DVector<f64>) -> [f64; 2] {
+    use std::{hint::black_box, time::Instant};
+    let n = system.num_nodes;
+    let repetitions = 131072 / n;
+    let measure = |optimized| {
+        let start = Instant::now();
+        for _ in 0..repetitions {
+            let (a, x) = (black_box(system), black_box(x));
+            let rows = if optimized {
+                verification_rows(a, x)
+            } else {
+                residual_rows(a, x, a.sparse_entries())
+            }
+            .unwrap();
+            assert!(black_box(&rows).iter().all(RowResidual::is_small));
+        }
+        start.elapsed().as_secs_f64() * 1e9 / (repetitions * n) as f64
+    };
+    let mut samples = [[0.; 2]; 7];
+    for (round, pair) in samples.iter_mut().enumerate() {
+        for i in [round % 3, (round + 1) % 3, (round + 2) % 3] {
+            pair[i] = measure(i == 1);
+        }
+    }
+    [0, 1].map(|i| {
+        let mut times = samples.map(|pair| pair[i]);
+        times.sort_by(f64::total_cmp);
+        times[3]
+    })
+}
+
+fn diode_ladder(rail: f64) -> (EquationSystem, DVector<f64>) {
+    use crate::{analysis::DCAnalysis, parser::parse_netlist, solver::MNAMatrix};
+    use std::fmt::Write;
+
+    // Two non-ground diode terminals preserve both off-diagonal
+    // conductances. Only the diagonal entries also receive shunts.
+    let mut deck =
+        format!("Vrail n0 0 {rail}\nRload low 0 1k\nD1 low n0 DM\n.model DM D(IS=1e-14)\n");
+    for i in 1..=2045 {
+        writeln!(deck, "R{i} n{} n{i} 1k", i - 1).unwrap();
+    }
+    deck.push_str("Rend n2045 0 1k");
+    let circuit = parse_netlist(&deck).unwrap();
+    let (_, bias) = DCAnalysis::new().operating_point_state(&circuit).unwrap();
+    let mut matrix = MNAMatrix::stamp_operating_point(&circuit, &bias);
+    let solution = matrix.solve_dc().unwrap();
+    assert_eq!(matrix.eq.num_nodes, 2048);
+    (matrix.eq, solution)
+}
+
+fn profile_reverse_diode() {
+    use std::collections::{hash_map::RandomState, HashMap};
+
+    let mut cases = [diode_ladder(1.), diode_ladder(3.3), diode_ladder(10.)];
+    let keys = cases[0]
+        .0
+        .matrix_entries
+        .keys()
+        .copied()
+        .collect::<Vec<_>>();
+    assert_eq!(keys.len(), cases[1].0.matrix_entries.len());
+    // Only the two small off-diagonal conductances at 10 V should
+    // trigger the fallback. The 3.3 V case used to be excluded too.
+    let mut probe = cases[2].0.clone();
+    probe
+        .matrix_entries
+        .retain(|_, g| g.abs() >= 2.0_f64.powi(-200));
+    assert!(ordinary_rows(&probe, &cases[2].1).is_some());
+    let mut samples = [[0.; 10]; 31];
+    for (round, sample) in samples.iter_mut().enumerate() {
+        // Fresh order per pair, identical entry order for both voltages.
+        let state = RandomState::new();
+        for (system, _) in &mut cases {
+            let mut entries = HashMap::with_capacity_and_hasher(keys.len(), state.clone());
+            entries.extend(keys.iter().map(|k| (*k, system.matrix_entries[k])));
+            system.matrix_entries = entries;
+        }
+        for (system, _) in &cases[1..] {
+            assert!(cases[0]
+                .0
+                .matrix_entries
+                .keys()
+                .eq(system.matrix_entries.keys()));
+        }
+        let mut tiny = cases[2]
+            .0
+            .sparse_entries()
+            .enumerate()
+            .filter(|(_, (_, _, value))| value.abs() < 2.0_f64.powi(-200));
+        let (index, (_, _, g)) = tiny.next().unwrap();
+        assert!((1e-182..1e-179).contains(&g.abs()));
+        assert_eq!(tiny.count(), 1);
+        sample[9] = 100. * index as f64 / keys.len() as f64;
+        for i in [round % 3, (round + 1) % 3, (round + 2) % 3] {
+            let (a, x) = &cases[i];
+            assert_same_rows(a, x, i != 2);
+            let [old, new] = median_ns_per_row(a, x);
+            sample[3 * i..3 * i + 3].copy_from_slice(&[old, new, old / new]);
+        }
+    }
+    for (index, label) in [
+        "1 V two passes (ns/row)",
+        "1 V guarded (ns/row)",
+        "1 V ratio",
+        "3.3 V two passes (ns/row)",
+        "3.3 V guarded (ns/row)",
+        "3.3 V ratio",
+        "10 V two passes (ns/row)",
+        "10 V guarded (ns/row)",
+        "10 V ratio",
+        "10 V before first outlier (%)",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut sorted = samples.map(|sample| sample[index]);
+        sorted.sort_by(f64::total_cmp);
+        eprintln!(
+            "{label:31} p10 {:.3}, p50 {:.3}, p90 {:.3}",
+            sorted[3], sorted[15], sorted[27]
         );
     }
 }
