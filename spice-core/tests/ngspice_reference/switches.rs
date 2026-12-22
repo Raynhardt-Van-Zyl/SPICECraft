@@ -1,7 +1,7 @@
 use super::{compare, ngspice};
 use spice_core::{
     analysis::DCAnalysis,
-    engine::{real_node_value, SimulationSession},
+    engine::{real_node_value, AnalysisRequest, RunOutput, SimulationSession},
 };
 
 #[test]
@@ -29,6 +29,58 @@ fn current_switch_follows_the_signed_sense_current() {
                 1e-8,
             );
         }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn hysteretic_switches_follow_a_control_sweep_in_both_directions() {
+    let loops = [
+        (
+            "Vc",
+            "",
+            "Vc c 0 0\nS1 out 0 c 0 M\n.model M SW(RON=1k ROFF=1Meg VT=1 VH=.5)",
+        ),
+        (
+            "Ic",
+            "m",
+            "Ic 0 c 0\nVm c 0 0\nW1 out 0 Vm M\n.model M CSW(RON=1k ROFF=1Meg IT=1m IH=.5m)",
+        ),
+    ];
+    for (source, unit, switch) in loops {
+        for (start, stop, step) in [("0", "2", ".25"), ("2", "0", "-.25")] {
+            let deck = format!("* Hold band\nVs in 0 1\nRs in out 1k\n{switch}\n");
+            let sweep = format!("dc {source} {start}{unit} {stop}{unit} {step}{unit}");
+            let probes: [String; 9] = std::array::from_fn(|i| format!("v(out)[{i}]"));
+            let expected = ngspice(&deck, &sweep, probes);
+            let deck = format!("{deck}.{sweep}\n");
+            let mut session = SimulationSession::from_netlist_strict(&deck, "band.cir").unwrap();
+            let RunOutput::DcSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+            else {
+                panic!("expected a DC sweep")
+            };
+            assert_eq!(result.node_voltages.len(), 9);
+            for (i, (row, reference)) in result.node_voltages.iter().zip(expected).enumerate() {
+                let actual = real_node_value(session.circuit(), row, "out").unwrap();
+                compare(&format!("{sweep} [{i}] V"), actual, reference, 1e-8, 0.);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn an_initially_on_switch_holds_inside_its_band() {
+    for control in ["0.2", "0.8", "1", "1.2", "1.8"] {
+        let deck = format!(
+            "* Initial state\nVs in 0 1\nRs in out 1k\nVc c 0 {control}\nS1 out 0 c 0 M ON\n\
+             .model M SW(RON=1k ROFF=1Meg VT=1 VH=.5)\n"
+        );
+        let [expected] = ngspice(&deck, "op", ["v(out)"]);
+        let session = SimulationSession::from_netlist_strict(&deck, "initial.cir").unwrap();
+        let voltages = DCAnalysis::new().run(session.circuit()).unwrap();
+        let actual = real_node_value(session.circuit(), &voltages, "out").unwrap();
+        compare(&format!("ON at {control} V"), actual, expected, 1e-8, 0.);
     }
 }
 

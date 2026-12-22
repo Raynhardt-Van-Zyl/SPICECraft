@@ -185,6 +185,12 @@ pub enum ComponentPayload {
         model: String,
         control: SwitchControlSpec,
     },
+    /// A switch with the ON instance flag. It starts closed if its control
+    /// lies inside the model's hysteresis band.
+    InitiallyOnSwitch {
+        model: String,
+        control: SwitchControlSpec,
+    },
     TransmissionLine {
         characteristic_impedance: Option<f64>,
         delay: Option<f64>,
@@ -280,6 +286,38 @@ impl DiodeBreakdown {
             nbv: field("NBV", bv.is_none())?,
         })
     }
+}
+
+/// Half-width of a switch's hold band, zero without `VH` or `IH`.
+/// Shared by strict ingestion and typed assembly, like the diode breakdown.
+pub(crate) fn switch_hysteresis(
+    kind: &str,
+    parameters: &HashMap<String, f64>,
+) -> Result<f64, (String, String)> {
+    let kind = kind.to_ascii_uppercase();
+    let (own, thresholds) = match kind.as_str() {
+        "CSW" => ("IH", ["IT", "ITH"]),
+        _ => ("VH", ["VT", "VTH"]),
+    };
+    let find = |name: &str| {
+        parameters
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .min_by_key(|(key, _)| *key)
+    };
+    let Some((token, &half_width)) = find(own) else {
+        return Ok(0.);
+    };
+    let threshold = thresholds.iter().find_map(|name| find(name));
+    let threshold = threshold.map_or(0., |(_, &value)| value);
+    let reason = if !half_width.is_finite() || half_width < 0. {
+        format!("{kind} model parameter '{token}' must be zero or positive, got {half_width}")
+    } else if !(threshold - half_width).is_finite() || !(threshold + half_width).is_finite() {
+        format!("{kind} model parameter '{token}' exceeds the range of the threshold")
+    } else {
+        return Ok(half_width);
+    };
+    Err((token.clone(), reason))
 }
 
 #[derive(Debug, Clone, PartialEq)]

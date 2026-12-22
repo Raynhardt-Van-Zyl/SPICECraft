@@ -1,0 +1,14 @@
+* A switch with a hold band opens and closes at different controls
+Vs in 0 1
+Rs in out 1k
+Vc c 0 0
+S1 out 0 c 0 Sw OFF
+.model Sw SW(RON=1k ROFF=1Meg VT=1 VH=.25)
+.dc Vc 2 0 -.5
+.end
+* CSV Source (Vc),in,c,out
+* CSV 2,1,2,0.49999999975
+* CSV 1.5,1,1.5,0.49999999975
+* CSV 1,1,1,0.49999999975
+* CSV 0.5,1,0.5,0.99900099800
+* CSV 0,1,0,0.99900099800

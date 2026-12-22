@@ -9,8 +9,8 @@ pub(super) fn validate(
 ) -> Result<(), (String, String)> {
     let (fields, fixed): (&[&str], &[(&str, f64)]) = match kind.to_ascii_uppercase().as_str() {
         "R" | "RES" => (&["TC", "TC1", "TC2", "TNOM"], &[]),
-        "SW" => (&["RON", "ROFF", "VT", "VTH"], &[]),
-        "CSW" => (&["RON", "ROFF", "IT", "ITH"], &[]),
+        "SW" => (&["RON", "ROFF", "VT", "VTH", "VH"], &[]),
+        "CSW" => (&["RON", "ROFF", "IT", "ITH", "IH"], &[]),
         "D" | "DIODE" => (
             &[
                 "IS", "JS", "N", "RS", "CJO", "CJ0", "CJ", "VJ", "PB", "M", "MJ", "FC", "TT",
@@ -83,6 +83,9 @@ pub(super) fn validate(
     if kind.eq_ignore_ascii_case("D") || kind.eq_ignore_ascii_case("DIODE") {
         crate::netlist::DiodeBreakdown::read(parameters)?;
     }
+    if kind.eq_ignore_ascii_case("SW") || kind.eq_ignore_ascii_case("CSW") {
+        crate::netlist::switch_hysteresis(kind, parameters)?;
+    }
     Ok(())
 }
 
@@ -96,7 +99,8 @@ mod tests {
             ("r", "TC TC2 TNOM"),
             ("res", "Tc1"),
             ("sw", "ron roff vt"),
-            ("CSW", "RON ROFF IT Ith"),
+            ("SW", "RON ROFF VT vh"),
+            ("CSW", "RON ROFF IT Ith IH"),
             ("d", "IS N RS cjo VJ M FC TT TNOM EG XTI BV"),
             ("Diode", "JS CJ0 PB MJ VT bv IBV nBv"),
             ("NPN", "BF BR CJE CJC VJE VJC MJE MJC TF TR VAF VAR XTB"),
@@ -128,10 +132,10 @@ mod tests {
             ("NMOS", "AD"),
             ("PMOS", "M"),
             ("JFET", "AREA"),
-            ("SW", "VH"),
+            ("SW", "IH"),
             ("SW", "IT"),
             ("SW", "ITH"),
-            ("CSW", "IH"),
+            ("CSW", "VH"),
             ("CSW", "VT"),
             ("CSW", "VTH"),
             ("R", "RSH"),

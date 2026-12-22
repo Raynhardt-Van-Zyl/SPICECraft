@@ -12,6 +12,7 @@ use models::ModelBindings;
 use super::{
     assembler::{assemble_with_trial, behavioral::BehavioralSignal},
     AssemblyResult, ComponentKind, ComponentPayload, ControlSpec, NetlistDocument, ResistorSpec,
+    SwitchControlSpec,
 };
 use crate::{
     expression::{affine::uses_circuit_references, EvalContext, Expr},
@@ -379,6 +380,22 @@ impl Bindings {
                     if fields.len() == 4 => {}
                 (ComponentKind::Bjt, ComponentPayload::Bjt { model: Some(_), .. })
                     if matches!(fields.len(), 5 | 6) => {}
+                (
+                    ComponentKind::VoltageControlledSwitch | ComponentKind::CurrentControlledSwitch,
+                    ComponentPayload::Switch { control, .. }
+                    | ComponentPayload::InitiallyOnSwitch { control, .. },
+                ) => {
+                    let plain = match control {
+                        SwitchControlSpec::Voltage { .. } => 6,
+                        SwitchControlSpec::Current { .. } => 5,
+                    };
+                    let flags = fields.get(plain..).ok_or_else(unsupported)?;
+                    let known =
+                        |s: &str| s.eq_ignore_ascii_case("ON") || s.eq_ignore_ascii_case("OFF");
+                    if flags.len() > 1 || !flags.iter().all(|flag| known(flag)) {
+                        return Err(unsupported());
+                    }
+                }
                 (ComponentKind::Jfet | ComponentKind::Mosfet, _) => {
                     bindings.fets.push(FetBinding::compile(
                         index,

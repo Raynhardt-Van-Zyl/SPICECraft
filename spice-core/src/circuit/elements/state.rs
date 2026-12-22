@@ -54,6 +54,9 @@ pub struct ElementState {
     // is the MOSFET bulk or the JFET gate.
     pub(crate) fet_junction_biases: HashMap<usize, [f64; 2]>,
     bjt_states: HashMap<usize, BJTState>,
+    // On states of hysteretic switches by element. Missing entries use
+    // the initial state of the switch.
+    pub(crate) switch_latches: HashMap<usize, bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -121,6 +124,7 @@ impl ElementState {
             mosfet_states: HashMap::new(),
             fet_junction_biases: HashMap::new(),
             bjt_states: HashMap::new(),
+            switch_latches: HashMap::new(),
         }
     }
 

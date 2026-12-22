@@ -26,7 +26,9 @@ impl ModelBindings {
                 | ComponentPayload::Bjt { model, .. }
                 | ComponentPayload::Jfet { model } => model.as_ref(),
                 ComponentPayload::Mosfet { model, .. }
-                | ComponentPayload::ScaledJfet { model, .. } => Some(model),
+                | ComponentPayload::ScaledJfet { model, .. }
+                | ComponentPayload::Switch { model, .. }
+                | ComponentPayload::InitiallyOnSwitch { model, .. } => Some(model),
                 _ => None,
             };
             if let Some(name) = name {
@@ -88,6 +90,15 @@ impl ModelBindings {
                     model.name
                 ))
             })?;
+            let switch = ["SW", "CSW"]
+                .iter()
+                .any(|kind| model.kind.eq_ignore_ascii_case(kind));
+            if switch && value < 0. && matches!(key.as_str(), "RON" | "ROFF") {
+                return Err(SpicError::Analysis(format!(
+                    "parameter sweep .MODEL '{}' {key} must not be negative, got {value}",
+                    model.name
+                )));
+            }
             model.parameters.insert(key.clone(), value);
         }
         Ok(Some(models))
@@ -127,6 +138,11 @@ fn active_parameter(
         ("NMOS" | "PMOS" | "NJF" | "NJFET" | "JFET" | "PJF" | "PJFET", "VT0") => !has("VTO"),
         ("NJF" | "NJFET" | "JFET" | "PJF" | "PJFET", "TCV") => !has("VTOTC"),
         ("NJF" | "NJFET" | "JFET" | "PJF" | "PJFET", "BEX") => !has("BETATCE"),
+        ("SW", "VTH") => !has("VT"),
+        // The registry also reads a voltage threshold on CSW, and first.
+        ("CSW", "IT") => !has("VT") && !has("VTH"),
+        ("CSW", "ITH") => !has("VT") && !has("VTH") && !has("IT"),
+        ("SW", "RON" | "ROFF" | "VT" | "VH") | ("CSW", "RON" | "ROFF" | "IH") => true,
         // The resistor and JFET registries reject unrecognized parameters.
         ("R" | "RES" | "NJF" | "NJFET" | "JFET" | "PJF" | "PJFET", _) => true,
         ("D" | "DIODE", "IS" | "N" | "RS" | "BV" | "IBV" | "NBV" | "CJO" | "VJ" | "M" | "FC" | "TT" | "TNOM" | "EG" | "XTI" | "VT") => true,

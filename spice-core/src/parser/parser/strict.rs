@@ -400,7 +400,13 @@ impl Card<'_> {
             component,
             Diode | Bjt | VoltageControlledSwitch | CurrentControlledSwitch
         ) {
-            if let Some(option) = fields.get(index + 1) {
+            let is_switch = matches!(component, VoltageControlledSwitch | CurrentControlledSwitch);
+            let mut options = fields[index + 1..].iter();
+            let first = options.next().filter(|option| {
+                !is_switch
+                    || !(option.eq_ignore_ascii_case("ON") || option.eq_ignore_ascii_case("OFF"))
+            });
+            if let Some(option) = first.or_else(|| options.next()) {
                 return Err(self.error(format!("unsupported option '{option}' on '{name}'")));
             }
         }

@@ -18,7 +18,10 @@ pub use mixed_signal::{
     StateTransition, VoltageComparator, XorGate, ADC, DAC,
 };
 pub use nodes::NodeTable;
-pub use switches::{parse_switch, CurrentControlledSwitch, SwitchState, VoltageControlledSwitch};
+pub(crate) use switches::Latches;
+pub use switches::{
+    parse_switch, CurrentControlledSwitch, HystereticSwitch, SwitchState, VoltageControlledSwitch,
+};
 pub use urc::{URCLine, URCParameters};
 
 use crate::{Result, SpicError};

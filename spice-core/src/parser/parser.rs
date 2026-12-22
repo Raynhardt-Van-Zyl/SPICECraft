@@ -407,19 +407,19 @@ fn component_payload(
                 gain: NetlistParser::parse_controlled_gain(fields, 4, parameters)?,
             }
         }
-        ComponentKind::VoltageControlledSwitch if fields.len() >= 6 => ComponentPayload::Switch {
-            model: fields[5].to_uppercase(),
-            control: SwitchControlSpec::Voltage {
+        ComponentKind::VoltageControlledSwitch if fields.len() >= 6 => {
+            let control = SwitchControlSpec::Voltage {
                 positive: fields[3].to_string(),
                 negative: fields[4].to_string(),
-            },
-        },
-        ComponentKind::CurrentControlledSwitch if fields.len() >= 5 => ComponentPayload::Switch {
-            model: fields[4].to_uppercase(),
-            control: SwitchControlSpec::Current {
+            };
+            NetlistParser::switch_payload(fields, 5, control)
+        }
+        ComponentKind::CurrentControlledSwitch if fields.len() >= 5 => {
+            let control = SwitchControlSpec::Current {
                 source: fields[3].to_string(),
-            },
-        },
+            };
+            NetlistParser::switch_payload(fields, 4, control)
+        }
         ComponentKind::LosslessTransmissionLine if fields.len() >= 6 => {
             ComponentPayload::TransmissionLine {
                 characteristic_impedance: Some(NetlistParser::eval_param_value(

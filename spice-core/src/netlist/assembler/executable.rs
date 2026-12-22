@@ -348,21 +348,19 @@ impl<'a> NetlistParser<'a> {
                             nodes::get_or_create_node(parts[3], &mut node_map, &mut flattened);
                         let control_n =
                             nodes::get_or_create_node(parts[4], &mut node_map, &mut flattened);
-                        let model_name = parts[5].to_uppercase();
-
-                        if let Ok(model) = model_registry.switch_model(&model_name) {
-                            let switch = VoltageControlledSwitch::new(
-                                name,
-                                node_p,
-                                node_n,
-                                control_p,
-                                control_n,
-                                model.on_resistance,
-                                model.off_resistance,
-                                model.threshold,
-                            );
-                            flattened.add_element(Box::new(switch));
-                        }
+                        let model = model_registry.switch_model(&parts[5].to_uppercase())?;
+                        let switch = VoltageControlledSwitch::new(
+                            name,
+                            node_p,
+                            node_n,
+                            control_p,
+                            control_n,
+                            model.on_resistance,
+                            model.off_resistance,
+                            model.threshold,
+                        );
+                        let initially_on = Self::switch_starts_on(&parts, 6);
+                        flattened.add_element(model.voltage_switch(switch, initially_on)?);
                     } else if parts.len() >= 4 {
                         let name = parts[0];
                         let node_p_name = parts[1];
@@ -394,41 +392,39 @@ impl<'a> NetlistParser<'a> {
                         let node_n =
                             nodes::get_or_create_node(parts[2], &mut node_map, &mut flattened);
                         let sense_key = parts[3].to_uppercase();
-                        let model_name = parts[4].to_uppercase();
-
-                        if let Ok(model) = model_registry.switch_model(&model_name) {
-                            let mut switch = CurrentControlledSwitch::new(
-                                name,
-                                node_p,
-                                node_n,
-                                parts[3],
-                                model.on_resistance,
-                                model.off_resistance,
-                                model.threshold,
+                        let model = model_registry.switch_model(&parts[4].to_uppercase())?;
+                        let mut switch = CurrentControlledSwitch::new(
+                            name,
+                            node_p,
+                            node_n,
+                            parts[3],
+                            model.on_resistance,
+                            model.off_resistance,
+                            model.threshold,
+                        );
+                        if let Some(sense_source) = voltage_sources.get(&sense_key) {
+                            switch = switch.with_sense_source(
+                                sense_source.node_p,
+                                sense_source.node_n,
+                                sense_source.dc_value,
+                                sense_source.waveform.clone(),
+                                sense_source.resistance,
                             );
-                            if let Some(sense_source) = voltage_sources.get(&sense_key) {
-                                switch = switch.with_sense_source(
-                                    sense_source.node_p,
-                                    sense_source.node_n,
-                                    sense_source.dc_value,
-                                    sense_source.waveform.clone(),
-                                    sense_source.resistance,
-                                );
-                            } else if let Some(sense_source) = voltage_source_defs.get(&sense_key) {
-                                let sense_node_p =
-                                    flattened.reserve_node_index(&sense_source.node_p_name);
-                                let sense_node_n =
-                                    flattened.reserve_node_index(&sense_source.node_n_name);
-                                switch = switch.with_sense_source(
-                                    sense_node_p,
-                                    sense_node_n,
-                                    sense_source.source.dc_value,
-                                    sense_source.source.waveform.clone(),
-                                    1e-6,
-                                );
-                            }
-                            flattened.add_element(Box::new(switch));
+                        } else if let Some(sense_source) = voltage_source_defs.get(&sense_key) {
+                            let sense_node_p =
+                                flattened.reserve_node_index(&sense_source.node_p_name);
+                            let sense_node_n =
+                                flattened.reserve_node_index(&sense_source.node_n_name);
+                            switch = switch.with_sense_source(
+                                sense_node_p,
+                                sense_node_n,
+                                sense_source.source.dc_value,
+                                sense_source.source.waveform.clone(),
+                                1e-6,
+                            );
                         }
+                        let initially_on = Self::switch_starts_on(&parts, 5);
+                        flattened.add_element(model.current_switch(switch, initially_on)?);
                     }
                 }
                 'T' => {

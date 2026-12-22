@@ -13,13 +13,14 @@ use crate::circuit::elements::{
 };
 use crate::circuit::{
     validate_temperature, Circuit, CurrentControlledSwitch, Element, ElementState,
-    VoltageControlledSwitch,
+    HystereticSwitch, Latches, VoltageControlledSwitch,
 };
 use crate::netlist::{DcSweepRange, ParameterStep};
 use crate::solver::mna::first_live_source_name;
 use crate::solver::{MNAMatrix, NewtonRaphson};
 use crate::{Result, SpicError};
 use nalgebra::DVector;
+use std::collections::{HashMap, HashSet};
 
 fn dc_sample_matrix(circuit: &Circuit) -> Result<MNAMatrix> {
     let matrix = MNAMatrix::stamp_dc(circuit);
@@ -144,11 +145,22 @@ impl DCAnalysis {
     }
 
     pub fn run(&self, circuit: &Circuit) -> Result<DVector<f64>> {
+        self.run_from(circuit, &mut HashMap::new())
+    }
+
+    // Start from the given switch states and return those of this bias.
+    // Every other device starts from scratch.
+    fn run_from(
+        &self,
+        circuit: &Circuit,
+        latches: &mut HashMap<usize, bool>,
+    ) -> Result<DVector<f64>> {
         if circuit.elements().is_empty() && circuit.node_count() <= 1 {
             return Ok(DVector::zeros(1));
         }
 
-        let solution = self.solve_operating_point(circuit)?;
+        let (solution, state) = self.operating_point_from(circuit, latches)?;
+        *latches = state.switch_latches;
         if solution.is_empty() && first_live_source_name(circuit).is_none() {
             Ok(DVector::zeros(1))
         } else {
@@ -161,20 +173,18 @@ impl DCAnalysis {
     }
 
     pub fn operating_point_state(&self, circuit: &Circuit) -> Result<(DVector<f64>, ElementState)> {
-        self.solve_operating_point_with_state(circuit)
+        self.operating_point_from(circuit, &HashMap::new())
     }
 
-    fn solve_operating_point(&self, circuit: &Circuit) -> Result<DVector<f64>> {
-        self.solve_operating_point_with_state(circuit)
-            .map(|(solution, _)| solution)
-    }
-
-    fn solve_operating_point_with_state(
+    fn operating_point_from(
         &self,
         circuit: &Circuit,
+        latches: &HashMap<usize, bool>,
     ) -> Result<(DVector<f64>, ElementState)> {
+        let mut initial = ElementState::new();
+        initial.switch_latches.clone_from(latches);
         let mut advanced = false;
-        let result = self.solve_bias(circuit, ElementState::new(), |bias, previous| {
+        let result = self.solve_bias(circuit, initial, |bias, previous| {
             advanced = previous.is_some();
             Ok(MNAMatrix::stamp_operating_point(circuit, bias))
         });
@@ -194,7 +204,141 @@ impl DCAnalysis {
     pub(super) fn solve_bias(
         &self,
         circuit: &Circuit,
+        state: ElementState,
+        mut stamp: impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
+    ) -> Result<(DVector<f64>, ElementState)> {
+        let latches = Latches::of(circuit);
+        if latches.is_empty() {
+            return self.solve_held(circuit, state, stamp);
+        }
+        let settled = self
+            .solve_held(circuit, state.clone(), &mut stamp)
+            .and_then(|held| self.settle_latches(circuit, held, &mut stamp));
+        // A state that the controls rule out can leave the circuit without
+        // a solution.
+        match settled {
+            Err(e @ (SpicError::ConvergenceFailed { .. } | SpicError::SingularMatrix)) => self
+                .settle_released(circuit, &latches, state, stamp)
+                .ok_or(e),
+            settled => settled,
+        }
+    }
+
+    /// Leave an initial state without a solution. Newton iterates select
+    /// states that have one, but may overshoot a band on the way. Undo the
+    /// changes that the circuit can do without. First undo all of them
+    /// before it settles, since switches can hold each other. Then try the
+    /// remaining ones singly, since an undone switch can upset another.
+    fn settle_released(
+        &self,
+        circuit: &Circuit,
+        latches: &Latches<'_>,
+        initial: ElementState,
+        mut stamp: impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
+    ) -> Option<(DVector<f64>, ElementState)> {
+        let first = latches.held(&initial);
+        let changes = |states: &[bool]| states.iter().zip(&first).filter(|(a, b)| a != b).count();
+        let mut settled = self
+            .solve_released(circuit, initial.clone(), Some(latches), &mut stamp)
+            .ok()?;
+        let mut unsolvable = HashSet::from([first.clone()]);
+        for together in [true, false] {
+            let mut states = latches.held(&settled.1);
+            let mut undone = None;
+            let mut since_change = 0;
+            for i in (0..first.len()).cycle() {
+                if since_change == first.len() {
+                    break;
+                }
+                since_change += 1;
+                if states[i] == first[i] {
+                    continue;
+                }
+                let mut trial = states.clone();
+                trial[i] = first[i];
+                if unsolvable.contains(&trial) {
+                    continue;
+                }
+                let mut start = initial.clone();
+                latches.set(&mut start, &trial);
+                let Ok(bias) = self.solve_held(circuit, start, &mut stamp) else {
+                    unsolvable.insert(trial);
+                    continue;
+                };
+                if together {
+                    states = trial;
+                    undone = Some(bias);
+                    since_change = 0;
+                } else if let Ok(bias) = self.settle_latches(circuit, bias, &mut stamp) {
+                    let next = latches.held(&bias.1);
+                    if changes(&next) < changes(&states) {
+                        states = next;
+                        settled = bias;
+                        since_change = 0;
+                    }
+                }
+            }
+            if let Some(Ok(bias)) =
+                undone.map(|bias| self.settle_latches(circuit, bias, &mut stamp))
+            {
+                if changes(&latches.held(&bias.1)) < changes(&latches.held(&settled.1)) {
+                    settled = bias;
+                }
+            }
+        }
+        Some(settled)
+    }
+
+    /// Move each hysteretic switch to the state its control selects and
+    /// solve again, until every state agrees with its own bias. Newton
+    /// iterates may overshoot, so only a converged bias can flip a switch.
+    pub(super) fn settle_latches(
+        &self,
+        circuit: &Circuit,
+        (mut solution, mut state): (DVector<f64>, ElementState),
+        mut stamp: impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
+    ) -> Result<(DVector<f64>, ElementState)> {
+        let latches = Latches::of(circuit);
+        if latches.is_empty() {
+            return Ok((solution, state));
+        }
+        let mut visited = HashSet::new();
+        loop {
+            let held = latches.held(&state);
+            let next = latches.next(&state);
+            if next == held {
+                latches.set(&mut state, &held);
+                return Ok((solution, state));
+            }
+            visited.insert(held);
+            if visited.contains(&next) {
+                return Err(SpicError::Solver(
+                    "switches with hysteresis do not settle in a consistent state at this bias"
+                        .into(),
+                ));
+            }
+            latches.set(&mut state, &next);
+            (solution, state) = self.solve_held(circuit, state, &mut stamp)?;
+        }
+    }
+
+    /// Solve with every hysteretic switch held in its state from `state`.
+    pub(super) fn solve_held(
+        &self,
+        circuit: &Circuit,
+        state: ElementState,
+        stamp: impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
+    ) -> Result<(DVector<f64>, ElementState)> {
+        self.solve_released(circuit, state, None, stamp)
+    }
+
+    // Released latches follow every iterate, and convergence also requires
+    // that none of them changed after the last solve.
+    fn solve_released(
+        &self,
+        circuit: &Circuit,
         mut state: ElementState,
+        released: Option<&Latches<'_>>,
         mut stamp: impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
     ) -> Result<(DVector<f64>, ElementState)> {
         if !self.newton.vntol.is_finite() || self.newton.vntol <= 0.0 {
@@ -258,18 +402,20 @@ impl DCAnalysis {
                         switched |= sw.resistance_for_control(sw.control_voltage(&state))
                             != sw.resistance_for_control(sw.control_voltage(&next));
                     } else if let Some(sw) = device.downcast_ref::<CurrentControlledSwitch>() {
-                        if !next
-                            .branch_currents
-                            .contains_key(&sw.voltage_source_name.to_ascii_lowercase())
-                        {
-                            return Err(SpicError::Analysis(format!(
-                                "unknown sense branch '{}' for switch '{}'",
-                                sw.voltage_source_name, sw.name
-                            )));
-                        }
+                        require_sense_branch(&next, &sw.voltage_source_name, &sw.name)?;
                         switched |= sw.resistance_for_state(Some(&state))
                             != sw.resistance_for_state(Some(&next));
+                    } else if let Some(sw) = device.downcast_ref::<HystereticSwitch>() {
+                        if let Some(source) = sw.sense_source() {
+                            require_sense_branch(&next, source, sw.get_name())?;
+                        }
                     }
+                }
+                if let Some(latches) = released {
+                    let held = latches.held(&state);
+                    let states = latches.select(&next, &held);
+                    switched |= states != held;
+                    latches.set(&mut state, &states);
                 }
                 state.node_voltages = next.node_voltages;
                 state.branch_currents = next.branch_currents;
@@ -444,6 +590,18 @@ impl DCAnalysis {
 
         (max_state_delta, reverse_limited)
     }
+}
+
+fn require_sense_branch(bias: &ElementState, source: &str, switch: &str) -> Result<()> {
+    if bias
+        .branch_currents
+        .contains_key(&source.to_ascii_lowercase())
+    {
+        return Ok(());
+    }
+    Err(SpicError::Analysis(format!(
+        "unknown sense branch '{source}' for switch '{switch}'"
+    )))
 }
 
 #[derive(Debug, Clone)]
@@ -640,7 +798,8 @@ impl DCSweepAnalysis {
         MNAMatrix::validate_dc_references(circuit)?;
         target.validate_bounds(circuit, source_values[0], stop)?;
         // Voltage-only temperature trials can use a single linear stamp.
-        if target == DcTarget::Temperature && record.is_none() {
+        // They are independent, unlike a sweep that carries switch states.
+        if target == DcTarget::Temperature && record.is_none() && Latches::of(circuit).is_empty() {
             let result = super::ParamSweepAnalysis { inner: self.newton }
                 .solve_temperature_trials(circuit, source_values)?;
             return Ok(DCSweepResult {
@@ -672,15 +831,17 @@ impl DCSweepAnalysis {
                 });
             }
         }
+        let mut latches = HashMap::new();
         target.for_each(circuit, &source_values, |trial| {
             let voltages = if let Some((system, drive)) = &mut fixed {
                 drive.solve(system, trial, record.as_deref_mut())?
             } else if let Some(record) = record.as_mut() {
-                let (voltages, state) = analysis.operating_point_state(trial)?;
+                let (voltages, state) = analysis.operating_point_from(trial, &latches)?;
                 record(&state)?;
+                latches = state.switch_latches;
                 voltages
             } else {
-                analysis.run(trial)?
+                analysis.run_from(trial, &mut latches)?
             };
             node_voltages.push(voltages);
             Ok(())
@@ -725,8 +886,9 @@ impl DCSweepAnalysis {
             newton: self.newton,
         };
         outer_target.for_each(circuit, &outer_values, |row| {
+            let mut latches = HashMap::new();
             inner_target.for_each(row, &inner_values, |trial| {
-                node_voltages.push(analysis.run(trial)?);
+                node_voltages.push(analysis.run_from(trial, &mut latches)?);
                 Ok(())
             })
         })?;

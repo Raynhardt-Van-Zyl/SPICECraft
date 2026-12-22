@@ -1,0 +1,9 @@
+* An initial condition on a switch is outside this profile
+Vs in 0 1
+Rs in out 1k
+Vc c 0 1
+S1 out 0 c 0 Sw IC=1
+.model Sw SW(RON=1k ROFF=1Meg VT=1 VH=.25)
+.op
+.end
+* REJECT 5 S1 IC=1

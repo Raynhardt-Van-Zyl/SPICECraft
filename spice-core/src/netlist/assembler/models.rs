@@ -3,7 +3,8 @@ use crate::{
         BJTModel, BJTPolarity, Diode, Element, JFETModel, JFETPolarity, MosfetModel,
         MosfetPolarity, Resistor, JFET, VT,
     },
-    netlist::{ComponentPayload, DiodeBreakdown, ModelSpec, ResistorSpec},
+    circuit::{CurrentControlledSwitch, HystereticSwitch, VoltageControlledSwitch},
+    netlist::{switch_hysteresis, ComponentPayload, DiodeBreakdown, ModelSpec, ResistorSpec},
     Result, SpicError,
 };
 use std::collections::HashMap;
@@ -118,6 +119,10 @@ impl<'a> ModelRegistry<'a> {
             on_resistance: model_parameter(model, &["RON"]).unwrap_or(1.0),
             off_resistance: model_parameter(model, &["ROFF"]).unwrap_or(1e12),
             threshold: model_parameter(model, &["VT", "VTH", "IT", "ITH"]).unwrap_or(0.0),
+            half_width: switch_hysteresis(&normalized_model_kind(model), &model.parameters)
+                .map_err(|(_, message)| {
+                    SpicError::Circuit(format!("{message} in model '{}'", model.name))
+                })?,
         })
     }
 
@@ -530,6 +535,34 @@ pub(super) struct SwitchModel {
     pub(super) on_resistance: f64,
     pub(super) off_resistance: f64,
     pub(super) threshold: f64,
+    half_width: f64,
+}
+
+impl SwitchModel {
+    // A switch without a band keeps its memoryless model.
+    pub(super) fn voltage_switch(
+        &self,
+        switch: VoltageControlledSwitch,
+        initially_on: bool,
+    ) -> Result<Box<dyn Element>> {
+        if self.half_width == 0. {
+            return Ok(Box::new(switch));
+        }
+        HystereticSwitch::voltage(switch, self.half_width, initially_on)
+            .map(|switch| Box::new(switch) as Box<dyn Element>)
+    }
+
+    pub(super) fn current_switch(
+        &self,
+        switch: CurrentControlledSwitch,
+        initially_on: bool,
+    ) -> Result<Box<dyn Element>> {
+        if self.half_width == 0. {
+            return Ok(Box::new(switch));
+        }
+        HystereticSwitch::current(switch, self.half_width, initially_on)
+            .map(|switch| Box::new(switch) as Box<dyn Element>)
+    }
 }
 
 fn jfet_polarity(kind: &str) -> Option<JFETPolarity> {

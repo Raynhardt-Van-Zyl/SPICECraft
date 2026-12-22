@@ -7,7 +7,7 @@ use crate::circuit::elements::{
     ElementState, ElementStateKey, ElementStateSlot, Inductor, MosfetState, SourceWaveform,
     VoltageSource, BSIM3, VDMOS,
 };
-use crate::circuit::{Circuit, CurrentControlledSwitch, VoltageControlledSwitch};
+use crate::circuit::{Circuit, CurrentControlledSwitch, Latches, VoltageControlledSwitch};
 use crate::solver::integration::BreakpointTable;
 use crate::solver::{mna::TransientWorkspace, IntegrationMethod, MNAMatrix, TimestepController};
 use crate::{Result, SpicError};
@@ -23,6 +23,10 @@ struct SourceEvents<'a> {
     // Only switches in circuits with storage need a step on each side
     // of a conductance change. Keep the ordinary resistive grid intact.
     switches: Vec<Switch<'a>>,
+    // A switch with hysteresis remembers a missed crossing, even in a
+    // resistive circuit. Locate its transitions with or without storage.
+    latching: bool,
+    reactive: bool,
     switch_bracket: Option<SwitchBracket>,
     breakpoints: BreakpointTable,
     // Right-continuous source jumps need a sample on each side in a
@@ -41,6 +45,7 @@ struct SourceEvents<'a> {
 // local time scale through retries and accepted steps on the old side.
 struct SwitchBracket {
     end: f64,
+    first_step: f64,
     resolution: f64,
 }
 
@@ -105,24 +110,37 @@ impl Switch<'_> {
 // Smooth turning points need no Euler restart. Keep one clock per drive,
 // independent of the number of cycles and how soon a visitor may stop.
 struct SineExtrema {
+    start: f64,
+    // A decayed burst must not clip steps for the rest of the run.
+    end: f64,
     frequency: f64,
     first_turn: f64,
 }
 
 impl SineExtrema {
-    fn new(frequency: f64, phase_deg: f64) -> Self {
+    fn new([start, end]: [f64; 2], frequency: f64, phase_deg: f64, damping: f64) -> Self {
         let phase = (phase_deg % 180.0) * frequency.signum() / 360.0;
+        // exp(−αt) sin(ωt) turns where tan(ωt) = ω/α, not at the crest of
+        // the carrier. The spacing of half a cycle stays the same.
+        let crest = if damping == 0.0 {
+            0.25
+        } else {
+            (TAU * frequency.abs()).atan2(damping) / TAU
+        };
         Self {
+            start,
+            end,
             frequency: frequency.abs(),
-            first_turn: (0.25 - phase).rem_euclid(0.5),
+            first_turn: (crest - phase).rem_euclid(0.5),
         }
     }
 
     fn next(&self, time: f64) -> f64 {
         // Extrema repeat every half cycle. Compute each one from the origin
         // to avoid accumulating roundoff over many cycles.
-        let index = (2.0 * (time * self.frequency - self.first_turn)).floor() + 1.0;
-        (self.first_turn + 0.5 * index) / self.frequency
+        let cycles = (time - self.start).max(0.0) * self.frequency;
+        let index = (2.0 * (cycles - self.first_turn)).floor() + 1.0;
+        self.start + (self.first_turn + 0.5 * index) / self.frequency
     }
 }
 
@@ -174,6 +192,7 @@ impl SourceEvents<'_> {
             };
             SwitchBracket {
                 end,
+                first_step: scale,
                 resolution: 1e-6 * scale,
             }
         });
@@ -210,13 +229,21 @@ impl SourceEvents<'_> {
         // At a peak, a small net voltage change can hide curvature. Sample
         // the turning point without creating a short interval next to an
         // existing sample, a hard event, the output start or the stop time.
-        let min_step = controller.min_timestep;
-        if time == 0.0 || end - time < 2.0 * min_step {
+        // A reactive run starts with a tiny Euler step before any peak.
+        if time == 0.0 && !self.latching {
             return None;
         }
         self.sine_extrema
             .iter()
+            .filter(|drive| time < drive.end)
             .filter_map(|drive| {
+                // The sine bound can undercut the controller minimum. For
+                // a latch, a gap of 1e-4 cycles loses 2e-7 of the peak.
+                let min_step = if self.latching {
+                    controller.min_timestep.min(1e-4 / drive.frequency)
+                } else {
+                    controller.min_timestep
+                };
                 let peak = drive.next(time);
                 let left = peak - time;
                 let right = end - peak;
@@ -645,6 +672,7 @@ impl TransientAnalysis {
         // startup estimates. Each solve stamps and verifies its own system.
         // A numeric LU survives only for bit-identical coefficient tables.
         let mut workspace = TransientWorkspace::default();
+        let latches = Latches::of(circuit);
         while t < self.stop_time {
             if counts.accepted >= MAX_STEPS {
                 return Err(SpicError::Analysis(format!(
@@ -716,10 +744,12 @@ impl TransientAnalysis {
             let trial = if nonlinear {
                 match Self::solve_nonlinear_step(circuit, step_dt, &state) {
                     Ok((solution, bias)) => {
-                        switched = events
-                            .switches
-                            .iter()
-                            .any(|s| s.resistance(&state) != s.resistance(&bias));
+                        let latched = latches.crossed(&bias);
+                        switched = latched
+                            || events
+                                .switches
+                                .iter()
+                                .any(|s| s.resistance(&state) != s.resistance(&bias));
                         // A converged right endpoint does not locate the
                         // topology change. Bisect before accepting any of
                         // its voltages, branch currents or device history.
@@ -742,8 +772,15 @@ impl TransientAnalysis {
                             retries += 1;
                             continue;
                         }
-                        state = bias;
-                        Ok(solution)
+                        let settled = if latched {
+                            Self::settle_step(circuit, step_dt, &state, (solution, bias))
+                        } else {
+                            Ok((solution, bias))
+                        };
+                        settled.map(|(solution, bias)| {
+                            state = bias;
+                            solution
+                        })
                     }
                     Err(error) => Err(error),
                 }
@@ -819,14 +856,12 @@ impl TransientAnalysis {
                     }
                     retries = 0;
                     t = t_next;
-                    if events
-                        .switch_bracket
-                        .as_ref()
-                        .is_some_and(|edge| edge.end == t)
-                    {
-                        events.switch_bracket = None;
-                    }
-                    if switched {
+                    let edge = events.switch_bracket.take_if(|edge| edge.end == t);
+                    if switched && !events.reactive {
+                        // Nothing decays after the edge without storage.
+                        // Resume at the step that first crossed it.
+                        dt = dt.max(edge.map_or(0., |edge| edge.first_step));
+                    } else if switched {
                         // Keep the first Euler interval after the edge
                         // short too, even on an otherwise fixed grid.
                         roundoff = 0.;
@@ -870,7 +905,8 @@ impl TransientAnalysis {
             // A resolved switch can keep the controller at the clock
             // spacing for several intervals after the Euler restart.
             // Guard accepted proposals only, never failed trials or retries.
-            let adjacent = !events.switches.is_empty() && step_dt <= t.next_up() - t;
+            let guarded = !events.switches.is_empty() || !latches.is_empty();
+            let adjacent = guarded && step_dt <= t.next_up() - t;
             if (reaches_boundary || adjacent) && t < self.stop_time {
                 roundoff = 0.;
                 dt = events.step_after_boundary(t, step_dt, dt, step_ceiling)?;
@@ -887,11 +923,28 @@ impl TransientAnalysis {
     ) -> Result<(DVector<f64>, ElementState)> {
         // Keep the candidate junction voltages and switch controls separate
         // from the accepted capacitor voltages and inductor currents.
-        let mut dc = DCAnalysis::new();
-        dc.newton.vntol = 1e-9;
-        dc.solve_bias(circuit, state.clone(), |bias, _| {
+        // Hysteretic switches hold their accepted state so that a crossing
+        // can be located even if its far side has no consistent state.
+        Self::step_solver().solve_held(circuit, state.clone(), |bias, _| {
             MNAMatrix::stamp_transient(circuit, step, state, bias)
         })
+    }
+
+    fn settle_step(
+        circuit: &Circuit,
+        step: f64,
+        state: &ElementState,
+        held: (DVector<f64>, ElementState),
+    ) -> Result<(DVector<f64>, ElementState)> {
+        Self::step_solver().settle_latches(circuit, held, |bias, _| {
+            MNAMatrix::stamp_transient(circuit, step, state, bias)
+        })
+    }
+
+    fn step_solver() -> DCAnalysis {
+        let mut dc = DCAnalysis::new();
+        dc.newton.vntol = 1e-9;
+        dc
     }
 
     fn solve_linear_step(
@@ -913,6 +966,7 @@ impl TransientAnalysis {
         name: &str,
         reactive: bool,
         adaptive_start: bool,
+        latching: bool,
     ) -> Result<()> {
         let SourceWaveform::Sin {
             offset,
@@ -947,6 +1001,9 @@ impl TransientAnalysis {
         let rate = frequency.hypot(damping / TAU);
         let mut step = ((8.0 * reltol).sqrt() / TAU / rate).min((1.0 / 16.0) / frequency.abs());
         let mut end = self.stop_time;
+        // A crest missed by a fraction of a millivolt can leave a switch
+        // with hysteresis in the wrong state for the rest of the run.
+        let mut extrema = latching && frequency != 0.0;
         // The initial Euler step integrates the drive at its right endpoint.
         // For an undamped sine of amplitude A the area error is at most
         // |A·ω|·h²/2.
@@ -964,11 +1021,7 @@ impl TransientAnalysis {
                 && change * first >= f64::MIN_POSITIVE;
             if damping != 0.0 || resolved {
                 events.sines.add(0.0, first, first);
-                if damping == 0.0 && delay == 0.0 {
-                    events
-                        .sine_extrema
-                        .push(SineExtrema::new(frequency, phase_deg));
-                }
+                extrema |= damping == 0.0 && delay == 0.0;
             }
         }
         if damping != 0.0 {
@@ -996,6 +1049,11 @@ impl TransientAnalysis {
             )));
         }
         events.sines.add(start, end, step);
+        if extrema {
+            // A drive with a negative delay is already under way at zero.
+            let turns = SineExtrema::new([delay, end], frequency, phase_deg, damping);
+            events.sine_extrema.push(turns);
+        }
         Ok(())
     }
 
@@ -1004,7 +1062,11 @@ impl TransientAnalysis {
         circuit: &'a Circuit,
         adaptive_start: bool,
     ) -> Result<SourceEvents<'a>> {
-        let mut events = SourceEvents::default();
+        let latching = !Latches::of(circuit).is_empty();
+        let mut events = SourceEvents {
+            latching,
+            ..SourceEvents::default()
+        };
         let reactive = circuit.elements().iter().enumerate().any(|(id, element)| {
             let device = element.as_any();
             device.is::<Capacitor>()
@@ -1014,6 +1076,7 @@ impl TransientAnalysis {
                     .is_some_and(Diode::has_storage)
                 || junction_capacitors(element.as_ref(), id).next().is_some()
         });
+        events.reactive = reactive;
         for element in circuit.elements() {
             if reactive {
                 let device = element.as_ref() as &dyn std::any::Any;
@@ -1041,6 +1104,7 @@ impl TransientAnalysis {
                     element.get_name(),
                     reactive,
                     adaptive_start,
+                    latching,
                 )?;
                 // Each pulse cycle needs at least one step. Refuse excessive
                 // requests before expanding the periodic source into a vector.
@@ -1084,7 +1148,7 @@ impl TransientAnalysis {
                 } else {
                     waveform.breakpoints_until(self.stop_time)
                 };
-                if reactive {
+                if reactive || latching {
                     events.schedule_jumps(waveform, &times);
                 }
                 let bp = &mut events.breakpoints;

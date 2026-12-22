@@ -142,14 +142,57 @@ series with the branch to measure, with its positive terminal on the incoming si
 
 | Switch model | Parameters | Default |
 | --- | --- | --- |
-| `SW` for `S` elements | `RON`, `ROFF`, `VT` in volts | 1 Ω, 1 TΩ, 0 V |
-| `CSW` for `W` elements | `RON`, `ROFF`, `IT` in amperes | 1 Ω, 1 TΩ, 0 A |
+| `SW` for `S` elements | `RON`, `ROFF`, `VT` and `VH` in volts | 1 Ω, 1 TΩ, 0 V, 0 V |
+| `CSW` for `W` elements | `RON`, `ROFF`, `IT` and `IH` in amperes | 1 Ω, 1 TΩ, 0 A, 0 A |
 
 A switch conducts through `RON` when its control exceeds the threshold. At exactly the
 threshold it stays off, while ngspice conducts in an operating point, so a switch with
 the default threshold and an idle control differs. Set a positive `VT` or `IT` to avoid
 the tie. Strict input
-refuses `IT` on `SW` and `VT` on `CSW`.
+refuses `IT` and `IH` on `SW`, and `VT` and `VH` on `CSW`.
+
+### Switch hysteresis
+
+`VH` and `IH` add a hold band on each side of the threshold. They are half-widths,
+so `VT=1 VH=.5` closes above 1.5 V and opens below 0.5 V. Between those limits, both
+included, the switch keeps its state. A negative or non-finite value fails.
+
+```spice
+S1 out 0 ctl 0 Sw ON
+.model Sw SW(RON=1k ROFF=1G VT=1 VH=.5)
+```
+
+The optional `ON` or `OFF` after the model name sets the state for a control that
+starts inside the band. The default is `OFF`. Both flags work on `S` and `W`, although
+ngspice 44.2 ignores `ON` on `W`. Without a band they have no effect. `IC=` and the
+`VSWITCH` and `ISWITCH` models are unsupported.
+
+| Analysis | State of a switch with a band |
+| --- | --- |
+| `.OP` and the bias of `.AC`, `.TF` and other small-signal analyses | Settled from the flag |
+| `.DC`, including `TEMP` and component targets | Settled from the flag at the first point, then carried in sweep order |
+| Inner sweep of a nested `.DC` | Restarted from the flag for each outer point |
+| `.STEP PARAM`, `.STEP TEMP` and Monte Carlo trials | Settled from the flag in every trial |
+| `.TRAN` | Starts from the operating point. With `UIC`, settled from the flag and the control at time zero |
+
+A solve holds the states until the circuit converges, then changes every switch whose
+control lies outside its band and solves again. An intermediate Newton iterate does
+not latch a switch, which it can in ngspice. The analysis fails if these changes repeat, as
+they do at the operating point of a relaxation oscillator. Run it with `.TRAN ... UIC`.
+A symmetric pair of cross-coupled switches can fail in the same way. Give them opposite
+flags to select one side. If several settled states exist, the result is the one reached
+from the flags, not a search over all. When no solution exists with the switches held,
+an operating point lets them follow the Newton iterates to a state that has one. It then
+restores flags as long as the circuit settles with fewer changes. Where either of two
+switches would do, the one listed first keeps its flag. An iterate can still leave a set
+of switches closed that hold each other, if other switches must also change. A
+transient step has no such search and returns the convergence error.
+
+The [hysteresis tests](spice-core/tests/switch_hysteresis.rs) check both directions of
+a sweep, trials in different orders and worker counts, and an oscillator against its
+closed-form period within 1 ns. The transient limits for
+[brief excursions](#transient-and-spectral-analyses) matter more here, since a
+missed crossing leaves the wrong state for the rest of the run.
 
 When a DC operating point returns `SpicError::SingularMatrix`, the CLI checks
 for a loop of ideal independent voltage sources. It also checks for a source
@@ -1135,6 +1178,12 @@ intervals. This avoids a large step while a [fast RC load](benchmarks/switch_pol
 is still settling. Unchanged passive storage with exactly zero derivatives
 can end the recovery immediately. An explicit maximum or a fixed grid
 keeps the short Euler step and skips this extended recovery.
+
+With a hold band, the first accepted sample past a limit fixes the new
+state, even if the control returns inside the band. In such a circuit the
+solver locates crossings without storage too, and samples the turning
+points of each `SIN` source. It does not search the sum of several sources
+or the right side of a `PWL` jump, which `PULSE` samples exactly.
 
 A switch that changes twice between samples can evade detection. Bound
 the maximum step for brief excursions, and check the minimum step when

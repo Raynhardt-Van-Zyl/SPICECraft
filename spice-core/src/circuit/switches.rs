@@ -1,3 +1,8 @@
+mod hysteresis;
+
+pub use hysteresis::HystereticSwitch;
+pub(crate) use hysteresis::Latches;
+
 use crate::circuit::elements::{Element, ElementState, ElementType};
 use crate::stamping::{ComplexEquationSystem, EquationSystem};
 use num_complex::Complex64;

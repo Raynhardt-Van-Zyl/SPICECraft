@@ -11,9 +11,9 @@ pub(super) fn add_voltage_controlled_switch(
     node_map: &mut HashMap<String, usize>,
     model_registry: &ModelRegistry<'_>,
     component: &crate::netlist::ComponentSpec,
-    control_positive: &str,
-    control_negative: &str,
+    [control_positive, control_negative]: [&str; 2],
     model_name: &str,
+    initially_on: bool,
 ) -> Result<()> {
     let name = component.name.as_str();
     let pins = &component.pins;
@@ -21,7 +21,7 @@ pub(super) fn add_voltage_controlled_switch(
     let (node_p, node_n) = two_terminal_nodes(circuit, node_map, pins)?;
     let control_p = get_or_create_node(circuit, node_map, control_positive);
     let control_n = get_or_create_node(circuit, node_map, control_negative);
-    circuit.add_element(Box::new(VoltageControlledSwitch::new(
+    let switch = VoltageControlledSwitch::new(
         name,
         node_p,
         node_n,
@@ -30,7 +30,8 @@ pub(super) fn add_voltage_controlled_switch(
         model.on_resistance,
         model.off_resistance,
         model.threshold,
-    )));
+    );
+    circuit.add_element(model.voltage_switch(switch, initially_on)?);
     Ok(())
 }
 
@@ -38,14 +39,16 @@ pub(super) fn add_current_controlled_switch(
     circuit: &mut Circuit,
     node_map: &mut HashMap<String, usize>,
     model_registry: &ModelRegistry<'_>,
-    name: &str,
-    pins: &[String],
+    component: &crate::netlist::ComponentSpec,
     source_name: &str,
     model_name: &str,
+    initially_on: bool,
 ) -> Result<()> {
+    let name = component.name.as_str();
+    let pins = &component.pins;
     let model = model_registry.switch_model(model_name)?;
     let (node_p, node_n) = two_terminal_nodes(circuit, node_map, pins)?;
-    circuit.add_element(Box::new(CurrentControlledSwitch::new(
+    let switch = CurrentControlledSwitch::new(
         name,
         node_p,
         node_n,
@@ -53,6 +56,7 @@ pub(super) fn add_current_controlled_switch(
         model.on_resistance,
         model.off_resistance,
         model.threshold,
-    )));
+    );
+    circuit.add_element(model.current_switch(switch, initially_on)?);
     Ok(())
 }
