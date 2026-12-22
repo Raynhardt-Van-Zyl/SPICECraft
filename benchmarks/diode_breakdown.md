@@ -44,7 +44,7 @@ leakage from the stabilizing conductance.
 
 At 27 °C, with `N=1` and the clamp model unless stated otherwise,
 direct drive means the cathode is held at 5.1 V. The dialect case uses
-`IS=1p BV=5 IBV=1m` from the [dialect fixture](../spice-core/tests/dialect/v1/breakdown.cir).
+`IS=1p BV=5 IBV=1m` from the [original dialect fixture](https://github.com/Raynhardt-Van-Zyl/SPICECraft/blob/0096eca963e1527900b3243bad6c6dde6ce8a82b/spice-core/tests/dialect/v1/breakdown.cir).
 
 | Case | Cathode (V) | Junction (V) | Diode (mA) | Junction (mS) | Input (mS) |
 |---|---:|---:|---:|---:|---:|
