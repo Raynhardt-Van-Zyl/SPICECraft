@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 131 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,856 scalar
+The 132 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,864 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -45,6 +45,7 @@ control commands or output conventions.
 | Divider sensitivities to nominal resistance at −40 and 85 °C | 1e−8 relative on voltage and both absolute and normalized sensitivities |
 | Temperature-dependent RC filter at −40 and 85 °C | 1e−8 relative per complex transfer component and 1 ppm on input and output noise |
 | Diode `.DC TEMP` sweeps in both directions | Exact temperature grid and 2 µV absolute on voltage and changes from the first sample |
+| `.STEP TEMP LIST 85 -40 20 85` with a diode and a temperature-dependent feed resistor | 0.5 µV on diode drop and 0.5 nA on sense current |
 | Nested `.DC` divider sweep, 12 resistance and voltage pairs | Exact grids and 1e−8 relative on output voltage |
 | Nested `.DC` NPN collector curves, 12 voltage and current pairs | Exact collector voltage grid, 1e−18 A on base drive, 2 µV on base voltage, larger of 10 pA and 2 ppm on collector current |
 | `.STEP PARAM` with derived parameters, 34 node voltages at nine operating points | 20 nV absolute |
@@ -193,6 +194,17 @@ with centered ngspice DC differences using ±0.01 Ω at fixed temperature.
 Finally, a 1 µF capacitor replaces the lower resistor. At each decade from
 10 Hz through 100 kHz the tests compare both components of the complex
 gain, the output voltage noise and the equivalent input voltage noise.
+
+## Temperature steps
+
+A 5 V supply drives the same 1 kΩ `hot` model, a diode with `TNOM=35`
+and 22 Ω series resistance, and a fixed 100 Ω sense resistor. SPICECraft
+steps through 85, −40, 20 and 85 °C from a prepared netlist with four
+workers requested. The two 85 °C rows must be identical. Since ngspice
+44.2 lacks `.STEP`, each reference uses a fresh `.TEMP` and `.OP` run.
+The test compares diode voltage and supply current, then checks the
+voltage across the feed resistor against the sense current times its
+temperature-adjusted resistance to within 5 nV.
 
 ## Nested DC sweeps
 
