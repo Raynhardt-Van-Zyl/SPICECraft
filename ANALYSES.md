@@ -197,6 +197,14 @@ Rayon pool local to that session. An invalid update or failure to start
 workers leaves the previous session setting intact. Independent applications
 sharing one host should divide their CPU and memory budget across sessions.
 
+In the default standalone build, each sparse LU runs on its calling thread.
+That includes any DC bias computed before an AC sweep. This leaves the
+global Rayon pool available to the host application. The `parallel-faer`
+Cargo feature restores faer's own parallel scheduling, which may initialize
+the global pool on the caller and change floating-point order on high-fill
+systems. Another crate can also enable `faer/rayon` through Cargo feature
+unification. See the [worker checks and measurements](benchmarks/sparse_workers.md).
+
 | Analysis | Work sent to workers | Work kept on the caller |
 | --- | --- | --- |
 | AC including AC measurement reports | Solve owned complex matrices, extract phasors and signed currents | Generate the grid, compute at most one DC bias, stamp devices in order, evaluate reports |
@@ -207,10 +215,12 @@ sharing one host should divide their CPU and memory budget across sessions.
 Each AC call stamps batches of up to N systems. Parameter trials use
 dynamic scheduling, so a trial can run ahead of an earlier failing input.
 The first failure in input order determines the result. No later AC batch
-starts after a failure and no partial report or CSV is published. Custom
-AC elements can be stamped beyond a failing frequency within its batch.
+starts after a failure. Collected results and reports require success.
+Streaming probes and visitors can expose rows before a later failure.
+Check the final result or exit code. A custom AC element may have stamped
+later frequencies in the failing batch.
 
-For [compiled RC, RL and RLC circuits](#ac-and-noise), all workers share
+For [compiled AC circuits](#ac-and-noise), all workers share
 one immutable column layout and symbolic analysis. The caller compiles it
 before dispatch.
 Each frequency has private values and numeric factors. Zero entries can
