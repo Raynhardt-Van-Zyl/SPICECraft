@@ -1391,6 +1391,52 @@ const RESISTOR_MODEL: &str = ".MODEL hot R(TC1=.002 TC2=5u TNOM=20)";
 
 #[test]
 #[ignore = "requires ngspice"]
+fn step_temp_list_diode_with_temperature_dependent_feed_resistor() {
+    let circuit = format!(
+        "* Temperature-dependent limiter\nV1 in 0 5\nR1 in a 1k hot\nD1 a k DM\n\
+         Rsense k 0 100\n{RESISTOR_MODEL}\n\
+         .MODEL DM D(IS=10f N=1.5 RS=22 TNOM=35 EG=1.06 XTI=2.2)\n"
+    );
+    let deck = format!("{circuit}.TEMP 30\n.STEP TEMP LIST 85 -40 20 85\n.OP\n");
+    let prepared = spice_core::parser::parse_prepared_netlist(&deck)
+        .unwrap()
+        .without_source_text();
+    let mut session = SimulationSession::from_prepared(prepared).unwrap();
+    session.set_sweep_workers(4).unwrap();
+    let RunOutput::ParameterSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+    else {
+        panic!("expected a temperature sweep")
+    };
+    assert_eq!(result.step_values, [85., -40., 20., 85.]);
+    assert_eq!(result.node_voltages.len(), 4);
+    assert_eq!(result.node_voltages[0], result.node_voltages[3]);
+    assert_eq!(session.circuit().ambient_temperature_c(), Some(30.));
+    for (row, temp) in result.node_voltages.iter().zip(result.step_values) {
+        // ngspice 44.2 has no .STEP. Solve each bias independently, using
+        // supply current as a cross-check on the 100 Ω sense resistor.
+        let fixed = format!("{circuit}.TEMP {temp}\n.OP\n");
+        let [vd, supply] = ngspice(&fixed, "run", ["v(a,k)", "-i(v1)"]);
+        let a = real_node_value(session.circuit(), row, "a").unwrap();
+        let k = real_node_value(session.circuit(), row, "k").unwrap();
+        let current = k / 100.;
+        compare(&format!("diode drop V at {temp} °C"), a - k, vd, 5e-7, 0.);
+        compare(
+            &format!("sense current A at {temp} °C"),
+            current,
+            supply,
+            5e-10,
+            0.,
+        );
+
+        // Allow for the 1 pS node shunts in the independent load-line check.
+        let dt = temp - 20.;
+        let feed = 1000. * (1. + 0.002 * dt + 5e-6 * dt * dt);
+        assert!((5. - a - current * feed).abs() < 5e-9);
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn resistor_temperature_coefficients_and_instance_overrides() {
     for (card, nominal, tc1, tc2) in [
         ("1k TC=.003", 27., 0.003, 0.),
