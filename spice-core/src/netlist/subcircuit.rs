@@ -111,7 +111,7 @@ impl<'a> SubcircuitLibrary<'a> {
                 .or_insert_with(|| pin.to_owned())
                 .clone()
         })?;
-        let mut frames = vec![ExpansionFrame::new(call.definition, scope)];
+        let mut frames = vec![ExpansionFrame::new(scope)];
         let mut active_definitions = HashSet::from([call.definition.name.as_str()]);
 
         // The frame stack limits the active call path to one instance per definition
@@ -119,7 +119,7 @@ impl<'a> SubcircuitLibrary<'a> {
         while let Some(frame) = frames.last_mut() {
             let Some(body_element) = frame.body.next() else {
                 names.claim_private_nodes(&frame.scope)?;
-                active_definitions.remove(frame.definition.name.as_str());
+                active_definitions.remove(frame.scope.definition.name.as_str());
                 frames.pop();
                 continue;
             };
@@ -136,7 +136,7 @@ impl<'a> SubcircuitLibrary<'a> {
             if !active_definitions.insert(&call.definition.name) {
                 let cycle = frames
                     .iter()
-                    .map(|frame| frame.definition.name.as_str())
+                    .map(|frame| frame.scope.definition.name.as_str())
                     .chain(std::iter::once(call.definition.name.as_str()))
                     .collect::<Vec<_>>()
                     .join(" -> ");
@@ -146,7 +146,7 @@ impl<'a> SubcircuitLibrary<'a> {
             }
 
             let scope = InstanceScope::new(element_name, &call, |pin| frame.scope.node_name(pin))?;
-            frames.push(ExpansionFrame::new(call.definition, scope));
+            frames.push(ExpansionFrame::new(scope));
         }
         Ok(())
     }
@@ -217,22 +217,21 @@ struct SubcircuitCall<'a> {
 }
 
 struct ExpansionFrame<'a> {
-    definition: &'a SubcircuitSpec,
     scope: InstanceScope<'a>,
     body: slice::Iter<'a, SubcircuitBodySpec>,
 }
 
 impl<'a> ExpansionFrame<'a> {
-    fn new(definition: &'a SubcircuitSpec, scope: InstanceScope<'a>) -> Self {
+    fn new(scope: InstanceScope<'a>) -> Self {
         Self {
-            definition,
+            body: scope.definition.body.iter(),
             scope,
-            body: definition.body.iter(),
         }
     }
 }
 
 pub(crate) struct InstanceScope<'a> {
+    pub(crate) definition: &'a SubcircuitSpec,
     control_branches: HashMap<String, &'a SubcircuitBodySpec>,
     path: String,
     nodes: HashMap<String, ScopedNode>,
@@ -268,6 +267,7 @@ impl<'a> InstanceScope<'a> {
             .map(|element| (element.name.to_ascii_lowercase(), element))
             .collect();
         let mut scope = Self {
+            definition: call.definition,
             path,
             control_branches,
             nodes: HashMap::from([("0".to_string(), ScopedNode::Bound("0".to_string()))]),
@@ -351,6 +351,7 @@ mod tests {
     fn library_expands_standard_instance_with_case_insensitive_formal_bindings() {
         let subcircuit = SubcircuitSpec {
             name: "NOR".to_string(),
+            models: Vec::new(),
             external_nodes: vec!["a".to_string(), "b".to_string(), "y".to_string()],
             body: vec![SubcircuitBodySpec::parse("R1 Y 0 1k").expect("body element")],
         };

@@ -33,8 +33,8 @@ deck, so a refusal never reaches the CLI's CSV writer.
   Device names must be unique within each definition and at top level,
   ignoring case. Use inline assignments for lossy line parameters. A named
   lossy line model is unsupported.
-- Supply model definitions in the same input at top level. Forward references
-  work. Model names must be unique ignoring case. Diodes, BJTs, MOSFETs,
+- Supply model definitions at top level or inside a definition. Forward
+  references work. Model names must be unique ignoring case within a scope. Diodes, BJTs, MOSFETs,
   JFETs and switches must name a compatible declaration. The parser checks
   the final model fields against the [implemented subset](spice-core/src/parser/parser/strict/model_fields.rs).
   For [diode breakdown](#reverse-diode-breakdown), `IBV` and `NBV` require `BV`.
@@ -52,6 +52,28 @@ entry points keep the legacy behavior, including skipping unknown directives,
 allowing generic models in some cases, ignoring some model fields, and
 processing cards after `.END` (one third of a volt at `y` above).
 Neither mode loads external netlists.
+
+### Subcircuit model scope
+
+Each `.SUBCKT` can declare a local `.MODEL`. A device looks up the model
+in its own definition, then at top level. The first match by name hides
+any global declaration, even when the local model has the wrong type.
+Local definitions stay private to the declaring subcircuit in both import
+modes. This changes compatibility mode for decks that relied on a local
+declaration leaking out to top level.
+
+In [this example](spice-core/tests/dialect/v1/local-shadow.cir) three
+1 mA sources each drive a 1 kΩ resistor named by model `RT`. At 127 °C,
+100 °C above the reference temperature, the caller uses `TC1=.02`,
+its separately defined child uses the global `TC1=.01`, and a sibling
+uses `TC1=.03`. Their voltages are 3, 2 and 4 V respectively. The child
+sees the same model no matter which definition calls it.
+
+A local model may refer to a global scalar parameter declared later.
+Keep the definitions themselves at top level. Local `.PARAM`, parameter
+overrides on calls, physically nested definitions and `.STEP PARAM` over
+hierarchical circuits remain unsupported. A nested call between separate
+definitions is supported.
 
 ## DC operating point and sweeps
 
@@ -641,7 +663,7 @@ reverse current there in amperes (default 1 mA). `NBV` sets the reverse
 emission coefficient (default `N`). All three must be finite and positive.
 Omitting `BV` disables breakdown and makes either companion field invalid.
 [Global expressions and flat parameter sweeps](spice-core/tests/parser_diode_breakdown.rs)
-can set each field. Nested diodes use the same global model registry.
+can set each field. Nested diodes follow [subcircuit model scope](#subcircuit-model-scope).
 
 Let `IS` and `VT` include the [operating temperature](#semiconductor-temperatures).
 For a junction voltage `Vj` below `−K`, the anode-to-cathode current is
@@ -1108,9 +1130,25 @@ variable grids and multimode circuits. The
 for each method.
 
 The passive startup checks apply to native positive R, L and C elements
-with constant independent drives. Mutual couplings, waveform sources,
-custom devices, controlled sources and nonlinear devices keep the usual
-controller and source events. The single-storage DC estimate skips ideal
+with constant independent drives. Disjoint pairs of coupled inductors also
+qualify when the stored mutual inductance agrees with both live winding
+values and remains strictly below perfect coupling in magnitude. The
+controller tracks each winding current separately, so nearly cancelling
+fluxes cannot hide a fast change in current. The weighted coordinates omit
+mutual energy and serve only as step control signals.
+
+The [winding study](benchmarks/passive_mutual.md) covers both signs of
+coupling and a shorted secondary. At `|K| = 0.99`, two equally loaded
+1 mH windings with 1 kΩ terminations have modes at 10 ns and 1.99 µs.
+Near unity, even the default minimum step can be too long. At
+`|K| = 0.9999` the fast mode lasts 100 ps, so starting at 20 ns with
+a 20 ps minimum leads to about 7.3 mV peak error on a 1 V drive. Reduce
+the initial step or set a smaller `timestep_controller.min_timestep` and
+check convergence at successively finer resolutions.
+
+Overlapping pairs, ideal coupling, inconsistent winding values, waveform
+sources, custom devices, controlled sources and nonlinear devices keep the
+usual controller and source events. The single-storage DC estimate skips ideal
 voltage clamps, ports without a DC return to ground and unreliable test
 solves. The ordinary minimum step can limit accuracy. Fixed grids, disabled
 growth, `reltol ≥ 1` and an explicit `max_step` keep the requested startup
@@ -1538,6 +1576,9 @@ evaluate to finite constants using the netlist parameters.
   `AnalysisSpec` and `AnalysisRequest` keep both voltage terminals.
 - Match `NestedDcSweep` on `AnalysisDirective`, `AnalysisSpec`, `AnalysisRequest`
   and `RunOutput` for two-target DC sweeps. The one-target variants are unchanged.
+- `SubcircuitSpec` literals now include `models: Vec<ModelSpec>`. Use
+  `Vec::new()` for definitions with no local models, or construct them with
+  `SubcircuitSpec::from_body_lines` and set `models` explicitly.
 - `NetlistDocument` literals now include `temperature_c: Option<f64>`. Use `None`
   for device defaults. Match `SubcircuitBodyKind::Diode` for nested diodes.
 - Set `Diode::bv` to `Some(volts)` for breakdown. The defaults are

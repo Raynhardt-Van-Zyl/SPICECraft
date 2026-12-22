@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 129 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,832 scalar
+The 131 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,856 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -56,6 +56,7 @@ control commands or output conventions.
 | Signed branch currents, 20 DC and 10 transient measurements including mixed current and voltage events | 2 ppm relative |
 | DC gain, AC bandwidth and transient delay reports, 7 measurements and 10 derived `.MEAS PARAM` results | 5 ppm relative |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
+| Local, sibling and global models with a nested call, four diode and four resistor operating points | 0.5 µV for diodes and 20 nV for resistors |
 | Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |
 | Diode at −150 °C, 1 to 5 mA | 0.2 µV absolute |
 | Diode between two 100 Ω resistors, 22 terminal voltages | 0.3 µV absolute |
@@ -121,6 +122,7 @@ control commands or output conventions.
 | Diode-clamped RC pulse, 7 samples during charging, clamping and discharge | 10 µV absolute |
 | Antiparallel diode clipper, 12 samples with ±10 V drive | 10 µV absolute |
 | Two coupled 1 mH windings, `K={0.5 + 0.3}`, real and imaginary secondary voltage at 1 kHz | 20 pV absolute |
+| UIC with two 1 mH windings, `K=±0.99`, loaded and shorted, four voltages and currents per case | 5 µV and 5 nA absolute |
 | Two coupled 1 mH windings with 10 Ω resistors, 6 samples | 5 µV absolute |
 
 The linear tests allow for SPICECraft's 1 pS node shunts. The semiconductor tests
@@ -806,6 +808,16 @@ time constant. A 1 V source charges the load through 1 kΩ. Separate tests
 discharge a 1 nF capacitor or 1 mH inductor using reversed initial conditions.
 At 1, 2, 5 and 10 µs, the output must agree with both the analytic exponential
 and an ngspice run with a 1 ns maximum step.
+
+The coupled winding startup check uses a 1 V drive through 1 kΩ,
+two 1 mH inductors and `K=±0.99`. With a 1 kΩ secondary load the
+time constants are 1.99 µs and 10 ns. At 20 ns the secondary voltage
+is about ±0.4273324 V and its winding current has the opposite sign.
+Shorting that winding with a zero-volt sensor leaves an effective
+primary inductance of 19.9 µH. At 40 ns the primary voltage is
+0.13398194 V. SPICECraft starts with the entire interval available.
+ngspice uses at most 2 ps per step. Both read the exact final sample
+to keep interpolation out of the comparisons.
 
 The [underdamped RLC test](spice-core/tests/coupled_startup.rs) drives a
 200 Ω resistor, 1 mH inductor and 1 nF capacitor in series with 1 V.

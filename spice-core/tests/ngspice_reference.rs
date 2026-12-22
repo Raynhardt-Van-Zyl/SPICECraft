@@ -1098,6 +1098,57 @@ fn diode_breakdown_clamp_dc_and_ac() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn model_lookup_follows_the_declaring_definition() {
+    // The caller's local declaration must not flow through Xchild into
+    // a separately defined callee. Use mixed case and forward references.
+    let (sources, calls) = (
+        "Ia 0 a 1m\nIb 0 b 1m\nIc 0 c 1m\nId 0 d 1m\n",
+        "X1 a b outer\nX2 c sibling\nX3 d child\n",
+    );
+    for (device, kind, global, outer, sibling, options, tolerance) in [
+        (
+            "D1 p 0",
+            "D",
+            "IS=1n",
+            "IS={leak}",
+            "IS=1e-18",
+            ".param leak=1p",
+            5e-7,
+        ),
+        (
+            "R1 p 0 1k",
+            "R",
+            "TC1=.01",
+            "TC1=.02",
+            "TC1=.03",
+            ".temp 127",
+            2e-8,
+        ),
+    ] {
+        let deck = format!(
+            "* {kind} local and global declarations\n{sources}{calls}\
+             .subckt outer p q\n{device} DX\nXchild q child\n.model dx {kind}({outer})\n.ends\n\
+             .subckt sibling p\n.model DX {kind}({sibling})\n{device} dx\n.ends\n\
+             .subckt child p\n{device} dx\n.ends\n.model DX {kind}({global})\n{options}\n"
+        );
+        let reference = ngspice(&deck, "op", ["v(a)", "v(b)", "v(c)", "v(d)"]);
+        let session = SimulationSession::from_netlist_strict(&deck, "scope.cir").unwrap();
+        let circuit = session.circuit();
+        let bias = DCAnalysis::new().run(circuit).unwrap();
+        for (node, expected) in ["a", "b", "c", "d"].into_iter().zip(reference) {
+            compare(
+                &format!("{kind} scoped model v({node})"),
+                real_node_value(circuit, &bias, node).unwrap(),
+                expected,
+                tolerance,
+                0.,
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn diode_operating_points_with_temp_directive() {
     const CELL: &str = "* Current-driven diode in a subcircuit\nI1 0 out 1m\nX1 out cell\n\
         .SUBCKT cell n\nD1 n 0 DM\n.ENDS\n\
@@ -2102,6 +2153,68 @@ fn coupled_rlc_uic_matches_fine_grid_voltage_and_current_at_stop() {
     assert!((stop - time).abs() <= 1e-18);
     compare("RLC UIC V(out) at 12 µs", voltage, v_ref, 3e-6, 0.);
     compare("RLC UIC I(L1) at 12 µs", current, i_ref, 3e-9, 0.);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn coupled_windings_resolve_the_fast_mode_before_the_first_requested_interval() {
+    use std::ops::ControlFlow::Continue;
+
+    for k in [0.99, -0.99] {
+        for (load, stop) in [("R2 s 0 1k", "20n"), ("V2 s 0 0", "40n")] {
+            let deck = format!(
+                "* Coupled windings\nV1 in 0 1\nR1 in p 1k\nL1 p 0 1m\n\
+                 {load}\nL2 s 0 1m\nK1 L1 L2 {k}\n"
+            );
+            // End exactly at the old first step to avoid interpolation.
+            // The independent simulator takes at least 10,000 intervals.
+            let reference = ngspice(
+                &deck,
+                &format!("tran 2p {stop} 0 2p UIC\nlet last = length(time) - 1"),
+                [
+                    "time[last]",
+                    "v(p)[last]",
+                    "v(s)[last]",
+                    "i(L1)[last]",
+                    "i(L2)[last]",
+                ],
+            );
+            let session = SimulationSession::from_netlist_strict(
+                &format!("{deck}.tran {stop} {stop} UIC\n"),
+                "windings.cir",
+            )
+            .unwrap();
+            let [p, s] = ["p", "s"].map(|node| session.circuit().get_node_index(node).unwrap() - 1);
+            let mut endpoint = None;
+            let status = session
+                .visit_transient(
+                    AnalysisRequest::infer_from_specs(session.analyses()),
+                    |sample| {
+                        endpoint = Some([
+                            sample.time,
+                            sample.voltages[p],
+                            sample.voltages[s],
+                            sample.branch_currents["l1"],
+                            sample.branch_currents["l2"],
+                        ]);
+                        Ok(Continue(()))
+                    },
+                )
+                .unwrap();
+            assert_eq!(status, Continue(()));
+            let sample = endpoint.unwrap();
+            assert!((sample[0] - reference[0]).abs() <= 1e-20);
+            for (i, probe) in ["V(p)", "V(s)", "I(L1)", "I(L2)"].iter().enumerate() {
+                compare(
+                    &format!("K={k} {load} {probe} at {stop} s"),
+                    sample[i + 1],
+                    reference[i + 1],
+                    if i < 2 { 5e-6 } else { 5e-9 },
+                    0.,
+                );
+            }
+        }
+    }
 }
 
 #[test]

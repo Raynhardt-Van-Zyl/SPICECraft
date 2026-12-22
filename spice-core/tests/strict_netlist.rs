@@ -151,12 +151,104 @@ fn model_references_follow_device_syntax_and_preserve_definition_scope() {
     }
     rejected("D1 d 0\n+ missing\n.end", 2, &["D1", "missing"]);
     rejected("D1 x 0 M\n.model M NMOS", 1, &["D1", "M", "NMOS"]);
-    rejected(".subckt Unit in\n.model S D\n.ends", 2, &["Unit", ".model"]);
     rejected(".subckt Unit in\n.ends other", 2, &["Unit", "other"]);
     rejected("X1 x 0 absent", 1, &["X1", "absent"]);
     rejected("V1 x 0 1\nY1 x 0 unsupported", 2, &["Y1"]);
     rejected("D1 x 0", 1, &["D1"]);
     rejected("* x\n+ orphan", 2, &["+"]);
+}
+
+#[test]
+fn model_lookup_follows_the_definition_and_allows_forward_references() {
+    // The child sees the global diode even when called by a parent whose
+    // local model with the same name is a resistor. The sibling uses a BJT.
+    let deck = "X1 a Parent\nX2 b Other\nDtop c 0 DX\n\
+                .subckt Child p\nD1 p 0 dx\n.ends\n\
+                .subckt Parent p\nXchild p Child\nR1 p 0 1k Dx,TC1=0\n\
+                R2 p 0 dx {base * 2}\n.model dx R(TC1={alpha})\n.ends\n\
+                .subckt Other p\nQ1 p p 0 dX\n.model Dx npn\n.ends\n\
+                .model DX D(IS=1p)\n.param alpha=.01 base=1k\n.end";
+    parse_prepared_netlist_strict(deck, FILE).unwrap();
+    // A parameter can share a model's spelling in a spaced expression.
+    parse_prepared_netlist_strict(".param m=2\n.model m D\nR1 a 0 m * 1k", FILE).unwrap();
+}
+
+#[test]
+fn a_wrong_kind_local_model_hides_the_global_one() {
+    for (global, device) in [
+        ("D", "D1 p 0"),
+        ("NPN", "Q1 p p 0"),
+        ("NMOS", "M1 p p 0 0"),
+        ("NJF", "J1 p 0 0"),
+        ("RES", "R1 p 0 1k"),
+    ] {
+        let deck = format!(
+            ".model m {global}\nX1 x Cell\n.subckt Cell p\n{device}\n+ m\n.model M SW\n.ends"
+        );
+        rejected(&deck, 5, &[".SUBCKT Cell", "X1.", "model 'm'", "SW"]);
+    }
+}
+
+#[test]
+fn local_models_do_not_leak_to_top_level_siblings_or_called_definitions() {
+    let parent = ".subckt Parent p\n.model Secret D\nXchild p Child\n.ends\n";
+    rejected(
+        &format!("{parent}Dtop p 0 Secret\n.subckt Child p\n.ends"),
+        5,
+        &["Dtop", "undefined", "Secret"],
+    );
+    let child = ".subckt Child p\nD1 p 0 Secret\n.ends";
+    rejected(
+        &format!("{parent}Xroot x Parent\n{child}"),
+        7,
+        &[".SUBCKT Child", "Xroot.Xchild.D1", "undefined", "Secret"],
+    );
+    let sibling = ".subckt A p\n.model RT R\n.ends\n.subckt B p\nR1 p 0 1k\n+ RT\n.ends";
+    rejected(sibling, 6, &[".SUBCKT B", "R1", "undefined", "RT"]);
+}
+
+#[test]
+fn local_model_diagnostics_preserve_scope_and_physical_line() {
+    let prefix = ".model dx D\n.subckt A p\n.model dx D\n.ends\n.subckt B p\n";
+    for (model, tokens) in [
+        (".model M D\n.model m D", ["duplicate", "m"]),
+        (".model dx D(IS=1p\n+ TCV=1m)", ["dx", "TCV"]),
+        (".model M D(\n+ IS={missing})", ["IS", "missing"]),
+    ] {
+        rejected(
+            &format!("{prefix}{model}\n.ends"),
+            7,
+            &[".SUBCKT B", tokens[0], tokens[1]],
+        );
+    }
+    rejected(
+        ".subckt A p\n.model\n.ends\n.param k=2",
+        2,
+        &[".SUBCKT A", ".MODEL"],
+    );
+}
+
+#[test]
+fn local_model_support_does_not_enable_parameterized_or_nested_definitions() {
+    for directive in [".param k=1", ".subckt Child p"] {
+        rejected(
+            &format!(".subckt A p\n{directive}\n.ends"),
+            2,
+            &[".SUBCKT A", "unsupported"],
+        );
+    }
+    for field in ["PaRaMs:", "k=1", "params:k=1"] {
+        rejected(
+            &format!(".subckt A p\n+ {field}\n.ends"),
+            2,
+            &[".SUBCKT A", field],
+        );
+        rejected(
+            &format!("X1 x A\n+ {field}\n.subckt A p\n.ends"),
+            2,
+            &["X1", "override", field],
+        );
+    }
 }
 
 #[test]

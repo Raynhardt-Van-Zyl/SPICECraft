@@ -16,18 +16,22 @@ use std::collections::HashMap;
 pub(super) fn assemble_typed_subcircuit_instance(
     component: &ComponentSpec,
     subcircuit_library: &SubcircuitLibrary<'_>,
-    model_registry: &ModelRegistry<'_>,
+    globals: &ModelRegistry<'_>,
+    locals: &HashMap<&str, ModelRegistry<'_>>,
     params: &HashMap<String, f64>,
     circuit: &mut Circuit,
     names: &mut ScopeNames,
 ) -> Result<()> {
-    let mut assembler = SubcircuitAssembler {
-        model_registry,
-        params,
-        circuit,
-    };
     subcircuit_library.expand_instance(component, names, |scope, element| {
-        assembler.add_element(scope, element)
+        let model_registry = locals
+            .get(scope.definition.name.as_str())
+            .unwrap_or(globals);
+        SubcircuitAssembler {
+            model_registry,
+            params,
+            circuit,
+        }
+        .add_element(scope, element)
     })
 }
 
