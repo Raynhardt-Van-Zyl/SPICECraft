@@ -793,3 +793,41 @@ fn a_model_sweep_refuses_shadowed_targets_and_negative_resistance() {
         "{message}"
     );
 }
+
+#[test]
+fn a_decayed_sine_burst_does_not_clip_the_rest_of_the_run() {
+    // The burst latches the switch in its first cycle, or belongs to an
+    // unrelated source. Its crests are denormal long before the stop.
+    let model = "S1 out 0 c 0 M\nVs in 0 1\nRs in out 1k\n";
+    for (deck, stop) in [
+        (
+            "Vc c 0 SIN(0 2 100k 0 100k)\n.model M SW(RON=1k ROFF=1G VT=0 VH=1)\n",
+            1e-2,
+        ),
+        (
+            "Vc c 0 SIN(0 2 10meg 0 800k)\n.model M SW(RON=1k ROFF=1G VT=0 VH=1)\n",
+            8e-4,
+        ),
+        (
+            "Vn n 0 SIN(0 5 10meg 1u 5meg)\nRn n 0 1k\nVc c 0 PULSE(0 2 1m 1u 1u 1m 20m)\n\
+             .model M SW(RON=1k ROFF=1G VT=1 VH=.2)\n",
+            1.5e-3,
+        ),
+    ] {
+        let circuit = parse_netlist(&format!("{model}{deck}")).unwrap();
+        let trace = TransientAnalysis::new(stop, 1e-5)
+            .run_window_with_startup(&circuit, 0., None, TransientStartup::OperatingPoint)
+            .unwrap();
+        assert!(
+            is_on(trace.voltages.last().unwrap()[node(&circuit, "out")]),
+            "{deck}"
+        );
+        // Quiet intervals grow far beyond one cycle of the burst.
+        let last = trace
+            .time_points
+            .windows(2)
+            .map(|t| t[1] - t[0])
+            .fold(0., f64::max);
+        assert!(last > 2e-6, "{deck} {last:e}");
+    }
+}

@@ -111,12 +111,14 @@ impl Switch<'_> {
 // independent of the number of cycles and how soon a visitor may stop.
 struct SineExtrema {
     start: f64,
+    // A decayed burst must not clip steps for the rest of the run.
+    end: f64,
     frequency: f64,
     first_turn: f64,
 }
 
 impl SineExtrema {
-    fn new(start: f64, frequency: f64, phase_deg: f64, damping: f64) -> Self {
+    fn new([start, end]: [f64; 2], frequency: f64, phase_deg: f64, damping: f64) -> Self {
         let phase = (phase_deg % 180.0) * frequency.signum() / 360.0;
         // exp(−αt) sin(ωt) turns where tan(ωt) = ω/α, not at the crest of
         // the carrier. The spacing of half a cycle stays the same.
@@ -127,6 +129,7 @@ impl SineExtrema {
         };
         Self {
             start,
+            end,
             frequency: frequency.abs(),
             first_turn: (crest - phase).rem_euclid(0.5),
         }
@@ -232,6 +235,7 @@ impl SourceEvents<'_> {
         }
         self.sine_extrema
             .iter()
+            .filter(|drive| time < drive.end)
             .filter_map(|drive| {
                 // The sine bound can undercut the controller minimum. For
                 // a latch, a gap of 1e-4 cycles loses 2e-7 of the peak.
@@ -1020,11 +1024,6 @@ impl TransientAnalysis {
                 extrema |= damping == 0.0 && delay == 0.0;
             }
         }
-        if extrema {
-            // A drive with a negative delay is already under way at zero.
-            let turns = SineExtrema::new(delay, frequency, phase_deg, damping);
-            events.sine_extrema.push(turns);
-        }
         if damping != 0.0 {
             // Resolve the decay itself even if a trial spans its entire duration.
             step = step.min(reltol.sqrt() / damping.abs());
@@ -1050,6 +1049,11 @@ impl TransientAnalysis {
             )));
         }
         events.sines.add(start, end, step);
+        if extrema {
+            // A drive with a negative delay is already under way at zero.
+            let turns = SineExtrema::new([delay, end], frequency, phase_deg, damping);
+            events.sine_extrema.push(turns);
+        }
         Ok(())
     }
 

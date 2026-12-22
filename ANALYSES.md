@@ -182,8 +182,9 @@ they do at the operating point of a relaxation oscillator. Run it with `.TRAN ..
 A symmetric pair of cross-coupled switches can fail in the same way. Give them opposite
 flags to select one side. If several settled states exist, the result is the one reached
 from the flags, not a search over all. When no solution exists with the switches held,
-the solver lets them follow the Newton iterates to a state that has one. It then restores
-each flag that the circuit can be solved with, before settling as above.
+an operating point lets them follow the Newton iterates to a state that has one. It then
+restores each flag that the circuit can be solved with, before settling as above. A
+transient step has no such search and returns the convergence error.
 
 The [hysteresis tests](spice-core/tests/switch_hysteresis.rs) check both directions of
 a sweep, trials in different orders and worker counts, and an oscillator against its
