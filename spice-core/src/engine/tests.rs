@@ -210,11 +210,7 @@ fn session_runs_sweeps_and_measurements() {
 
 #[test]
 fn session_exports_results_through_engine_facade() {
-    let path = std::env::temp_dir().join(format!(
-        "rs_spice_engine_export_{}_{}.csv",
-        std::process::id(),
-        std::thread::current().name().unwrap_or("test")
-    ));
+    let path = std::env::temp_dir().join(format!("spice-engine-export-{}.csv", std::process::id()));
     let path_text = path.to_string_lossy().to_string();
     let mut session = SimulationSession::from_netlist(
         "Engine Export\nV1 in 0 DC 10\nR1 in out 1k\nR2 out 0 1k\n",
