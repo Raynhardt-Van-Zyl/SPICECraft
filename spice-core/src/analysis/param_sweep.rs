@@ -10,6 +10,22 @@ use crate::{
 };
 use nalgebra::DVector;
 use std::collections::HashMap;
+#[cfg(test)]
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+
+// Attribute worker setup to the calling test even when other pools are active.
+#[cfg(test)]
+thread_local! {
+    static TEMPERATURE_ASSEMBLIES: Arc<AtomicUsize> = Arc::default();
+}
+
+#[cfg(test)]
+pub(crate) fn take_temperature_assemblies() -> usize {
+    TEMPERATURE_ASSEMBLIES.with(|count| count.swap(0, Ordering::Relaxed))
+}
 
 #[derive(Debug, Clone)]
 pub enum StepType {
@@ -297,9 +313,16 @@ impl ParamSweepAnalysis {
 
         let mut node_voltages = sweep_buffer(step_values.len())?;
         node_voltages.resize_with(step_values.len(), DVector::default);
+        #[cfg(test)]
+        let assemblies = TEMPERATURE_ASSEMBLIES.with(Arc::clone);
         executor.fill_indexed_trials(
             &mut node_voltages,
-            || Ok(assemble_document(document)?.circuit),
+            || {
+                let local = assemble_document(document)?.circuit;
+                #[cfg(test)]
+                assemblies.fetch_add(1, Ordering::Relaxed);
+                Ok(local)
+            },
             |local, i| {
                 // A job owns one non-Send circuit. Restore its temperatures
                 // after each point and start the next bias from scratch.

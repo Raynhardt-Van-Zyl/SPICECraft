@@ -92,3 +92,69 @@ fn temperature_grid(mut words: std::str::SplitWhitespace<'_>) -> Result<(f64, f6
     validate_temperature(step.stop())?;
     Ok((step.start(), step.stop(), step.sample_values()?))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        analysis::param_sweep::take_temperature_assemblies,
+        engine::{AnalysisRequest, ParameterSweepKind},
+        parser::parse_prepared_netlist,
+        solver::sparse_solver::take_factorization_counts,
+    };
+    use std::fmt::Write;
+
+    fn session(step: &str) -> SimulationSession {
+        // 99 node voltages and one branch current force sparse DC. A
+        // linear circuit needs exactly one numeric factorization per point.
+        let mut deck = format!("V1 in 0 2\nRa in out 1k TC=0.01\nRb out 0 1k\n{step}\n");
+        for i in 0..97 {
+            writeln!(deck, "R{i} n{i} 0 1k").unwrap();
+        }
+        let prepared = parse_prepared_netlist(&deck).unwrap().without_source_text();
+        let mut session = SimulationSession::from_prepared(prepared).unwrap();
+        session.set_sweep_workers(4).unwrap();
+        take_factorization_counts();
+        take_temperature_assemblies();
+        session
+    }
+
+    #[test]
+    fn prepared_temperature_jobs_reuse_private_circuits_until_mutable_access() {
+        let mut session = session(".STEP TEMP 20 83 1");
+        let fixed = AnalysisRequest::ParameterSweep {
+            sweep: ParameterSweepKind::Temperature,
+            start: 20.,
+            stop: 83.,
+            points: 64,
+        };
+        for request in [AnalysisRequest::Infer, fixed.clone()] {
+            let RunOutput::ParameterSweep { result, .. } = session.run(request).unwrap() else {
+                panic!("expected a temperature sweep");
+            };
+            assert_eq!(result.node_voltages.len(), 64);
+            assert_eq!(take_factorization_counts(), (0, 0));
+            assert_eq!(session.sweep_executor.take_factorization_counts(), (64, 64));
+            // With 64 points, each job has at least 8 trials on this pool.
+            assert!((1..=8).contains(&take_temperature_assemblies()));
+        }
+
+        session.circuit_mut();
+        session.run(fixed).unwrap();
+        assert_eq!(take_factorization_counts(), (64, 64));
+        assert_eq!(session.sweep_executor.take_factorization_counts(), (0, 0));
+        assert_eq!(take_temperature_assemblies(), 0);
+    }
+
+    #[test]
+    fn invalid_lists_and_single_points_never_dispatch_a_private_trial() {
+        for (step, expected) in [(".STEP TEMP LIST 20 30 -300", 0), (".STEP TEMP LIST 20", 1)] {
+            let mut session = session(step);
+            let result = session.run(AnalysisRequest::Infer);
+            assert_eq!(result.is_ok(), expected == 1);
+            assert_eq!(take_factorization_counts(), (expected, expected));
+            assert_eq!(session.sweep_executor.take_factorization_counts(), (0, 0));
+            assert_eq!(take_temperature_assemblies(), 0);
+        }
+    }
+}
