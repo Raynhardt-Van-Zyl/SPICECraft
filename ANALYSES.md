@@ -183,9 +183,10 @@ A symmetric pair of cross-coupled switches can fail in the same way. Give them o
 flags to select one side. If several settled states exist, the result is the one reached
 from the flags, not a search over all. When no solution exists with the switches held,
 an operating point lets them follow the Newton iterates to a state that has one. It then
-restores flags as long as the circuit settles with fewer changes. In this case an iterate
-can leave a set of switches closed that hold each other, if other switches must also
-change. A transient step has no such search and returns the convergence error.
+restores flags as long as the circuit settles with fewer changes. Where either of two
+switches would do, the one listed first keeps its flag. An iterate can still leave a set
+of switches closed that hold each other, if other switches must also change. A
+transient step has no such search and returns the convergence error.
 
 The [hysteresis tests](spice-core/tests/switch_hysteresis.rs) check both directions of
 a sweep, trials in different orders and worker counts, and an oscillator against its
