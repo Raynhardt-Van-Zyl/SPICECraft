@@ -7,6 +7,8 @@ The [diode AC comparison](diode_ac.md) checks terminal phasors and signed
 supply currents against an independent junction calculation.
 The [JFET and MOS1 study](fet_ac.md) checks the gain of every amplifier
 and the signed currents of all three shared voltage sources.
+The [controlled-source study](controlled_ac.md) checks E, F, G and H
+amplifier stages with reactive loads and forward current references.
 Use [dc_source.py](dc_source.py) to compare fixed-matrix sweeps against
 independent operating points. The [probe comparison](#selected-ac-probes)
 checks output fidelity and process memory on a long AC grid.
