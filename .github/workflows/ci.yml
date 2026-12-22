@@ -32,4 +32,12 @@ jobs:
       - run: cargo test --locked --workspace --all-targets
       - name: Compare serial and parallel sweep results
         run: python3 benchmarks/sweeps.py --smoke target/debug/spicecraft
+      - name: Verify the Python filter workflow
+        run: |
+          python3 -B -m unittest discover -s workflows/rc_lowpass
+          for workers in 1 4; do
+            python3 -B workflows/rc_lowpass/rc_lowpass.py --binary target/debug/spicecraft \
+              --workers "$workers" --svg "target/rc-$workers.svg"
+          done
+          cmp target/rc-1.svg target/rc-4.svg
       - run: cargo test --locked --workspace --doc

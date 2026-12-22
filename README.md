@@ -112,6 +112,10 @@ earlier rows on standard output. Check the exit status before using a CSV
 as a complete sweep. See [probe syntax and units](ANALYSES.md#incremental-ac-results)
 and the [memory comparison](benchmarks/README.md#selected-ac-probes).
 
+A [Python example](workflows/rc_lowpass/README.md) compares all 21 samples
+with the ideal RC response and plots gain and phase. It estimates a cutoff
+of 159.126 Hz from the sweep, compared with 159.155 Hz analytically.
+
 ## Compare diode recovery times
 
 The [reverse recovery example](spice-core/examples/diode_recovery.cir) drives
