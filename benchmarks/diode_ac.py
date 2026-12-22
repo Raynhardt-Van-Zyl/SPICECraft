@@ -3,18 +3,18 @@
 
 python3 -B benchmarks/diode_ac.py --baseline PATH --candidate PATH --pairs 6
 
-Check both worker counts and binaries against the same CSV bytes before
-timing. Validate every node magnitude and phase, plus a separate untimed
+By default both worker counts and binaries must match the same CSV bytes.
+Use --compare-phasors to compare two different arithmetic backends.
+Validate every node magnitude and phase, plus a separate untimed
 probe run for the signed supply current and phase in radians. Timed pairs
 alternate order and include process startup, DC bias, AC and full node CSV.
 The 34-unknown control stays below the 100-unknown sparse threshold.
 The 258- and 514-unknown cases include one hidden anode per diode.
 """
 import cmath
-import csv
 import math
 
-from ac_compare import compare
+from ac_compare import compare, verify_csv
 
 BRANCHES = (16, 128, 256)
 POINTS = 65
@@ -55,23 +55,20 @@ def junction(r):
     return slope, 47e-12 / math.sqrt(1 - v) + 12e-9 * slope
 
 
-def verify(data, count, probes):
-    rows = csv.reader(data.decode("ascii").splitlines(), strict=True)
+def verify(data, count, probes, baseline=None):
     header = ["Frequency (Hz)"]
     if probes:
         header.extend(f"{expr} ({unit})" for expr, unit in PROBES)
     else:
         for node in ["src", *(f"n{i}" for i in range(count))]:
             header.extend([f"{node}_mag (V)", f"{node}_phase (deg)"])
-    if next(rows, None) != header:
-        raise ValueError("unexpected CSV header")
+    verify_csv(data, header, reference_rows(count, probes), baseline)
 
+
+def reference_rows(count, probes):
     loads = [(r, *junction(r)) for r in (1000., 2000.)]
     for index in range(POINTS):
-        row = next(rows, None)
         hz = index * STEP_HZ
-        if row is None or len(row) != len(header) or float(row[0]) != hz:
-            raise ValueError(f"missing or malformed row at {hz} Hz")
         outputs = []
         supply = -GMIN * DRIVE
         for r, g, c in loads:
@@ -87,15 +84,7 @@ def verify(data, count, probes):
             expected = [abs(DRIVE), cmath.phase(DRIVE)]
             pair = [x for v in outputs for x in (abs(v), cmath.phase(v))]
             expected.extend(pair * (count // 2))
-        for name, raw, target in zip(header[1:], row[1:], expected, strict=True):
-            actual = float(raw)
-            if not probes and name.endswith("(deg)"):
-                actual = math.radians(actual)
-            if not math.isclose(actual, target, rel_tol=1e-8, abs_tol=2e-10):
-                raise ValueError(f"{name} at {hz} Hz gave {actual}, expected {target} "
-                                 "(phases compared in radians)")
-    if next(rows, None) is not None:
-        raise ValueError(f"extra data after {POINTS} rows")
+        yield hz, expected
 
 
 if __name__ == "__main__":
