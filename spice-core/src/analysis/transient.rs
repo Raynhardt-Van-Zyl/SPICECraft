@@ -93,6 +93,30 @@ impl StepLimits {
 }
 
 impl SourceEvents {
+    // A clipped interval may span only one representable time. Shrinking
+    // it again can stall immediately or on the next compensated addition.
+    // No later boundary lies before next_up. Ramp limits already allow
+    // this spacing, but TMAX and active sine bounds must still permit it.
+    fn step_after_boundary(
+        &mut self,
+        time: f64,
+        elapsed: f64,
+        suggested: f64,
+        ceiling: f64,
+    ) -> Result<f64> {
+        let spacing = time.next_up() - time;
+        if elapsed > spacing {
+            return Ok(suggested);
+        }
+        let limit = ceiling.min(self.sines.at(time));
+        if limit < spacing {
+            return Err(SpicError::Analysis(format!(
+                "transient step limit {limit:e} s cannot advance time at t={time:e} s"
+            )));
+        }
+        Ok(suggested.max(spacing))
+    }
+
     fn sine_extremum(&self, time: f64, end: f64, controller: &TimestepController) -> Option<f64> {
         // At a peak, a small net voltage change can hide curvature. Sample
         // the turning point without creating a short interval next to an
@@ -678,6 +702,11 @@ impl TransientAnalysis {
             if t >= start_time && visit(&solution_old, &state)?.is_break() {
                 return Ok(ControlFlow::Break(()));
             }
+            // Only adjust the next proposal after committing a boundary
+            // and resetting roundoff. Never lengthen a failed trial or retry.
+            if reaches_boundary && t < self.stop_time {
+                dt = events.step_after_boundary(t, step_dt, dt, step_ceiling)?;
+            }
         }
 
         Ok(ControlFlow::Continue(()))
@@ -1027,6 +1056,29 @@ mod sparse;
 mod tests {
     use super::*;
     use crate::parser::parse_netlist;
+
+    #[test]
+    fn boundary_step_respects_the_exact_step_ceiling() {
+        let mut events = SourceEvents::default();
+        let time = 1.0_f64;
+        let spacing = time.next_up() - time;
+        let suggested = spacing / 4.;
+        assert!(events
+            .step_after_boundary(time, spacing, suggested, spacing.next_down())
+            .is_err());
+        assert_eq!(
+            events
+                .step_after_boundary(time, spacing, suggested, spacing)
+                .unwrap(),
+            spacing
+        );
+        // An ordinary long step is unaffected, including a custom
+        // shrink factor that would otherwise fail to advance time.
+        assert_eq!(
+            events.step_after_boundary(time, 1., suggested, 1.).unwrap(),
+            suggested
+        );
+    }
 
     #[test]
     fn recorded_inductor_currents_include_the_initial_operating_point_or_ic() {
