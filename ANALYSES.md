@@ -645,7 +645,7 @@ BETATCE override the alternative coefficients.
 
 ## Reverse diode breakdown
 
-In the [breakdown example](spice-core/tests/dialect/v1/breakdown.cir),
+In the [breakdown example](spice-core/tests/dialect/v1/breakdown-nominal.cir),
 a 6 V supply drives a 1 kΩ resistor and a diode with its anode grounded.
 The cathode settles near 5 V at 1 mA.
 

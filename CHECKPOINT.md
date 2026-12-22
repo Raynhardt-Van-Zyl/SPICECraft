@@ -30,17 +30,25 @@ should count 723 of 1,024 trials at or below 5.1 V.
 
 ## Verified integration checkpoint
 
-At [0096eca](https://github.com/Raynhardt-Van-Zyl/SPICECraft/tree/0096eca963e1527900b3243bad6c6dde6ce8a82b)
-the complete local run passed 1,343 ordinary checks including doctests
-and 128 ngspice tests with 2,812 scalar comparisons. The 31 bundled decks
-produced identical CSV under default settings, strict serial execution and
-strict execution with four workers. The Python RC client reproduced the
-[checked response plot](workflows/rc_lowpass/response.svg) with one and four
-workers. The counts here describe that commit. Use [NGSPICE.md](NGSPICE.md)
-for current reference totals. This snapshot predates the CLI divider
-workflow, exact transient numeric reuse, the sine startup refinements
-and the manual factor fill measurements. Use the current preview branch
-for those features.
+At [fe87dc5](https://github.com/Raynhardt-Van-Zyl/SPICECraft/tree/fe87dc5c24f989f0344a111bb53e4845a29674aa)
+the preview matches the tested tree of [#96](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/96).
+The local run passed 1,374 ordinary checks including doctests and
+129 ngspice tests with 2,832 scalar comparisons. The 31 bundled decks
+produced identical CSV under default settings, strict serial execution
+and strict execution with four workers. The Python RC client reproduced
+the [checked response plot](workflows/rc_lowpass/response.svg) with one
+and four workers. The seeded divider replay checked each voltage and
+yield decision. See [NGSPICE.md](NGSPICE.md) for current reference totals.
+
+The preview includes the [diode breakdown model](ANALYSES.md#reverse-diode-breakdown).
+Check the original 10 V input with the command below. The nominal output
+is 5.041413 V. The [independent device probes](benchmarks/diode_breakdown.md)
+also cover a separate 5.1 V clamp, temperature, series resistance and
+derivatives. The avalanche noise model remains unqualified.
+
+```sh
+target/release/spicecraft --strict spice-core/tests/dialect/v1/breakdown.cir
+```
 
 To isolate an experiment in an existing clone, start with a clean worktree.
 
