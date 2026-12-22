@@ -89,7 +89,7 @@ Exhausting the iteration budget returns `SpicError::ConvergenceFailed`. Voltage 
 current switches select their resistance from the previous bias and must settle before
 the solver accepts the operating point. A current switch compares `IT` with
 `I(V)` of its sensing source, which is positive when current enters the source's positive
-terminal. This is the direction that F and H sources and `.PRINT` use. Put a 0 V source in
+terminal. This is the direction that F and H sources and `.MEAS` use. Put a 0 V source in
 series with the branch to measure, with its positive terminal on the incoming side.
 
 | Switch model | Parameters | Default |
@@ -97,7 +97,9 @@ series with the branch to measure, with its positive terminal on the incoming si
 | `SW` for `S` elements | `RON`, `ROFF`, `VT` in volts | 1 Ω, 1 TΩ, 0 V |
 | `CSW` for `W` elements | `RON`, `ROFF`, `IT` in amperes | 1 Ω, 1 TΩ, 0 A |
 
-A switch conducts through `RON` when its control exceeds the threshold. Strict input
+A switch conducts through `RON` when its control exceeds the threshold. At exactly the
+threshold it stays off, while ngspice conducts, so a switch with the default threshold
+and an idle control differs. Set a positive `VT` or `IT` to avoid the tie. Strict input
 refuses `IT` on `SW` and `VT` on `CSW`.
 
 When a DC operating point returns `SpicError::SingularMatrix`, the CLI checks
