@@ -112,3 +112,49 @@ fn custom_stamps_cannot_opt_in_by_exposing_a_builtin_resistor() {
     }
     assert_eq!(circuit.elements()[0].get_value(), 5.);
 }
+
+#[cfg(feature = "experimental-dc-batch")]
+#[test]
+fn sparse_blocks_and_tail_match_each_ordered_drive_and_restore_the_nominal_bias() {
+    use std::fmt::Write;
+    let mut deck = String::from("Vdrive n0 0 2\nIdrive n17 n75 -2m\nIoffset 0 n75 250u\n");
+    for i in 0..128 {
+        writeln!(deck, "R{i} n{i} n{} 1k", i + 1).unwrap();
+    }
+    deck.push_str("Rload n128 0 2k");
+    let mut circuit = parse_netlist(&deck).unwrap();
+    let mut cold = parse_netlist(&deck).unwrap();
+    for (index, (name, peak)) in [("Vdrive", 1.), ("Idrive", 1e-3)].into_iter().enumerate() {
+        let old = circuit.elements()[index].get_value();
+        for count in [2, 8, 9, 19] {
+            let sweep = DCSweepAnalysis::new()
+                .sweep_1d(&mut circuit, name, peak, -peak, count)
+                .unwrap();
+            assert_eq!(sweep.node_voltages.len(), count);
+            for (&value, row) in sweep.source_values.iter().zip(sweep.node_voltages) {
+                cold.elements_mut()[index].set_value(value);
+                assert_eq!(row, DCAnalysis::new().run(&cold).unwrap());
+            }
+            assert_eq!(circuit.elements()[index].get_value(), old);
+        }
+        cold.elements_mut()[index].set_value(old);
+    }
+}
+
+#[cfg(feature = "experimental-dc-batch")]
+#[test]
+fn sparse_late_rhs_overflow_restores_the_swept_source() {
+    use std::fmt::Write;
+    let mut deck = String::from("I1 0 x 1\nI2 0 x 1e308\nR1 x 0 1\n");
+    for i in 0..110 {
+        writeln!(deck, "Rpad{i} n{i} 0 1k").unwrap();
+    }
+    let mut circuit = parse_netlist(&deck).unwrap();
+    let sweep = DCSweepAnalysis::new();
+    sweep.sweep_1d(&mut circuit, "I1", 0., 7e307, 8).unwrap();
+    let error = sweep
+        .sweep_1d(&mut circuit, "I1", 0., 1e308, 11)
+        .unwrap_err();
+    assert!(matches!(error, SpicError::Solver(message) if message.contains("non-finite")));
+    assert_eq!(circuit.elements()[0].get_value(), 1.);
+}

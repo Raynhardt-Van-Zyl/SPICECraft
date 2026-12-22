@@ -657,6 +657,21 @@ impl DCSweepAnalysis {
         let mut fixed = prepared
             .as_mut()
             .map(|(matrix, drive)| (matrix.fixed_dc(), drive));
+        #[cfg(feature = "experimental-dc-batch")]
+        if let Some((system, drive)) = &mut fixed {
+            let matrix = system.matrix();
+            if record.is_none()
+                && source_values.len() > 1
+                && matrix.config.should_use_sparse(matrix.eq.num_nodes)
+            {
+                drive.solve_many(system, circuit, target, &source_values, &mut node_voltages)?;
+                return Ok(DCSweepResult {
+                    source_values,
+                    node_voltages,
+                    source_name: source_name.to_string(),
+                });
+            }
+        }
         target.for_each(circuit, &source_values, |trial| {
             let voltages = if let Some((system, drive)) = &mut fixed {
                 drive.solve(system, trial, record.as_deref_mut())?

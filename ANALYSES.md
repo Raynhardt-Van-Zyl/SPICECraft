@@ -55,6 +55,12 @@ Neither mode loads external netlists.
 
 ## DC operating point and sweeps
 
+The opt-in [sparse DC experiment](benchmarks/dc_batch.md) groups up to
+eight right-hand sides for a fixed linear source sweep. It checks every
+solution against the original equations. Keep the default build for
+bitwise comparisons with individual solves, since the sparse library can
+round block solves differently on highly connected networks.
+
 The default DC iteration limit is 200 and the absolute voltage tolerance is 1 µV.
 Rust callers can set `newton.max_iterations` and `newton.vntol` on the DC analysis.
 Exhausting the iteration budget returns `SpicError::ConvergenceFailed`. Voltage and

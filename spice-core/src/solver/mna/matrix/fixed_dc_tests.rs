@@ -10,7 +10,12 @@ use std::{cell::Cell, fmt::Write};
 // alone, without coupling the test to a particular Newton iteration count.
 thread_local! {
     static FACTORS: Cell<usize> = const { Cell::new(0) };
+    static BATCHES: Cell<usize> = const { Cell::new(0) };
     static DRIVES: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(super) fn count_batch() {
+    BATCHES.set(BATCHES.get() + 1);
 }
 
 pub(super) fn count_factorization() {
@@ -236,4 +241,121 @@ fn an_equilibrated_retry_does_not_replace_the_original_matrix_for_later_drives()
             assert_eq!(system.matrix().eq.matrix_entries, original);
         }
     }
+}
+
+// A shunt resistor at every node, resistors to the next width nodes,
+// and a voltage source on node zero. Its branch forces a zero diagonal.
+fn pivoting_network(nodes: usize, width: usize) -> MNAMatrix {
+    let mut mna = MNAMatrix::new(nodes + 1);
+    for i in 0..nodes {
+        mna.eq.add_matrix(i, i, 0.0003 * (1 + i % 5) as f64);
+        for j in i + 1..nodes.min(i + width + 1) {
+            let g = ((i * 11 + j * 17) % 53 + 1) as f64 * 7e-6;
+            mna.eq.add_matrix(i, i, g);
+            mna.eq.add_matrix(j, j, g);
+            mna.eq.add_matrix(i, j, -g);
+            mna.eq.add_matrix(j, i, -g);
+        }
+    }
+    mna.eq.add_matrix(0, nodes, 1.);
+    mna.eq.add_matrix(nodes, 0, 1.);
+    mna
+}
+
+#[test]
+fn fixed_dc_batch_matches_ordered_solves_on_pivoting_networks() {
+    for (nodes, width) in [(98, 1), (99, 1), (127, 4), (160, 160)] {
+        let mut matrix = pivoting_network(nodes, width);
+        let mut baseline = matrix.clone();
+        let mut system = matrix.fixed_dc();
+        let mut reference = baseline.fixed_dc();
+        for (index, k) in [8, 1, 2, 3, 4, 5, 6, 7, 8].into_iter().enumerate() {
+            let drives: Vec<_> = (0..k)
+                .map(|j| {
+                    DVector::from_fn(nodes + 1, |i, _| {
+                        if i == nodes {
+                            j as f64 * 0.09 - 0.23
+                        } else {
+                            ((i * 13) % 37) as f64 * 7e-7
+                        }
+                    })
+                })
+                .collect();
+            counts();
+            BATCHES.take();
+            let solved = system.solve_batch(drives.clone()).unwrap();
+            assert_eq!(counts(), (usize::from(index == 0), k));
+            assert_eq!(BATCHES.take(), usize::from(nodes >= 99 && k > 1));
+            assert_eq!(solved.len(), drives.len());
+            assert_eq!(&system.matrix().eq.rhs, drives.last().unwrap());
+            for (rhs, actual) in drives.into_iter().zip(solved) {
+                reference.rhs_mut().copy_from_slice(rhs.as_slice());
+                let expected = reference.solve().unwrap();
+                for (&a, &b) in actual.iter().zip(&expected) {
+                    if width == nodes {
+                        // faer 0.24 can use different dense kernels inside
+                        // supernodes. This mesh differed by up to 7e-17
+                        // in the initial x86-64 comparison.
+                        assert!((a - b).abs() < 1e-14, "{a} vs {b}");
+                    } else {
+                        assert_eq!(a.to_bits(), b.to_bits(), "{nodes}, {k} drives: {a} vs {b}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn fixed_dc_batch_preserves_rhs_failures_and_first_error_order() {
+    let mut matrix = MNAMatrix::with_config(1, SolverConfig::new(0));
+    matrix.eq.add_matrix(0, 0, 1e30);
+    let mut system = matrix.fixed_dc();
+    let rhs = |value| DVector::from_element(1, value);
+    // x=1e-330 cannot be represented. Even with an existing LU the
+    // residual check on this particular column must still reject zero.
+    for last in [rhs(1.), rhs(f64::NAN), DVector::zeros(2)] {
+        let error = system
+            .solve_batch(vec![rhs(1.), rhs(1e-300), last])
+            .unwrap_err();
+        assert!(error.to_string().contains("residual"), "{error}");
+        assert_eq!(system.matrix().eq.rhs, rhs(1e-300));
+    }
+    for invalid in [rhs(f64::NAN), DVector::zeros(2)] {
+        let error = system
+            .solve_batch(vec![rhs(2.), invalid, rhs(1e-300)])
+            .unwrap_err();
+        assert!(error.to_string().contains("right-hand"), "{error}");
+    }
+    let recovered = system.solve_batch(vec![rhs(1e30), rhs(-1e30)]).unwrap();
+    assert!((recovered[0][0] - 1.).abs() < 1e-15);
+    assert!((recovered[1][0] + 1.).abs() < 1e-15);
+}
+
+#[test]
+fn fixed_dc_batch_replays_scaled_retry_and_following_drives() {
+    let mut matrix = MNAMatrix::with_config(2, SolverConfig::new(0));
+    for (row, col, sign) in [(0, 0, 1.), (0, 1, 1.), (1, 0, 1.), (1, 1, -1.)] {
+        matrix.eq.add_matrix(row, col, sign * 1e308);
+    }
+    let mut baseline = matrix.clone();
+    let mut reference = baseline.fixed_dc();
+    // The first zero drive is solvable on the original factors, even
+    // though a nonzero RHS requires equilibration to avoid overflow.
+    let drives: Vec<_> = [[0., 0.], [1e308, 0.], [0., 1e308], [0., 0.]]
+        .map(|rhs| DVector::from_column_slice(&rhs))
+        .into();
+    counts();
+    let expected: Vec<_> = drives
+        .iter()
+        .map(|rhs| {
+            reference.rhs_mut().copy_from_slice(rhs.as_slice());
+            reference.solve().unwrap()
+        })
+        .collect();
+    let scalar_counts = counts();
+    assert!(scalar_counts.0 > 1);
+    let actual = matrix.fixed_dc().solve_batch(drives).unwrap();
+    assert_eq!(counts(), scalar_counts);
+    assert_eq!(actual, expected);
 }
