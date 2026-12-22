@@ -40,8 +40,15 @@ fn each_source_adds_its_constant_and_linear_terms() {
         ("E1 o 0 POLY(2) a 0 b 0 1 10", 21.),
         ("E1 o 0 POLY(1) a 0 0 3 0 0 0", 6.),
         ("E1 o 0 POLY(2) (a,0) (b,0) (1) ( 10 ) (-5e+0)", 6.),
-        // A node of that name on a plain card, 0 V here.
+        (
+            "E1 o 0 POLY(2) a 0 b 0 {{k}} '{k}' {k*{.1}}",
+            10. + 20. + 3.,
+        ),
+        // Nodes of that name on plain cards, 0 V here.
         ("E1 o 0 a poly (3)\nRP poly 0 1", 6.),
+        ("E1 o 0 a poly ((3))\nRP poly 0 1", 6.),
+        ("E1 o 0 a 0 max(3,poly)\n.param poly=1", 6.),
+        ("F1 0 o VM {max(3, poly)}\n.param poly=1", 6.),
         // Currents of 2 and 3 mA, into 1 kohm for the current outputs.
         ("G1 0 o POLY(2) a 0 b 0 1m 1m 2m", 9.),
         ("F1 0 o POLY(2) VM VN 1m 10 -5", 1. + 20. - 15.),
@@ -159,7 +166,15 @@ fn unsupported_polynomials_name_the_card_and_the_reason() {
         ("E1 o 0 POLY(1) a 0 1e-3e-2 1", "'1e-3e-2' in braces"),
         ("E1 o 0 POLY(1) a 0 10ke-5 1", "'10ke-5' in braces"),
         ("E1 o 0 POLY(1) a 0 {k}-{k} 1", "'{k}-{k}' in braces"),
+        ("E1 o 0 POLY(1) a 0 'k'-'k' 1", "''k'-'k'' in braces"),
         ("E1 o 0 x POLY(1) a 0 0 5", OUTPUTS),
+        ("E1 POLY(1) a 0 0 5", OUTPUTS),
+        // These would load as plain sources with nodes such as `(POLY(1)`.
+        ("E1 (o,0) (POLY(1) (a,0)) 0 5", OUTPUTS),
+        ("E1 (o,0) POLY=1 (a,0) 0 5", OUTPUTS),
+        ("E1 o 0 (POLY=1 (a,0) 5", OUTPUTS),
+        ("E1 (o,0) POLY 1 (a,0),0 5", OUTPUTS),
+        ("E1 o,0,POLY{1} a 0 0 5", OUTPUTS),
     ] {
         let deck = format!("* poly\n.param k=1\n{CONTROLS}{card}\nRL o 0 1k\n.op\n.end\n");
         let error = match SimulationSession::from_netlist_strict(&deck, "poly.cir") {
@@ -186,4 +201,14 @@ fn unsupported_polynomials_name_the_card_and_the_reason() {
         Err(error) => error.to_string(),
     };
     assert!(error.contains("X1.F1") && error.contains("VM"), "{error}");
+}
+
+#[test]
+fn deeply_nested_coefficients_are_an_error() {
+    for (open, close) in [("(", ")"), ("{", "}")] {
+        let [open, close] = [open, close].map(|c| c.repeat(100_000));
+        let card = format!("E1 o 0 POLY(1) a 0 {open}1{close} 5");
+        let deck = format!("* poly\nVA a 0 1\n{card}\nRL o 0 1k\n.op\n.end\n");
+        assert!(SimulationSession::from_netlist_strict(&deck, "poly.cir").is_err());
+    }
 }

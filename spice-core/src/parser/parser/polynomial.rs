@@ -11,8 +11,9 @@ const GROUPING: [char; 3] = ['(', ')', ','];
 
 impl NetlistParser<'_> {
     /// Find `POLY (` on an E, F, G or H card. Return the text before the
-    /// word and the text from the parenthesis on. Parentheses and commas
-    /// around the output nodes can touch the word.
+    /// word and the text after it. Parentheses and commas around the output
+    /// nodes can touch the word. A card that has them there would load as a
+    /// plain source with wrong nodes, so then the word needs no `(` after it.
     fn polynomial_operand(fields: &[&str]) -> Option<(String, String)> {
         if !fields
             .first()?
@@ -23,14 +24,18 @@ impl NetlistParser<'_> {
         let text = fields[1..].join(" ");
         let (start, operand) = text.char_indices().find_map(|(start, _)| {
             let word = text.get(start..start + 4)?;
-            let operand = text[start + 4..].trim_start();
-            let separate = text[..start].ends_with([' ', ')', ',']);
-            (separate && word.eq_ignore_ascii_case("POLY") && operand.starts_with('('))
-                .then_some((start, operand))
+            let (before, operand) = (&text[..start], text[start + 4..].trim_start());
+            let separate = start == 0 || before.ends_with([' ', '(', ')', ',']);
+            // Later fields can hold a gain such as `max(k,poly)`.
+            let mut nodes = before.split(' ').take(3);
+            (separate
+                && word.eq_ignore_ascii_case("POLY")
+                && (operand.starts_with('(') || nodes.any(|node| node.contains(GROUPING))))
+            .then_some((start, operand))
         })?;
         let outputs = text[..start].trim_end();
         // A plain card may end with a node `poly` and a gain in parentheses.
-        let gain = operand.find(')') == Some(operand.len() - 1);
+        let gain = !operand.trim_end_matches(')').contains(')');
         if gain && outputs.split(' ').count() == 3 && !outputs.contains(GROUPING) {
             return None;
         }
@@ -168,13 +173,24 @@ fn has_parameter(expression: &Expr) -> bool {
 
 /// A number, a parameter, or an expression in braces or quotes. Of bare
 /// arithmetic such as `10-5`, ngspice reads only the leading number.
-fn is_single_value(operand: &str) -> bool {
-    let inner = |open: char, close: char| operand.strip_prefix(open)?.strip_suffix(close);
-    if let Some(expression) = inner('{', '}').or_else(|| inner('\'', '\'')) {
-        return !expression.contains(['{', '}', '\'']);
+fn is_single_value(mut operand: &str) -> bool {
+    while let Some(value) = operand
+        .strip_prefix('(')
+        .and_then(|text| text.strip_suffix(')'))
+    {
+        operand = value.trim();
     }
-    if let Some(value) = inner('(', ')') {
-        return is_single_value(value.trim());
+    let inner = |open: char, close: char| operand.strip_prefix(open)?.strip_suffix(close);
+    if let Some(expression) = inner('{', '}') {
+        // The first brace must close at the end, unlike in `{a}-{b}`.
+        let mut depth = 0;
+        return expression.chars().all(|c| {
+            depth += i32::from(c == '{') - i32::from(c == '}');
+            depth >= 0
+        });
+    }
+    if let Some(expression) = inner('\'', '\'') {
+        return !expression.contains('\'');
     }
     let mut rest = operand.strip_prefix(['+', '-']).unwrap_or(operand);
     let number = rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
