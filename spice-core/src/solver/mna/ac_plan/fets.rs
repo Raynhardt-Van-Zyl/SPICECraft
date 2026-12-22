@@ -32,7 +32,19 @@ fn check_point(
     solution: &DVector<Complex64>,
 ) {
     let mut cold = MNAMatrixComplex::stamp_ac_operating_point(circuit, omega, state);
-    assert_eq!(solution.map(bits), cold.solve_ac().unwrap().map(bits));
+    let expected = cold.solve_ac().unwrap();
+    #[cfg(feature = "experimental-ac-scalar")]
+    let scalar = plan.scalar.is_some();
+    #[cfg(not(feature = "experimental-ac-scalar"))]
+    let scalar = false;
+    if scalar {
+        assert_eq!(solution.len(), expected.len());
+        for (x, y) in solution.iter().zip(expected.iter()) {
+            assert!((x - y).norm() < 1e-14);
+        }
+    } else {
+        assert_eq!(solution.map(bits), expected.map(bits));
+    }
     assert_eq!(plan.equations.rhs.map(bits), cold.eq.rhs.map(bits));
     let values = plan.coefficients(omega).unwrap();
     for (r, c, value) in plan.columns.ac_entries(&values) {
@@ -65,7 +77,14 @@ fn coincident_gate_capacitances_keep_separate_adds_and_share_one_pattern() {
             // DC runs on the caller. No worker should repeat symbolic LU.
             assert_eq!(
                 pool.take_factorization_counts(),
-                (0, if n >= 100 { 5 } else { 0 })
+                (
+                    0,
+                    if n >= 100 && !cfg!(feature = "experimental-ac-scalar") {
+                        5
+                    } else {
+                        0
+                    }
+                )
             );
             if let Some(plan) = plan {
                 assert_eq!(plan.reactive_slots.len(), branches);

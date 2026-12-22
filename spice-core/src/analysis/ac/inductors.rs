@@ -187,7 +187,7 @@ fn dc_short_and_overflow_preserve_the_first_cold_error_and_visitor_prefix() {
 }
 
 #[test]
-fn shared_windings_or_controlled_circuits_and_invalid_coils_keep_ordinary_stamping() {
+fn disjoint_windings_support_linear_controls_but_shared_or_invalid_coils_fall_back() {
     let mut circuit = bank(100, 2e-7);
     for value in [-L, f64::NAN, f64::INFINITY] {
         circuit.elements_mut()[0].set_value(value);
@@ -198,18 +198,21 @@ fn shared_windings_or_controlled_circuits_and_invalid_coils_keep_ordinary_stampi
         MutualInductor::new("K1", "L0", "L1", 0.5).with_mutual_inductance(0.5 * L),
     ));
     assert!(AcPlan::compile(&circuit).is_some());
-    for device in [
-        Box::new(MutualInductor::new("K2", "L2", "l1", -0.5).with_mutual_inductance(-0.5 * L))
-            as Box<dyn crate::circuit::Element>,
-        Box::new(VCCS::new("G1", 2, 0, 3, 0, 0.001)),
-    ] {
-        circuit.add_element(device);
-        assert!(AcPlan::compile(&circuit).is_none());
-        for row in ACAnalysis::new(1., 1000., 3).run(&circuit).unwrap() {
-            check_cold(&circuit, &row, row.frequency);
-        }
-        circuit.elements_mut().pop();
+    circuit.add_element(Box::new(VCCS::new("G1", 2, 0, 3, 0, 0.001)));
+    assert!(AcPlan::compile(&circuit).is_some());
+    for row in ACAnalysis::new(1., 1000., 3).run(&circuit).unwrap() {
+        check_cold(&circuit, &row, row.frequency);
     }
+    circuit.elements_mut().pop();
+
+    circuit.add_element(Box::new(
+        MutualInductor::new("K2", "L2", "l1", -0.5).with_mutual_inductance(-0.5 * L),
+    ));
+    assert!(AcPlan::compile(&circuit).is_none());
+    for row in ACAnalysis::new(1., 1000., 3).run(&circuit).unwrap() {
+        check_cold(&circuit, &row, row.frequency);
+    }
+    circuit.elements_mut().pop();
     circuit.add_element(Box::new(Inductor::new("l0", 1, 0, L)));
     assert!(AcPlan::compile(&circuit).is_none());
     let error = ACAnalysis::new(1., 1000., 3).run(&circuit).unwrap_err();

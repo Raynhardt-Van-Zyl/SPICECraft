@@ -1,8 +1,10 @@
-//! One immutable sparse AC layout per sweep of native RLC networks and
-//! fixed-bias diodes, JFETs and MOS1 devices. Each run owns its layout.
+//! One immutable sparse AC layout per sweep of native RLC networks,
+//! linear controlled sources and supported fixed-bias semiconductors.
 
 #[cfg(test)]
 mod block_profile;
+#[cfg(test)]
+mod controlled;
 #[cfg(test)]
 mod diodes;
 #[cfg(test)]
@@ -11,13 +13,15 @@ mod fets;
 mod partition;
 #[cfg(test)]
 mod profile;
+#[cfg(feature = "experimental-ac-scalar")]
+mod scalar;
 
 use super::{matrix::solve_ac_verified, real_residual::AcSystem, MNAMatrixComplex, SolverConfig};
 use crate::{
     circuit::{
         elements::{
             Capacitor, CurrentSource, Diode, Inductor, Mosfet, MutualInductor, Resistor,
-            VoltageSource, JFET,
+            VoltageSource, CCCS, CCVS, JFET, VCCS, VCVS,
         },
         Circuit, ElementState,
     },
@@ -32,6 +36,8 @@ use std::any::TypeId;
 pub(crate) struct AcPlan {
     pub(crate) equations: ComplexEquationSystem,
     columns: CachedSymbolic,
+    #[cfg(feature = "experimental-ac-scalar")]
+    scalar: Option<scalar::ScalarPlan>,
     base: Vec<Complex64>,
     // Slot and signed coefficient of jω in the stamped matrix.
     reactive_slots: Vec<(usize, f64)>,
@@ -83,8 +89,25 @@ impl AcPlan {
         let mut coupled = false;
         for (id, element) in circuit.elements().iter().enumerate() {
             let kind = element.as_ref().type_id();
-            if kind == TypeId::of::<VoltageSource>() {
+            // Linear E/F/G/H stamps are frequency independent. Leave the
+            // unnamed resistive sense models on the ordinary path. The
+            // checked zero-frequency stamp resolves all named controls
+            // against the complete branch registry, including forward refs.
+            if kind == TypeId::of::<VoltageSource>() || kind == TypeId::of::<VCVS>() {
                 nodes += 1;
+            } else if kind == TypeId::of::<CCVS>() {
+                element
+                    .as_any()
+                    .downcast_ref::<CCVS>()?
+                    .sense_source_name
+                    .as_ref()?;
+                nodes += 1;
+            } else if kind == TypeId::of::<CCCS>() {
+                element
+                    .as_any()
+                    .downcast_ref::<CCCS>()?
+                    .sense_source_name
+                    .as_ref()?;
             } else if kind == TypeId::of::<Capacitor>() {
                 let cap = element.as_any().downcast_ref::<Capacitor>()?;
                 if cap.value != 0. && cap.node_p != cap.node_n {
@@ -145,7 +168,10 @@ impl AcPlan {
                     return None;
                 }
                 add_storage(&mut reactive, m.ac_capacitances(body))?;
-            } else if kind != TypeId::of::<Resistor>() && kind != TypeId::of::<CurrentSource>() {
+            } else if kind != TypeId::of::<Resistor>()
+                && kind != TypeId::of::<CurrentSource>()
+                && kind != TypeId::of::<VCCS>()
+            {
                 return None;
             }
         }
@@ -265,6 +291,8 @@ impl AcPlan {
         let columns = CachedSymbolic::for_columns(nodes, starts, rows).ok()?;
         Some(Self {
             equations,
+            #[cfg(feature = "experimental-ac-scalar")]
+            scalar: scalar::ScalarPlan::compile(columns.pattern()),
             columns,
             base,
             reactive_slots,
@@ -302,6 +330,15 @@ impl AcPlan {
             plan: self,
             values: &values,
         };
+        #[cfg(feature = "experimental-ac-scalar")]
+        if let Some(scalar) = &self.scalar {
+            // A failed shortcut must never replace an ordinary solution or
+            // diagnostic. This includes a pivot that vanished at this point.
+            if let Ok(solution) = scalar.solve(&point) {
+                return Ok(solution);
+            }
+        }
+
         // The structural pattern includes reactive slots even at DC. Factoring
         // explicit zeros can change the ordering and move a floating common
         // mode. Match the ordinary solver's active coordinates exactly when
@@ -335,4 +372,15 @@ impl AcSystem for Point<'_> {
         // The compiled layout already traverses columns in order.
         self.sparse_entries()
     }
+}
+
+// Normalize before complex division so squaring the pivot neither
+// overflows nor underflows. Callers exclude zero pivots.
+#[cfg(any(test, feature = "experimental-ac-scalar"))]
+fn divide(rhs: Complex64, pivot: Complex64) -> Complex64 {
+    if pivot.im == 0. {
+        return rhs / pivot.re;
+    }
+    let scale = pivot.re.abs().max(pivot.im.abs());
+    (rhs / scale) / (pivot / scale)
 }

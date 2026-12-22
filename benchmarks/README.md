@@ -4,11 +4,15 @@ The [sparse worker study](sparse_workers.md) checks global and private
 thread starts and measures dense coupling alongside independent loads.
 The [first CPU measurements](baseline.md) include wins and regressions.
 For the compiled path see [AC layout, solver phases and workspace](ac_layout.md).
+The [opt-in triangular AC solver](ac_scalar.md) includes full CLI measurements
+for independent and coupled stages and documents cross-build tolerances.
 The [partition experiment](ac_partitions.md) measures independent solves within one frequency.
 The [diode AC comparison](diode_ac.md) checks terminal phasors and signed
 supply currents against an independent junction calculation.
 The [JFET and MOS1 study](fet_ac.md) checks the gain of every amplifier
 and the signed currents of all three shared voltage sources.
+The [controlled-source study](controlled_ac.md) checks E, F, G and H
+amplifier stages with reactive loads and forward current references.
 Use [dc_source.py](dc_source.py) to compare fixed-matrix sweeps against
 independent operating points. The [probe comparison](#selected-ac-probes)
 checks output fidelity and process memory on a long AC grid.

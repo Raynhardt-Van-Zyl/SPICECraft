@@ -15,6 +15,8 @@ categories.workspace = true
 experimental-dc-batch = []
 # Restore faer's internal parallelism, which can start the global Rayon pool.
 parallel-faer = ["faer/rayon"]
+# Verified scalar substitution on triangular compiled AC sweeps can round differently from LU.
+experimental-ac-scalar = []
 
 [dependencies]
 nalgebra.workspace = true

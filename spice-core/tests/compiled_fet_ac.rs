@@ -1,5 +1,8 @@
 //! Loaded common-source stages at the sparse AC threshold. The only
 //! frequency-dependent stamps come from the transistors themselves.
+#[path = "common/ac_comparison.rs"]
+mod comparison;
+use comparison::same;
 use num_complex::Complex64 as C;
 use spice_core::{
     analysis::{ACResult, DCAnalysis},
@@ -125,7 +128,7 @@ fn check(device: Device) {
     let request = AnalysisRequest::infer_from_specs(session.analyses());
     let circuit = session.circuit();
     let (_, bias) = DCAnalysis::new().operating_point_state(circuit).unwrap();
-    let reference = [0., 1e6, 2e6, 3e6, 4e6].map(|frequency| {
+    let mut reference = [0., 1e6, 2e6, 3e6, 4e6].map(|frequency| {
         let omega = TAU * frequency;
         let mut matrix = MNAMatrixComplex::stamp_ac_operating_point(circuit, omega, &bias);
         assert_eq!(matrix.eq.num_nodes, 100);
@@ -137,27 +140,23 @@ fn check(device: Device) {
             branch_currents: matrix.branch_current_solution(&solution),
         }
     });
-    let same = |i: usize, point: &ACResult| {
-        let cold = &reference[i];
-        assert_eq!(point.frequency, cold.frequency);
-        assert_eq!(point.omega, cold.omega);
-        assert_eq!(point.voltages, cold.voltages);
-        assert_eq!(point.branch_currents, cold.branch_currents);
-    };
     for workers in [1, 4] {
         session.set_sweep_workers(workers).unwrap();
         let RunOutput::Ac { results, .. } = session.run(request.clone()).unwrap() else {
             panic!("expected AC sweep");
         };
         assert_eq!(results.len(), reference.len());
-        for (i, point) in results.iter().enumerate() {
-            same(i, point);
+        if workers == 1 && cfg!(feature = "experimental-ac-scalar") {
+            comparison::check_scalar_reference(&results, &mut reference);
+        }
+        for (point, expected) in results.iter().zip(&reference) {
+            same(point, expected);
             check_response(&session, point, device);
         }
         let mut seen = 0;
         let flow = session
             .visit_ac(request.clone(), |point| {
-                same(seen, &point);
+                same(&point, &reference[seen]);
                 seen += 1;
                 Ok(Continue(()))
             })

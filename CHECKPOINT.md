@@ -20,6 +20,7 @@ target/release/spicecraft --strict --workers 4 spice-core/examples/sensor_charge
 python3 benchmarks/sweeps.py --smoke
 python3 workflows/rc_lowpass/rc_lowpass.py --workers 4 --svg target/rc-lowpass.svg
 python3 workflows/divider_yield/divider_yield.py --workers 4
+python3 workflows/winding_study/winding_study.py --sweep-minimum
 ```
 
 In an existing checkout, inspect local changes and any newer commits first.
@@ -30,10 +31,10 @@ should count 723 of 1,024 trials at or below 5.1 V.
 
 ## Verified integration checkpoint
 
-At [673e168](https://github.com/Raynhardt-Van-Zyl/SPICECraft/tree/673e168aed196490804cf971f0b14afa5cdb8afb)
+At [84e50f6](https://github.com/Raynhardt-Van-Zyl/SPICECraft/tree/84e50f65ad902c82e2ef3994cee0e793c5f80ca0)
 the preview includes the engine work through
-[#104](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/104).
-The local run passed 1,424 ordinary checks including doctests and
+[#111](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/111).
+The local run passed 1,453 ordinary checks including doctests and
 131 ngspice tests with 2,856 scalar comparisons. The 31 bundled decks
 produced identical CSV under default settings, strict serial execution
 and strict execution with four workers. The Python RC client reproduced
@@ -57,15 +58,29 @@ For a coupled winding startup check, run the
 `startup_at_minimum=true`. The flag means that the first accepted step
 skipped an error estimate at the lower bound. For the much tighter
 `k=0.9999` case the [waveform comparison](benchmarks/passive_mutual.md)
-shows why the minimum can dominate the error.
+shows why the minimum can dominate the error. In the [2 µs study](workflows/winding_study)
+the 20 ps minimum gave 7.301 mV peak error. With `--tran-min-step 1e-13`,
+the same 20 ns step request gave 0.868 µV and 2,123 accepted intervals.
+Check both coupling polarities. The errors apply at saved samples only.
 
-The following checks compare the opt-in sparse DC feature, the local
-model scope example and an original solver against the compiled diode
-plan. Use a separate baseline binary as described in the
+The compiled sparse layout now includes [JFET and MOS1](benchmarks/fet_ac.md)
+and [linear controlled sources](benchmarks/controlled_ac.md). The
+[block triangular experiment](benchmarks/ac_partitions.md) remains
+test-only. With the opt-in [scalar feature](benchmarks/ac_scalar.md),
+a fully triangular system can skip numerical LU after checking the
+pivots and the solved equations. The 256-stage amplifier benefited at one
+worker. Smaller circuits showed mixed results. The feature can change the
+last bits. Keep the default build as the reference and check every phasor
+with `--compare-phasors` for that experiment.
+
+The following checks exercise the optional DC and AC solvers and local
+model scope, then compare the original and compiled diode plans. Use a separate baseline binary as described in the
 [diode benchmark](benchmarks/diode_ac.md).
 
 ```sh
 cargo test --locked --features experimental-dc-batch --test integration_dc_source_reuse
+cargo test --locked --features experimental-ac-scalar --lib --test compiled_fet_ac --test compiled_diode_ac
+python3 -B -m unittest discover -s benchmarks -p test_ac_compare.py
 target/release/spicecraft --strict spice-core/tests/dialect/v1/local-shadow.cir
 python3 -B benchmarks/diode_ac.py --baseline ../ac-before/target/release/spicecraft \
   --candidate target/release/spicecraft --pairs 2
@@ -87,7 +102,7 @@ git log --first-parent --oneline -8
 | [Strict import](DIALECT.md) | Opt in with `--strict`. The versioned matrix covers local model shadowing, binding and wrong-type rejection. | Add a runnable deck to the matrix when changing model or hierarchy behavior. Compare typed and text input. |
 | [Sparse AC](benchmarks/ac_layout.md) | The caller builds a plan once for eligible circuits including [biased diodes](benchmarks/diode_ac.md). Workers share columns and symbolic analysis, with private numeric state. Custom stamps stay on the caller. | Compare fresh, compiled and parallel phasors and branch currents, including DC where active entries disappear. Extend the checked factor fill replay to meshes and different sparse orderings. |
 | [DC and transfer](ANALYSES.md#dc-operating-point-and-sweeps) | Reuse factors only when the matrix stays fixed. [Block solves](benchmarks/dc_batch.md) remain opt-in. The [real residual](benchmarks/real_residual.md) uses a guarded single pass and falls back for extreme exponents. | Keep cold-solve, singularity and source-restoration tests alongside optimizations. |
-| [Transient integration](ANALYSES.md#transient-and-spectral-analyses) | Adaptive UIC startup checks eligible passive networks including [winding pairs](benchmarks/passive_mutual.md). [Step counts](ANALYSES.md#transient-step-statistics) expose private work and rejection. | Quantify step floor effects and extend coverage to stiff switching. Keep exact phase, energy and step count comparisons. |
+| [Transient integration](ANALYSES.md#transient-and-spectral-analyses) | Adaptive UIC startup checks eligible passive networks including [winding pairs](benchmarks/passive_mutual.md). [Step counts](ANALYSES.md#transient-step-statistics) expose private work and rejection. | Compare [minimum step refinements](workflows/winding_study) and extend coverage to stiff switching. Keep exact phase, energy and step count comparisons. |
 | [Sparse transient reuse](benchmarks/transient_sparse.md) | Stamp every trial. Reuse numeric LU only for identical coordinates and coefficient bits. | Measure the cost of comparing changed matrices. Check rollback, scaled solves and peak live factors. |
 | [Seeded Monte Carlo](ANALYSES.md#seeded-monte-carlo) | Prepared sessions reuse private circuits per worker job. Draws, summary statistics and earliest errors follow input order. | Check replay when adding device types, distributions or a different scheduler. Preserve unsigned seed precision and signed voltage thresholds. |
 | [Ordered outputs](ANALYSES.md#sweep-workers) | AC and transient visitors can stop early. Previous callbacks remain observable on cancellation or error. | Check long sweeps for memory growth, partial output and deterministic failure order. |
