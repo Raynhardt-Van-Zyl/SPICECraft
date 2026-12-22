@@ -66,11 +66,7 @@ impl BehavioralSignal {
                 });
         }
 
-        let (is_current, expr_text) = match spec.split_once('=') {
-            Some((kind, value)) if kind.trim().eq_ignore_ascii_case("I") => (true, value),
-            Some((kind, value)) if kind.trim().eq_ignore_ascii_case("V") => (false, value),
-            _ => (false, spec),
-        };
+        let (is_current, expr_text) = Self::split_assignment(spec);
         let expression = parse_behavioral_checked(expr_text.trim())
             .map_err(|error| SpicError::Parse(error.to_string()))?
             .ok_or_else(|| {
@@ -91,6 +87,16 @@ impl BehavioralSignal {
         } else {
             Self::Voltage(expression)
         })
+    }
+
+    /// Return whether this card drives current and the expression text.
+    /// Bare expressions and the legacy DC form both drive voltage.
+    pub(super) fn split_assignment(spec: &str) -> (bool, &str) {
+        match spec.split_once('=') {
+            Some((kind, value)) if kind.trim().eq_ignore_ascii_case("I") => (true, value),
+            Some((kind, value)) if kind.trim().eq_ignore_ascii_case("V") => (false, value),
+            _ => (false, spec),
+        }
     }
 
     pub(super) fn bind_references(
