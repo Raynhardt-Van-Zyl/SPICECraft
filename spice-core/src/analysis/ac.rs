@@ -2,7 +2,7 @@ use crate::analysis::{ACResult, DCAnalysis, SweepExecutor};
 use crate::circuit::{Circuit, ElementType};
 use crate::solver::{mna::AcPlan, MNAMatrixComplex, SparseSolver};
 use crate::{Result, SpicError};
-use std::f64::consts::TAU;
+use std::{f64::consts::TAU, ops::ControlFlow};
 
 const MAX_POINTS: usize = 1_000_000;
 
@@ -59,7 +59,7 @@ impl ACAnalysis {
         Ok(())
     }
 
-    pub(super) fn frequencies(&self) -> Result<Vec<f64>> {
+    pub(crate) fn frequencies(&self) -> Result<Vec<f64>> {
         self.validate_bounds()?;
         if self.num_points > 1 && self.start_freq == self.end_freq {
             return Err(SpicError::Analysis(
@@ -96,7 +96,7 @@ impl ACAnalysis {
     // Standard DEC/OCT cards specify how many steps fit in a factor of 10/2.
     // Generate each interval from its own anchor, without stretching a partial
     // interval to hit an off-grid stop or accumulating roundoff across steps.
-    pub(super) fn interval_frequencies(&self) -> Result<Vec<f64>> {
+    pub(crate) fn interval_frequencies(&self) -> Result<Vec<f64>> {
         self.validate_bounds()?;
         let base: f64 = match self.sweep_mode {
             ACSweepMode::Decade => 10.0,
@@ -178,8 +178,21 @@ impl ACAnalysis {
         frequencies: Vec<f64>,
         executor: &SweepExecutor,
     ) -> Result<Vec<ACResult>> {
-        let bias = ac_bias(circuit)?;
         let mut results = Vec::with_capacity(frequencies.len());
+        let _ = Self::visit_frequencies(circuit, frequencies, executor, |point| {
+            results.push(point);
+            Ok(ControlFlow::Continue(()))
+        })?;
+        Ok(results)
+    }
+
+    pub(crate) fn visit_frequencies(
+        circuit: &Circuit,
+        frequencies: Vec<f64>,
+        executor: &SweepExecutor,
+        visit: impl FnMut(ACResult) -> Result<ControlFlow<()>>,
+    ) -> Result<ControlFlow<()>> {
+        let bias = ac_bias(circuit)?;
         let context = |frequency, error| match error {
             SpicError::Analysis(reason) => {
                 SpicError::Analysis(format!("AC at {frequency} Hz: {reason}"))
@@ -190,9 +203,9 @@ impl ACAnalysis {
             if let Some(plan) = AcPlan::compile(circuit) {
                 // The plan owns no device trait objects. Share only its
                 // immutable columns, branch layout and symbolic analysis.
-                executor.map_into_with_state(
+                return executor.visit_with_state(
                     frequencies.into_iter(),
-                    &mut results,
+                    visit,
                     |workspace: &mut SparseSolver, frequency| {
                         let omega = TAU * frequency;
                         let solution = plan
@@ -205,8 +218,7 @@ impl ACAnalysis {
                             branch_currents: plan.equations.branch_current_solution(&solution),
                         })
                     },
-                )?;
-                return Ok(results);
+                );
             }
         }
         // Keep custom stamping on the caller and bound live matrices to one batch.
@@ -219,9 +231,9 @@ impl ACAnalysis {
             };
             (frequency, omega, mna)
         });
-        executor.map_into_with_state(
+        executor.visit_with_state(
             systems,
-            &mut results,
+            visit,
             |workspace: &mut SparseSolver, (frequency, omega, mut mna)| {
                 let solution = mna
                     .solve_ac_with_workspace(workspace)
@@ -233,8 +245,7 @@ impl ACAnalysis {
                     branch_currents: mna.branch_current_solution(&solution),
                 })
             },
-        )?;
-        Ok(results)
+        )
     }
 }
 

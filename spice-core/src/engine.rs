@@ -25,10 +25,10 @@ pub use values::{
 
 use crate::{
     analysis::{
-        measure::BranchTraces, ACAnalysis, DCAnalysis, DCSweepAnalysis, DistortionAnalysis,
-        FourierAnalysis, MonteCarloAnalysis, NoiseAnalysis, ParamSweepAnalysis, PoleZeroAnalysis,
-        SensitivityAnalysis, SweepExecutor, TransferFunctionAnalysis, TransientAnalysis,
-        TransientStartup, WorstCaseAnalysis,
+        measure::BranchTraces, ACAnalysis, ACResult, DCAnalysis, DCSweepAnalysis,
+        DistortionAnalysis, FourierAnalysis, MonteCarloAnalysis, NoiseAnalysis, ParamSweepAnalysis,
+        PoleZeroAnalysis, SensitivityAnalysis, SweepExecutor, TransferFunctionAnalysis,
+        TransientAnalysis, TransientStartup, WorstCaseAnalysis,
     },
     circuit::Circuit,
     export::{CsvExporter, RawFileWriter},
@@ -36,6 +36,8 @@ use crate::{
     parser::{parse_prepared_netlist, parse_prepared_netlist_strict, ControlBlock, ParsedNetlist},
     Result, SpicError,
 };
+
+use std::ops::ControlFlow;
 
 pub struct SimulationSession {
     circuit: Circuit,
@@ -219,6 +221,75 @@ impl SimulationSession {
             stop_time,
             result,
         })
+    }
+
+    /// Visit verified AC points in frequency order without retaining a trace.
+    ///
+    /// Accepts [`AnalysisRequest::Ac`] and [`AnalysisRequest::AcPerInterval`].
+    /// Use [`AnalysisRequest::infer_from_specs`] on [`Self::analyses`] to
+    /// select a deck's AC grid. This method does not run reports or exports.
+    ///
+    /// Each callback runs on the caller thread, even with multiple workers.
+    /// Return `Ok(ControlFlow::Continue(()))` to proceed, `Ok(ControlFlow::Break(()))`
+    /// to cancel, or an error to fail. A break is returned to the caller.
+    /// Already delivered points are observable on later failure or cancellation.
+    /// A parallel batch may already have solved up to `workers - 1` further
+    /// frequencies. The engine retains the frequency grid and a single batch
+    /// of results. Use [`Self::run`] for an all-or-error result.
+    ///
+    /// Stop at the first sampled frequency below half power for a 1 V drive.
+    ///
+    /// ```
+    /// use spice_core::engine::{AnalysisRequest, SimulationSession};
+    /// use std::ops::ControlFlow::{Break, Continue};
+    ///
+    /// let mut session = SimulationSession::from_netlist(
+    ///     "V1 in 0 AC 1\nR1 in out 1k\nC1 out 0 1u\n.AC LIN 1000 1 1000"
+    /// )?;
+    /// session.set_sweep_workers(4)?;
+    /// let output = session.circuit().get_node_index("out").unwrap() - 1;
+    /// let request = AnalysisRequest::infer_from_specs(session.analyses());
+    /// let mut below = None;
+    /// let status = session.visit_ac(request, |point| {
+    ///     if point.voltages[output].norm_sqr() < 0.5 {
+    ///         below = Some(point.frequency);
+    ///         return Ok(Break(()));
+    ///     }
+    ///     Ok(Continue(()))
+    /// })?;
+    /// assert_eq!(status, Break(()));
+    /// assert_eq!(below, Some(160.0));
+    /// # Ok::<_, spice_core::SpicError>(())
+    /// ```
+    pub fn visit_ac(
+        &self,
+        request: AnalysisRequest,
+        visit: impl FnMut(ACResult) -> Result<ControlFlow<()>>,
+    ) -> Result<ControlFlow<()>> {
+        let grid = match request {
+            AnalysisRequest::Ac {
+                start,
+                stop,
+                points,
+                sweep_mode,
+            } => ACAnalysis::new(start, stop, points)
+                .with_sweep_mode(sweep_mode)
+                .frequencies()?,
+            AnalysisRequest::AcPerInterval {
+                start,
+                stop,
+                points_per_interval,
+                sweep_mode,
+            } => ACAnalysis::new(start, stop, points_per_interval)
+                .with_sweep_mode(sweep_mode)
+                .interval_frequencies()?,
+            _ => {
+                return Err(SpicError::Analysis(
+                    "visit_ac requires an explicit AC request".into(),
+                ))
+            }
+        };
+        ACAnalysis::visit_frequencies(&self.circuit, grid, &self.sweep_executor, visit)
     }
 
     pub fn run(&mut self, request: AnalysisRequest) -> Result<RunOutput> {
