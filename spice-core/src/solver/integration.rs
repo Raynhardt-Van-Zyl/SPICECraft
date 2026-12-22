@@ -49,6 +49,16 @@ impl Companion {
 }
 
 impl IntegrationHistory {
+    // An unchanged voltage or current alone may hide a nonzero derivative.
+    // Never apply this passive shortcut to semiconductor charge histories.
+    pub(crate) fn passive_storage_unchanged(&self) -> bool {
+        let idle = |s: &Sample| s.previous == s.older && s.conjugate == 0.;
+        self.capacitors
+            .iter()
+            .all(|(key, s)| matches!(key, CapacitorKey::Discrete(_)) && idle(s))
+            && self.inductors.values().all(idle)
+    }
+
     fn companion(&self, value: f64, dt: f64, old: Sample) -> Companion {
         let base = value / dt;
         // Begin with backward Euler because neither a derivative nor a second
