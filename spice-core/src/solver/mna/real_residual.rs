@@ -143,6 +143,10 @@ pub(super) fn verify_candidate(
 pub(super) trait AcSystem {
     fn rhs(&self) -> &DVector<Complex64>;
     fn sparse_entries(&self) -> impl Iterator<Item = (usize, usize, Complex64)> + '_;
+
+    fn correction_entries(&self) -> impl Iterator<Item = (usize, usize, Complex64)> + '_ {
+        in_column_order(self.sparse_entries())
+    }
 }
 
 impl AcSystem for ComplexEquationSystem {
@@ -236,7 +240,23 @@ fn recover_constraints<T: Copy + PartialEq>(
     changed
 }
 
-fn residual_rows(equations: &EquationSystem, solution: &DVector<f64>) -> Result<Vec<RowResidual>> {
+// A correction becomes the next solve's RHS. Even compensated sums can lose
+// different low bits in different hash table orders. Each row has at most
+// one entry per column, so sorting by column fixes the order within every
+// row. Only pay for this when the original candidate needs refinement.
+fn in_column_order<T>(
+    entries: impl Iterator<Item = (usize, usize, T)>,
+) -> impl Iterator<Item = (usize, usize, T)> {
+    let mut entries: Vec<_> = entries.collect();
+    entries.sort_unstable_by_key(|&(_, column, _)| column);
+    entries.into_iter()
+}
+
+fn residual_rows(
+    equations: &EquationSystem,
+    solution: &DVector<f64>,
+    terms: impl Iterator<Item = (usize, usize, f64)>,
+) -> Result<Vec<RowResidual>> {
     let n = equations.num_nodes;
     if equations.rhs.len() != n || solution.len() != n {
         return Err(SpicError::Solver(format!(
@@ -287,7 +307,7 @@ fn residual_rows(equations: &EquationSystem, solution: &DVector<f64>) -> Result<
             row.add(mantissa, exponent);
         }
     }
-    for (row, column, coefficient) in equations.sparse_entries() {
+    for (row, column, coefficient) in terms {
         if let Some((value, exponent)) = values[column] {
             if coefficient != 0.0 {
                 let (coefficient, coefficient_exponent) = binary_parts(coefficient);
@@ -306,7 +326,8 @@ pub(super) fn correction_rhs(
     equations: &EquationSystem,
     solution: &DVector<f64>,
 ) -> Option<DVector<f64>> {
-    let rows = residual_rows(equations, solution).ok()?;
+    let terms = in_column_order(equations.sparse_entries());
+    let rows = residual_rows(equations, solution, terms).ok()?;
     let mut rhs = DVector::zeros(rows.len());
     for (value, row) in rhs.iter_mut().zip(rows) {
         *value = row.unscaled()?;
@@ -315,7 +336,7 @@ pub(super) fn correction_rhs(
 }
 
 fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Result<()> {
-    let rows = residual_rows(equations, solution)?;
+    let rows = residual_rows(equations, solution, equations.sparse_entries())?;
     // Both sides of |b - Ax| <= tolerance * (|b| + sum |A_ij x_j|) have
     // been divided by the same power of two in each row.
     if let Some(row) = rows.iter().position(|row| !row.is_small()) {
@@ -332,6 +353,7 @@ fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Result<()> {
 fn ac_residual_rows(
     equations: &impl AcSystem,
     solution: &DVector<Complex64>,
+    terms: impl Iterator<Item = (usize, usize, Complex64)>,
 ) -> Result<Vec<[RowResidual; 2]>> {
     if solution.len() != equations.rhs().len() || solution.iter().any(|value| !value.is_finite()) {
         return Err(SpicError::Solver(
@@ -358,7 +380,7 @@ fn ac_residual_rows(
         }
     }
 
-    // Expand b - Ax in the original order. Multiply normalized mantissas
+    // Expand b - Ax in the supplied order. Multiply normalized mantissas
     // only, so products outside the binary64 range can still cancel.
     let parts = |v: f64| (v != 0.).then(|| binary_parts(v));
     for ([real, imag], b) in rows.iter_mut().zip(equations.rhs()) {
@@ -370,7 +392,7 @@ fn ac_residual_rows(
             imag.add(m, e);
         }
     }
-    for (row, column, a) in equations.sparse_entries() {
+    for (row, column, a) in terms {
         let [real, imag] = &mut rows[row];
         let x = solution[column];
         let (ar, ai) = (parts(a.re), parts(a.im));
@@ -395,7 +417,7 @@ pub(super) fn ac_correction_rhs(
     equations: &impl AcSystem,
     solution: &DVector<Complex64>,
 ) -> Option<DVector<Complex64>> {
-    let rows = ac_residual_rows(equations, solution).ok()?;
+    let rows = ac_residual_rows(equations, solution, equations.correction_entries()).ok()?;
     let mut rhs = DVector::zeros(rows.len());
     for (value, [real, imag]) in rhs.iter_mut().zip(rows) {
         *value = Complex64::new(real.unscaled()?, imag.unscaled()?);
@@ -404,7 +426,7 @@ pub(super) fn ac_correction_rhs(
 }
 
 fn verify_ac(equations: &impl AcSystem, solution: &DVector<Complex64>) -> Result<()> {
-    let rows = ac_residual_rows(equations, solution)?;
+    let rows = ac_residual_rows(equations, solution, equations.sparse_entries())?;
     for (row, [real, imag]) in rows.iter().enumerate() {
         let residual = (real.sum + real.correction).abs() + (imag.sum + imag.correction).abs();
         if residual > RELATIVE_TOLERANCE * (real.magnitude + imag.magnitude) {
@@ -423,6 +445,23 @@ mod ac_parity;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refinement_retains_a_tiny_residual_across_entry_permutations() {
+        // If the two large pairs are interleaved, adding 1e-40 to the
+        // 1e-20 already in the compensation term loses the entire residual.
+        let x = DVector::from_vec(vec![1., -1., 1e-20, -1e-20, 1e-40]);
+        let mut equations = EquationSystem::new(x.len());
+        for column in 0..x.len() {
+            equations.add_matrix(0, column, -1.);
+        }
+        for order in [[0, 1, 2, 3, 4], [0, 2, 4, 3, 1], [1, 3, 4, 2, 0]] {
+            let terms = order.into_iter().map(|column| (0, column, -1.));
+            let rows = residual_rows(&equations, &x, in_column_order(terms)).unwrap();
+            assert_eq!(rows[0].unscaled(), Some(1e-40));
+        }
+        assert_eq!(correction_rhs(&equations, &x).unwrap()[0], 1e-40);
+    }
 
     #[test]
     fn physical_balance_uses_the_scale_of_each_finite_row() {
