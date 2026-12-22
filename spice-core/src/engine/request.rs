@@ -1,4 +1,4 @@
-use super::{ac_sweep_mode, ParameterSweepKind, TransientMeasurementRequest};
+use super::{ac_sweep_mode, ParameterSweepKind, SimulationSession, TransientMeasurementRequest};
 use crate::{
     analysis::{ACSweepMode, TransientAnalysis, TransientStartup, WindowType},
     netlist::{AnalysisSpec, DcSweepRange, DistortionSweep, VoltageNoiseSweep},
@@ -159,21 +159,21 @@ pub(super) struct TransientRun {
     pub startup: TransientStartup,
 }
 
-impl AnalysisRequest {
-    pub(super) fn transient_run(&self) -> crate::Result<TransientRun> {
+impl SimulationSession {
+    pub(super) fn transient_run(&self, request: &AnalysisRequest) -> crate::Result<TransientRun> {
         use TransientStartup::{OperatingPoint, UseInitialConditions, Zero};
-        let (step, stop, start, max_step, startup) = match *self {
-            Self::Transient {
+        let (step, stop, start, max_step, startup) = match *request {
+            AnalysisRequest::Transient {
                 time_step,
                 stop_time,
             } => (time_step, stop_time, 0., None, Zero),
-            Self::TransientWindow {
+            AnalysisRequest::TransientWindow {
                 time_step,
                 stop_time,
                 start_time,
                 max_step,
             } => (time_step, stop_time, start_time, max_step, Zero),
-            Self::TransientDeck {
+            AnalysisRequest::TransientDeck {
                 time_step,
                 stop_time,
                 start_time,
@@ -197,13 +197,15 @@ impl AnalysisRequest {
             }
         };
         Ok(TransientRun {
-            analysis: TransientAnalysis::new(stop, step),
+            analysis: self.transient_analysis(stop, step)?,
             start,
             max_step,
             startup,
         })
     }
+}
 
+impl AnalysisRequest {
     pub fn infer_from_specs(specs: &[AnalysisSpec]) -> Self {
         for spec in specs {
             match spec {

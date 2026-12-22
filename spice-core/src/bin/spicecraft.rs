@@ -19,7 +19,8 @@ use std::{
 
 const HELP: &str = "\
 Usage: spicecraft [--strict] [--workers N] [--ac-probe EXPR]... <netlist.cir | ->
-       spicecraft [--strict] [--workers N] [--tran-stats] [--tran-probe EXPR]... <netlist.cir | ->
+       spicecraft [--strict] [--workers N] [--tran-min-step SECONDS]
+                  [--tran-stats] [--tran-probe EXPR]... <netlist.cir | ->
        spicecraft [--strict] [--workers N] --monte-carlo NODE --runs N
                   --tolerance FRACTION --seed U64 [--upper-limit VOLTS] <netlist.cir | ->
 
@@ -40,8 +41,10 @@ Set --runs from 1 to 1000000, --tolerance to a nonnegative fraction
 
 Repeat --ac-probe EXPR for AC columns such as V(out), VP(out) or IR(V1).
 Repeat --tran-probe EXPR for transient V(out), V(in,out) or I(V1).
-Use --tran-stats to print step counts to stderr for a single .TRAN
-with or without selected columns. Keep reports in a separate run.
+Use --tran-min-step SECONDS to lower the default minimum step, preserving
+the requested TSTEP and maximum. Supply positive seconds such as 1e-13.
+Use --tran-stats to print step counts to stderr. Both options require
+one .TRAN without reports and work with or without selected columns.
 Use one probe mode with one matching analysis and no reports.
 CSV rows stream in order. A late error can leave partial output.
 
@@ -82,6 +85,7 @@ struct Request<'a> {
     ac_probes: Vec<&'a str>,
     tran_probes: Vec<&'a str>,
     tran_stats: bool,
+    tran_min_step: Option<f64>,
     study: Option<TrialStudy<'a>>,
 }
 
@@ -167,6 +171,7 @@ impl<'a> Request<'a> {
                     | b"--ac-probe"
                     | b"--tran-probe"
                     | b"--tran-stats"
+                    | b"--tran-min-step"
                     | b"--monte-carlo"
                     | b"--runs"
                     | b"--seed"
@@ -180,6 +185,7 @@ impl<'a> Request<'a> {
         let mut ac_probes = Vec::new();
         let mut tran_probes = Vec::new();
         let mut tran_stats = false;
+        let mut tran_min_step = None;
         let mut strict = false;
         let mut workers = None;
         let mut options = options.iter();
@@ -187,6 +193,18 @@ impl<'a> Request<'a> {
             match option.to_str() {
                 Some("--strict") if !strict => strict = true,
                 Some("--tran-stats") if !tran_stats => tran_stats = true,
+                Some("--tran-min-step") => {
+                    if tran_min_step.is_some() {
+                        return Err("spicecraft: duplicate option --tran-min-step".into());
+                    }
+                    let seconds = options
+                        .next()
+                        .and_then(|arg| arg.to_str())
+                        .and_then(|value| value.parse::<f64>().ok())
+                        .filter(|value| value.is_finite() && *value > 0.)
+                        .ok_or("spicecraft: --tran-min-step requires finite positive seconds")?;
+                    tran_min_step = Some(seconds);
+                }
                 Some(flag @ ("--ac-probe" | "--tran-probe")) => {
                     let expr = options
                         .next()
@@ -226,6 +244,12 @@ impl<'a> Request<'a> {
                 _ => return Err(HELP.into()),
             }
         }
+        if tran_min_step.is_some() && (!ac_probes.is_empty() || trials.is_some()) {
+            return Err(
+                "spicecraft: --tran-min-step cannot be combined with AC probes or Monte Carlo"
+                    .into(),
+            );
+        }
         if tran_stats && (!ac_probes.is_empty() || trials.is_some()) {
             return Err(
                 "spicecraft: --tran-stats cannot be combined with AC probes or Monte Carlo".into(),
@@ -245,6 +269,7 @@ impl<'a> Request<'a> {
             ac_probes,
             tran_probes,
             tran_stats,
+            tran_min_step,
         })
     }
 }
@@ -304,6 +329,21 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
         return Err(io::Error::other(
             "the command does not execute .CONTROL blocks",
         ));
+    }
+    if let Some(minimum) = request.tran_min_step {
+        if !matches!(
+            session.analyses(),
+            [AnalysisSpec::Transient { .. }
+                | AnalysisSpec::TransientWindow { .. }
+                | AnalysisSpec::TransientUic { .. }]
+        ) {
+            return Err(io::Error::other(
+                "--tran-min-step requires one .TRAN analysis and no reports or sweeps",
+            ));
+        }
+        session
+            .set_transient_min_step(Some(minimum))
+            .map_err(io::Error::other)?;
     }
     session
         .set_sweep_workers(request.workers)
