@@ -31,11 +31,11 @@ should count 723 of 1,024 trials at or below 5.1 V.
 
 ## Verified integration checkpoint
 
-At [84e50f6](https://github.com/Raynhardt-Van-Zyl/SPICECraft/tree/84e50f65ad902c82e2ef3994cee0e793c5f80ca0)
+At [f97a2da](https://github.com/Raynhardt-Van-Zyl/SPICECraft/tree/f97a2da55cb575bf7a1b559e531eec666e52d06c)
 the preview includes the engine work through
-[#111](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/111).
-The local run passed 1,453 ordinary checks including doctests and
-131 ngspice tests with 2,856 scalar comparisons. The 31 bundled decks
+[#118](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/118).
+The local run passed 1,473 ordinary checks including doctests and
+132 ngspice tests with 2,864 scalar comparisons. The 31 bundled decks
 produced identical CSV under default settings, strict serial execution
 and strict execution with four workers. The Python RC client reproduced
 the [checked response plot](workflows/rc_lowpass/response.svg) with one
@@ -63,8 +63,9 @@ the 20 ps minimum gave 7.301 mV peak error. With `--tran-min-step 1e-13`,
 the same 20 ns step request gave 0.868 µV and 2,123 accepted intervals.
 Check both coupling polarities. The errors apply at saved samples only.
 
-The compiled sparse layout now includes [JFET and MOS1](benchmarks/fet_ac.md)
-and [linear controlled sources](benchmarks/controlled_ac.md). The
+The compiled sparse layout includes [JFET and MOS1](benchmarks/fet_ac.md),
+[BJTs](benchmarks/bjt_ac.md), [linear controlled sources](benchmarks/controlled_ac.md)
+and [affine behavioral sources](benchmarks/behavioral_ac.md). The
 [block triangular experiment](benchmarks/ac_partitions.md) remains
 test-only. With the opt-in [scalar feature](benchmarks/ac_scalar.md),
 a fully triangular system can skip numerical LU after checking the
@@ -73,13 +74,25 @@ worker. Smaller circuits showed mixed results. The feature can change the
 last bits. Keep the default build as the reference and check every phasor
 with `--compare-phasors` for that experiment.
 
-The following checks exercise the optional DC and AC solvers and local
-model scope, then compare the original and compiled diode plans. Use a separate baseline binary as described in the
+In the standalone build [sparse LU](benchmarks/sparse_workers.md) now stays
+on the caller or assigned worker. Use `parallel-faer` to evaluate internal
+parallelism on high-fill systems. [Temperature trials](benchmarks/temperature.md)
+can run on the private pool when the prepared circuit is unchanged. After
+mutable access, check that runs reflect the live circuit. The ngspice suite
+compares a repeated hot and cold diode sequence against independent operating
+points with separate nominal temperatures for the feed resistor and diode.
+
+The following checks exercise optional solvers, temperature trials and local
+model scope, then compare the original and compiled diode plans. Use a
+separate baseline binary as described in the
 [diode benchmark](benchmarks/diode_ac.md).
 
 ```sh
 cargo test --locked --features experimental-dc-batch --test integration_dc_source_reuse
-cargo test --locked --features experimental-ac-scalar --lib --test compiled_fet_ac --test compiled_diode_ac
+cargo test --locked --features experimental-ac-scalar --lib --test compiled_fet_ac --test compiled_diode_ac \
+  --test compiled_bjt_ac --test compiled_controlled_ac --test compiled_behavioral_ac
+cargo test --locked --test sparse_worker_scope --test temperature_workers
+python3 -B benchmarks/temperature.py --smoke target/release/spicecraft
 python3 -B -m unittest discover -s benchmarks -p test_ac_compare.py
 target/release/spicecraft --strict spice-core/tests/dialect/v1/local-shadow.cir
 python3 -B benchmarks/diode_ac.py --baseline ../ac-before/target/release/spicecraft \
