@@ -2,6 +2,8 @@
 //! fixed-bias diodes. Each run builds a fresh layout at its own bias.
 
 #[cfg(test)]
+mod diodes;
+#[cfg(test)]
 mod profile;
 
 use super::{matrix::solve_ac_verified, real_residual::AcSystem, MNAMatrixComplex, SolverConfig};
