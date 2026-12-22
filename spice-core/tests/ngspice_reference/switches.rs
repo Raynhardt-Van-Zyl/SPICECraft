@@ -31,3 +31,26 @@ fn current_switch_follows_the_signed_sense_current() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires ngspice"]
+fn an_omitted_off_resistance_is_the_reciprocal_of_gmin() {
+    for switch in [
+        "S1 out 0 g 0 M\n.model M SW(VT=.5)",
+        "W1 out 0 Vg M\n.model M CSW(IT=1m)",
+    ] {
+        let deck = format!("* Off switch\nVin in 0 1\nRin in out 10Meg\nVg g 0 0\n{switch}\n");
+        let [expected] = ngspice(&deck, "op", ["v(out)"]);
+        let session = SimulationSession::from_netlist_strict(&deck, "switch.cir").unwrap();
+        let voltages = DCAnalysis::new().run(session.circuit()).unwrap();
+        let actual = real_node_value(session.circuit(), &voltages, "out").unwrap();
+        // The 1 pS node shunt takes another 10 µV across the feed.
+        compare(
+            "default off-resistance V",
+            actual + 1e-5,
+            expected,
+            1e-9,
+            0.,
+        );
+    }
+}

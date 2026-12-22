@@ -349,6 +349,21 @@ fn dc_and_small_signal_analyses_follow_switch_bias() {
 }
 
 #[test]
+fn an_open_switch_without_roff_leaks_one_picosiemens() {
+    for switch in [
+        "S1 out 0 g 0 M\n.model M SW(VT=.5)",
+        "W1 out 0 Vg M\n.model M CSW(IT=1m)",
+    ] {
+        let circuit =
+            parse_netlist(&format!("Vin in 0 1\nRin in out 1g\nVg g 0 0\n{switch}\n")).unwrap();
+        let out = circuit.get_node_index("out").unwrap() - 1;
+        let voltage = DCAnalysis::new().run(&circuit).unwrap()[out];
+        // The switch and the node shunt each take 1 pS from the 1 nS feed.
+        close(voltage, 1. / 1.002);
+    }
+}
+
+#[test]
 fn switch_feedback_without_a_consistent_state_is_not_a_solution() {
     let circuit = parse_netlist("* Oscillating switch\nV1 in 0 1\nR1 in out 100\nS1 out 0 out 0 SM\n.MODEL SM SW RON=1 ROFF=1Meg VT=0.5\n").unwrap();
     assert!(matches!(
