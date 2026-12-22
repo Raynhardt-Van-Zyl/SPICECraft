@@ -1,0 +1,8 @@
+* Terminal resistance is not part of the transistor model
+I1 0 b 1.1m
+Q1 b b 0 Q
+.model Q NPN(IS=2f BF=100 IKF=1m
++ RB=10)
+.op
+.end
+* REJECT 5 NPN RB

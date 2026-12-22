@@ -1,0 +1,10 @@
+* Diode-connected NPN at twice its knee current
+I1 0 b 1.09999992m
+Vsense b c 0
+H1 out 0 Vsense 1k
+Q1 c b 0 Q
+.model Q NPN(IS=2f BF=100 IKF=1m ISE=80p NE=2)
+.op
+.end
+* CSV b,c,out
+* CSV 0.714674313,0.714674313,1

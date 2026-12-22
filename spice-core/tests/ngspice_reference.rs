@@ -1,4 +1,6 @@
 //! Optional comparisons against the ngspice executable. See NGSPICE.md.
+#[path = "ngspice_reference/bjt_base_charge.rs"]
+mod bjt_base_charge;
 #[path = "ngspice_reference/dc_recovery.rs"]
 mod dc_recovery;
 #[path = "ngspice_reference/jfet_forward.rs"]
