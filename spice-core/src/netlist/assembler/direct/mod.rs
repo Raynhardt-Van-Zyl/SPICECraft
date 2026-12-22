@@ -215,6 +215,10 @@ pub(super) fn assemble_typed_document(
                 ComponentPayload::Switch {
                     model,
                     control: SwitchControlSpec::Voltage { positive, negative },
+                }
+                | ComponentPayload::InitiallyOnSwitch {
+                    model,
+                    control: SwitchControlSpec::Voltage { positive, negative },
                 },
             ) => add_voltage_controlled_switch(
                 &mut circuit,
@@ -224,10 +228,15 @@ pub(super) fn assemble_typed_document(
                 positive,
                 negative,
                 model,
+                matches!(payload, ComponentPayload::InitiallyOnSwitch { .. }),
             ),
             (
                 ComponentKind::CurrentControlledSwitch,
                 ComponentPayload::Switch {
+                    model,
+                    control: SwitchControlSpec::Current { source },
+                }
+                | ComponentPayload::InitiallyOnSwitch {
                     model,
                     control: SwitchControlSpec::Current { source },
                 },
@@ -235,10 +244,10 @@ pub(super) fn assemble_typed_document(
                 &mut circuit,
                 &mut node_map,
                 &model_registry,
-                &component.name,
-                &component.pins,
+                component,
                 source,
                 model,
+                matches!(payload, ComponentPayload::InitiallyOnSwitch { .. }),
             ),
             (ComponentKind::Diode, ComponentPayload::Diode { model }) => add_diode(
                 &mut circuit,
@@ -494,10 +503,16 @@ pub(super) fn supports_direct_assembly(kind: &ComponentKind, payload: &Component
             ComponentPayload::Switch {
                 control: SwitchControlSpec::Voltage { .. },
                 ..
+            } | ComponentPayload::InitiallyOnSwitch {
+                control: SwitchControlSpec::Voltage { .. },
+                ..
             }
         ) | (
             ComponentKind::CurrentControlledSwitch,
             ComponentPayload::Switch {
+                control: SwitchControlSpec::Current { .. },
+                ..
+            } | ComponentPayload::InitiallyOnSwitch {
                 control: SwitchControlSpec::Current { .. },
                 ..
             }

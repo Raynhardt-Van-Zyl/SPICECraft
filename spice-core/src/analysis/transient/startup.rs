@@ -8,6 +8,7 @@ use super::{
 };
 use crate::analysis::dc::Port;
 use crate::circuit::elements::Resistor;
+use crate::circuit::Latches;
 use crate::stamping::EquationSystem;
 
 /// How to obtain the time-zero sample and the initial charge and flux histories.
@@ -33,6 +34,10 @@ impl TransientStartup {
             if nonlinear {
                 DCAnalysis::update_device_state(circuit, &voltages, &mut state);
             }
+            // Classify zero controls once. No solve can feed back here.
+            let latches = Latches::of(circuit);
+            let selected = latches.next(&state);
+            latches.set(&mut state, &selected);
             return Ok((voltages, state));
         }
 

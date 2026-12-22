@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 134 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,874 scalar
+The 136 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,915 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -57,6 +57,7 @@ control commands or output conventions.
 | Signed branch currents, 20 DC and 10 transient measurements including mixed current and voltage events | 2 ppm relative |
 | DC gain, AC bandwidth and transient delay reports, 7 measurements and 10 derived `.MEAS PARAM` results | 5 ppm relative |
 | Current-controlled switch and F source sensing either direction, output and mirrored voltage | Larger of 20 nV and 1e−8 relative |
+| Switches with a hold band, `.DC` control sweeps in both directions, and an `ON` flag at five controls | 10 nV absolute |
 | Off switch with the default `ROFF`, both control types | 1 nV absolute, with the 1 pS node shunt accounted for |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
 | Local, sibling and global models with a nested call, four diode and four resistor operating points | 0.5 µV for diodes and 20 nV for resistors |

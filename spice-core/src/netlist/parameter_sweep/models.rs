@@ -26,7 +26,9 @@ impl ModelBindings {
                 | ComponentPayload::Bjt { model, .. }
                 | ComponentPayload::Jfet { model } => model.as_ref(),
                 ComponentPayload::Mosfet { model, .. }
-                | ComponentPayload::ScaledJfet { model, .. } => Some(model),
+                | ComponentPayload::ScaledJfet { model, .. }
+                | ComponentPayload::Switch { model, .. }
+                | ComponentPayload::InitiallyOnSwitch { model, .. } => Some(model),
                 _ => None,
             };
             if let Some(name) = name {
@@ -127,6 +129,9 @@ fn active_parameter(
         ("NMOS" | "PMOS" | "NJF" | "NJFET" | "JFET" | "PJF" | "PJFET", "VT0") => !has("VTO"),
         ("NJF" | "NJFET" | "JFET" | "PJF" | "PJFET", "TCV") => !has("VTOTC"),
         ("NJF" | "NJFET" | "JFET" | "PJF" | "PJFET", "BEX") => !has("BETATCE"),
+        ("SW", "VTH") => !has("VT"),
+        ("CSW", "ITH") => !has("IT"),
+        ("SW", "RON" | "ROFF" | "VT" | "VH") | ("CSW", "RON" | "ROFF" | "IT" | "IH") => true,
         // The resistor and JFET registries reject unrecognized parameters.
         ("R" | "RES" | "NJF" | "NJFET" | "JFET" | "PJF" | "PJFET", _) => true,
         ("D" | "DIODE", "IS" | "N" | "RS" | "BV" | "IBV" | "NBV" | "CJO" | "VJ" | "M" | "FC" | "TT" | "TNOM" | "EG" | "XTI" | "VT") => true,

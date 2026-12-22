@@ -35,4 +35,5 @@ pub(crate) fn uses_nonlinear_bias(element: &dyn Element) -> bool {
         || device.is::<BJT>()
         || device.is::<super::CurrentControlledSwitch>()
         || device.is::<super::VoltageControlledSwitch>()
+        || device.is::<super::HystereticSwitch>()
 }

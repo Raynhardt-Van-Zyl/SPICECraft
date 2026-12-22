@@ -1,6 +1,7 @@
 use crate::expression::{
     evaluate_with_params, parse_behavioral_checked, parse_behavioral_expr, EvalContext, Expr,
 };
+use crate::netlist::{ComponentPayload, SwitchControlSpec};
 use std::{borrow::Cow, collections::HashMap};
 
 impl<'a> super::NetlistParser<'a> {
@@ -200,6 +201,29 @@ impl<'a> super::NetlistParser<'a> {
             )));
         }
         Ok(coupling)
+    }
+
+    /// The optional ON flag follows the model name. Strict input refuses
+    /// any other option, while compatibility input ignores it.
+    pub(crate) fn switch_starts_on(fields: &[&str], index: usize) -> bool {
+        fields.get(index).is_some_and(|field| {
+            let flag = field.split(';').next().unwrap_or_default();
+            flag.eq_ignore_ascii_case("ON")
+        })
+    }
+
+    pub(crate) fn switch_payload(
+        fields: &[&str],
+        model: usize,
+        control: SwitchControlSpec,
+    ) -> ComponentPayload {
+        let starts_on = Self::switch_starts_on(fields, model + 1);
+        let model = fields[model].to_uppercase();
+        if starts_on {
+            ComponentPayload::InitiallyOnSwitch { model, control }
+        } else {
+            ComponentPayload::Switch { model, control }
+        }
     }
 
     pub(crate) fn parse_controlled_gain(
