@@ -4,14 +4,21 @@ use faer::sparse::SymbolicSparseColMatRef;
 /// and column. Find such a matching before asking faer for a symbolic LU.
 /// Numerical singularity still belongs to the factorization and solve.
 pub(super) fn full_rank(pattern: SymbolicSparseColMatRef<'_, usize>) -> bool {
+    matching(pattern).is_some()
+}
+
+/// Return the column assigned to each row of a square pattern.
+pub(super) fn matching(pattern: SymbolicSparseColMatRef<'_, usize>) -> Option<Vec<usize>> {
     let n = pattern.ncols();
-    debug_assert_eq!(pattern.nrows(), n);
+    if pattern.nrows() != n {
+        return None;
+    }
     let mut owner = vec![n; n]; // Column matched to each row, or n for free.
     let mut unmatched = Vec::new();
     for col in 0..n {
         let rows = pattern.row_idx_of_col_raw(col);
         if rows.is_empty() {
-            return false;
+            return None;
         }
         if let Some(&row) = rows.iter().find(|&&r| owner[r] == n) {
             owner[row] = col;
@@ -20,7 +27,7 @@ pub(super) fn full_rank(pattern: SymbolicSparseColMatRef<'_, usize>) -> bool {
         }
     }
     if unmatched.is_empty() {
-        return true;
+        return Some(owner);
     }
 
     // Each remaining column needs an alternating path to a free row.
@@ -56,9 +63,9 @@ pub(super) fn full_rank(pattern: SymbolicSparseColMatRef<'_, usize>) -> bool {
             }
             cursor += 1;
         }
-        return false;
+        return None;
     }
-    true
+    Some(owner)
 }
 
 #[cfg(test)]
