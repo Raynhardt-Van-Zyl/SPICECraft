@@ -731,17 +731,24 @@ and parameter sweeps of coupling coefficients remain unsupported.
 ## AC and noise
 
 A sparse AC sweep with more than one point can compile its matrix layout
-once when the circuit contains only built-in resistors, capacitors,
-inductors, disjoint winding pairs and independent sources. At least one
-capacitor or inductor must contribute a frequency-dependent term. The
-default threshold is 100 unknowns including voltage source and inductor
-currents. The plan retains a constant right-hand side, branch indices and
-compressed columns. Each frequency gets its own values and numerical LU.
-Inductors keep their signed branch currents at DC, where their `−jωL`
-diagonal terms vanish.
-The solver checks every original equation. At DC or exact cancellation it
-factors only the active positions to preserve pivot ordering. A later sweep
-builds a fresh plan so edits are visible.
+once for built-in resistors, capacitors, inductors, disjoint winding pairs,
+diodes and independent sources. A capacitor, inductor or diode must
+contribute a frequency-dependent term. The default threshold is 100 unknowns
+including voltage source and inductor currents and private diode anodes.
+The plan retains a constant right-hand side, branch indices and compressed
+columns. Each frequency gets its own values and numerical LU. Inductors
+keep their signed branch currents at DC, where their `−jωL` diagonal terms
+vanish. The solver checks every original equation. At DC or exact cancellation
+it factors only the active positions to preserve pivot ordering.
+
+A sweep computes its operating point before compiling the diode stamps.
+The zero-frequency stamp retains the junction slope and series resistance.
+The plan applies the differential capacitance at the biased junction, behind
+the series resistance when a storage model uses a private anode. It preserves
+device order when contributions share a matrix entry. A later sweep builds a
+fresh plan so edits to bias, model and temperature take effect. See the
+[diode sweep measurements](benchmarks/diode_ac.md) for checked phasors and
+timings at one and four workers.
 
 For [K cards](#mutual-inductance), the plan reserves both `−jωM` entries
 of each pair with nonzero mutual inductance. Shared windings, controlled
