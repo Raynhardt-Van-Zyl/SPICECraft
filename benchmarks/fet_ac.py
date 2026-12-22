@@ -3,14 +3,16 @@
 
 python3 -B benchmarks/fet_ac.py --baseline PATH --candidate PATH --pairs 10
 
+Use --compare-phasors for numerical parity between arithmetic backends.
+The default requires byte-identical CSV across builds.
+
 An equal number of two amplifier types share a supply. Each type has a
 separate gate drive. Three sources add six unknowns to the drain count.
 """
 import cmath
-import csv
 import math
 
-from ac_compare import compare
+from ac_compare import compare, verify_csv
 
 STAGES = (16, 128, 256)
 POINTS = 65
@@ -61,21 +63,19 @@ def amplifier(mos, hz):
     return out, out / r, s * (cgd * (out - gate) - cg * gate)
 
 
-def verify(data, count, probes):
-    rows = csv.reader(data.decode("ascii").splitlines(), strict=True)
+def verify(data, count, probes, baseline=None):
     header = ["Frequency (Hz)"]
     if probes:
         header.extend(f"{expr} ({unit})" for expr, unit in PROBES)
     else:
         for node in ["rail", "gj", "gm", *(f"d{i}" for i in range(count))]:
             header.extend([f"{node}_mag (V)", f"{node}_phase (deg)"])
-    if next(rows, None) != header:
-        raise ValueError("unexpected CSV header")
+    verify_csv(data, header, reference_rows(count, probes), baseline)
+
+
+def reference_rows(count, probes):
     for i in range(POINTS):
         hz = STEP * i
-        row = next(rows, None)
-        if row is None or len(row) != len(header) or float(row[0]) != hz:
-            raise ValueError(f"missing or malformed row at {hz} Hz")
         outputs, rail, gates = zip(amplifier(False, hz), amplifier(True, hz), strict=True)
         if probes:
             currents = [sum(rail) * (count // 2)]
@@ -84,13 +84,7 @@ def verify(data, count, probes):
         else:
             values = (0j, *GATES) + outputs * (count // 2)
             expected = [v for x in values for v in (abs(x), cmath.phase(x))]
-        for label, raw, ref in zip(header[1:], row[1:], expected, strict=True):
-            value = math.radians(float(raw)) if label.endswith("(deg)") else float(raw)
-            if not math.isclose(value, ref, rel_tol=1e-8, abs_tol=2e-10):
-                raise ValueError(f"{label} at {hz} Hz gave {value}, expected {ref} "
-                                 "(phases compared in radians)")
-    if next(rows, None) is not None:
-        raise ValueError("extra CSV records")
+        yield hz, expected
 
 
 if __name__ == "__main__":
