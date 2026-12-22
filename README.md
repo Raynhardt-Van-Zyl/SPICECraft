@@ -184,6 +184,13 @@ currents against the two analytical decay modes at every saved time. Run
 `python3 workflows/winding_study/winding_study.py` after a release build.
 Use `--reverse` to reverse coupling or `--csv` to export the step study.
 
+To keep the requested step and growth ceiling, lower only the adaptive
+minimum with `--tran-min-step 1e-13` (seconds). Run the longer
+[minimum step study](workflows/winding_study#keep-the-original-step-and-extend-the-run)
+with `python3 workflows/winding_study/winding_study.py --sweep-minimum`.
+At coupling 0.9999 the peak sampled voltage error fell from 7.301 mV to
+0.868 µV over 2 µs, at a cost of 2,123 accepted intervals instead of 231.
+
 ## Compare diode recovery times
 
 The [reverse recovery example](spice-core/examples/diode_recovery.cir) drives

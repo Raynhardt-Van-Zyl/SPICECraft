@@ -931,6 +931,22 @@ the accepted interval went unchecked. It does not quantify voltage error.
 Check convergence using the [winding study](benchmarks/passive_mutual.md)
 as a guide.
 
+For one transient run without reports or controls, use
+`--tran-min-step SECONDS` with or without probes and counters. The
+argument is a positive finite decimal number in seconds, for example
+`1e-13`. SPICE suffixes such as `0.1p` are only for deck values.
+The override must not exceed the request's default lower bound,
+`min(TSTEP, max(1 ps, TSTEP / 1000))`. The solver retains the requested
+initial step, growth ceiling, explicit maximum, retry limit and step
+budget. Event and window boundaries can still clip individual intervals.
+An explicit `TMAX` continues to disable passive startup estimation.
+
+In Rust, `session.set_transient_min_step(Some(1e-13))?` applies to
+subsequent transient requests, including those used for reports. The
+setter validates finite positive seconds and each request checks its
+own bound. Read the override with `session.transient_min_step()` and
+restore the default with `session.set_transient_min_step(None)?`.
+
 Rust callers can pass a mutable `TransientStepCounts` to
 `SimulationSession::visit_transient_with_counts`,
 `export::write_transient_csv_with_counts` or
@@ -1164,8 +1180,9 @@ coupling and a shorted secondary. At `|K| = 0.99`, two equally loaded
 Near unity, even the default minimum step can be too long. At
 `|K| = 0.9999` the fast mode lasts 100 ps, so starting at 20 ns with
 a 20 ps minimum leads to about 7.3 mV peak error on a 1 V drive. Reduce
-the initial step or set a smaller `timestep_controller.min_timestep` and
-check convergence at successively finer resolutions.
+the initial step or set a smaller minimum with `--tran-min-step` or
+`timestep_controller.min_timestep`. The [minimum step study](workflows/winding_study#keep-the-original-step-and-extend-the-run)
+checks convergence without reducing the later growth ceiling.
 
 Overlapping pairs, ideal coupling, inconsistent winding values, waveform
 sources, custom devices, controlled sources and nonlinear devices keep the

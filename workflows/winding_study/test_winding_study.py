@@ -70,6 +70,26 @@ class WindingStudy(unittest.TestCase):
         self.assertEqual(row["target_met"], "True")
         self.assertIn("Caution", err.getvalue())
 
+    @patch.object(study, "FLOORS", ((.9999, (.1,)),))
+    def test_floor_sweep_uses_longer_window_and_keeps_requested_step(self):
+        trace = TRACE.splitlines()[0] + "\n"
+        for t in (0, 1.526e-13, 2e-6):
+            trace += ",".join(map(str, (t, *study.reference(t, .9999)))) + "\n"
+        process = subprocess.CompletedProcess([], 0, trace, STATS.replace("true", "false"))
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(subprocess, "run", return_value=process) as run:
+            with redirect_stdout(out), redirect_stderr(err):
+                study.main(["--sweep-minimum", "--csv"])
+        cmd = run.call_args.args[0]
+        self.assertEqual(float(cmd[cmd.index("--tran-min-step") + 1]), 1e-13)
+        deck = run.call_args.kwargs["input"]
+        self.assertIn("step=20000p", deck)
+        self.assertIn(".tran {step} 2u UIC", deck)
+        row, = csv.DictReader(io.StringIO(out.getvalue()))
+        self.assertEqual(row["tstep_ps"], "20000")
+        self.assertEqual(row["minimum_ps"], "0.1")
+        self.assertEqual(err.getvalue(), "")
+
     def test_failure_or_unconverged_grid_suppresses_summary(self):
         for code, message in [(1, "exited 1"), (0, "fine trace exceeds")]:
             process = subprocess.CompletedProcess([], code, TRACE, STATS)

@@ -46,6 +46,7 @@ pub struct SimulationSession {
     control_block: Option<ControlBlock>,
     prepared_origin: Option<PreparedOrigin>,
     sweep_executor: SweepExecutor,
+    transient_min_step: Option<f64>,
 }
 
 struct PreparedOrigin {
@@ -82,6 +83,7 @@ impl SimulationSession {
             control_block: assembly.control_block,
             prepared_origin: None,
             sweep_executor: SweepExecutor::default(),
+            transient_min_step: None,
         })
     }
 
@@ -96,6 +98,7 @@ impl SimulationSession {
             control_block: parsed_netlist.control_block,
             prepared_origin: None,
             sweep_executor: SweepExecutor::default(),
+            transient_min_step: None,
         })
     }
 
@@ -106,6 +109,7 @@ impl SimulationSession {
             control_block: None,
             prepared_origin: None,
             sweep_executor: SweepExecutor::default(),
+            transient_min_step: None,
         }
     }
 
@@ -126,6 +130,45 @@ impl SimulationSession {
     /// Return the current sweep worker count.
     pub fn sweep_workers(&self) -> usize {
         self.sweep_executor.workers()
+    }
+
+    /// Lower the minimum integration step for this session's transient runs.
+    ///
+    /// Supply finite positive seconds, or `None` to restore the default.
+    /// Invalid values leave the setting unchanged. Each transient request,
+    /// including those used to compute reports, checks the override against
+    /// its own default minimum and fails if the override would raise it.
+    ///
+    /// This preserves the requested initial step, growth ceiling and explicit
+    /// maximum. A window boundary or event can still clip an interval below
+    /// the minimum. Non-transient analyses are unaffected.
+    pub fn set_transient_min_step(&mut self, seconds: Option<f64>) -> Result<()> {
+        if seconds.is_some_and(|value| !value.is_finite() || value <= 0.) {
+            return Err(SpicError::Analysis(
+                "transient minimum step must be finite and positive".into(),
+            ));
+        }
+        self.transient_min_step = seconds;
+        Ok(())
+    }
+
+    /// Return the override in seconds, or `None` for the per-request default.
+    pub fn transient_min_step(&self) -> Option<f64> {
+        self.transient_min_step
+    }
+
+    fn transient_analysis(&self, stop: f64, step: f64) -> Result<TransientAnalysis> {
+        let mut analysis = TransientAnalysis::new(stop, step);
+        if let Some(minimum) = self.transient_min_step {
+            let default = analysis.timestep_controller.min_timestep;
+            if minimum > default {
+                return Err(SpicError::Analysis(format!(
+                    "transient minimum step {minimum:e} s exceeds the default {default:e} s for a requested step of {step:e} s"
+                )));
+            }
+            analysis.timestep_controller.min_timestep = minimum;
+        }
+        Ok(analysis)
     }
 
     /// Run [seeded DC trials](MonteCarloAnalysis::run_seeded) in trial order.
@@ -288,7 +331,7 @@ impl SimulationSession {
         visit: impl FnMut(TransientSample<'_>) -> Result<ControlFlow<()>>,
     ) -> Result<ControlFlow<()>> {
         *counts = TransientStepCounts::default();
-        let run = request.transient_run()?;
+        let run = self.transient_run(&request)?;
         run.analysis.visit_window_with_counts(
             &self.circuit,
             run.start,
@@ -486,7 +529,7 @@ impl SimulationSession {
             AnalysisRequest::Transient { .. }
             | AnalysisRequest::TransientWindow { .. }
             | AnalysisRequest::TransientDeck { .. } => {
-                let run = request.transient_run()?;
+                let run = self.transient_run(&request)?;
                 let result = run.analysis.run_window_recording(
                     &self.circuit,
                     run.start,
@@ -653,7 +696,9 @@ impl SimulationSession {
                     ));
                 }
 
-                let transient = TransientAnalysis::new(stop_time, time_step).run(&self.circuit)?;
+                let transient = self
+                    .transient_analysis(stop_time, time_step)?
+                    .run(&self.circuit)?;
                 let sample_count = transient.time_points.len();
                 let result = FourierAnalysis::new(fundamental_frequency)
                     .num_harmonics(num_harmonics)
@@ -772,7 +817,9 @@ impl SimulationSession {
                 stop_time,
                 measurements,
             } => {
-                let transient = TransientAnalysis::new(stop_time, time_step).run(&self.circuit)?;
+                let transient = self
+                    .transient_analysis(stop_time, time_step)?
+                    .run(&self.circuit)?;
                 let mut results = Vec::with_capacity(measurements.len());
                 for measurement in measurements {
                     if self.circuit.get_node_index(&measurement.node) == Some(0) {
