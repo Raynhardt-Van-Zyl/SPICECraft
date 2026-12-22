@@ -420,9 +420,9 @@ mod tests {
     #[test]
     fn sparse_parallel_sweep_analyzes_each_active_slot_once_per_pattern() {
         let mut circuit = high_pass_bank(101);
-        // This current source of zero gain requires the dynamic stamper.
-        circuit.add_element(Box::new(crate::circuit::elements::VCCS::new(
-            "G", 1, 0, 1, 0, 0.,
+        // An unnamed resistive sense model requires ordinary stamping.
+        circuit.add_element(Box::new(crate::circuit::elements::CCCS::new(
+            "F", 1, 0, 1, 0.,
         )));
         assert!(AcPlan::compile(&circuit).is_none());
         let executor = SweepExecutor::new(3).unwrap();
