@@ -95,6 +95,24 @@ on the caller thread and stop when a probe crosses a threshold.
 See the [execution details](ANALYSES.md#sweep-workers) and
 [reproducible benchmarks](benchmarks/README.md).
 
+## Repeat a Monte Carlo study
+
+This [divider](workflows/divider_yield/divider.cir) has a nominal output
+of 5 V. Give the 10 V supply and both resistors independent uniform ±5%
+variation and count how often the output stays at or below 5.1 V.
+
+```sh
+cargo build --locked --release --bin spicecraft
+target/release/spicecraft --strict --workers 4 --monte-carlo out \
+  --runs 1024 --tolerance 0.05 --seed 42 --upper-limit 5.1 \
+  workflows/divider_yield/divider.cir > trials.csv
+```
+
+For this seed, 723 of 1,024 trials pass (70.6%). Changing the worker count
+to 1 reproduces the same rows. The supply varies along with the resistors.
+Use [the study guide](ANALYSES.md#seeded-monte-carlo) for the draw sequence,
+supported devices, CSV columns and limits.
+
 ## Stream selected AC probes
 
 To process a long sweep as it runs, specify each desired column in order.

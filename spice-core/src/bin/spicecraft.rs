@@ -1,8 +1,9 @@
-//! Run one SPICECraft netlist and stream its inferred analysis as CSV.
+//! Run a netlist or seeded DC study and write the result as CSV.
 use spice_core::{
-    analysis::{dc::voltage_source_loop, SweepExecutor},
+    analysis::{dc::voltage_source_loop, MonteCarloAnalysis, SweepExecutor},
     engine::{AnalysisRequest, SimulationSession},
-    export::{write_ac_probe_csv, write_csv, write_transient_probe_csv},
+    export::{write_ac_probe_csv, write_csv, write_seeded_trials_csv, write_transient_probe_csv},
+    netlist::AnalysisSpec,
     SpicError,
 };
 use std::{
@@ -15,6 +16,8 @@ use std::{
 
 const HELP: &str = "\
 Usage: spicecraft [--strict] [--workers N] [--ac-probe EXPR | --tran-probe EXPR]... <netlist.cir | ->
+       spicecraft [--strict] [--workers N] --monte-carlo NODE --runs N
+                  --tolerance FRACTION --seed U64 [--upper-limit VOLTS] <netlist.cir | ->
 
 Read a UTF-8 SPICE netlist from a file or use - for standard input.
 Write the first inferred analysis as CSV to standard output.
@@ -23,8 +26,13 @@ Use --strict to reject unsupported directives, missing models and unsupported
 model parameters with source line numbers. Strict mode stops at .END and
 rejects .INCLUDE and .CONTROL without opening other files.
 
-Use --workers N to run .AC and .STEP PARAM sweeps with up to N workers
+Use --workers N for .AC, .STEP PARAM and seeded Monte Carlo trials
 (1 to 256, default 1). Other analyses run serially.
+
+Use --monte-carlo with a node name and an .OP deck (or no analysis).
+Set --runs from 1 to 1000000, --tolerance to a nonnegative fraction
+(0.05 for ±5%), and --seed to a decimal unsigned 64-bit integer.
+--upper-limit marks trials at or below this signed DC voltage as passing.
 
 Repeat --ac-probe EXPR for AC columns such as V(out), VP(out) or IR(V1).
 Repeat --tran-probe EXPR for transient V(out), V(in,out) or I(V1).
@@ -67,29 +75,100 @@ struct Request<'a> {
     workers: usize,
     ac_probes: Vec<&'a str>,
     tran_probes: Vec<&'a str>,
+    study: Option<TrialStudy<'a>>,
+}
+
+struct TrialStudy<'a> {
+    node: &'a str,
+    analysis: MonteCarloAnalysis,
+    seed: u64,
+    limit: Option<f64>,
+}
+
+#[derive(Default)]
+struct TrialOptions<'a> {
+    node: Option<&'a str>,
+    runs: Option<usize>,
+    tolerance: Option<f64>,
+    seed: Option<u64>,
+    limit: Option<f64>,
+}
+
+impl<'a> TrialOptions<'a> {
+    fn set(&mut self, flag: &str, value: &'a str) -> Result<(), String> {
+        let decimal = value.bytes().all(|b| b.is_ascii_digit());
+        let number = || value.parse::<f64>().ok().filter(|v| v.is_finite());
+        let invalid = || format!("spicecraft: invalid value for {flag}: {value}");
+        match flag {
+            "--monte-carlo" if self.node.is_none() => self.node = Some(value),
+            "--runs" if self.runs.is_none() => {
+                // Keep the CLI trial vector bounded to 8 MB. The Rust
+                // interface supports studies sized by the caller.
+                self.runs = Some(
+                    value
+                        .parse()
+                        .ok()
+                        .filter(|n| decimal && (1..=1_000_000).contains(n))
+                        .ok_or_else(invalid)?,
+                );
+            }
+            "--seed" if self.seed.is_none() => {
+                self.seed = Some(value.parse().ok().filter(|_| decimal).ok_or_else(invalid)?);
+            }
+            "--tolerance" if self.tolerance.is_none() => {
+                self.tolerance = Some(number().filter(|v| *v >= 0.).ok_or_else(invalid)?);
+            }
+            "--upper-limit" if self.limit.is_none() => {
+                self.limit = Some(number().ok_or_else(invalid)?)
+            }
+            _ => return Err(format!("spicecraft: duplicate option {flag}")),
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<TrialStudy<'a>, String> {
+        let (Some(node), Some(runs), Some(tolerance), Some(seed)) =
+            (self.node, self.runs, self.tolerance, self.seed)
+        else {
+            return Err("spicecraft: a seeded study requires --monte-carlo NODE --runs N --tolerance FRACTION --seed U64".into());
+        };
+        Ok(TrialStudy {
+            node,
+            analysis: MonteCarloAnalysis::new()
+                .with_runs(runs)
+                .with_tolerance(tolerance),
+            seed,
+            limit: self.limit,
+        })
+    }
 }
 
 impl<'a> Request<'a> {
     fn parse(args: &'a [OsString]) -> Result<Self, String> {
         let (input, options) = args.split_last().ok_or(HELP)?;
         // Keep accepting paths that happen to start with a dash.
-        if matches!(
-            input.to_str(),
-            Some(
-                "-h" | "--help"
-                    | "--version"
-                    | "--workers"
-                    | "--strict"
-                    | "--ac-probe"
-                    | "--tran-probe"
+        let flag = input
+            .as_encoded_bytes()
+            .split(|&b| b == b'=')
+            .next()
+            .unwrap_or_default();
+        if matches!(input.to_str(), Some("-h" | "--help" | "--version"))
+            || matches!(
+                flag,
+                b"--workers"
+                    | b"--strict"
+                    | b"--ac-probe"
+                    | b"--tran-probe"
+                    | b"--monte-carlo"
+                    | b"--runs"
+                    | b"--seed"
+                    | b"--tolerance"
+                    | b"--upper-limit"
             )
-        ) || input.as_encoded_bytes().starts_with(b"--workers=")
-            || input.as_encoded_bytes().starts_with(b"--strict=")
-            || input.as_encoded_bytes().starts_with(b"--ac-probe=")
-            || input.as_encoded_bytes().starts_with(b"--tran-probe=")
         {
             return Err(HELP.into());
         }
+        let mut trials = None;
         let mut ac_probes = Vec::new();
         let mut tran_probes = Vec::new();
         let mut strict = false;
@@ -112,6 +191,19 @@ impl<'a> Request<'a> {
                         tran_probes.push(expr);
                     }
                 }
+                Some(
+                    flag
+                    @ ("--monte-carlo" | "--runs" | "--tolerance" | "--seed" | "--upper-limit"),
+                ) => {
+                    let value = options
+                        .next()
+                        .and_then(|arg| arg.to_str())
+                        .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
+                        .ok_or_else(|| format!("spicecraft: {flag} requires a value"))?;
+                    trials
+                        .get_or_insert_with(TrialOptions::default)
+                        .set(flag, value)?;
+                }
                 Some("--workers") if workers.is_none() => {
                     let count = options.next().ok_or(HELP)?;
                     workers = Some(worker_count(count).ok_or_else(|| {
@@ -127,7 +219,11 @@ impl<'a> Request<'a> {
         if !ac_probes.is_empty() && !tran_probes.is_empty() {
             return Err("spicecraft: cannot combine --ac-probe and --tran-probe".into());
         }
+        if trials.is_some() && (!ac_probes.is_empty() || !tran_probes.is_empty()) {
+            return Err("spicecraft: Monte Carlo options cannot be combined with probes".into());
+        }
         Ok(Self {
+            study: trials.map(TrialOptions::finish).transpose()?,
             input,
             strict,
             workers: workers.unwrap_or(1),
@@ -156,6 +252,13 @@ fn topology_error(session: &SimulationSession, problem: io::Error) -> io::Error 
         "{problem}. Ideal voltage-source loop {path} (+ follows positive to negative). \
          Check polarities, remove redundant sources or model the actual series impedance."
     ))
+}
+
+fn simulation_error(session: &SimulationSession, error: SpicError) -> io::Error {
+    match error {
+        SpicError::SingularMatrix => topology_error(session, io::Error::other(error)),
+        _ => io::Error::other(error),
+    }
 }
 
 fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
@@ -189,6 +292,17 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
     session
         .set_sweep_workers(request.workers)
         .map_err(io::Error::other)?;
+    if let Some(study) = request.study {
+        if !matches!(session.analyses(), [] | [AnalysisSpec::OperatingPoint]) {
+            return Err(io::Error::other(
+                "Monte Carlo requires .OP or no analysis, with no reports or sweeps",
+            ));
+        }
+        let result = session
+            .run_seeded_monte_carlo(&study.analysis, study.node, study.limit, study.seed)
+            .map_err(|error| simulation_error(&session, error))?;
+        return write_seeded_trials_csv(writer, &result);
+    }
     if !request.ac_probes.is_empty() {
         return write_ac_probe_csv(writer, &session, &request.ac_probes);
     }
@@ -197,9 +311,6 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
     }
     let output = session
         .run(AnalysisRequest::Infer)
-        .map_err(|error| match error {
-            SpicError::SingularMatrix => topology_error(&session, io::Error::other(error)),
-            _ => io::Error::other(error),
-        })?;
+        .map_err(|error| simulation_error(&session, error))?;
     write_csv(writer, &output)
 }

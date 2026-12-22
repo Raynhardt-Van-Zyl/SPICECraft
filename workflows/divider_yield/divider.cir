@@ -1,0 +1,6 @@
+* 10 V supply and a nominal 5 V divider
+Vin in 0 10
+Rup in out 1k
+Rdown out 0 1k
+.op
+.end
