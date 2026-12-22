@@ -2,6 +2,8 @@
 
 The [first CPU measurements](baseline.md) include wins and regressions.
 For the compiled path see [AC layout, solver phases and workspace](ac_layout.md).
+The [opt-in triangular AC solver](ac_scalar.md) includes full CLI measurements
+for independent and coupled stages and documents cross-build tolerances.
 The [partition experiment](ac_partitions.md) measures independent solves within one frequency.
 The [diode AC comparison](diode_ac.md) checks terminal phasors and signed
 supply currents against an independent junction calculation.

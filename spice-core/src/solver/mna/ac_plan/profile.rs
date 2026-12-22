@@ -93,8 +93,7 @@ fn profile_compiled_ac() {
 /// analysis with the same defaults to query the two temporary buffer layouts.
 /// Neither request includes the storage owned by the numeric factors.
 fn scratch(columns: &CachedSymbolic) -> [Layout; 2] {
-    let symbolic =
-        lu::factorize_symbolic_lu(columns.profile_pattern(), Default::default()).unwrap();
+    let symbolic = lu::factorize_symbolic_lu(columns.pattern(), Default::default()).unwrap();
     let par = faer::get_global_parallelism();
     [
         symbolic
@@ -119,7 +118,7 @@ fn factor_fill(
 ) -> (usize, usize, usize) {
     use lu::simplicial;
 
-    let pattern = columns.profile_pattern();
+    let pattern = columns.pattern();
     let matrix = SparseColMatRef::new(pattern, values);
     let n = pattern.ncols();
     let par = faer::get_global_parallelism();
@@ -228,8 +227,8 @@ fn profile_ac_workspace() {
             assert_eq!(workspace.cached_symbolic().is_some(), hz == 0);
             let active = workspace.cached_symbolic().unwrap_or(&plan.columns);
             let cold = fresh.cached_symbolic().unwrap();
-            let pattern = active.profile_pattern();
-            let reference = cold.profile_pattern();
+            let pattern = active.pattern();
+            let reference = cold.pattern();
             assert_eq!(pattern.shape(), reference.shape());
             assert!(pattern.col_nnz().is_none() && reference.col_nnz().is_none());
             assert_eq!(pattern.col_ptr(), reference.col_ptr());

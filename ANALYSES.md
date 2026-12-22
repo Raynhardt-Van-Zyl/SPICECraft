@@ -758,6 +758,14 @@ derivatives. JFETs with internal series resistance, VDMOS and bipolar
 transistors do not enter this plan. See the
 [mixed amplifier benchmark](benchmarks/fet_ac.md) for measurements.
 
+With the opt-in Cargo feature `experimental-ac-scalar`, a compiled sweep
+can substitute directly if each equation can be reduced to one unknown
+by repeatedly eliminating known columns. A coupled remainder retains the
+standard factorization. The scalar path checks every original equation
+and falls back to LU for a lost or unsafe pivot or a failed verification.
+Results can differ in the last bits. See the [measured cases and limits](benchmarks/ac_scalar.md).
+The default build keeps the existing LU solver.
+
 For [K cards](#mutual-inductance), the plan reserves both `−jωM` entries
 of each pair with nonzero mutual inductance. Shared windings, controlled
 sources and custom devices use ordinary stamping. Direct edits to inductor

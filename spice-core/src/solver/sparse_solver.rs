@@ -64,8 +64,8 @@ impl CachedSymbolic {
         analyze(self.pattern.as_ref())
     }
 
-    #[cfg(test)]
-    pub(super) fn profile_pattern(&self) -> SymbolicSparseColMatRef<'_, usize> {
+    #[cfg(any(test, feature = "experimental-ac-scalar"))]
+    pub(super) fn pattern(&self) -> SymbolicSparseColMatRef<'_, usize> {
         self.pattern.as_ref()
     }
 

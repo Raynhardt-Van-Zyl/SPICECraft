@@ -98,6 +98,13 @@ fn rc_blocks_recover_every_node_and_the_rail_current() {
             let normal = plan.solve(omega, &mut workspace).unwrap();
             let serial = blocked.solve(omega, false).unwrap();
             let parallel = pool.install(|| blocked.solve(omega, true)).unwrap();
+            #[cfg(feature = "experimental-ac-scalar")]
+            {
+                assert_eq!(plan.scalar.is_some(), shape.2 == 1);
+                if shape.2 == 1 {
+                    assert_eq!(normal, serial);
+                }
+            }
             agree(&normal, &reference);
             agree(&serial, &reference);
             assert_eq!(serial, parallel);

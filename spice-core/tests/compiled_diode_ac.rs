@@ -1,4 +1,7 @@
 //! Compare large diode sweeps with independent scalar stamps and circuit equations.
+#[path = "common/ac_comparison.rs"]
+mod comparison;
+use comparison::same;
 use num_complex::Complex64 as C;
 use spice_core::{
     analysis::{ACResult, DCAnalysis},
@@ -23,13 +26,6 @@ fn session(deck: &str) -> SimulationSession {
     SimulationSession::from_prepared(prepared).unwrap()
 }
 
-fn same(actual: &ACResult, expected: &ACResult) {
-    assert_eq!(actual.frequency, expected.frequency);
-    assert_eq!(actual.omega, expected.omega);
-    assert_eq!(actual.voltages, expected.voltages);
-    assert_eq!(actual.branch_currents, expected.branch_currents);
-}
-
 fn near(actual: C, expected: C) {
     assert!(
         (actual - expected).norm() <= 2e-14 + 2e-10 * expected.norm(),
@@ -43,7 +39,7 @@ fn check_sweep(session: &mut SimulationSession, private: usize) -> Vec<ACResult>
     let request = AnalysisRequest::infer_from_specs(session.analyses());
     let circuit = session.circuit();
     let (_, bias) = DCAnalysis::new().operating_point_state(circuit).unwrap();
-    let expected = GRID.map(|frequency| {
+    let mut expected = GRID.map(|frequency| {
         let omega = TAU * frequency;
         let mut matrix = MNAMatrixComplex::stamp_ac_operating_point(circuit, omega, &bias);
         assert_eq!(matrix.eq.num_nodes, 100 + private);
@@ -63,6 +59,11 @@ fn check_sweep(session: &mut SimulationSession, private: usize) -> Vec<ACResult>
         };
         assert_eq!(nodes, session.node_names());
         assert_eq!(results.len(), GRID.len());
+        // Only the two clamped diodes form singleton stages. The coupled
+        // filters still have a coupled block and must use ordinary LU.
+        if workers == 1 && private == 2 && cfg!(feature = "experimental-ac-scalar") {
+            comparison::check_scalar_reference(&results, &mut expected);
+        }
         for (point, reference) in results.iter().zip(&expected) {
             assert_eq!(point.voltages.len(), nodes.len());
             assert_eq!(nodes.len() + point.branch_currents.len(), 100);
