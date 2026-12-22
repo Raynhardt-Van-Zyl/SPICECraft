@@ -133,8 +133,8 @@ repeats symbolic analysis with faer 0.24.0's default settings on those exact
 columns. It checks that faer requests identical buffer sizes and alignments
 for numeric LU and for a solve with one right-hand side. These temporary
 buffers have separate lifetimes. Their sizes exclude the factors, other
-solver state, spare capacity and allocator overhead. The high-level LU API
-hides factor fill. For process memory samples see the CLI comparison above.
+solver state, spare capacity and allocator overhead. For process memory
+samples see the CLI comparison above.
 
 On Linux x86-64 with rustc 1.100.1, both paths requested 64-byte alignment
 and the same scratch sizes at both frequencies. All table sizes are bytes.
@@ -145,6 +145,43 @@ and the same scratch sizes at both frequencies. All table sizes are bytes.
 | 512 | 40,896 | 40,944 | 20,480 | 8,192 |
 | 1,024 | 81,856 | 81,904 | 40,960 | 16,384 |
 | 4,096 | 327,616 | 327,664 | 163,840 | 65,536 |
+
+### Sparse LU fill
+
+The same command measures factor storage separately. At 4,096 unknowns
+the bridge capacitor adds two active matrix entries at 1 kHz. The L and U
+arrays grow by 196,368 bytes even though the scratch requirements stay
+the same.
+
+faer 0.24.0's high-level LU hides the factor arrays. The profile replays
+the active matrix with its public `SimplicialLu` API. It checks each
+coefficient against a fresh stamp and requires the default LU workspace
+layout to match the simplicial request and differ from the forced
+supernodal request. It uses the default column permutation and checks
+both row permutation arrays against the default numeric factorization.
+The complete complex solution must match both SPICECraft solves exactly.
+The profile stops if these checks fail.
+
+`l_nnz` and `u_nnz` count stored slots from the replay's public factor
+views, including any explicit zeros. Each factor stores its diagonal.
+`fill_slots` is `l_nnz + u_nnz − n − active_nnz`, counting the diagonal
+once. `lu_csc_bytes` counts both factors' column offsets plus one row
+index and one complex value per stored slot, including both diagonals.
+On this Linux x86-64 build with rustc 1.100.1, that amounts to
+`16 × (n + 1) + 24 × (l_nnz + u_nnz)` bytes. These active array sizes
+exclude spare capacity, permutations, symbolic analysis, temporary
+buffers and allocator overhead.
+
+| Unknowns | Hz | L slots | U slots | Fill slots | L and U bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 0 | 199 | 200 | 2 | 11,192 |
+| 100 | 1,000 | 294 | 295 | 190 | 15,752 |
+| 512 | 0 | 1,023 | 1,024 | 2 | 57,336 |
+| 512 | 1,000 | 1,530 | 1,531 | 1,014 | 81,672 |
+| 1,024 | 0 | 2,047 | 2,048 | 2 | 114,680 |
+| 1,024 | 1,000 | 3,066 | 3,067 | 2,038 | 163,592 |
+| 4,096 | 0 | 8,191 | 8,192 | 2 | 458,744 |
+| 4,096 | 1,000 | 12,282 | 12,283 | 8,182 | 655,112 |
 
 ## Timing the solver stages
 
