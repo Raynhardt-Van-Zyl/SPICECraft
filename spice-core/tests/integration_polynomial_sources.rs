@@ -79,7 +79,7 @@ fn pair() -> [String; 2] {
 }
 
 #[test]
-fn polynomials_in_subcircuits_match_plain_sources_in_every_analysis() {
+fn polynomials_in_subcircuits_match_plain_sources_in_dc_ac_and_transient() {
     let [poly, plain] = pair().map(|deck| session(&deck));
     let nodes = |session: &SimulationSession| ["o", "p"].map(|n| node(session.circuit(), n));
     let bias = [&poly, &plain].map(|s| DCAnalysis::new().run(s.circuit()).unwrap());
@@ -122,6 +122,8 @@ fn coefficients_follow_a_parameter_step() {
     }
 }
 
+const OUTPUTS: &str = "write two output nodes before POLY";
+
 #[test]
 fn unsupported_polynomials_name_the_card_and_the_reason() {
     for (card, reason) in [
@@ -140,6 +142,14 @@ fn unsupported_polynomials_name_the_card_and_the_reason() {
         ("E1 o 0 POLY(0) 5", "invalid number of controls '0'"),
         ("E1 o 0 POLY(1 a 0 0 5", "missing ')'"),
         ("H1 o 0 POLY(1) VM 0 zz", "invalid coefficient 'zz'"),
+        // ngspice reads these as two coefficients.
+        ("E1 o 0 POLY(2) a 0 b 0 1 10-5", "'10-5' in braces"),
+        ("E1 o 0 POLY(1) a 0 1 2*k", "'2*k' in braces"),
+        ("E1 (o 0) POLY(1) (a 0) 0 5", OUTPUTS),
+        ("G1 (o,0) POLY(1) (a,0) 0 5", OUTPUTS),
+        ("F1 (0 o) poly (1) VM 0 5", OUTPUTS),
+        ("H1 o,0 POLY(1) VM 0 5", OUTPUTS),
+        ("E1 o 0 x POLY(1) a 0 0 5", OUTPUTS),
     ] {
         let deck = format!("* poly\n.param k=1\n{CONTROLS}{card}\nRL o 0 1k\n.op\n.end\n");
         let error = match SimulationSession::from_netlist_strict(&deck, "poly.cir") {

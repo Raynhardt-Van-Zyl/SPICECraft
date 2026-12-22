@@ -1832,7 +1832,8 @@ evaluate to finite constants using the netlist parameters.
   `1 + 10 × V(a) − 5 × V(b)`. Missing gains are zero. Coefficients beyond the
   linear terms must be zero and must not depend on a parameter. A single coefficient
   with `POLY(1)` is an error, since SPICE2 reads it as the gain and ngspice as the
-  constant. These sources are behavioral devices and share the limits of
+  constant. Write the two output nodes without parentheses, and arithmetic in
+  braces. These sources are behavioral devices and share the limits of
   [behavioral expressions](README.md#subcircuits), including the 1 µΩ output
   resistance of E and H.
 - [Nested E, G, F and H sources](spice-core/tests/integration_subcircuit_controlled.rs)

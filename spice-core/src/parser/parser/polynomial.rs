@@ -8,23 +8,24 @@ use crate::{
 use std::collections::HashMap;
 
 impl NetlistParser<'_> {
-    /// Return the operand after `POLY` of a polynomial E, F, G or H card.
-    fn polynomial_operand(fields: &[&str]) -> Option<String> {
+    /// Find `POLY (` on an E, F, G or H card. Return the index of its field
+    /// and the text after the word. Parentheses around the output nodes can
+    /// move it from its place after them.
+    fn polynomial_operand(fields: &[&str]) -> Option<(usize, String)> {
         if !fields
             .first()?
             .starts_with(['E', 'F', 'G', 'H', 'e', 'f', 'g', 'h'])
         {
             return None;
         }
-        let first = fields.get(3)?;
-        if !first
-            .get(..4)
-            .is_some_and(|word| word.eq_ignore_ascii_case("POLY"))
-        {
-            return None;
-        }
-        let text = fields[3..].join(" ")[4..].trim_start().to_string();
-        text.starts_with('(').then_some(text)
+        (2..fields.len()).find_map(|index| {
+            let word = fields[index].get(..4)?;
+            if !word.eq_ignore_ascii_case("POLY") {
+                return None;
+            }
+            let text = fields[index..].join(" ")[4..].trim_start().to_string();
+            text.starts_with('(').then_some((index, text))
+        })
     }
 
     pub(crate) fn is_polynomial(fields: &[&str]) -> bool {
@@ -37,10 +38,16 @@ impl NetlistParser<'_> {
         fields: &[&str],
         params: &HashMap<String, f64>,
     ) -> Option<Result<(bool, Expr)>> {
-        let text = Self::polynomial_operand(fields)?;
+        let (index, text) = Self::polynomial_operand(fields)?;
         let name = fields[0];
         let kind = name.as_bytes()[0].to_ascii_uppercase();
-        let output = polynomial(&text, matches!(kind, b'E' | b'G'), params)
+        let grouped = |node: &&str| node.contains(['(', ')', ',']);
+        let source = if index != 3 || fields[1..3].iter().any(grouped) {
+            Err("write two output nodes before POLY, without parentheses or commas".into())
+        } else {
+            polynomial(&text, matches!(kind, b'E' | b'G'), params)
+        };
+        let output = source
             .map(|value| (matches!(kind, b'F' | b'G'), value))
             .map_err(|message| SpicError::Parse(format!("POLY source '{name}': {message}")));
         Some(output)
@@ -90,6 +97,9 @@ fn polynomial(
     let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ')' | ','));
     let mut coefficients = vec![];
     for operand in operands(rest) {
+        if !is_single_value(operand) {
+            return Err(format!("write the coefficient '{operand}' in braces"));
+        }
         let expression = NetlistParser::constant_expression(operand)
             .and_then(|e| e.evaluate_constant(&context).map(|value| (e, value)))
             .map_err(|error| format!("invalid coefficient '{operand}': {error}"))?;
@@ -146,6 +156,22 @@ fn has_parameter(expression: &Expr) -> bool {
     expression
         .evaluate_constant(&EvalContext::default())
         .is_err()
+}
+
+/// A number, a parameter, or an expression in braces or quotes. ngspice
+/// reads bare arithmetic such as `10-5` as two coefficients.
+fn is_single_value(operand: &str) -> bool {
+    if operand.starts_with(['{', '\'']) {
+        return operand.ends_with(['}', '\'']);
+    }
+    let body = operand.strip_prefix(['+', '-']).unwrap_or(operand);
+    let number = body.starts_with(|c: char| c.is_ascii_digit() || c == '.');
+    let mut previous = ' ';
+    body.chars().all(|c| {
+        let exponent = number && matches!(previous, 'e' | 'E') && matches!(c, '+' | '-');
+        previous = c;
+        exponent || c.is_alphanumeric() || matches!(c, '.' | '_')
+    })
 }
 
 /// Split at spaces and commas outside braces, parentheses and quotes.
