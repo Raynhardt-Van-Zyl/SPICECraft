@@ -700,6 +700,31 @@ BSIM3, VDMOS, nonlinear magnetic cores and time-dependent behavioral gains.
 Rank decisions and cancellation of common roots are numerical. Ill-conditioned
 or identically zero transfers may return an error.
 
+## Incremental transient results
+
+`SimulationSession::visit_transient(request, callback)` borrows one accepted
+sample at a time. For authored `.TRAN` windows use
+`AnalysisRequest::infer_from_specs(session.analyses())` to preserve startup,
+`UIC`, start time and maximum step. Explicit `Transient` and `TransientWindow`
+requests retain their synthetic zero start. To choose an integration method
+or controller, use `TransientAnalysis::visit_window` directly.
+
+The [Rust example](spice-core/src/engine.rs) stops at the first sample above
+a voltage threshold. Each callback receives time in seconds, non-ground
+voltages in circuit order and signed branch currents in amperes. Ground has
+no voltage slot. Branch keys are ASCII lowercase. There are no solved branch
+currents in the synthetic time-zero sample. A deck's operating point or
+`UIC` startup provides currents at zero.
+
+Only samples in the requested window reach the callback. Earlier integration,
+breakpoint alignment, step retries and accepted-step limits follow the usual
+trace path. Return `Ok(ControlFlow::Continue(()))` to proceed,
+`Ok(ControlFlow::Break(()))` for successful early termination or an error to
+fail. A stop prevents further trials. Previous callback effects remain
+visible. This API skips reports and exports. It keeps integration history,
+solver state and source events without building a voltage trace. Copy only
+the probe values you want to retain.
+
 ## Transient and spectral analyses
 
 A transient run must reach its requested stop time. It allows 100,000 accepted steps

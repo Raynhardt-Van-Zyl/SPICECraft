@@ -362,6 +362,10 @@ sample of `V(in)`. In AC analysis, a time-independent affine expression contribu
 the complex equations. The DC offset affects bias only. A gain that changes with
 `TIME` has no stationary AC response and raises an error.
 
+For long transients, Rust clients can [visit accepted samples](ANALYSES.md#incremental-transient-results)
+in time order. A callback can record one voltage or current, update a running
+measurement or stop on the first threshold crossing.
+
 ## Frequency and time grids
 
 For a low-pass filter, `.AC DEC 10 10 1k` gives 21 frequencies, including 10 Hz

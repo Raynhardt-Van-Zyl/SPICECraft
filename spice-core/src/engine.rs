@@ -28,7 +28,7 @@ use crate::{
         measure::BranchTraces, ACAnalysis, ACResult, DCAnalysis, DCSweepAnalysis,
         DistortionAnalysis, FourierAnalysis, MonteCarloAnalysis, NoiseAnalysis, ParamSweepAnalysis,
         PoleZeroAnalysis, SensitivityAnalysis, SweepExecutor, TransferFunctionAnalysis,
-        TransientAnalysis, TransientStartup, WorstCaseAnalysis,
+        TransientAnalysis, TransientSample, WorstCaseAnalysis,
     },
     circuit::Circuit,
     export::{CsvExporter, RawFileWriter},
@@ -199,28 +199,46 @@ impl SimulationSession {
         }))
     }
 
-    fn run_transient(
+    /// Process retained transient samples without collecting a waveform.
+    ///
+    /// Use a `Transient`, `TransientWindow` or `TransientDeck` request. Resolve
+    /// a deck with [`AnalysisRequest::infer_from_specs`] to preserve its startup,
+    /// window and maximum step. Reports and exports are skipped. Each callback
+    /// borrows the accepted state on this thread, including signed currents.
+    /// Return `Ok(ControlFlow::Break(()))` to stop or an error to fail. Earlier
+    /// callback effects remain visible. No subsequent trial runs after a stop.
+    ///
+    /// ```
+    /// use spice_core::engine::{AnalysisRequest, SimulationSession};
+    /// use std::ops::ControlFlow::{Break, Continue};
+    ///
+    /// let session = SimulationSession::from_netlist(
+    ///     "V1 in 0 1\nR1 in out 1k\nC1 out 0 1n\n.tran 10n 5u UIC"
+    /// )?;
+    /// let out = session.circuit().get_node_index("out").unwrap() - 1;
+    /// let mut first = None;
+    /// let request = AnalysisRequest::infer_from_specs(session.analyses());
+    /// let flow = session.visit_transient(request, |sample| {
+    ///     if sample.voltages[out] >= 0.5 {
+    ///         first = Some((sample.time, sample.branch_currents["v1"]));
+    ///         return Ok(Break(()));
+    ///     }
+    ///     Ok(Continue(()))
+    /// })?;
+    /// assert_eq!(flow, Break(()));
+    /// let (time, current) = first.unwrap();
+    /// assert!((0.68e-6..0.73e-6).contains(&time));
+    /// assert!(current < 0.);
+    /// # Ok::<_, spice_core::SpicError>(())
+    /// ```
+    pub fn visit_transient(
         &self,
-        time_step: f64,
-        stop_time: f64,
-        start_time: f64,
-        max_step: Option<f64>,
-        startup: TransientStartup,
-        currents: &mut BranchTraces,
-    ) -> Result<RunOutput> {
-        let result = TransientAnalysis::new(stop_time, time_step).run_window_recording(
-            &self.circuit,
-            start_time,
-            max_step,
-            startup,
-            |state| currents.record(state),
-        )?;
-        Ok(RunOutput::Transient {
-            nodes: self.node_names(),
-            time_step,
-            stop_time,
-            result,
-        })
+        request: AnalysisRequest,
+        visit: impl FnMut(TransientSample<'_>) -> Result<ControlFlow<()>>,
+    ) -> Result<ControlFlow<()>> {
+        let run = request.transient_run()?;
+        run.analysis
+            .visit_window(&self.circuit, run.start, run.max_step, run.startup, visit)
     }
 
     /// Visit verified AC points in frequency order without retaining a trace.
@@ -407,45 +425,23 @@ impl SimulationSession {
                     results,
                 })
             }
-            AnalysisRequest::Transient {
-                time_step,
-                stop_time,
-            } => self.run_transient(
-                time_step,
-                stop_time,
-                0.0,
-                None,
-                TransientStartup::Zero,
-                currents,
-            ),
-            AnalysisRequest::TransientWindow {
-                time_step,
-                stop_time,
-                start_time,
-                max_step,
-            } => self.run_transient(
-                time_step,
-                stop_time,
-                start_time,
-                max_step,
-                TransientStartup::Zero,
-                currents,
-            ),
-            AnalysisRequest::TransientDeck {
-                time_step,
-                stop_time,
-                start_time,
-                max_step,
-                uic,
-            } => {
-                let startup = if uic {
-                    TransientStartup::UseInitialConditions
-                } else {
-                    TransientStartup::OperatingPoint
-                };
-                self.run_transient(
-                    time_step, stop_time, start_time, max_step, startup, currents,
-                )
+            AnalysisRequest::Transient { .. }
+            | AnalysisRequest::TransientWindow { .. }
+            | AnalysisRequest::TransientDeck { .. } => {
+                let run = request.transient_run()?;
+                let result = run.analysis.run_window_recording(
+                    &self.circuit,
+                    run.start,
+                    run.max_step,
+                    run.startup,
+                    |state| currents.record(state),
+                )?;
+                Ok(RunOutput::Transient {
+                    nodes: self.node_names(),
+                    time_step: run.analysis.time_step,
+                    stop_time: run.analysis.stop_time,
+                    result,
+                })
             }
             AnalysisRequest::Noise {
                 start,

@@ -12,7 +12,7 @@ use crate::solver::integration::BreakpointTable;
 use crate::solver::{IntegrationMethod, MNAMatrix, TimestepController};
 use crate::{Result, SpicError};
 use nalgebra::DVector;
-use std::f64::consts::TAU;
+use std::{collections::HashMap, f64::consts::TAU, ops::ControlFlow};
 
 // The initial state at t=0 does not count as an accepted step.
 const MAX_STEPS: usize = 100_000;
@@ -196,6 +196,19 @@ impl SourceEvents {
     }
 }
 
+/// One retained transient sample borrowed for the duration of a callback.
+///
+/// Voltages are in volts at non-ground nodes in circuit order. Ground is
+/// zero and omitted. A node with index `n > 0` is at `voltages[n - 1]`.
+/// Named branch currents use lowercase ASCII keys and amperes flowing into
+/// the first terminal. A synthetic zero start has no solved currents at t=0.
+#[derive(Debug, Clone, Copy)]
+pub struct TransientSample<'a> {
+    pub time: f64,
+    pub voltages: &'a [f64],
+    pub branch_currents: &'a HashMap<String, f64>,
+}
+
 pub struct TransientAnalysis {
     pub stop_time: f64,
     pub time_step: f64,
@@ -270,6 +283,50 @@ impl TransientAnalysis {
         startup: TransientStartup,
         mut record: impl FnMut(&ElementState) -> Result<()>,
     ) -> Result<TransientResult> {
+        let mut time_points = Vec::new();
+        let mut voltages = Vec::new();
+        let _ = self.integrate(circuit, start_time, max_step, startup, |solution, state| {
+            record(state)?;
+            time_points.push(state.time);
+            voltages.push(solution.clone());
+            Ok(ControlFlow::Continue(()))
+        })?;
+        Ok(TransientResult {
+            time_points,
+            voltages,
+        })
+    }
+
+    /// Visit accepted samples from the saved window in increasing time order.
+    ///
+    /// Startup and integration prior to `start_time` still run. No callback
+    /// sees a rejected trial. Return `Ok(ControlFlow::Break(()))` or an error
+    /// to stop immediately. The caller retains any previously copied values.
+    pub fn visit_window(
+        &self,
+        circuit: &Circuit,
+        start_time: f64,
+        max_step: Option<f64>,
+        startup: TransientStartup,
+        mut visit: impl FnMut(TransientSample<'_>) -> Result<ControlFlow<()>>,
+    ) -> Result<ControlFlow<()>> {
+        self.integrate(circuit, start_time, max_step, startup, |solution, state| {
+            visit(TransientSample {
+                time: state.time,
+                voltages: solution.as_slice(),
+                branch_currents: &state.branch_currents,
+            })
+        })
+    }
+
+    fn integrate(
+        &self,
+        circuit: &Circuit,
+        start_time: f64,
+        max_step: Option<f64>,
+        startup: TransientStartup,
+        mut visit: impl FnMut(&DVector<f64>, &ElementState) -> Result<ControlFlow<()>>,
+    ) -> Result<ControlFlow<()>> {
         if !self.stop_time.is_finite() || self.stop_time <= 0.0 {
             return Err(SpicError::Analysis(
                 "transient stop time must be finite and positive".into(),
@@ -302,9 +359,6 @@ impl TransientAnalysis {
             .elements()
             .iter()
             .any(|e| uses_nonlinear_bias(e.as_ref()));
-        let mut time_points = Vec::new();
-        let mut voltages = Vec::new();
-
         let mut t = 0.0;
         let mut roundoff = 0.0;
         let mut dt = clamp_step(self.time_step);
@@ -348,10 +402,8 @@ impl TransientAnalysis {
         events.bounded.finalize();
         let mut previous_event = 0.0;
 
-        if start_time == 0.0 {
-            record(&state)?;
-            time_points.push(t);
-            voltages.push(solution_old.clone());
+        if start_time == 0.0 && visit(&solution_old, &state)?.is_break() {
+            return Ok(ControlFlow::Break(()));
         }
 
         while t < self.stop_time {
@@ -459,17 +511,12 @@ impl TransientAnalysis {
             }
 
             accepted_steps += 1;
-            if t >= start_time {
-                record(&state)?;
-                time_points.push(t);
-                voltages.push(solution_old.clone());
+            if t >= start_time && visit(&solution_old, &state)?.is_break() {
+                return Ok(ControlFlow::Break(()));
             }
         }
 
-        Ok(TransientResult {
-            time_points,
-            voltages,
-        })
+        Ok(ControlFlow::Continue(()))
     }
 
     fn solve_step(
