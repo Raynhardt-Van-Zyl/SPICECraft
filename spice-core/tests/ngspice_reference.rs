@@ -7,6 +7,8 @@ mod jfet_forward;
 mod meas_current;
 #[path = "ngspice_reference/mos_body.rs"]
 mod mos_body;
+#[path = "ngspice_reference/polynomial.rs"]
+mod polynomial;
 #[path = "ngspice_reference/sens_outputs.rs"]
 mod sens_outputs;
 #[path = "ngspice_reference/switches.rs"]

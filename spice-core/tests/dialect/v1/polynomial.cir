@@ -1,0 +1,13 @@
+* Constant and linear terms of two controls
+V1 a 0 2
+V2 b 0 3
+Rs a s 1k
+Vs s 0 0
+E1 e 0 POLY(2) a 0 b 0 1 10 -5
+F1 0 f POLY(1) Vs 1m 2
+Re e 0 1k
+Rf f 0 1k
+.op
+.end
+* CSV a,b,s,e,f
+* CSV 2,3,0,6,5
