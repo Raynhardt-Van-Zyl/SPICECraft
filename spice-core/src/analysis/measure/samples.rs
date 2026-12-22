@@ -63,6 +63,98 @@ pub(super) enum Probe<'a> {
     },
 }
 
+impl<'a> Probe<'a> {
+    fn parse(circuit: Option<&Circuit>, expr: &'a str, ac: bool) -> Result<Self> {
+        let expr = expr.trim();
+        if let Some((function, args)) = expr
+            .split_once('(')
+            .filter(|(function, _)| function.starts_with(['i', 'I']))
+        {
+            let invalid = || SpicError::Analysis(format!("invalid current probe '{expr}'"));
+            let function = function.trim_end();
+            if !ac && !function.eq_ignore_ascii_case("I") {
+                return Err(invalid());
+            }
+            let projection = Projection::parse(function).ok_or_else(invalid)?;
+            let branch = args
+                .strip_suffix(')')
+                .and_then(NetlistParser::current_argument)
+                .ok_or_else(invalid)?;
+            return Ok(Probe::Current {
+                branch: branch.to_ascii_lowercase(),
+                projection,
+            });
+        }
+        VoltageProbe::parse(circuit, expr, ac).map(Probe::Voltage)
+    }
+
+    fn read_ac(&self, sample: &ACResult, i: usize) -> Result<f64> {
+        if !sample.frequency.is_finite()
+            || sample.frequency < 0.0
+            || !sample.omega.is_finite()
+            || sample.omega < 0.0
+        {
+            return Err(SpicError::Analysis(format!(
+                "invalid AC frequency at sample {i}"
+            )));
+        }
+        // Subtract phasors first, then project each sample before
+        // interpolation, even for a logarithmically spaced sweep.
+        match self {
+            Probe::Voltage(node) => {
+                let value = node.read(sample.voltages.as_slice(), i)?;
+                node.projection.project(value, "voltage", i)
+            }
+            Probe::Current { branch, projection } => {
+                let value = sample.branch_currents.get(branch).ok_or_else(|| {
+                    SpicError::Analysis(format!(
+                        "missing branch current for '{branch}' at AC sample {i}"
+                    ))
+                })?;
+                projection.project(*value, "current", i)
+            }
+        }
+    }
+}
+
+/// Bind the same voltage and current projections used in AC measurements
+/// once per output column, before starting the sweep.
+pub(crate) struct AcProbe<'a>(Probe<'a>);
+
+impl<'a> AcProbe<'a> {
+    pub(crate) fn new(circuit: &Circuit, expr: &'a str) -> Result<Self> {
+        if !expr.contains('(') || expr.contains(char::is_control) {
+            return Err(SpicError::Analysis(format!(
+                "expected an AC voltage or current probe, got '{expr}'"
+            )));
+        }
+        Probe::parse(Some(circuit), expr, true).map(Self)
+    }
+
+    pub(crate) fn unit(&self) -> &'static str {
+        let (projection, unit) = match &self.0 {
+            Probe::Voltage(node) => (node.projection, "V"),
+            Probe::Current { projection, .. } => (*projection, "A"),
+        };
+        match projection {
+            Projection::Decibels if unit == "V" => "dBV",
+            Projection::Decibels => "dB re 1 A",
+            Projection::Phase => "rad",
+            _ => unit,
+        }
+    }
+
+    pub(crate) fn read(&self, point: &ACResult, index: usize) -> Result<f64> {
+        let value = self.0.read_ac(point, index)?;
+        if !value.is_finite() {
+            return Err(SpicError::Analysis(format!(
+                "non-finite AC probe at sample {index}"
+            )));
+        }
+        Ok(value)
+    }
+}
+
 pub(crate) enum Samples<'a> {
     Transient(&'a TransientResult, &'a BranchTraces),
     Dc(&'a DCSweepResult, &'a BranchTraces),
@@ -91,27 +183,7 @@ impl<'a> Samples<'a> {
 
     pub(super) fn probe<'b>(&self, circuit: Option<&Circuit>, expr: &'b str) -> Result<Probe<'b>> {
         let ac = matches!(self, Self::Ac(..));
-        let expr = expr.trim();
-        if let Some((function, args)) = expr
-            .split_once('(')
-            .filter(|(function, _)| function.starts_with(['i', 'I']))
-        {
-            let invalid = || SpicError::Analysis(format!("invalid current probe '{expr}'"));
-            let function = function.trim_end();
-            if !ac && !function.eq_ignore_ascii_case("I") {
-                return Err(invalid());
-            }
-            let projection = Projection::parse(function).ok_or_else(invalid)?;
-            let branch = args
-                .strip_suffix(')')
-                .and_then(NetlistParser::current_argument)
-                .ok_or_else(invalid)?;
-            return Ok(Probe::Current {
-                branch: branch.to_ascii_lowercase(),
-                projection,
-            });
-        }
-        VoltageProbe::parse(circuit, expr, ac).map(Probe::Voltage)
+        Probe::parse(circuit, expr, ac)
     }
 
     pub(super) fn trace(&self, probe: &Probe<'_>) -> Result<Vec<f64>> {
@@ -121,33 +193,7 @@ impl<'a> Samples<'a> {
             (Self::Ac(results, _), probe) => results
                 .iter()
                 .enumerate()
-                .map(|(i, sample)| {
-                    if !sample.frequency.is_finite()
-                        || sample.frequency < 0.0
-                        || !sample.omega.is_finite()
-                        || sample.omega < 0.0
-                    {
-                        return Err(SpicError::Analysis(format!(
-                            "invalid AC frequency at sample {i}"
-                        )));
-                    }
-                    // Subtract phasors first, then project each sample before
-                    // interpolation, even for a logarithmically spaced sweep.
-                    match probe {
-                        Probe::Voltage(node) => {
-                            let value = node.read(sample.voltages.as_slice(), i)?;
-                            node.projection.project(value, "voltage", i)
-                        }
-                        Probe::Current { branch, projection } => {
-                            let value = sample.branch_currents.get(branch).ok_or_else(|| {
-                                SpicError::Analysis(format!(
-                                    "missing branch current for '{branch}' at AC sample {i}"
-                                ))
-                            })?;
-                            projection.project(*value, "current", i)
-                        }
-                    }
-                })
+                .map(|(i, sample)| probe.read_ac(sample, i))
                 .collect(),
             (
                 Self::Dc(_, currents) | Self::Transient(_, currents),

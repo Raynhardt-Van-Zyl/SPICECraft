@@ -5,6 +5,8 @@ use super::{
     junction_capacitors, Capacitor, Circuit, CurrentSource, DCAnalysis, DVector, Diode,
     ElementState, Inductor, MNAMatrix, Result, SourceWaveform, SpicError, VoltageSource,
 };
+use crate::analysis::dc::Port;
+use crate::circuit::elements::Resistor;
 use crate::stamping::EquationSystem;
 
 /// How to obtain the time-zero sample and the initial charge and flux histories.
@@ -82,6 +84,98 @@ impl TransientStartup {
         }
         Ok((voltages, state))
     }
+}
+
+/// A single storage element driven by a resistive Thévenin equivalent
+/// has one exponential mode. Only estimate it when the port is neither
+/// floating nor constrained by an ideal voltage source. A failed probe
+/// must leave the ordinary adaptive controller in charge.
+pub(super) fn passive_decay(circuit: &Circuit, state: &ElementState, reltol: f64) -> Option<f64> {
+    let mut fixed = voltage_paths::Forest::new(circuit.node_count());
+    let mut grounded = fixed.clone();
+    let mut storage = None;
+    for element in circuit.elements() {
+        // A custom element can expose a built-in model via as_any()
+        // while providing different DC and transient equations.
+        let device = element.as_ref() as &dyn std::any::Any;
+        if let Some(v) = device.downcast_ref::<VoltageSource>() {
+            if v.waveform.is_some() {
+                return None;
+            }
+            fixed.join(v.node_p, v.node_n).ok()?;
+            grounded.join(v.node_p, v.node_n).ok()?;
+        } else if let Some(i) = device.downcast_ref::<CurrentSource>() {
+            if i.waveform.is_some() {
+                return None;
+            }
+        } else if let Some(r) = device.downcast_ref::<Resistor>() {
+            if !r.valid_temperature_model() {
+                return None;
+            }
+            grounded.join(r.node_p, r.node_n).ok()?;
+        } else if storage.is_some() {
+            return None;
+        } else if let Some(c) = device.downcast_ref::<Capacitor>() {
+            storage = Some((c.node_p, c.node_n, c.value, Port::Nodes(c.node_p, c.node_n)));
+        } else {
+            let l = device.downcast_ref::<Inductor>()?;
+            storage = Some((l.node_p, l.node_n, l.value, Port::Branch(&l.name)));
+        }
+    }
+    let (p, n, value, port) = storage?;
+    // join returns true when the terminals were previously disconnected.
+    if value <= 0.0
+        || !value.is_finite()
+        || !fixed.join(p, n).ok()?
+        || grounded.join(p, 0).ok()?
+        || grounded.join(n, 0).ok()?
+    {
+        return None;
+    }
+
+    let mut matrix = MNAMatrix::stamp_dc(circuit);
+    let sources = matrix.eq.rhs.clone();
+    let response = port.drive(&mut matrix).ok()?;
+    let measured = port.measure(&matrix, &response).ok()?;
+    // A 1 A test measures R at an open capacitor. At a shorted inductor
+    // the current into the positive terminal of a 1 V test is −1/R.
+    let (initial, tau, max_v, max_i) = match port {
+        Port::Nodes(..) => (
+            state.node_voltages.get(&p)? - state.node_voltages.get(&n)?,
+            value * measured,
+            measured,
+            1.0,
+        ),
+        Port::Branch(name) => (
+            *state.branch_currents.get(&name.to_ascii_lowercase())?,
+            -value * measured,
+            1.0,
+            -measured,
+        ),
+    };
+    // A passive network cannot amplify a single test drive. Discard
+    // numerically suspect probes even when the solver residual was small.
+    let (voltages, currents) = response.as_slice().split_at(matrix.eq.node_unknowns);
+    if tau <= 0.0
+        || !tau.is_normal()
+        || voltages.iter().any(|v| v.abs() > max_v * (1.0 + 1e-8))
+        || currents.iter().any(|i| i.abs() > max_i * (1.0 + 1e-8))
+    {
+        return None;
+    }
+
+    // Symmetry gives the final storage state qᵀ A⁻¹ b = (A⁻¹ q)ᵀ b
+    // directly from the probe. Skip settled states, including tiny drives
+    // on their own relative scale, and avoid overflowing companion stamps.
+    let target = response.dot(&sources);
+    let scale = initial.abs().max(target.abs());
+    let excursion = (initial - target).abs();
+    let slope = 2.0 * (value / (reltol * tau));
+    (excursion.is_finite()
+        && excursion > reltol * reltol * scale
+        && slope.is_finite()
+        && (slope * scale).is_finite())
+    .then_some(tau)
 }
 
 // A pulse switching at zero starts with its pre-edge bias. A PWL source

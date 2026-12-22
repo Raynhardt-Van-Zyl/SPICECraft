@@ -62,6 +62,57 @@ factorization order. The plan now keeps the capacitor slots and factors only
 active entries at such points. The regression test compares against fresh
 solves at zero and positive frequencies.
 
+## Ordered parallel collection
+
+Run the paired measurement on an idle machine with at least four available CPUs.
+
+```sh
+cargo test --release --locked --lib profile_compiled_batches -- --ignored --nocapture --test-threads=1
+```
+
+Both paths retain every point. The caller runs the visitor and pushes each
+verified point into a preallocated vector for `caller_ms`. This exercises the
+original scheduling strategy, which enters a new scope for every batch.
+For `pool_ms` the collector enters the private Rayon pool once and runs the
+same bounded batches there. The batch width equals the worker count. Each
+batch joins before the next one starts, preserving the first failure in
+frequency order. Streaming consumers still receive callbacks on the caller.
+
+Each run compiles one grounded RC ladder, solves the same linear grid from
+1 Hz in 1 Hz steps and stores all phasors and branch currents. The timing
+includes plan compilation and result allocation. Grid construction, pool
+startup, result comparison and destruction are outside the timed interval.
+The benchmark checks every sample against the serial solver. After one
+warmup pair it alternates execution order over eight measured pairs. The
+table reports median wall times and median absolute deviations in ms.
+
+### Results on the compiled AC branch
+
+These measurements use the solver from `b52c4ae` with the batch scheduling
+change on a Linux x86-64 Xeon Platinum 8573C container with a four-CPU quota
+and Rust 1.100.1. Each section has a 1 kΩ resistor and a capacitor of
+`1e-6 / n²` F. The dimension `n` includes the voltage source branch.
+Speedup divides the caller median by the pool median. The final column
+shows a separate repeat using `taskset -c 0-3` before the command above.
+
+| n | Points | Workers | Caller ms ± MAD | Pool ms ± MAD | Speedup | Pinned repeat |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 1,024 | 2 | 42.81 ± 2.60 | 22.40 ± 0.82 | 1.91× | 1.56× |
+| 100 | 1,024 | 4 | 50.41 ± 0.56 | 44.61 ± 1.01 | 1.13× | 1.12× |
+| 130 | 1,024 | 2 | 58.57 ± 10.33 | 28.99 ± 0.67 | 2.02× | 1.30× |
+| 130 | 1,024 | 4 | 58.04 ± 2.18 | 50.75 ± 1.14 | 1.14× | 1.03× |
+| 512 | 256 | 2 | 38.99 ± 0.44 | 30.48 ± 0.47 | 1.28× | 1.14× |
+| 512 | 256 | 4 | 35.73 ± 2.01 | 33.08 ± 2.20 | 1.08× | 0.96× |
+| 1,024 | 128 | 2 | 35.70 ± 0.69 | 31.93 ± 1.42 | 1.12× | 1.08× |
+| 1,024 | 128 | 4 | 32.62 ± 1.29 | 31.74 ± 1.60 | 1.03× | 1.04× |
+
+The largest savings occurred on long sweeps of small sparse systems with
+two workers. Four workers could be slower than two. In the pinned repeat
+the 512-unknown ladder took 34.06 ms on the caller and 35.38 ms in the pool
+with four workers. These measurements compare dispatch costs within the AC
+solver and exclude CSV output. Remeasure on the target machine, particularly
+when other workloads compete for CPU time.
+
 ## Timing the solver stages
 
 Run the manual release test on an idle machine.

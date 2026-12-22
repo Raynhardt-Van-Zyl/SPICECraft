@@ -62,6 +62,23 @@ current switches select their resistance from the previous bias and must settle 
 the solver accepts the operating point. Current switches follow the transient convention
 of positive current delivered by the sensing voltage source.
 
+When a DC operating point returns `SpicError::SingularMatrix`, the CLI checks
+for a loop of ideal independent voltage sources. It also checks for a source
+connected from ground to itself when rejecting a deck with no other nodes.
+For example, `V1 Out 0 5` and `V2 Out 0 5`
+produce the path `0 --[-V1]--> Out --[+V2]--> 0`. A `+` follows a source from
+its positive terminal to its negative terminal. A `-` goes the other way.
+Equal parallel sources leave the current split undetermined. Conflicting
+voltages make the constraints impossible to satisfy. Check polarities,
+remove redundant sources or include the actual series impedance.
+
+Rust callers can use
+`spice_core::analysis::dc::voltage_source_loop(session.circuit())` after
+`SpicError::SingularMatrix`. The helper returns one signed path as a string,
+or `None` if it finds no such loop. It uses assembled connections and
+scoped names, so the path is independent of sweep values. Controlled
+sources, inductors and custom elements are outside this check.
+
 A [current-driven MOS1 follower](spice-core/tests/common/mos_follower.cir)
 can have a solvable initial matrix followed by a numerically singular
 linearization. In this case a DC solve may retry at half independent drive,
@@ -205,6 +222,33 @@ reports and exports, use the existing session run methods.
 The engine holds the frequency grid (one `f64` per point), solver workspaces
 and at most one batch of result rows. A callback that keeps every row will
 still use memory proportional to the full trace.
+
+### Selected AC columns
+
+`export::write_ac_probe_csv(&mut writer, &session, &["V(out)", "IR(V1)"])`
+and the repeatable CLI option `--ac-probe EXPR` use the same projections as
+AC measurements. Use one `.AC` with no other analyses, reports or controls.
+Columns follow argument order after frequency in Hz. Use parentheses and
+quote each expression in the shell.
+
+| Voltage | Branch current | Quantity and unit |
+| --- | --- | --- |
+| `V(out)`, `VM(out)` | `I(V1)`, `IM(V1)` | Magnitude in V or A |
+| `VR(a,b)`, `VI(a,b)` | `IR(V1)`, `II(V1)` | Real or imaginary component in V or A |
+| `VP(out)` | `IP(V1)` | Principal phase in radians |
+| `VDB(out)` | `IDB(V1)` | 20 log₁₀ of magnitude relative to 1 V or 1 A |
+
+Any voltage projection can take two nodes. The solver subtracts their
+complex voltages before projection. A current needs a named MNA branch
+such as a voltage source. Its positive direction runs from the positive
+terminal to the negative terminal. Phase and dB are undefined at zero.
+The default full CSV still reports node phase in degrees.
+
+Each numeric column uses scientific notation with enough digits to read
+back the original `f64`. The writer checks a whole sample before emitting
+it, starting with the header and first sample. A later solver or projection
+error leaves a prefix. An I/O failure can truncate a row. Only the output
+is filtered. Each solve still checks the full system.
 
 ## DC sensitivity
 
@@ -795,6 +839,27 @@ use trapezoidal integration by default, or the chosen backward Euler or Gear
 method. Gear uses variable-step BDF2 and restarts with backward Euler after step
 growth above 2×. The [integration tests](spice-core/tests/integration_methods.rs)
 check step-size changes, coupled windings, rejected steps and convergence order.
+
+For [single RC and RL circuits](spice-core/tests/integration_uic_passive.rs)
+with `UIC`, constant independent drives and no explicit maximum step, the
+adaptive controller can shorten the first step before it sees a voltage
+change. One DC test measures the resistance seen by the capacitor or inductor,
+including the resistor temperature and node shunts. The resulting exponential
+has time constant `τ = RC` or `L/R`. Its integration error scales with
+`h/τ` for backward Euler and `(h/τ)²` for second-order methods. The controller
+targets at most `reltol × τ` for the first step and for backward Euler, or
+`sqrt(reltol) × τ` for subsequent trapezoidal or Gear steps. Once the exact
+remaining excursion drops to `reltol²` of its initial size, the extra limit
+expires. Settled states skip it.
+
+The ordinary minimum step still applies and can limit accuracy. Fixed grids,
+disabled step growth, `reltol ≥ 1` and explicit `max_step` retain their prior
+startup intervals so measurements within a specified first Euler step
+remain reproducible. The estimate skips ideal voltage clamps, ports without
+a DC return to ground and unreliable test solves. Circuits with multiple
+storage elements, waveform sources, controlled sources or nonlinear devices
+use the existing controller and source events. The step budget and saved
+window are unchanged.
 
 The [nonlinear solver](spice-core/tests/integration_transient_nonlinear.rs) iterates
 diodes, basic MOSFETs, JFETs, BJTs and threshold switches at each trial time, with a

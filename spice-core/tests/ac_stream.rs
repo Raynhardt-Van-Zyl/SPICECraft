@@ -27,14 +27,22 @@ fn collected_and_visited_rows_match_on_every_grid_and_both_paths() {
             };
             for workers in [1, 4] {
                 session.set_sweep_workers(workers).unwrap();
+                let RunOutput::Ac {
+                    results: collected, ..
+                } = session.run(request.clone()).unwrap()
+                else {
+                    panic!("expected collected AC sweep")
+                };
+                assert_eq!(collected.len(), results.len());
                 let mut count = 0;
                 let flow = session
                     .visit_ac(request.clone(), |point| {
-                        let expected = &results[count];
-                        assert_eq!(point.frequency, expected.frequency);
-                        assert_eq!(point.omega, expected.omega);
-                        assert_eq!(point.voltages, expected.voltages);
-                        assert_eq!(point.branch_currents, expected.branch_currents);
+                        for expected in [&results[count], &collected[count]] {
+                            assert_eq!(point.frequency, expected.frequency);
+                            assert_eq!(point.omega, expected.omega);
+                            assert_eq!(point.voltages, expected.voltages);
+                            assert_eq!(point.branch_currents, expected.branch_currents);
+                        }
                         count += 1;
                         Ok(Continue(()))
                     })
@@ -48,12 +56,16 @@ fn collected_and_visited_rows_match_on_every_grid_and_both_paths() {
 
 #[test]
 fn failures_stop_in_order_and_an_earlier_consumer_stop_wins() {
-    for workers in [1, 4] {
+    for (workers, loads) in [(1, 0), (4, 0), (4, 100)] {
         // The third point overflows while the first two are valid. Parallel
         // execution can discover that failure before the consumer sees row 2.
-        let mut session =
-            SimulationSession::from_netlist("V1 n 0 AC 1\nR1 n 0 1k\nC1 x 0 1e306\n.AC DEC 1 1 1k")
-                .unwrap();
+        let mut deck = String::from("V1 n 0 AC 1\nR1 n 0 1k\nC1 x 0 1e306\n.AC DEC 1 1 1k\n");
+        // Independent grounded loads take the same failure across the
+        // compiled AC threshold without changing the observed voltage.
+        for i in 0..loads {
+            writeln!(deck, "Rpad{i} pad{i} 0 1k").unwrap();
+        }
+        let mut session = SimulationSession::from_netlist(&deck).unwrap();
         session.set_sweep_workers(workers).unwrap();
         let request = AnalysisRequest::infer_from_specs(session.analyses());
         for outcome in 0..3 {
