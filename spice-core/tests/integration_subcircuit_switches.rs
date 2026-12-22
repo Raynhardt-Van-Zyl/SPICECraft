@@ -199,3 +199,18 @@ fn malformed_nested_switches_are_refused() {
         assert!(error.contains("X1.") && error.contains("fields"), "{error}");
     }
 }
+
+#[test]
+fn a_nested_current_switch_honors_its_initial_state() {
+    // The control current of 1 mA stays inside the hold band.
+    for (flag, expected) in [("", 2.), ("OFF", 2.), ("ON", 1.)] {
+        let deck = format!(
+            "Vin in 0 2\nX1 in out sw\n.subckt sw in out\nR1 in out 1k\nW1 out 0 Vs M {flag}\n\
+             R2 in m 2k\nVs m 0 0\n.model M CSW(RON=1k ROFF=1T IT=1m IH=.5m)\n.ends\n"
+        );
+        let circuit = parse_netlist(&deck).unwrap();
+        let voltages = DCAnalysis::new().run(&circuit).unwrap();
+        let out = voltages[node(&circuit, "out")];
+        assert!((out - expected).abs() < 1e-7, "{flag}: {out}");
+    }
+}
