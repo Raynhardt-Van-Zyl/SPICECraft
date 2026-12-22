@@ -2,6 +2,8 @@
 //! fixed-bias diodes, JFETs and MOS1 devices. Each run owns its layout.
 
 #[cfg(test)]
+mod block_profile;
+#[cfg(test)]
 mod diodes;
 #[cfg(test)]
 mod fets;
