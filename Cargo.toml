@@ -20,5 +20,6 @@ num-traits = "0.2"
 thiserror = "1.0"
 log = "0.4"
 rayon = "1.10"
-faer = "0.24.0"
+# SweepExecutor owns the pool. Keep faer's default features except Rayon.
+faer = { version = "0.24.0", default-features = false, features = ["std", "sparse-linalg", "rand", "npy"] }
 proptest = "1.5"
