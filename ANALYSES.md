@@ -173,7 +173,7 @@ sharing one host should divide their CPU and memory budget across sessions.
 | --- | --- | --- |
 | AC including AC measurement reports | Solve owned complex matrices, extract phasors and signed currents | Generate the grid, compute at most one DC bias, stamp devices in order, evaluate reports |
 | Prepared DC parameter sweep | Assemble and solve each parameter trial with its own circuit and device state | Validate the requested parameter and grid, preserve input order and repetitions |
-| [Seeded Monte Carlo](#seeded-monte-carlo) with an unchanged prepared session | Assemble, perturb and solve a private DC circuit per trial | Validate inputs, collect signed voltages and compute statistics in trial order |
+| [Seeded Monte Carlo](#seeded-monte-carlo) with an unchanged prepared session | Assemble a private circuit per job and solve a fresh DC bias per trial | Validate inputs, collect signed voltages and compute statistics in trial order |
 | DC source, resistor and temperature sweeps, transients and other analyses | None through this setting | Existing execution and restoration behavior |
 
 Each AC call stamps batches of up to N systems. Parameter trials use
@@ -245,8 +245,10 @@ limit, one signed voltage per trial and the usual statistics. Yield defaults
 to 100% without a limit. Failures return the first error in trial order.
 
 Sessions from `from_netlist`, `from_netlist_strict` or `from_prepared` can
-use workers in batches of up to N. Calling `circuit_mut()` permanently
-selects serial execution for this study, even if nothing is changed.
+use workers. Each job reuses its own circuit for consecutive trials and
+restores nominal values between draws. Jobs can run ahead of an earlier
+failure. Calling `circuit_mut()` permanently selects serial execution for
+this study, even if nothing is changed.
 Other sessions and `MonteCarloAnalysis::run_seeded` use the live circuit
 serially. Custom scalar devices participate through `get_value` and
 `set_value`. Scalar values are restored after success or error. The existing

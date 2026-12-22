@@ -184,12 +184,20 @@ impl MonteCarloAnalysis {
         };
 
         if let Some((document, executor)) = parallel {
-            // The session only supplies the unchanged document that built this
-            // circuit. Each worker assembles a private circuit in the same order.
-            executor.map_into_with_state(0..self.runs, &mut values, |scratch, trial| {
-                let mut local = assemble_document(document)?.circuit;
-                sample(&mut local, scratch, trial)
-            })?;
+            // The session supplies the unchanged document that built this
+            // circuit. Each job reuses its private circuit after restoration.
+            // solve_dc_voltage creates a fresh bias and solver for every trial.
+            values.resize(self.runs, 0.);
+            executor.fill_indexed_trials(
+                &mut values,
+                || {
+                    Ok((
+                        assemble_document(document)?.circuit,
+                        Vec::with_capacity(base_values.len()),
+                    ))
+                },
+                |(local, scratch), trial| sample(local, scratch, trial),
+            )?;
         } else {
             let mut scratch = Vec::with_capacity(base_values.len());
             for trial in 0..self.runs {

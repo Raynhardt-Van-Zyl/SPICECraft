@@ -87,7 +87,9 @@ fn current_polarity_and_nonlinear_bias_change_but_gain_and_model_stay_fixed() {
     // Each trial draws in I, D, E order. The latter two slots stay fixed.
     let deck = "I1 d 0 -1m\nD1 d 0 dm\nE1 out 0 0 d 3\n.MODEL dm D(IS=1p)";
     let mut session = SimulationSession::from_netlist_strict(deck, "diode.cir").unwrap();
-    let analysis = MonteCarloAnalysis::new().with_runs(2);
+    // Multiple trials per job require fresh bias and restoration between draws.
+    let analysis = MonteCarloAnalysis::new().with_runs(41);
+    let mut reference = None;
     for workers in [1, 4] {
         session.set_sweep_workers(workers).unwrap();
         let result = session
@@ -98,6 +100,11 @@ fn current_polarity_and_nonlinear_bias_change_but_gain_and_model_stay_fixed() {
             assert!((v - expected).abs() < 3e-7, "{v} vs {expected}");
         }
         assert_eq!(session.circuit().elements()[0].get_value(), -1e-3);
+        if let Some(serial) = &reference {
+            assert_eq!(&result, serial);
+        } else {
+            reference = Some(result);
+        }
     }
 }
 
