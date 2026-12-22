@@ -62,6 +62,21 @@ current switches select their resistance from the previous bias and must settle 
 the solver accepts the operating point. Current switches follow the transient convention
 of positive current delivered by the sensing voltage source.
 
+A [current-driven MOS1 follower](spice-core/tests/common/mos_follower.cir)
+can have a solvable initial matrix followed by a numerically singular
+linearization. In this case a DC solve may retry at half independent drive,
+then use that bias to solve at full drive. Each extra stage has a limit of
+200 iterations. Choosing a lower iteration budget disables recovery. Both
+stages must pass the ordinary convergence checks and satisfy signed source
+constraints and physical current balance, including the node shunts, to a
+scaled tolerance of 1e−8. A failed retry returns the original singularity.
+
+This fallback covers built-in resistors, independent sources and MOS1
+channels without body diodes. It requires a nonzero current drive, distinct
+ground-referenced voltage sources and fixed gate and bulk voltages. It
+leaves source values intact. A singular first matrix and transient Newton
+trials do not trigger this retry.
+
 The [diode](spice-core/tests/diode_forward_bias.rs),
 [BJT](spice-core/tests/bjt_forward_bias.rs), MOSFET body and JFET gate
 junctions limit large forward Newton

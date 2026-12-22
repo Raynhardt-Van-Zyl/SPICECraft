@@ -3464,6 +3464,22 @@ fn jfet_temperature_bias_gate_currents_and_gain() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn current_driven_mos_follower_bias() {
+    // IS=0 disables the body current. The two ngspice junction shunts
+    // then correspond to the drain and source node shunts in this deck.
+    let deck = include_str!("common/mos_follower.cir");
+    let session = SimulationSession::from_netlist(deck).unwrap();
+    let circuit = session.circuit();
+    let dc = DCAnalysis::new().run(circuit).unwrap();
+    let [vd, vs] = ngspice(deck, "op", ["v(drain)", "v(source)"]);
+    for (name, reference) in [("drain", vd), ("source", vs)] {
+        let voltage = real_node_value(circuit, &dc, name).unwrap();
+        compare(name, voltage, reference, 1e-9, 0.);
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn nmos_level1_bias_and_gain() {
     check_mos1("NMOS", 1.0);
 }

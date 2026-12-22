@@ -85,6 +85,29 @@ impl RowResidual {
     }
 }
 
+/// Apply the solver's row test to signed physical currents or voltages,
+/// including nonlinear contributions evaluated at a candidate bias.
+pub(crate) fn balanced_terms(terms: &[f64]) -> bool {
+    if !terms.iter().all(|v| v.is_finite()) {
+        return false;
+    }
+    let parts = || {
+        terms
+            .iter()
+            .copied()
+            .filter(|v| *v != 0.0)
+            .map(binary_parts)
+    };
+    let mut row = RowResidual::default();
+    for (_, exponent) in parts() {
+        row.exponent = row.exponent.max(exponent);
+    }
+    for (mantissa, exponent) in parts() {
+        row.add(mantissa, exponent);
+    }
+    row.is_small()
+}
+
 /// Check a candidate from a validated real system. Pivoting can introduce
 /// roundoff in variables fixed by an equation with a single nonzero term,
 /// e.g. a grounded source near a zero crossing. Recover that value and apply
@@ -400,6 +423,19 @@ mod ac_parity;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_balance_uses_the_scale_of_each_finite_row() {
+        let tiny = f64::from_bits(1);
+        let big = f64::MAX;
+        assert!(balanced_terms(&[0.0, -0.0]));
+        assert!(balanced_terms(&[tiny, -tiny]));
+        assert!(!balanced_terms(&[tiny, tiny, -tiny]));
+        assert!(balanced_terms(&[big, big, -big, -big]));
+        assert!(!balanced_terms(&[big, big, -big]));
+        assert!(!balanced_terms(&[f64::INFINITY, f64::NEG_INFINITY]));
+        assert!(!balanced_terms(&[f64::NAN]));
+    }
 
     #[test]
     fn a_tiny_imposed_voltage_can_be_recovered_without_relaxing_other_rows() {

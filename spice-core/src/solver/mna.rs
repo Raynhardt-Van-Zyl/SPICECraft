@@ -11,6 +11,7 @@ pub(crate) use behavioral::{first_live_source_name, require_no_live_references};
 pub use config::SolverConfig;
 pub(crate) use matrix::FixedDc;
 pub use matrix::{MNAMatrix, MNAMatrixComplex};
+pub(crate) use real_residual::balanced_terms;
 
 #[cfg(test)]
 use crate::circuit::elements::VoltageSource;
