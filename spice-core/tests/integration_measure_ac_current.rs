@@ -221,3 +221,12 @@ fn a_missing_or_nonfinite_branch_sample_clears_a_previously_valid_report() {
         assert!(evaluator.results.is_empty());
     }
 }
+
+#[test]
+fn scalar_voltage_branch_keeps_the_phase_of_the_external_ac_drive() {
+    check_report(
+        "Boffset out 0 V=2u\nVin in 0 AC 2u 45\nRlink in out 1u\n\
+         .AC LIN 3 100 300\n.MEAS AC amp MAX I(Boffset)\n.MEAS AC angle FIND IP(boffset) AT=200",
+        &[("amp", 1.), ("angle", FRAC_PI_4)],
+    );
+}

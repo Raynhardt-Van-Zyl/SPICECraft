@@ -173,3 +173,12 @@ fn malformed_or_unavailable_current_probes_cannot_return_a_partial_report() {
         ));
     }
 }
+
+#[test]
+fn scalar_voltage_source_measures_absorbed_and_delivered_current() {
+    let mut session = prepared(
+        "Boffset out 0 V={2u}\nVdrive in 0 0\nRlink in out 1u\n\
+         .DC Vdrive 0 4u 2u\n.MEAS DC delivered MIN I(Boffset)\n.MEAS DC absorbed MAX I(boffset)",
+    );
+    check(&mut session, &[("delivered", -1.), ("absorbed", 1.)]);
+}

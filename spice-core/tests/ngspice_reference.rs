@@ -3936,3 +3936,33 @@ fn finite_pulse_gate_ramp_integrates_drain_current() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires ngspice"]
+fn scalar_voltage_branch_matches_explicit_thevenin_circuit() {
+    // Reproduce SPICECraft's scalar voltage model explicitly. An ideal
+    // behavioral voltage in ngspice alone lacks the series resistance.
+    let feed = "Vin in 0 DC 0 AC 2u 45\nRfeed in out 1u\n";
+    let [bias, current, re, im] = ngspice(
+        &format!("* Explicit Thevenin equivalent\n{feed}Voffset src 0 2u\nRseries src out 1u\n"),
+        "op\nac lin 1 1k 1k",
+        [
+            "op1.out",
+            "op1.voffset#branch",
+            "real(ac1.voffset#branch)",
+            "imag(ac1.voffset#branch)",
+        ],
+    );
+    let deck = format!("{feed}Boffset out 0 V={{2u}}\n");
+    let session = SimulationSession::from_netlist(&deck).unwrap();
+    let circuit = session.circuit();
+    let mut matrix = spice_core::solver::MNAMatrix::stamp_dc(circuit);
+    let dc = matrix.solve_dc().unwrap();
+    let out = circuit.get_node_index("out").unwrap() - 1;
+    let dc_i = matrix.branch_current_solution(&dc)["boffset"];
+    let ac_i = ACAnalysis::new(1e3, 1e3, 1).run(circuit).unwrap()[0].branch_currents["boffset"];
+    compare("Boffset output (V)", dc[out], bias, 1e-15, 0.);
+    compare("Boffset DC current (A)", dc_i, current, 1e-10, 0.);
+    compare("Boffset AC real current (A)", ac_i.re, re, 1e-10, 0.);
+    compare("Boffset AC imaginary current (A)", ac_i.im, im, 1e-10, 0.);
+}
