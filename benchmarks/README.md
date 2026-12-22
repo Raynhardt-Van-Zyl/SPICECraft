@@ -1,6 +1,10 @@
 # Ordered AC and parameter sweeps
 
 The [first CPU measurements](baseline.md) include wins and regressions.
+For the compiled path see [AC layout, solver phases and workspace](ac_layout.md).
+Use [dc_source.py](dc_source.py) to compare fixed-matrix sweeps against
+independent operating points. The [probe comparison](#selected-ac-probes)
+checks output fidelity and process memory on a long AC grid.
 
 Use Python 3.8 or later and a release build. From the repository root, run
 

@@ -9,13 +9,17 @@ Open a GitHub issue describing the expected change and link it in a focused pull
 give the expected result and how you derived it. Have the pull request independently reviewed
 and keep CI green before merging.
 
-Run the kernel checks with a stable Rust toolchain:
+Use stable Rust for the kernel and Python 3 for the examples. The
+[engine checkpoint](CHECKPOINT.md) lists the preview branch, external
+reference checks and commands for reproducing the performance tests.
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --all-targets
 cargo test --locked --workspace --doc
+python3 scripts/check_examples.py "${CARGO_TARGET_DIR:-target}/debug/spicecraft"
+python3 benchmarks/sweeps.py --smoke "${CARGO_TARGET_DIR:-target}/debug/spicecraft"
 ```
 
 Contributions are distributed under the [MIT License](LICENSE). Record the source and licence
