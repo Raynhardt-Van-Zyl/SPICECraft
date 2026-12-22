@@ -2,6 +2,8 @@
 //! linear controlled sources and supported fixed-bias semiconductors.
 
 #[cfg(test)]
+mod behavioral;
+#[cfg(test)]
 mod bjts;
 #[cfg(test)]
 mod block_profile;
