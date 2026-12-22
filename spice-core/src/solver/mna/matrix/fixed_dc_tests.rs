@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-    analysis::{DCAnalysis, TransferFunctionAnalysis},
+    analysis::{DCAnalysis, DCSweepAnalysis, TransferFunctionAnalysis},
+    netlist::DcSweepRange,
     parser::parse_netlist,
 };
 use std::{cell::Cell, fmt::Write};
@@ -22,6 +23,101 @@ pub(super) fn count_drive() {
 
 fn counts() -> (usize, usize) {
     (FACTORS.take(), DRIVES.take())
+}
+
+#[test]
+fn fixed_source_sweeps_factor_once_and_record_the_same_currents_as_cold_solves() {
+    for sparse in [false, true] {
+        let mut deck = String::from(
+            "Vdrive in ref 2\nVref ref 0 -0.5\nRtop in a 1k TC1=1m\nRload b ref 2k\n\
+             Rlink a b 4k\nIoffset 0 b 250u\nIdrive a b 3m\n.TEMP 57\n",
+        );
+        if sparse {
+            for i in 0..SolverConfig::default().sparse_threshold {
+                writeln!(deck, "R{i} x{i} 0 1k").unwrap();
+            }
+        }
+        let mut circuit = parse_netlist(&deck).unwrap();
+        for (target, step) in [("vDrive", 0.5), ("IDRIVE", 0.001)] {
+            let index = circuit
+                .elements()
+                .iter()
+                .position(|e| e.get_name().eq_ignore_ascii_case(target))
+                .unwrap();
+            let nominal = circuit.elements()[index].get_value();
+            let mut branches = Vec::new();
+            counts();
+            let sweep = DCSweepAnalysis::new()
+                .sweep_step_recording(
+                    &mut circuit,
+                    target,
+                    2. * step,
+                    -2.5 * step,
+                    -step,
+                    |state| {
+                        branches.push(state.branch_currents.clone());
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            assert_eq!(counts(), (1, 5));
+            assert_eq!(circuit.elements()[index].get_value(), nominal);
+            assert_eq!(sweep.source_name, target);
+            assert_eq!(
+                sweep.source_values,
+                [2. * step, step, 0., -step, -2. * step]
+            );
+            assert_eq!(branches.len(), 5);
+            let plain = DCSweepAnalysis::new()
+                .sweep_1d(&mut circuit, target, 2. * step, -2. * step, 5)
+                .unwrap();
+            assert_eq!(counts(), (1, 5));
+            assert_eq!(plain.node_voltages, sweep.node_voltages);
+            let mut reference = parse_netlist(&deck).unwrap();
+            for (row, &value) in sweep.source_values.iter().enumerate() {
+                reference.elements_mut()[index].set_value(value);
+                let (nodes, state) = DCAnalysis::new().operating_point_state(&reference).unwrap();
+                assert_eq!(sweep.node_voltages[row], nodes);
+                assert_eq!(branches[row], state.branch_currents);
+            }
+        }
+    }
+}
+
+#[test]
+fn other_stamps_targets_and_nested_sweeps_retain_independent_factorizations() {
+    const BASE: &str = "V1 in 0 1\nI1 0 out 1m\nR1 in out 1k TC1=1m\nR2 out 0 1k\n";
+    let sweep = DCSweepAnalysis::new();
+    for (target, extra, start, stop) in [
+        ("R1", "", 1000., 2000.),
+        ("TEMP", "", 27., 57.),
+        ("V1", "C1 out 0 10u", 0., 1.),
+        ("V1", "Ecopy copy 0 out 0 2", 0., 1.),
+        ("V1", "D1 out 0 DM\n.model DM D(IS=1p)", 0., 1.),
+    ] {
+        let mut circuit = parse_netlist(&format!("{BASE}{extra}")).unwrap();
+        counts();
+        let result = sweep
+            .sweep_1d(&mut circuit, target, start, stop, 3)
+            .unwrap();
+        let (factors, drives) = counts();
+        assert_eq!(result.node_voltages.len(), 3);
+        assert!(drives >= 3 && factors == drives, "{target} {extra}");
+    }
+    let mut circuit = parse_netlist(BASE).unwrap();
+    let axis = |target: &str, step| DcSweepRange {
+        target: target.into(),
+        start: 0.,
+        stop: step,
+        step,
+    };
+    counts();
+    let rows = sweep
+        .sweep_2d(&mut circuit, &axis("V1", 2.), &axis("I1", 1e-3))
+        .unwrap();
+    assert_eq!(rows.node_voltages.len(), 4);
+    let (factors, drives) = counts();
+    assert!(drives >= 4 && factors == drives);
 }
 
 #[test]

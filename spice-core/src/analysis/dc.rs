@@ -1,3 +1,4 @@
+mod fixed_source;
 mod port;
 mod transfer;
 pub(super) use port::Port;
@@ -632,8 +633,14 @@ impl DCSweepAnalysis {
         let analysis = DCAnalysis {
             newton: self.newton,
         };
+        let mut prepared = fixed_source::prepare(circuit, target, &self.newton);
+        let mut fixed = prepared
+            .as_mut()
+            .map(|(matrix, drive)| (matrix.fixed_dc(), drive));
         target.for_each(circuit, &source_values, |trial| {
-            let voltages = if let Some(record) = record.as_mut() {
+            let voltages = if let Some((system, drive)) = &mut fixed {
+                drive.solve(system, trial, record.as_deref_mut())?
+            } else if let Some(record) = record.as_mut() {
                 let (voltages, state) = analysis.operating_point_state(trial)?;
                 record(&state)?;
                 voltages
