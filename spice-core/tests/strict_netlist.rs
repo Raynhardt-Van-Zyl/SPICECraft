@@ -64,14 +64,34 @@ fn external_access_and_conditional_selection_fail_before_simulation() {
 fn breakdown_parameters_and_malformed_models_have_source_locations() {
     let bias = "* Breakdown\nV1 x 0 10\nR1 x y 1k\nD1 0 y Z\n";
     rejected(
-        &format!("{bias}.model Z D(IS=1e-14 BV=5.1 IBV=1m)\n.op"),
+        &format!("{bias}.model Z D(IS=1e-14 BV=5.1 IBV=1m TCV=1m)\n.op"),
         5,
-        &["Z", "BV"],
+        &["Z", "TCV", "unsupported"],
     );
     rejected(
         &format!("{bias}.model Z D(IS=1e-14 ; BV=ignored\r\n* comment\r\n\r\n + ibv=1m)\n.op"),
         8,
-        &["Z", "IBV"],
+        &["Z", "IBV", "requires BV"],
+    );
+    rejected(
+        ".model Orphan DIODE(nbv=1.2)",
+        1,
+        &["Orphan", "NBV", "requires BV"],
+    );
+    for (field, prefix) in [("BV", "IS=1p"), ("IBV", "BV=5"), ("NBV", "BV=5")] {
+        for value in ["0", "-1", "{1 / 0}", "1e999"] {
+            // Even an unused model must identify the actual continuation.
+            rejected(
+                &format!("* model\n.model Bad D({prefix}\n+ {field}={value})"),
+                3,
+                &["Bad", field],
+            );
+        }
+    }
+    rejected(
+        ".model Z D(BV=5 NBV=2\n+ NBV=0)\n",
+        2,
+        &["Z", "NBV", "positive"],
     );
     rejected(&format!("{bias}.model Z D(IS=BAD)"), 5, &["Z", "IS"]);
     rejected(

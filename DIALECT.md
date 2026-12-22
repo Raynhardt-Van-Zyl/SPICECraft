@@ -15,7 +15,8 @@ and the CLI must emit no CSV. Unlisted forms are unqualified.
 | Operating point and `.END` | Supported | [divider](spice-core/tests/dialect/v1/divider.cir) | — | `Tap` and `tap` share a node. The 6 V divider gives 4 V and ignores a resistor after `.END`. |
 | Global scalar expressions | Supported | [expressions](spice-core/tests/dialect/v1/expressions.cir) | — | A derived `.PARAM` and braced arithmetic give 1.5 mA through 3 kΩ, or 4.5 V. |
 | Hierarchy and model scope | Partial | [hierarchy](spice-core/tests/dialect/v1/hierarchy.cir) | [local-model](spice-core/tests/dialect/v1/local-model.cir) | The nested divider matches the flat one at `Xload.Xcell.Tap` with a top-level model. A declaration inside `.SUBCKT` fails. |
-| Diode model | Partial | [diode](spice-core/tests/dialect/v1/diode.cir) | [breakdown](spice-core/tests/dialect/v1/breakdown.cir) | At 27 °C, 1 mA with `IS=1p N=1` gives 0.536006 V from the Shockley equation. A breakdown request with `BV` and `IBV` fails at `BV`. |
+| Forward diode | Supported | [diode](spice-core/tests/dialect/v1/diode.cir) | — | At 27 °C, 1 mA with `IS=1p N=1` gives 0.536006 V from the Shockley equation. |
+| Reverse diode breakdown | Partial | [breakdown](spice-core/tests/dialect/v1/breakdown.cir) | [breakdown-tcv](spice-core/tests/dialect/v1/breakdown-tcv.cir) | With a 6 V source and 1 kΩ load, `BV=5 IBV=1m` gives approximately 5 V across the diode. Strict import rejects `TCV` on the continuation line. |
 | NMOS model levels | Partial | [mos1](spice-core/tests/dialect/v1/mos1.cir) | [mos3](spice-core/tests/dialect/v1/mos3.cir) | At level 1, unit width-to-length ratio and 1 V overdrive give 1 mA in saturation, so the drain sits at 4 V. Level 3 fails. |
 | Linear AC sweep | Supported | [lowpass](spice-core/tests/dialect/v1/lowpass.cir) | — | Check magnitude in volts and phase in degrees against `2 / (1 + j 2π f RC)` at 100 and 200 Hz. |
 | Capacitor startup | Supported | [charge](spice-core/tests/dialect/v1/charge.cir) | — | `.IC` with `.TRAN ... UIC` starts at 1.5 V. Adding `I Δt / C` yields 2 V at 1 µs. |
@@ -24,6 +25,10 @@ and the CLI must emit no CSV. Unlisted forms are unqualified.
 | Library section | Rejected | — | [library](spice-core/tests/dialect/v1/library.cir) | `.lib missing.lib tt` fails at the library directive. |
 | Command block | Rejected | — | [control](spice-core/tests/dialect/v1/control.cir) | `.control` fails before any command executes. |
 | Conditional cards | Rejected | — | [conditional](spice-core/tests/dialect/v1/conditional.cir) | `.if` fails before either branch can supply a load. |
+
+Earlier revisions of this unreleased profile rejected `BV`. The
+[breakdown model](ANALYSES.md#reverse-diode-breakdown) now accepts
+`BV` with optional `IBV` and `NBV` on standalone diodes.
 
 ## Reproduce the checks
 
