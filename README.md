@@ -109,6 +109,23 @@ earlier rows on standard output. Check the exit status before using a CSV
 as a complete sweep. See [probe syntax and units](ANALYSES.md#incremental-ac-results)
 and the [memory comparison](benchmarks/README.md#selected-ac-probes).
 
+## Stream selected transient probes
+
+This RC circuit starts with a discharged capacitor. Stream the output
+voltage, signed supply current and voltage across the resistor as the
+capacitor charges.
+
+```sh
+printf 'V1 in 0 1\nR1 in out 1k\nC1 out 0 1n\n.TRAN 100n 3u UIC\n' | \
+  target/release/spicecraft --strict --tran-probe 'V(out)' \
+  --tran-probe 'I(V1)' --tran-probe 'V(in,out)' -
+```
+
+Time is in seconds. The initial supply current is about −1 mA because
+the source delivers current. Use one `.TRAN` with no reports and keep AC
+probes in a separate run. Check the exit status before using the full
+trace. See [transient CSV](ANALYSES.md#selected-transient-columns).
+
 ## Compare diode recovery times
 
 The [reverse recovery example](spice-core/examples/diode_recovery.cir) drives

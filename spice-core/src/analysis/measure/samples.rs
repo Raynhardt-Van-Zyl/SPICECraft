@@ -5,7 +5,7 @@ use super::{
     Edge, MeasureType, Measurement, Result, SpicError, TransientResult, VoltageProbe,
     WindowStatistic,
 };
-use crate::parser::NetlistParser;
+use crate::{analysis::TransientSample, parser::NetlistParser};
 use num_complex::Complex64;
 
 #[derive(Clone, Copy)]
@@ -117,18 +117,18 @@ impl<'a> Probe<'a> {
     }
 }
 
-/// Bind the same voltage and current projections used in AC measurements
-/// once per output column, before starting the sweep.
-pub(crate) struct AcProbe<'a>(Probe<'a>);
+/// Bind the measurement parser once per output column before streaming.
+pub(crate) struct SampleProbe<'a>(Probe<'a>);
 
-impl<'a> AcProbe<'a> {
-    pub(crate) fn new(circuit: &Circuit, expr: &'a str) -> Result<Self> {
+impl<'a> SampleProbe<'a> {
+    pub(crate) fn new(circuit: &Circuit, expr: &'a str, ac: bool) -> Result<Self> {
         if !expr.contains('(') || expr.contains(char::is_control) {
+            let kind = if ac { "an AC" } else { "a transient" };
             return Err(SpicError::Analysis(format!(
-                "expected an AC voltage or current probe, got '{expr}'"
+                "expected {kind} voltage or current probe, got '{expr}'"
             )));
         }
-        Probe::parse(Some(circuit), expr, true).map(Self)
+        Probe::parse(Some(circuit), expr, ac).map(Self)
     }
 
     pub(crate) fn unit(&self) -> &'static str {
@@ -144,14 +144,21 @@ impl<'a> AcProbe<'a> {
         }
     }
 
-    pub(crate) fn read(&self, point: &ACResult, index: usize) -> Result<f64> {
-        let value = self.0.read_ac(point, index)?;
-        if !value.is_finite() {
-            return Err(SpicError::Analysis(format!(
-                "non-finite AC probe at sample {index}"
-            )));
+    pub(crate) fn read_ac(&self, point: &ACResult, index: usize) -> Result<f64> {
+        self.0.read_ac(point, index)
+    }
+
+    pub(crate) fn read_transient(&self, point: TransientSample<'_>, index: usize) -> Result<f64> {
+        match &self.0 {
+            Probe::Voltage(node) => node.read(point.voltages, index),
+            Probe::Current { branch, .. } => {
+                point.branch_currents.get(branch).copied().ok_or_else(|| {
+                    SpicError::Analysis(format!(
+                        "missing branch current for '{branch}' at transient sample {index}"
+                    ))
+                })
+            }
         }
-        Ok(value)
     }
 }
 

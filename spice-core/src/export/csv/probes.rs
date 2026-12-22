@@ -1,8 +1,9 @@
 use super::{write_header, write_values};
 use crate::{
-    analysis::measure::AcProbe,
+    analysis::measure::SampleProbe,
     engine::{AnalysisRequest, SimulationSession},
     netlist::AnalysisSpec,
+    SpicError,
 };
 use std::{
     collections::HashSet,
@@ -22,62 +23,157 @@ pub fn write_ac_probe_csv(
     session: &SimulationSession,
     expressions: &[&str],
 ) -> io::Result<()> {
-    if !matches!(session.analyses(), [AnalysisSpec::AcSweep { .. }])
-        || session.control_block().is_some()
-        || expressions.is_empty()
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "AC probe export requires one .AC sweep, one or more probes and no reports or controls",
-        ));
-    }
-    let mut seen = HashSet::new();
-    let mut probes = Vec::with_capacity(expressions.len());
-    let mut headers = Vec::with_capacity(expressions.len());
-    for &expr in expressions {
-        let probe = AcProbe::new(session.circuit(), expr).map_err(io::Error::other)?;
-        let expr = expr.trim();
-        let key: String = expr.split_whitespace().collect();
-        if !seen.insert(key.to_ascii_lowercase()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("duplicate AC probe '{expr}'"),
-            ));
-        }
-        headers.push(format!("{expr} ({})", probe.unit()));
-        probes.push(probe);
-    }
-
+    let mut rows = ProbeRows::new(session, expressions, Mode::Ac)?;
     let request = AnalysisRequest::infer_from_specs(session.analyses());
-    let mut values = Vec::with_capacity(probes.len() + 1);
-    let mut index = 0;
-    let mut error = None;
     let _ = session
         .visit_ac(request, |point| {
-            // Evaluate the complete row before publishing any of it, including
-            // the header. The first sample also resolves branch-current names.
-            values.clear();
-            values.push(point.frequency);
-            for probe in &probes {
-                values.push(probe.read(&point, index)?);
-            }
-            let mut emit = || {
-                if index == 0 {
-                    write_header(writer, Some("Frequency (Hz)"), &headers, &[""])?;
-                }
-                write_values(writer, values.iter().copied())
-            };
-            if let Err(cause) = emit() {
-                // Keep the original I/O error kind, particularly BrokenPipe.
-                error = Some(cause);
-                return Ok(ControlFlow::Break(()));
-            }
-            index += 1;
-            Ok(ControlFlow::Continue(()))
+            rows.write(writer, point.frequency, |probe, index| {
+                probe.read_ac(&point, index)
+            })
         })
         .map_err(io::Error::other)?;
-    match error {
-        Some(cause) => Err(cause),
-        None => writer.flush(),
+    rows.finish(writer)
+}
+
+/// Stream selected voltages and signed branch currents from one transient deck.
+///
+/// For example, `&["V(out)", "V(in,out)", "I(V1)"]` writes time in seconds,
+/// two voltages in volts and current into V1's first terminal in amperes.
+/// The deck supplies startup, output window and step limits. A calculation
+/// failure leaves only previously emitted rows. I/O errors can truncate a row.
+pub fn write_transient_probe_csv(
+    writer: &mut impl Write,
+    session: &SimulationSession,
+    expressions: &[&str],
+) -> io::Result<()> {
+    let mut rows = ProbeRows::new(session, expressions, Mode::Transient)?;
+    let request = AnalysisRequest::infer_from_specs(session.analyses());
+    let _ = session
+        .visit_transient(request, |point| {
+            rows.write(writer, point.time, |probe, index| {
+                probe.read_transient(point, index)
+            })
+        })
+        .map_err(io::Error::other)?;
+    rows.finish(writer)
+}
+
+enum Mode {
+    Ac,
+    Transient,
+}
+
+struct ProbeRows<'a> {
+    kind: &'static str,
+    axis: &'static str,
+    headers: Vec<String>,
+    probes: Vec<SampleProbe<'a>>,
+    values: Vec<f64>,
+    index: usize,
+    error: Option<io::Error>,
+}
+
+impl<'a> ProbeRows<'a> {
+    fn new(session: &SimulationSession, expressions: &[&'a str], mode: Mode) -> io::Result<Self> {
+        let (kind, axis, expected, valid) = match mode {
+            Mode::Ac => (
+                "AC",
+                "Frequency (Hz)",
+                ".AC sweep",
+                matches!(session.analyses(), [AnalysisSpec::AcSweep { .. }]),
+            ),
+            Mode::Transient => (
+                "transient",
+                "Time (s)",
+                ".TRAN analysis",
+                matches!(
+                    session.analyses(),
+                    [AnalysisSpec::Transient { .. }
+                        | AnalysisSpec::TransientWindow { .. }
+                        | AnalysisSpec::TransientUic { .. }]
+                ),
+            ),
+        };
+        if !valid || session.control_block().is_some() || expressions.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{kind} probe export requires one {expected}, one or more probes and no reports or controls"),
+            ));
+        }
+        let mut seen = HashSet::new();
+        let mut probes = Vec::with_capacity(expressions.len());
+        let mut headers = Vec::with_capacity(expressions.len());
+        for &expr in expressions {
+            let probe = SampleProbe::new(session.circuit(), expr, matches!(mode, Mode::Ac))
+                .map_err(io::Error::other)?;
+            let expr = expr.trim();
+            let key: String = expr.split_whitespace().collect();
+            if !seen.insert(key.to_ascii_lowercase()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("duplicate {kind} probe '{expr}'"),
+                ));
+            }
+            headers.push(format!("{expr} ({})", probe.unit()));
+            probes.push(probe);
+        }
+
+        Ok(Self {
+            kind,
+            axis,
+            headers,
+            probes,
+            values: Vec::with_capacity(expressions.len() + 1),
+            index: 0,
+            error: None,
+        })
+    }
+
+    fn write(
+        &mut self,
+        writer: &mut impl Write,
+        coordinate: f64,
+        read: impl Fn(&SampleProbe<'_>, usize) -> crate::Result<f64>,
+    ) -> crate::Result<ControlFlow<()>> {
+        // Resolve branch names and check even the last differential voltage
+        // before publishing any part of a sample, including the first header.
+        if !coordinate.is_finite() {
+            return Err(SpicError::Analysis(format!(
+                "non-finite {} at sample {}",
+                self.axis, self.index
+            )));
+        }
+        self.values.clear();
+        self.values.push(coordinate);
+        for (column, probe) in self.probes.iter().enumerate() {
+            let value = read(probe, self.index)?;
+            if !value.is_finite() {
+                return Err(SpicError::Analysis(format!(
+                    "non-finite {} probe at sample {} ({})",
+                    self.kind, self.index, self.headers[column]
+                )));
+            }
+            self.values.push(value);
+        }
+        let mut emit = || {
+            if self.index == 0 {
+                write_header(writer, Some(self.axis), &self.headers, &[""])?;
+            }
+            write_values(writer, self.values.iter().copied())
+        };
+        if let Err(cause) = emit() {
+            // Keep the original I/O error kind, particularly BrokenPipe.
+            self.error = Some(cause);
+            return Ok(ControlFlow::Break(()));
+        }
+        self.index += 1;
+        Ok(ControlFlow::Continue(()))
+    }
+
+    fn finish(self, writer: &mut impl Write) -> io::Result<()> {
+        match self.error {
+            Some(cause) => Err(cause),
+            None => writer.flush(),
+        }
     }
 }
