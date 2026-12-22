@@ -1,4 +1,4 @@
-# Sparse RC sweep comparison
+# Sparse AC sweep comparisons
 
 Compare the compiled single-worker RC path to the previous sweep-local symbolic
 cache. Both versions validate every solution with the kernel's original-equation
@@ -197,3 +197,40 @@ fixtures matched at CSV precision. Full sweep timing varied under load.
 For instance the 1,024-unknown floating case went from 69.95 to 53.75 ms
 and the grounded case went from 58.19 to 60.46 ms. Use the paired CLI
 runner to measure the effect on a particular host.
+
+## Uncoupled inductor sweeps
+
+Run the serial solver comparison on an idle machine. On Linux, prefix the
+command with `taskset -c 0` to pin it to one available CPU.
+
+```sh
+cargo test --release --locked --lib profile_compiled_inductors -- --ignored --nocapture --test-threads=1
+```
+
+Each bank has a 1 V, 30° source and parallel filters. A series 20 mH
+inductor feeds a 1 kΩ load. The RLC version adds 200 nF across each load.
+The reference directions alternate between windings. The grid has 65
+frequencies from DC through 1,600 Hz, including the change of active
+pattern after DC.
+
+Both serial paths start each sweep with a fresh solver and reuse symbolic
+analysis across matching patterns. The ordinary path stamps a matrix at
+every frequency. The compiled path includes building the shared layout
+once. Both retain full complex solution vectors and verify the original
+equations. The profile checks every voltage and signed branch current for
+exact equality after timing. It excludes grid generation, named result
+maps and file I/O.
+
+The table reports medians ± median absolute deviations in milliseconds
+over eight pairs after a warmup pair. The order alternates between pairs.
+These measurements used one pinned Xeon Platinum 8573C CPU with rustc
+1.100.1 on Linux x86-64. The last column shows a second run.
+
+| Unknowns | Network | Ordinary ms | Compiled ms | Speedup | Repeat |
+| ---: | :--- | ---: | ---: | ---: | ---: |
+| 100 | RL | 5.48 ± 0.19 | 2.59 ± 0.16 | 2.12× | 1.98× |
+| 100 | RLC | 4.69 ± 0.18 | 1.48 ± 0.01 | 3.17× | 3.06× |
+| 512 | RL | 27.47 ± 0.41 | 11.96 ± 0.55 | 2.30× | 2.46× |
+| 512 | RLC | 24.71 ± 1.13 | 7.39 ± 0.28 | 3.34× | 3.51× |
+| 1,024 | RL | 55.75 ± 1.26 | 24.01 ± 0.33 | 2.32× | 2.27× |
+| 1,024 | RLC | 47.18 ± 0.50 | 14.81 ± 0.39 | 3.19× | 3.34× |

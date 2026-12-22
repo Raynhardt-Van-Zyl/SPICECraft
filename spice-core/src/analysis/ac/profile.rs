@@ -85,3 +85,57 @@ fn profile_compiled_batches() {
         }
     }
 }
+
+#[test]
+#[ignore = "manual release timing, see benchmarks/ac_layout.md"]
+fn profile_compiled_inductors() {
+    let grid = ACAnalysis::new(0., 1600., 65)
+        .with_sweep_mode(ACSweepMode::Linear)
+        .frequencies()
+        .unwrap();
+    println!("n,capacitance,stamped_ms,compiled_ms,stamped_mad,compiled_mad,speedup");
+    for n in [100, 512, 1024] {
+        for c in [0., 2e-7] {
+            let circuit = inductors::bank(n, c);
+            let run = |compile: bool| {
+                // Both sweeps start cold and keep a solver across frequencies.
+                // Include plan construction. Exclude report formatting.
+                let mut workspace = SparseSolver::default();
+                let plan = compile.then(|| AcPlan::compile(&circuit).unwrap());
+                grid.iter()
+                    .map(|&frequency| {
+                        let omega = TAU * frequency;
+                        if let Some(plan) = &plan {
+                            plan.solve(omega, &mut workspace).unwrap()
+                        } else {
+                            MNAMatrixComplex::stamp_ac(&circuit, omega)
+                                .solve_ac_with_workspace(&mut workspace)
+                                .unwrap()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let mut timings = [[0.; 8]; 2];
+            let reference = run(false);
+            for round in 0..=8 {
+                for side in [round % 2, 1 - round % 2] {
+                    let start = Instant::now();
+                    let solutions = run(side == 1);
+                    if round > 0 {
+                        timings[side][round - 1] = start.elapsed().as_secs_f64() * 1e3;
+                    }
+                    assert_eq!(solutions, reference);
+                }
+            }
+            let [stamped, compiled] = timings.map(median);
+            let [s_mad, c_mad] = timings.map(|times| {
+                let center = median(times);
+                median(times.map(|time| (time - center).abs()))
+            });
+            println!(
+                "{n},{c:e},{stamped:.2},{compiled:.2},{s_mad:.2},{c_mad:.2},{:.2}",
+                stamped / compiled
+            );
+        }
+    }
+}

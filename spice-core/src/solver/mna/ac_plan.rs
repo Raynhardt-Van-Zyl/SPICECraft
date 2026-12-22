@@ -1,4 +1,4 @@
-//! One immutable AC layout per sparse linear RC sweep. The layout only lives
+//! One immutable AC layout per sparse linear RLC sweep. The layout only lives
 //! while the circuit is borrowed. Device edits between runs cannot stale it.
 
 #[cfg(test)]
@@ -7,7 +7,7 @@ mod profile;
 use super::{matrix::solve_ac_verified, real_residual::AcSystem, MNAMatrixComplex, SolverConfig};
 use crate::{
     circuit::{
-        elements::{Capacitor, CurrentSource, Resistor, VoltageSource},
+        elements::{Capacitor, CurrentSource, Inductor, Resistor, VoltageSource},
         Circuit,
     },
     solver::{sparse_solver::CachedSymbolic, SparseSolver},
@@ -22,15 +22,20 @@ pub(crate) struct AcPlan {
     pub(crate) equations: ComplexEquationSystem,
     columns: CachedSymbolic,
     base: Vec<Complex64>,
-    capacitors: Vec<(usize, f64)>,
+    // Slot and signed coefficient of jω in the stamped matrix.
+    reactive_slots: Vec<(usize, f64)>,
 }
 
 impl AcPlan {
     pub(crate) fn compile(circuit: &Circuit) -> Option<Self> {
+        enum Reactive<'a> {
+            Cap(&'a Capacitor),
+            Coil(&'a Inductor),
+        }
         // Check concrete types before doing any stamping. A custom element
         // can identify itself as a resistor and still depend on frequency.
         let mut nodes = circuit.node_count().saturating_sub(1);
-        let mut caps = Vec::new();
+        let mut reactive = Vec::new();
         for element in circuit.elements() {
             let kind = element.as_ref().type_id();
             if kind == TypeId::of::<VoltageSource>() {
@@ -38,13 +43,23 @@ impl AcPlan {
             } else if kind == TypeId::of::<Capacitor>() {
                 let cap = element.as_any().downcast_ref::<Capacitor>()?;
                 if cap.value != 0. && cap.node_p != cap.node_n {
-                    caps.push(cap);
+                    reactive.push(Reactive::Cap(cap));
+                }
+            } else if kind == TypeId::of::<Inductor>() {
+                let coil = element.as_any().downcast_ref::<Inductor>()?;
+                if !coil.value.is_finite() || coil.value < 0. {
+                    return None;
+                }
+                // A zero-valued inductor still has a current unknown.
+                nodes += 1;
+                if coil.value != 0. {
+                    reactive.push(Reactive::Coil(coil));
                 }
             } else if kind != TypeId::of::<Resistor>() && kind != TypeId::of::<CurrentSource>() {
                 return None;
             }
         }
-        if caps.is_empty() || !SolverConfig::default().should_use_sparse(nodes) {
+        if reactive.is_empty() || !SolverConfig::default().should_use_sparse(nodes) {
             return None;
         }
 
@@ -56,13 +71,24 @@ impl AcPlan {
             .ok()?;
         let mut fixed = std::mem::take(&mut equations.matrix_entries);
         let mut contributions = Vec::new();
-        for cap in caps {
-            // Use the existing pin and ground rules to reserve capacitor
-            // slots even when the sweep starts with zero susceptance.
-            equations.stamp_capacitor(cap.node_p, cap.node_n, 1.);
+        for device in reactive {
+            let value = match device {
+                Reactive::Cap(cap) => {
+                    // Use the ordinary pin and ground rules to reserve slots.
+                    equations.stamp_capacitor(cap.node_p, cap.node_n, 1.);
+                    cap.value
+                }
+                Reactive::Coil(coil) => {
+                    // The static stamp already has both signed incidences.
+                    // Only the diagonal in Vp - Vn - jωL I = 0 changes.
+                    let branch = equations.branch_current_index(&coil.name)?;
+                    equations.add_matrix(branch, branch, -Complex64::i());
+                    coil.value
+                }
+            };
             for (coordinate, unit) in equations.matrix_entries.drain() {
                 fixed.entry(coordinate).or_insert(Complex64::ZERO);
-                contributions.push((coordinate, unit.im * cap.value));
+                contributions.push((coordinate, unit.im * value));
             }
         }
         let mut coordinates: Vec<_> = fixed.keys().copied().collect();
@@ -78,20 +104,20 @@ impl AcPlan {
         for col in 0..nodes {
             starts[col + 1] += starts[col];
         }
-        let mut capacitors = Vec::with_capacity(contributions.len());
-        for ((row, col), c) in contributions {
+        let mut reactive_slots = Vec::with_capacity(contributions.len());
+        for ((row, col), coefficient) in contributions {
             let index = starts[col]
                 + rows[starts[col]..starts[col + 1]]
                     .binary_search(&row)
                     .ok()?;
-            capacitors.push((index, c));
+            reactive_slots.push((index, coefficient));
         }
         let columns = CachedSymbolic::for_columns(nodes, starts, rows).ok()?;
         Some(Self {
             equations,
             columns,
             base,
-            capacitors,
+            reactive_slots,
         })
     }
 
@@ -99,8 +125,8 @@ impl AcPlan {
         let mut values = self.base.clone();
         // Keep the original device order when several capacitors contribute
         // to one slot. Pre-summing capacitances changes floating point results.
-        for &(slot, c) in &self.capacitors {
-            values[slot].im += omega * c;
+        for &(slot, coefficient) in &self.reactive_slots {
+            values[slot].im += omega * coefficient;
         }
         if values.iter().any(|v| !v.is_finite()) {
             if let Some((row, col, _)) = self
@@ -126,7 +152,7 @@ impl AcPlan {
             plan: self,
             values: &values,
         };
-        // The structural pattern includes capacitors even at DC. Factoring
+        // The structural pattern includes reactive slots even at DC. Factoring
         // explicit zeros can change the ordering and move a floating common
         // mode. Match the ordinary solver's active coordinates exactly when
         // a slot vanishes (DC, cancellation, underflow), retaining the full

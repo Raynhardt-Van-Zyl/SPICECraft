@@ -181,8 +181,9 @@ The first failure in input order determines the result. No later AC batch
 starts after a failure and no partial report or CSV is published. Custom
 AC elements can be stamped beyond a failing frequency within its batch.
 
-For [compiled RC circuits](#ac-and-noise), all workers share one immutable
-column layout and symbolic analysis. The caller compiles it before dispatch.
+For [compiled RC, RL and RLC circuits](#ac-and-noise), all workers share
+one immutable column layout and symbolic analysis. The caller compiles it
+before dispatch.
 Each frequency has private values and numeric factors. Zero entries can
 require a separate active pattern, for example at DC.
 
@@ -594,17 +595,20 @@ and parameter sweeps of coupling coefficients remain unsupported.
 ## AC and noise
 
 A sparse AC sweep with more than one point can compile its matrix layout
-once when the circuit contains only built-in resistors, capacitors and
-independent sources, including at least one active capacitor. At the default
-threshold this starts at 100 unknowns including source branches. The plan
-retains a constant right-hand side, branch indices and capacitor slots in
-compressed columns. Each frequency receives its own values and numerical LU.
+once when the circuit contains only built-in resistors, capacitors, uncoupled
+inductors and independent sources. At least one capacitor or inductor must
+contribute a frequency-dependent term. The default threshold is 100 unknowns
+including voltage source and inductor currents. The plan retains a constant
+right-hand side, branch indices and compressed columns. Each frequency gets
+its own values and numerical LU. Inductors keep their signed branch currents
+at DC, where their `−jωL` diagonal terms vanish.
 The solver checks every original equation. At DC or exact cancellation it
 factors only the active positions to preserve pivot ordering. A later sweep
 builds a fresh plan so edits are visible.
 
-Other circuits use ordinary device stamps. See the [RC layout benchmark](benchmarks/ac_layout.md)
-for measurements, controls and reproduction instructions.
+Mutually coupled windings, controlled sources and custom devices use ordinary
+stamps. The [sparse AC benchmarks](benchmarks/ac_layout.md) show how to
+reproduce the timing and workspace measurements.
 
 Use `.AC DEC n start stop` for n intervals per decade or `.AC OCT n start stop`
 for n intervals per octave. Both include the start and stop at the last point on

@@ -62,7 +62,7 @@ fn profile_compiled_ac() {
         // The fixture has a tridiagonal resistor ladder and two branch
         // incidence entries. Check that the layout grows linearly.
         assert_eq!(values.len(), 3 * n - 3);
-        assert_eq!(plan.capacitors.len(), n - 2);
+        assert_eq!(plan.reactive_slots.len(), n - 2);
 
         let compile = micros(|| AcPlan::compile(&circuit).unwrap());
         let cold_stamp = micros(|| MNAMatrixComplex::stamp_ac(&circuit, omega));
