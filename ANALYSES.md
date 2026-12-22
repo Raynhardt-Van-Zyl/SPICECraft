@@ -732,8 +732,8 @@ and parameter sweeps of coupling coefficients remain unsupported.
 
 A sparse AC sweep with more than one point can compile its matrix layout
 once for built-in resistors, capacitors, inductors, disjoint winding pairs,
-diodes and independent sources. A capacitor, inductor or diode must
-contribute a frequency-dependent term. The default threshold is 100 unknowns
+diodes, JFETs, MOS1 devices and independent sources. At least one device
+must contribute a frequency-dependent term. The default threshold is 100 unknowns
 including voltage source and inductor currents and private diode anodes.
 The plan retains a constant right-hand side, branch indices and compressed
 columns. Each frequency gets its own values and numerical LU. Inductors
@@ -749,6 +749,14 @@ device order when contributions share a matrix entry. A later sweep builds a
 fresh plan so edits to bias, model and temperature take effect. See the
 [diode sweep measurements](benchmarks/diode_ac.md) for checked phasors and
 timings at one and four workers.
+
+The JFET plan uses the two gate-junction capacitances at the sweep bias.
+MOS1 uses the gate overlaps and body-junction capacitances. Each physical
+branch contributes separately, including when the body and source share
+a node. The ordinary and compiled paths use the same small-signal
+derivatives. JFETs with internal series resistance, VDMOS and bipolar
+transistors do not enter this plan. See the
+[mixed amplifier benchmark](benchmarks/fet_ac.md) for measurements.
 
 For [K cards](#mutual-inductance), the plan reserves both `−jωM` entries
 of each pair with nonzero mutual inductance. Shared windings, controlled
