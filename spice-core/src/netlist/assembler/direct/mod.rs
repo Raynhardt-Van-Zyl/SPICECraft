@@ -14,11 +14,12 @@ use self::{
     linear::{add_current_source, add_voltage_source},
     semiconductors::{add_bjt, add_diode, add_jfet, add_mosfet},
     switches::{add_current_controlled_switch, add_voltage_controlled_switch},
-    transmission::{
-        add_lossless_transmission_line, add_lossy_transmission_line, add_mutual_inductor,
-    },
+    transmission::{add_lossless_transmission_line, add_lossy_transmission_line},
 };
-use super::{behavioral::assemble_behavioral_source, models::ModelRegistry, AssemblyResult};
+use super::{
+    behavioral::assemble_behavioral_source, models::ModelRegistry, mutual::Couplings,
+    AssemblyResult,
+};
 use crate::{
     circuit::{elements::Resistor, Circuit},
     netlist::{
@@ -69,16 +70,8 @@ pub(super) fn assemble_typed_document(
                 (index, component, payload)
             })
     };
-    let inductor_values = components()
-        .filter_map(|(_, component, payload)| match (&component.kind, payload) {
-            (
-                ComponentKind::Inductor,
-                ComponentPayload::Passive { value }
-                | ComponentPayload::InitializedPassive { value, .. },
-            ) => Some((component.name.to_uppercase(), *value)),
-            _ => None,
-        })
-        .collect::<HashMap<_, _>>();
+    let mut couplings =
+        Couplings::new(components().map(|(_, component, payload)| (component, payload)));
     let voltage_sources = collect_voltage_sources(components(), &mut circuit, &mut node_map);
     let has_instances = document
         .components
@@ -318,14 +311,7 @@ pub(super) fn assemble_typed_document(
                     secondary,
                     coupling,
                 },
-            ) => add_mutual_inductor(
-                &mut circuit,
-                &inductor_values,
-                &component.name,
-                primary,
-                secondary,
-                *coupling,
-            ),
+            ) => couplings.add(&mut circuit, &component.name, primary, secondary, *coupling),
             (ComponentKind::BehavioralSource, ComponentPayload::Raw) => {
                 if let Some(values) = trial {
                     let Some(signal) = values.behavioral.get(&index) else {

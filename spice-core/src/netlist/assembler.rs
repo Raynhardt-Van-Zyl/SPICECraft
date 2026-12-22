@@ -2,6 +2,7 @@ pub(super) mod behavioral;
 mod direct;
 mod executable;
 mod models;
+mod mutual;
 mod nodes;
 mod sources;
 mod subcircuits;
@@ -160,7 +161,7 @@ fn assemble_source_text(document: &NetlistDocument) -> Result<AssemblyResult> {
     let mut result = if let Some(assembly) = direct::assemble_typed_document(&source, None) {
         assembly?
     } else {
-        let parsed = parser.parse_executable(&source.initial_voltages, source.temperature_c)?;
+        let parsed = parser.parse_executable(&source)?;
         // Legacy-only flat cards (e.g. a model-less diode) are valid, but the
         // legacy parser can also silently omit a malformed or unknown card.
         if !parsed
