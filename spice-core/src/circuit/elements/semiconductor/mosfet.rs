@@ -395,6 +395,17 @@ impl Mosfet {
             .filter(|(branch, _)| branch.active())
     }
 
+    /// Overlaps first, then the physical BS and BD junctions including sidewalls.
+    pub(crate) fn ac_capacitances(
+        &self,
+        body: [f64; 2],
+    ) -> impl Iterator<Item = (usize, usize, f64)> {
+        self.storage_at_bias(0, body).map(|(branch, voltage)| {
+            let (_, c, _) = branch.linearize(voltage, 0.0);
+            (branch.p, branch.n, c)
+        })
+    }
+
     fn stamp_small_signal(
         &self,
         eq: &mut crate::stamping::ComplexEquationSystem,
@@ -408,9 +419,8 @@ impl Mosfet {
                 eq.stamp_admittance(self.node_b, diode.pin, Complex64::new(g, 0.0));
             }
         }
-        for (branch, voltage) in self.storage_at_bias(0, body) {
-            let (_, capacitance, _) = branch.linearize(voltage, 0.0);
-            eq.stamp_capacitor(branch.p, branch.n, omega * capacitance);
+        for (p, n, c) in self.ac_capacitances(body) {
+            eq.stamp_capacitor(p, n, omega * c);
         }
         let (gains, _) = self.stamp_coefficients(channel.vgs, channel.vds, channel.vbs);
         for (row, sign) in [(self.node_d, 1.0), (self.node_s, -1.0)] {
