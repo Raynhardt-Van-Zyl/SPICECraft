@@ -86,3 +86,30 @@ outside the timed region.
   update on the same factors, deliberately invoked even for a passing solution.
   Count it only if refinement is needed. The profile does not measure LU fill,
   process memory or parallel scheduling.
+
+## Faster complex residual checks
+
+Each row uses a shared scale for its real and imaginary parts. Taking the
+maximum component exponent of each operand once gives the same scale as
+inspecting all four products. The second pass still accumulates all signed
+products in their original order. A regression test constructs 10,000
+systems and compares the full row state with the original expansion.
+
+These are medians in µs across eight pairs of the release profile above
+on one pinned Xeon Platinum 8573C CPU using Rust 1.100.1. Compare
+`db0583c` with `7cb1b48` in separate worktrees. Alternate the order of
+the two binaries between pairs. On Linux, prefix the profile command with
+`taskset -c 0` or choose another available CPU.
+
+| Unknowns | Verify before | Verify after | Extra correction before | Extra correction after |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 21.73 | 7.32 | 24.70 | 10.90 |
+| 512 | 111.75 | 37.30 | 124.88 | 53.47 |
+| 1,024 | 232.12 | 74.85 | 249.41 | 106.65 |
+| 4,096 | 934.49 | 315.70 | 1,058.41 | 455.52 |
+
+The roughly 3× improvement applies to verification alone. All twelve CLI
+fixtures matched at CSV precision. Full sweep timing varied under load.
+For instance the 1,024-unknown floating case went from 69.95 to 53.75 ms
+and the grounded case went from 58.19 to 60.46 ms. Use the paired CLI
+runner to measure the effect on a particular host.

@@ -315,41 +315,55 @@ fn ac_residual_rows(
             "AC solve produced an incomplete or non-finite solution".into(),
         ));
     }
-    // Expand b - Ax into real products so even overflowing intermediate
-    // complex products can cancel before comparison. Component 0 is real.
-    let terms = || {
-        let rhs = equations
-            .rhs()
-            .iter()
-            .enumerate()
-            .flat_map(|(row, b)| [(row, 0, b.re, 1.0), (row, 1, b.im, 1.0)]);
-        let products = equations.sparse_entries().flat_map(|(row, column, a)| {
-            let x = solution[column];
-            [
-                (row, 0, -a.re, x.re),
-                (row, 0, a.im, x.im),
-                (row, 1, -a.re, x.im),
-                (row, 1, -a.im, x.re),
-            ]
-        });
-        rhs.chain(products).filter_map(|(row, component, a, x)| {
-            if a == 0.0 || x == 0.0 {
-                return None;
-            }
-            let (ma, ea) = binary_parts(a);
-            let (mx, ex) = binary_parts(x);
-            Some((row, component, ma * mx, ea + ex))
-        })
+    // All four products of the nonzero components of a and x contribute
+    // to the same row scale. max(ea + ex) = max(ea) + max(ex), so choose
+    // the largest component of each operand before decomposing it.
+    let largest_exponent = |v: Complex64| {
+        let largest = v.re.abs().max(v.im.abs());
+        (largest != 0.).then(|| binary_parts(largest).1)
     };
-
     let mut rows = vec![[RowResidual::default(); 2]; equations.rhs().len()];
-    for (row, _, _, exponent) in terms() {
-        for component in &mut rows[row] {
-            component.exponent = component.exponent.max(exponent);
+    for ([real, _], &b) in rows.iter_mut().zip(equations.rhs()) {
+        if let Some(exponent) = largest_exponent(b) {
+            real.exponent = exponent;
         }
     }
-    for (row, component, mantissa, exponent) in terms() {
-        rows[row][component].add(mantissa, exponent);
+    for (row, column, a) in equations.sparse_entries() {
+        if let (Some(ea), Some(ex)) = (largest_exponent(a), largest_exponent(solution[column])) {
+            let real = &mut rows[row][0];
+            real.exponent = real.exponent.max(ea + ex);
+        }
+    }
+
+    // Expand b - Ax in the original order. Multiply normalized mantissas
+    // only, so products outside the binary64 range can still cancel.
+    let parts = |v: f64| (v != 0.).then(|| binary_parts(v));
+    for ([real, imag], b) in rows.iter_mut().zip(equations.rhs()) {
+        imag.exponent = real.exponent;
+        if let Some((m, e)) = parts(b.re) {
+            real.add(m, e);
+        }
+        if let Some((m, e)) = parts(b.im) {
+            imag.add(m, e);
+        }
+    }
+    for (row, column, a) in equations.sparse_entries() {
+        let [real, imag] = &mut rows[row];
+        let x = solution[column];
+        let (ar, ai) = (parts(a.re), parts(a.im));
+        let (xr, xi) = (parts(x.re), parts(x.im));
+        if let (Some((ma, ea)), Some((mx, ex))) = (ar, xr) {
+            real.add(-ma * mx, ea + ex);
+        }
+        if let (Some((ma, ea)), Some((mx, ex))) = (ai, xi) {
+            real.add(ma * mx, ea + ex);
+        }
+        if let (Some((ma, ea)), Some((mx, ex))) = (ar, xi) {
+            imag.add(-ma * mx, ea + ex);
+        }
+        if let (Some((ma, ea)), Some((mx, ex))) = (ai, xr) {
+            imag.add(-ma * mx, ea + ex);
+        }
     }
     Ok(rows)
 }
@@ -379,6 +393,9 @@ fn verify_ac(equations: &impl AcSystem, solution: &DVector<Complex64>) -> Result
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod ac_parity;
 
 #[cfg(test)]
 mod tests {
