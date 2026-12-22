@@ -153,12 +153,8 @@ fn a_high_voltage_rail_does_not_block_recovery() {
         ("Vhv hv 0 2000\nRhv hv 0 1meg\n", 2000.),
         // A controlled source beyond all supplies does not lean on the shunts.
         ("E1 hv 0 ip 0 1000\nRhv hv 0 1meg\n", 2500.),
-        // The midpoint of an off half bridge does, but stays within its supply.
-        (
-            "Vhv hv 0 3300\nMU hv 0 m m NH W=10u L=1u\nML m 0 0 0 NH W=10u L=1u\n\
-             .model NH NMOS(VTO=3 KP=1m)\n",
-            3300.,
-        ),
+        // The midpoint of an unloaded divider does, but stays within its supply.
+        ("Vhv hv 0 3300\nRU hv m 1T\nRM m 0 1T\n", 3300.),
     ] {
         let circuit = parse_netlist(&format!("{follower}{rail}")).unwrap();
         let nodes = DCAnalysis::new().run(&circuit).unwrap();
@@ -167,6 +163,10 @@ fn a_high_voltage_rail_does_not_block_recovery() {
             (voltage(&circuit, &nodes, "o") - 2.5).abs() < 1e-5,
             "{rail}"
         );
+        if volts == 3300. {
+            // Two 1 pS branches and the 1 pS node shunt share the current.
+            assert!((voltage(&circuit, &nodes, "m") - 1100.).abs() < 1e-3);
+        }
     }
 }
 
@@ -207,4 +207,16 @@ fn a_transient_start_recovers_from_a_singular_iteration() {
             voltage(&circuit, &trace.voltages[0], name) - voltage(&circuit, &bias, name);
         assert!(difference.abs() < 1e-6, "{name}: {difference:e}");
     }
+}
+
+#[test]
+fn source_stepping_stays_within_the_full_drive() {
+    // The last switch closes just below full drive and leaves no solution there.
+    let deck = "VCC vcc 0 5\nR1 vcc o 1k\nS1 o a o 0 S1\nS2 a b 0 vcc S2\nS3 b 0 vcc 0 S3\n\
+                .model S1 SW(RON=1 ROFF=1G VT=1)\n.model S2 SW(RON=1 ROFF=1G VT=-5.1)\n\
+                .model S3 SW(RON=1 ROFF=1G VT=4.9)\n";
+    let report = convergence_failure(&parse_netlist(deck).unwrap()).unwrap();
+    let (_, reach) = report.split_once("source stepping up to ").unwrap();
+    let percent: f64 = reach.split_once('%').unwrap().0.parse().unwrap();
+    assert!((90.0..100.).contains(&percent), "{report}");
 }
