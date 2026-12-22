@@ -9,6 +9,8 @@ use faer::Col;
 use nalgebra::{DMatrix, DVector};
 use num_complex::Complex64;
 
+mod structural_rank;
+
 // Keep counts local to each test thread or private sweep pool.
 #[cfg(test)]
 thread_local! {
@@ -242,6 +244,11 @@ impl SparseSolver {
 }
 
 fn analyze(pattern: SymbolicSparseColMatRef<'_, usize>) -> crate::Result<SymbolicLu<usize>> {
+    // faer 0.24 can underflow an unsigned elimination count on structurally
+    // singular patterns. Check each new pattern once, before symbolic LU.
+    if !structural_rank::full_rank(pattern) {
+        return Err(crate::SpicError::SingularMatrix);
+    }
     #[cfg(test)]
     SYMBOLIC_CALLS.set(SYMBOLIC_CALLS.get() + 1);
     SymbolicLu::try_new(pattern).map_err(map_faer_error)
@@ -329,6 +336,34 @@ fn map_lu_error(error: faer::sparse::linalg::LuError) -> crate::SpicError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn competing_ideal_branches_are_singular_without_evicting_the_old_pattern() {
+        let mut solver = SparseSolver::default();
+        let identity = [(0, 0, 1.), (1, 1, 1.), (2, 2, 1.)];
+        let rhs = DVector::from_vec(vec![1., 2., 3.]);
+        solver.solve_real_entries(3, identity, &rhs).unwrap();
+        take_factorization_counts();
+
+        // No empty rows or columns, but the last two columns can only
+        // pivot on the same row (two ideal branches from one node to ground).
+        let singular = [(0, 0, 1.), (1, 0, 1.), (2, 0, 1.), (0, 1, 1.), (0, 2, 1.)];
+        assert!(matches!(
+            solver.solve_real_entries(3, singular, &rhs),
+            Err(crate::SpicError::SingularMatrix)
+        ));
+        let complex = |(i, j, value)| (i, j, Complex64::new(value, 0.));
+        let rhs = rhs.map(Complex64::from);
+        assert!(matches!(
+            solver.solve_complex_entries(3, singular.map(complex), &rhs),
+            Err(crate::SpicError::SingularMatrix)
+        ));
+        let solved = solver
+            .solve_complex_entries(3, identity.map(complex), &rhs)
+            .unwrap();
+        assert_eq!(solved, rhs);
+        assert_eq!(take_factorization_counts(), (0, 1));
+    }
 
     #[test]
     fn alternating_scalar_types_with_the_same_pattern_refreshes_numeric_values() {
