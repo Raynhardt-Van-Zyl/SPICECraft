@@ -26,6 +26,7 @@ struct SourceEvents<'a> {
     // A switch with hysteresis remembers a missed crossing, even in a
     // resistive circuit. Locate its transitions with or without storage.
     latching: bool,
+    reactive: bool,
     switch_bracket: Option<SwitchBracket>,
     breakpoints: BreakpointTable,
     // Right-continuous source jumps need a sample on each side in a
@@ -44,6 +45,7 @@ struct SourceEvents<'a> {
 // local time scale through retries and accepted steps on the old side.
 struct SwitchBracket {
     end: f64,
+    first_step: f64,
     resolution: f64,
 }
 
@@ -187,6 +189,7 @@ impl SourceEvents<'_> {
             };
             SwitchBracket {
                 end,
+                first_step: scale,
                 resolution: 1e-6 * scale,
             }
         });
@@ -849,14 +852,12 @@ impl TransientAnalysis {
                     }
                     retries = 0;
                     t = t_next;
-                    if events
-                        .switch_bracket
-                        .as_ref()
-                        .is_some_and(|edge| edge.end == t)
-                    {
-                        events.switch_bracket = None;
-                    }
-                    if switched {
+                    let edge = events.switch_bracket.take_if(|edge| edge.end == t);
+                    if switched && !events.reactive {
+                        // Nothing decays after the edge without storage.
+                        // Resume at the step that first crossed it.
+                        dt = dt.max(edge.map_or(0., |edge| edge.first_step));
+                    } else if switched {
                         // Keep the first Euler interval after the edge
                         // short too, even on an otherwise fixed grid.
                         roundoff = 0.;
@@ -1071,6 +1072,7 @@ impl TransientAnalysis {
                     .is_some_and(Diode::has_storage)
                 || junction_capacitors(element.as_ref(), id).next().is_some()
         });
+        events.reactive = reactive;
         for element in circuit.elements() {
             if reactive {
                 let device = element.as_ref() as &dyn std::any::Any;
