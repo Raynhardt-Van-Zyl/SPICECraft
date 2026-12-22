@@ -167,6 +167,16 @@ impl SimulationSession {
         &self.analyses
     }
 
+    // A prepared deck can retain a malformed .AC or .TRAN diagnostic
+    // outside the parsed specs. Check it before inferring an analysis from
+    // those specs. Step and report directives have their own checks.
+    pub(crate) fn validate_inferred_analysis(&self) -> Result<()> {
+        if let Some(origin) = &self.prepared_origin {
+            origin.netlist.validate_inferred_analysis()?;
+        }
+        Ok(())
+    }
+
     pub fn control_block(&self) -> Option<&ControlBlock> {
         self.control_block.as_ref()
     }
@@ -198,7 +208,7 @@ impl SimulationSession {
             return Ok(None);
         };
         let Some(step) = origin.netlist.parameter_step()? else {
-            origin.netlist.validate_inferred_analysis()?;
+            self.validate_inferred_analysis()?;
             return Ok(None);
         };
         let prepared = self.prepared_for_parameter_sweep()?;
