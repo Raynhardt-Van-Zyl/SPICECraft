@@ -217,8 +217,8 @@ impl ACAnalysis {
             }
             other => SpicError::Solver(format!("AC solve failed at {frequency} Hz: {other}")),
         };
-        if bias.is_none() && frequencies.len() > 1 {
-            if let Some(plan) = AcPlan::compile(circuit) {
+        if frequencies.len() > 1 {
+            if let Some(plan) = AcPlan::compile_with_bias(circuit, bias.as_ref()) {
                 // The plan owns no device trait objects. Share only its
                 // immutable columns, branch layout and symbolic analysis.
                 let solve = |workspace: &mut SparseSolver, frequency| {

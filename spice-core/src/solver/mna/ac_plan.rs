@@ -1,14 +1,18 @@
-//! One immutable AC layout per sparse linear RLC sweep. The layout only lives
-//! while the circuit is borrowed. Device edits between runs cannot stale it.
+//! One immutable sparse AC layout per sweep of native RLC networks and
+//! fixed-bias diodes. Each run builds a fresh layout at its own bias.
 
+#[cfg(test)]
+mod diodes;
 #[cfg(test)]
 mod profile;
 
 use super::{matrix::solve_ac_verified, real_residual::AcSystem, MNAMatrixComplex, SolverConfig};
 use crate::{
     circuit::{
-        elements::{Capacitor, CurrentSource, Inductor, MutualInductor, Resistor, VoltageSource},
-        Circuit,
+        elements::{
+            Capacitor, CurrentSource, Diode, Inductor, MutualInductor, Resistor, VoltageSource,
+        },
+        Circuit, ElementState,
     },
     solver::{sparse_solver::CachedSymbolic, SparseSolver},
     stamping::ComplexEquationSystem,
@@ -27,18 +31,27 @@ pub(crate) struct AcPlan {
 }
 
 impl AcPlan {
+    #[cfg(test)]
     pub(crate) fn compile(circuit: &Circuit) -> Option<Self> {
+        Self::compile_with_bias(circuit, None)
+    }
+
+    pub(crate) fn compile_with_bias(
+        circuit: &Circuit,
+        bias: Option<&ElementState>,
+    ) -> Option<Self> {
         enum Reactive<'a> {
             Cap(&'a Capacitor),
             Coil(&'a Inductor),
             Pair(&'a MutualInductor),
+            Junction(usize),
         }
         // Check concrete types before doing any stamping. A custom element
         // can identify itself as a resistor and still depend on frequency.
         let mut nodes = circuit.node_count().saturating_sub(1);
         let mut reactive = Vec::new();
         let mut coupled = false;
-        for element in circuit.elements() {
+        for (id, element) in circuit.elements().iter().enumerate() {
             let kind = element.as_ref().type_id();
             if kind == TypeId::of::<VoltageSource>() {
                 nodes += 1;
@@ -60,6 +73,21 @@ impl AcPlan {
             } else if kind == TypeId::of::<MutualInductor>() {
                 coupled = true;
                 reactive.push(Reactive::Pair(element.as_any().downcast_ref()?));
+            } else if kind == TypeId::of::<Diode>() {
+                let diode = element.as_any().downcast_ref::<Diode>()?;
+                // With storage, positive Rs gets a private anode. Malformed
+                // Rs can instead take a frequency-dependent terminal stamp.
+                if !bias?.diode_state(id)?.voltage.is_finite()
+                    || !diode.rs.is_finite()
+                    || diode.rs < 0.
+                    || !diode.valid_temperature_model()
+                {
+                    return None;
+                }
+                if diode.has_storage() {
+                    nodes += usize::from(diode.rs > 0.);
+                    reactive.push(Reactive::Junction(id));
+                }
             } else if kind != TypeId::of::<Resistor>() && kind != TypeId::of::<CurrentSource>() {
                 return None;
             }
@@ -71,9 +99,14 @@ impl AcPlan {
         // At zero frequency all dynamic terms vanish. Use the existing
         // stamper for the static system, including temperature, source
         // phases, branch registration, device validation and gmin.
-        let mut equations = MNAMatrixComplex::stamp_ac(circuit, 0.)
-            .into_checked_equations()
-            .ok()?;
+        let matrix = match bias {
+            Some(state) => MNAMatrixComplex::stamp_ac_operating_point(circuit, 0., state),
+            None => MNAMatrixComplex::stamp_ac(circuit, 0.),
+        };
+        let mut equations = matrix.into_checked_equations().ok()?;
+        if equations.num_nodes != nodes {
+            return None;
+        }
         // K cards can precede both windings. Index only live native coils
         // using the actual branch registry, which also contains V sources.
         let mut windings = Vec::new();
@@ -94,6 +127,26 @@ impl AcPlan {
                     // Use the ordinary pin and ground rules to reserve slots.
                     equations.stamp_capacitor(cap.node_p, cap.node_n, 1.);
                     cap.value
+                }
+                Reactive::Junction(id) => {
+                    // The static stamp already includes Rs and the intrinsic
+                    // conductance. Use the same intrinsic terminals for dQ/dV.
+                    let diode = circuit.elements()[id].as_any().downcast_ref::<Diode>()?;
+                    let anode = if diode.rs > 0. {
+                        equations.diode_anode(id)?
+                    } else {
+                        diode.node_p
+                    };
+                    let vd = bias?.diode_state(id)?.voltage;
+                    let (_, c) = diode.small_signal_junction(vd);
+                    if !c.is_finite() || c < 0. {
+                        return None;
+                    }
+                    if c == 0. {
+                        continue;
+                    }
+                    equations.stamp_capacitor(anode, diode.node_n, 1.);
+                    c
                 }
                 Reactive::Coil(coil) => {
                     // The static stamp already has both signed incidences.
@@ -126,6 +179,10 @@ impl AcPlan {
                 fixed.entry(coordinate).or_insert(Complex64::ZERO);
                 contributions.push((coordinate, unit.im * value));
             }
+        }
+        // A nonzero transit time can yield no capacitance at this bias.
+        if contributions.is_empty() {
+            return None;
         }
         let mut coordinates: Vec<_> = fixed.keys().copied().collect();
         coordinates.sort_unstable_by_key(|&(row, col)| (col, row));
