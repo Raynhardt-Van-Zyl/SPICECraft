@@ -22,11 +22,13 @@ use super::{matrix::solve_ac_verified, real_residual::AcSystem, MNAMatrixComplex
 use crate::{
     circuit::{
         elements::{
-            Capacitor, CurrentSource, Diode, Inductor, Mosfet, MutualInductor, Resistor,
-            VoltageSource, BJT, CCCS, CCVS, JFET, VCCS, VCVS,
+            BehavioralCurrentSource, BehavioralVoltageSource, Capacitor, CurrentSource, Diode,
+            Inductor, Mosfet, MutualInductor, Resistor, VoltageSource, BJT, CCCS, CCVS, JFET, VCCS,
+            VCVS,
         },
         Circuit, ElementState,
     },
+    expression::affine::uses_time,
     solver::{sparse_solver::CachedSymbolic, SparseSolver},
     stamping::ComplexEquationSystem,
     Result, SpicError,
@@ -121,6 +123,29 @@ impl AcPlan {
                     .downcast_ref::<CCCS>()?
                     .sense_source_name
                     .as_ref()?;
+            } else if kind == TypeId::of::<BehavioralVoltageSource>()
+                || kind == TypeId::of::<BehavioralCurrentSource>()
+            {
+                // Non-time B voltages add one branch even for scalar drives.
+                // Let the checked static stamp lower affine expressions and
+                // validate references once, after registering all branches.
+                let device = element.as_any();
+                let (expression, p, n) =
+                    if let Some(b) = device.downcast_ref::<BehavioralVoltageSource>() {
+                        nodes += 1;
+                        (&b.expression, b.node_p, b.node_n)
+                    } else {
+                        let b = device.downcast_ref::<BehavioralCurrentSource>()?;
+                        (&b.expression, b.node_p, b.node_n)
+                    };
+                expression.check_limits().ok()?;
+                if uses_time(expression)
+                    || element.get_name().trim().is_empty()
+                    || p >= circuit.node_count()
+                    || n >= circuit.node_count()
+                {
+                    return None;
+                }
             } else if kind == TypeId::of::<Capacitor>() {
                 let cap = element.as_any().downcast_ref::<Capacitor>()?;
                 if cap.value != 0. && cap.node_p != cap.node_n {
