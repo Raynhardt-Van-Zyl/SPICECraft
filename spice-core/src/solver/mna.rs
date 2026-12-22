@@ -7,6 +7,7 @@ mod real_residual;
 pub use crate::stamping::{ComplexEquationSystem, EquationSystem};
 pub(crate) use behavioral::{first_live_source_name, require_no_live_references};
 pub use config::SolverConfig;
+pub(crate) use matrix::FixedDc;
 pub use matrix::{MNAMatrix, MNAMatrixComplex};
 
 #[cfg(test)]

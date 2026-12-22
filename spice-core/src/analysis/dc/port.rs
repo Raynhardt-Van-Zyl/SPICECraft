@@ -2,6 +2,7 @@
 use super::{
     Circuit, DCAnalysis, DCSweepAnalysis, DVector, MNAMatrix, Result, SpicError, VoltageSource,
 };
+use crate::solver::mna::FixedDc;
 
 /// A node pair takes a 1 A test current and returns voltage. A voltage
 /// branch takes a 1 V test voltage and returns current into its positive pin.
@@ -45,24 +46,28 @@ impl Port<'_> {
     }
 
     pub(in crate::analysis) fn drive(self, matrix: &mut MNAMatrix) -> Result<DVector<f64>> {
-        matrix.eq.rhs.fill(0.0);
+        self.drive_fixed(&mut matrix.fixed_dc())
+    }
+
+    pub(super) fn drive_fixed(self, system: &mut FixedDc<'_>) -> Result<DVector<f64>> {
+        system.rhs_mut().fill(0.0);
         match self {
             Self::Nodes(inject, withdraw) => {
                 for (node, current) in [(inject, 1.0), (withdraw, -1.0)] {
-                    if node > matrix.eq.node_unknowns {
+                    if node > system.matrix().eq.node_unknowns {
                         return Err(SpicError::Analysis(format!("Invalid node index {node}")));
                     }
                     if node != 0 {
-                        matrix.eq.add_rhs(node - 1, current);
+                        system.rhs_mut()[node - 1] += current;
                     }
                 }
             }
             Self::Branch(name) => {
-                let branch = Self::branch(matrix, name)?;
-                matrix.eq.rhs[branch] = 1.0;
+                let branch = Self::branch(system.matrix(), name)?;
+                system.rhs_mut()[branch] = 1.0;
             }
         }
-        matrix.solve_dc()
+        system.solve()
     }
 
     pub(in crate::analysis) fn measure(
