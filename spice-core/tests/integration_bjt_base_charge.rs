@@ -390,14 +390,35 @@ fn nested_calls_and_parameter_steps_use_the_same_model() {
 }
 
 #[test]
+fn the_last_knee_spelling_wins_and_can_be_swept() {
+    let bias = |params: &str| clamped("NPN", 1., params, "", [0.8, -2.]);
+    assert_eq!(bias("IKF=1m IK=100m"), bias("IKF=100m"));
+    assert_eq!(bias("IK=100m IKF=1m"), bias("IKF=1m"));
+    assert_eq!(bias("IKF=1m IK=0"), bias(""));
+
+    let deck = "* Knee alias\nVb b 0 .8\nVc rail 0 2.8\nR1 rail c 1\nQ1 c b 0 QX\n.PARAM x=1m\n\
+                .MODEL QX NPN(IS=3e-15 IKF=2m IK={x})\n.STEP PARAM x LIST 1m 10m\n.OP\n.END\n";
+    let mut session = SimulationSession::from_netlist_strict(deck, "deck").unwrap();
+    assert!(session.run(AnalysisRequest::Infer).is_ok());
+}
+
+#[test]
+fn emission_coefficients_without_leakage_have_no_effect() {
+    let plain = clamped("NPN", 1., "", "", [0.8, -2.]);
+    for params in ["NE=0 NC=0", "NE=-1", "ISC=0 NC=-1"] {
+        assert_eq!(clamped("NPN", 1., params, "", [0.8, -2.]), plain);
+    }
+}
+
+#[test]
 fn unusable_values_are_refused_with_the_field_name() {
     for (params, expected) in [
         ("IKF=-1m", "BJT IKF must be finite and nonnegative"),
         ("IKR=-1m", "BJT IKR must be finite and nonnegative"),
         ("ISE=-1p", "BJT ISE must be finite and nonnegative"),
         ("ISC=-1p", "BJT ISC must be finite and nonnegative"),
-        ("NE=0", "BJT NE must be finite and positive"),
-        ("NC=-1", "BJT NC must be finite and positive"),
+        ("ISE=1f NE=0", "BJT NE must be finite and positive"),
+        ("ISC=1f NC=-1", "BJT NC must be finite and positive"),
         // Reverse bias would make the base charge complex.
         ("IKF=5e-15", "out of range"),
     ] {

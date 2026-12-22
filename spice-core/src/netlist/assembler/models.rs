@@ -319,8 +319,8 @@ impl<'a> ModelRegistry<'a> {
                 )));
             }
         }
-        for (field, emission) in [("NE", base.ne), ("NC", base.nc)] {
-            if !emission.is_finite() || emission <= 0.0 {
+        for (field, emission, leakage) in [("NE", base.ne, base.ise), ("NC", base.nc, base.isc)] {
+            if leakage > 0.0 && (!emission.is_finite() || emission <= 0.0) {
                 return Err(SpicError::Circuit(format!(
                     "BJT {field} must be finite and positive in model '{model_name}'"
                 )));

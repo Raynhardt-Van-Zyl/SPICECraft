@@ -1568,7 +1568,7 @@ which side is selected.
 `ISE` with emission coefficient `NE` and `ISC` with `NC` add leakage at the
 base-emitter and base-collector junctions. The four currents are in amperes,
 nonnegative and default to zero, which disables each effect. `NE` defaults
-to 1.5 and `NC` to 2.
+to 1.5 and `NC` to 2. If a card sets both `IKF` and `IK`, the last one wins.
 
 With `IF = IS × expm1(u/VT)`, `IR = IS × expm1(v/VT)` and D from the Early
 effect, the static equations for forward-positive voltages are

@@ -593,7 +593,7 @@ from each node to ground. The decks for ngspice therefore set
 
 At 27 °C and 5 V behind a 10 Ω load, 300 µA of base current gives a collector
 current of 43.2 mA in both simulators. Without the knee and the leakage it
-would be 132 mA. The relative tolerance on current allows for the difference
+would be 130 mA. The relative tolerance on current allows for the difference
 in thermal voltage, which appears inside each exponential.
 
 The transient test drives the base from 10 µA to 400 µA and back with
