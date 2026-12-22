@@ -2731,6 +2731,23 @@ fn stiff_antiparallel_clipper_reverses_bias() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn coupled_windings_evaluate_the_full_coefficient_at_one_kilohertz() {
+    let deck = "* Transformer\nV1 in 0 AC 1\nL1 in 0 1m\nL2 out 0 1m\nR1 out 0 1Meg\n\
+        K1 L1 L2 {0.5 + 0.3}\n";
+    let [re, im] = ngspice(deck, "ac lin 1 1k 1k", ["real(v(out))", "imag(v(out))"]);
+    let prepared = spice_core::parser::parse_prepared_netlist(deck)
+        .unwrap()
+        .without_source_text();
+    let session = SimulationSession::from_prepared(prepared).unwrap();
+    let circuit = session.circuit();
+    let result = ACAnalysis::new(1e3, 1e3, 1).run(circuit).unwrap();
+    let out = result[0].voltages[circuit.get_node_index("out").unwrap() - 1];
+    compare("coupled winding real V", out.re, re, 2e-11, 0.);
+    compare("coupled winding imaginary V", out.im, im, 2e-11, 0.);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn coupled_windings_match_both_rl_modes() {
     let deck = "* Coupled windings\nV1 in 0 DC 1\nR1 in p 10\nL1 p 0 1m\nL2 out 0 1m\n\
         K1 L1 L2 0.6\nR2 out 0 10\n";

@@ -405,6 +405,20 @@ diodes with the same series resistance and zero-bias junction capacitance.
   [Distortion](spice-core/tests/integration_diode_storage_distortion.rs) uses
   the local charge derivatives and rejects a nonlinear bias at `FC × VJ`.
 
+## Mutual inductance
+
+Use `Kname Lprimary Lsecondary coefficient` on a flat deck. Either winding
+may be declared later. The coefficient is a complete scalar expression,
+including any continuation lines. Its signed value must be finite and
+within [−1, 1]. Each name must resolve to a distinct positive inductor.
+The solver uses the terminal order of each winding and the sign of the
+coefficient. A second K card for the same unordered pair is an error.
+
+For example, `K1 L1 L2 {0.5 + 0.3}` gives 0.8 mH of mutual inductance
+between two 1 mH windings. The parser checks each pair. It does not establish
+passivity of an entire multi-winding inductance matrix. Hierarchical K cards
+and parameter sweeps of coupling coefficients remain unsupported.
+
 ## AC and noise
 
 Use `.AC DEC n start stop` for n intervals per decade or `.AC OCT n start stop`
