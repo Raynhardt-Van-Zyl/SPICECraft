@@ -375,15 +375,14 @@ impl TransientAnalysis {
             startup == TransientStartup::UseInitialConditions,
         )?;
 
-        let mut events = self.source_events(circuit)?;
         let reltol = controller.reltol;
         // Preserve explicit TMAX startup intervals and fixed-grid runs.
-        if startup == TransientStartup::UseInitialConditions
-            && max_step.is_none()
+        let adaptive_start = max_step.is_none()
             && step_ceiling > controller.min_timestep
             && controller.grow_factor > 1.0
-            && reltol < 1.0
-        {
+            && reltol < 1.0;
+        let mut events = self.source_events(circuit, adaptive_start)?;
+        if startup == TransientStartup::UseInitialConditions && adaptive_start {
             if let Some(tau) = startup::passive_decay(circuit, &state, reltol) {
                 // For exp(−t/τ), global error scales like (h/τ)^order.
                 // Always begin with Euler, then use the selected order
@@ -549,6 +548,7 @@ impl TransientAnalysis {
         waveform: &SourceWaveform,
         name: &str,
         reactive: bool,
+        adaptive_start: bool,
     ) -> Result<()> {
         let SourceWaveform::Sin {
             offset,
@@ -583,10 +583,27 @@ impl TransientAnalysis {
         let rate = frequency.hypot(damping / TAU);
         let mut step = ((8.0 * reltol).sqrt() / TAU / rate).min((1.0 / 16.0) / frequency.abs());
         let mut end = self.stop_time;
+        // The initial Euler step integrates the drive at its right endpoint.
+        // For an undamped sine of amplitude A the area error is at most
+        // |A·ω|·h²/2.
+        // Limit ωh to reltol, and resolve a rising lobe cut short by STOP.
+        // Damped sources retain their existing envelope bound on all grids.
+        if reactive && start == 0.0 && (damping != 0.0 || adaptive_start) {
+            let first = (reltol / TAU / rate).min(reltol * self.stop_time);
+            let first = first.max(0.0_f64.next_up());
+            // On very short runs, avoid making ΔV/h or ΔI/h inaccurate
+            // through cancellation against a bias, or underflowing the
+            // incremental drive area. Keep the ordinary cycle bound.
+            let initial = waveform.value_at(0.0);
+            let change = (waveform.value_at(first) - initial).abs();
+            let resolved = change * reltol > f64::EPSILON * initial.abs()
+                && change * first >= f64::MIN_POSITIVE;
+            if damping != 0.0 || resolved {
+                limits.add(0.0, first, first);
+            }
+        }
         if damping != 0.0 {
-            // Resolve the decay itself even if the first trial spans its
-            // entire duration. The first Euler step also samples the source
-            // only at the right endpoint, giving a first-order area error.
+            // Resolve the decay itself even if a trial spans its entire duration.
             step = step.min(reltol.sqrt() / damping.abs());
             if reactive {
                 // A run ending partway through the first decay can see only
@@ -594,11 +611,6 @@ impl TransientAnalysis {
                 // ramp even if it lies below the voltage tolerance.
                 let visible_step = reltol.sqrt() * (self.stop_time - start);
                 step = step.min(visible_step.max(start.next_up() - start));
-                if start == 0.0 {
-                    let first = (reltol / TAU / rate).min(reltol * self.stop_time);
-                    let first = first.max(0.0_f64.next_up());
-                    limits.add(0.0, first, first);
-                }
             }
             if damping > 0.0 {
                 // Even if the next step spans the rest of the run, the
@@ -618,7 +630,7 @@ impl TransientAnalysis {
         Ok(())
     }
 
-    fn source_events(&self, circuit: &Circuit) -> Result<SourceEvents> {
+    fn source_events(&self, circuit: &Circuit, adaptive_start: bool) -> Result<SourceEvents> {
         let mut events = SourceEvents::default();
         let reactive = circuit.elements().iter().enumerate().any(|(id, element)| {
             let device = element.as_any();
@@ -642,7 +654,13 @@ impl TransientAnalysis {
                 });
 
             if let Some(waveform) = waveform {
-                self.schedule_sine(&mut events.sines, waveform, element.get_name(), reactive)?;
+                self.schedule_sine(
+                    &mut events.sines,
+                    waveform,
+                    element.get_name(),
+                    reactive,
+                    adaptive_start,
+                )?;
                 // Each pulse cycle needs at least one step. Refuse excessive
                 // requests before expanding the periodic source into a vector.
                 if waveform.pulse_cycles_until(self.stop_time) > MAX_STEPS + 1 {

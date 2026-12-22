@@ -736,6 +736,15 @@ returns an error.
 
 An active sine drive limits each interval to 1/16 of a cycle and to
 `sqrt(8 × reltol) / hypot(2πf, α)`, where `α` is the damping rate in s⁻¹.
+For [undamped sines active at zero](spice-core/tests/integration_sine_startup.rs)
+in circuits with energy storage, adaptive startup also caps the first step
+at `reltol × min(1 / |2πf|, stop_time)`. Backward Euler samples the drive
+at the right endpoint, so a coarse first interval can bias the initial
+charge or flux. This extra bound can go below the usual minimum step.
+It is skipped if the drive change would lose precision against its bias
+or its incremental area would be subnormal. Explicit `max_step`, fixed
+grids and disabled growth retain their existing intervals.
+
 For [damped sines](spice-core/tests/integration_damped_sine.rs), the controller
 also caps the step at `sqrt(reltol) / |α|`, even at zero frequency when the
 phase produces a changing voltage or current. Reactive circuits also limit
