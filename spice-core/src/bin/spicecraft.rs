@@ -7,6 +7,7 @@ use spice_core::{
         write_transient_probe_csv, write_transient_probe_csv_with_counts,
     },
     netlist::AnalysisSpec,
+    parser::IncludeSources,
     SpicError,
 };
 use std::{
@@ -23,13 +24,20 @@ Usage: spicecraft [--strict] [--workers N] [--ac-probe EXPR]... <netlist.cir | -
                   [--tran-stats] [--tran-probe EXPR]... <netlist.cir | ->
        spicecraft [--strict] [--workers N] --monte-carlo NODE --runs N
                   --tolerance FRACTION --seed U64 [--upper-limit VOLTS] <netlist.cir | ->
+       spicecraft --strict --include NAME=FILE [--include NAME=FILE]... [OPTIONS] <netlist.cir | ->
 
 Read a UTF-8 SPICE netlist from a file or use - for standard input.
 Write the first inferred analysis as CSV to standard output.
 
 Use --strict to reject unsupported directives, missing models and unsupported
-model parameters with source line numbers. Strict mode stops at .END and
-rejects .INCLUDE and .CONTROL without opening other files.
+model parameters with source line numbers. Strict mode stops at .END. It
+rejects .CONTROL and any .INCLUDE without opening the file it names.
+
+Repeat --include NAME=FILE with --strict to supply the text for .INC and
+.INCLUDE cards. NAME is the path the deck uses, relative to the deck and
+with '/' separators. It ends at the first '='. A name inside an included
+text is relative to that text.
+Each FILE comes from this command line. A deck cannot open any other file.
 
 Use --workers N for .AC, .STEP PARAM, .STEP TEMP and seeded Monte Carlo trials
 (1 to 256, default 1). Other analyses run serially.
@@ -81,6 +89,7 @@ fn main() -> ExitCode {
 struct Request<'a> {
     input: &'a OsStr,
     strict: bool,
+    includes: Vec<(&'a str, &'a str)>,
     workers: usize,
     ac_probes: Vec<&'a str>,
     tran_probes: Vec<&'a str>,
@@ -168,6 +177,7 @@ impl<'a> Request<'a> {
                 flag,
                 b"--workers"
                     | b"--strict"
+                    | b"--include"
                     | b"--ac-probe"
                     | b"--tran-probe"
                     | b"--tran-stats"
@@ -187,11 +197,20 @@ impl<'a> Request<'a> {
         let mut tran_stats = false;
         let mut tran_min_step = None;
         let mut strict = false;
+        let mut includes = Vec::new();
         let mut workers = None;
         let mut options = options.iter();
         while let Some(option) = options.next() {
             match option.to_str() {
                 Some("--strict") if !strict => strict = true,
+                Some("--include") => includes.push(
+                    options
+                        .next()
+                        .and_then(|arg| arg.to_str())
+                        .and_then(|binding| binding.split_once('='))
+                        .filter(|(name, file)| !name.is_empty() && !file.is_empty())
+                        .ok_or("spicecraft: --include requires NAME=FILE")?,
+                ),
                 Some("--tran-stats") if !tran_stats => tran_stats = true,
                 Some("--tran-min-step") => {
                     if tran_min_step.is_some() {
@@ -244,6 +263,9 @@ impl<'a> Request<'a> {
                 _ => return Err(HELP.into()),
             }
         }
+        if !strict && !includes.is_empty() {
+            return Err("spicecraft: --include requires --strict".into());
+        }
         if tran_min_step.is_some() && (!ac_probes.is_empty() || trials.is_some()) {
             return Err(
                 "spicecraft: --tran-min-step cannot be combined with AC probes or Monte Carlo"
@@ -265,6 +287,7 @@ impl<'a> Request<'a> {
             study: trials.map(TrialOptions::finish).transpose()?,
             input,
             strict,
+            includes,
             workers: workers.unwrap_or(1),
             ac_probes,
             tran_probes,
@@ -302,18 +325,29 @@ fn simulation_error(session: &SimulationSession, error: SpicError) -> io::Error 
     }
 }
 
+fn read_text(path: &OsStr) -> io::Result<String> {
+    fs::read_to_string(path).map_err(|error| {
+        io::Error::new(error.kind(), format!("{}: {error}", path.to_string_lossy()))
+    })
+}
+
 fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
     let (text, source_name) = if request.input == "-" {
         let mut text = String::new();
         io::stdin().lock().read_to_string(&mut text)?;
         (text, "<stdin>".into())
     } else {
-        let name = request.input.to_string_lossy();
-        let text = fs::read_to_string(request.input)
-            .map_err(|error| io::Error::new(error.kind(), format!("{name}: {error}")))?;
-        (text, name)
+        (read_text(request.input)?, request.input.to_string_lossy())
     };
-    let mut session = if request.strict {
+    let mut session = if !request.includes.is_empty() {
+        let mut includes = IncludeSources::new();
+        for (name, file) in request.includes {
+            includes
+                .insert(name, read_text(OsStr::new(file))?)
+                .map_err(io::Error::other)?;
+        }
+        SimulationSession::from_netlist_strict_with_includes(&text, &source_name, &includes)
+    } else if request.strict {
         SimulationSession::from_netlist_strict(&text, &source_name)
     } else {
         SimulationSession::from_netlist(&text)

@@ -33,6 +33,11 @@ Earlier revisions of this unreleased profile rejected `BV`. The
 [breakdown model](ANALYSES.md#reverse-diode-breakdown) now accepts
 `BV` with optional `IBV` and `NBV` on standalone diodes.
 
+Every case runs without supplied files, so `.include` stays in the rejected
+rows. With `--include NAME=FILE` the same checks apply to a deck split over
+several texts. See [supplied includes](ANALYSES.md#supplied-includes) and
+the [equivalence and refusal tests](spice-core/tests/strict_includes.rs).
+
 ## Reproduce the checks
 
 Run the [matrix test](spice-core/tests/dialect_matrix.rs) from the repository

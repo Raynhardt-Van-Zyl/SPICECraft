@@ -1,9 +1,14 @@
 //! Fail closed on unsupported deck structure and model bindings before
 //! preparing a document. No external files or command interpreters here.
+mod include;
 mod model_fields;
+
+pub use include::IncludeSources;
 
 use super::{lines, ComponentKind, NetlistParser, PreparedNetlist};
 use crate::{Result, SpicError};
+use include::SourceMap;
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 
 // A scope borrows its name from the opening .SUBCKT card. None is global.
@@ -16,6 +21,7 @@ fn subcircuit_parameter(field: &str) -> bool {
             .is_some_and(|(key, _)| key.eq_ignore_ascii_case("params"))
 }
 
+// Lines of the expanded deck. SourceMap translates them for diagnostics.
 struct Location {
     first: usize,
     continuations: Vec<(usize, usize)>,
@@ -32,7 +38,7 @@ impl Location {
 }
 
 struct Card<'a> {
-    source: &'a str,
+    sources: &'a SourceMap<'a>,
     text: &'a str,
     location: &'a Location,
     scope: Option<&'a str>,
@@ -55,11 +61,10 @@ impl Card<'_> {
             .scope
             .map(|name| format!(".SUBCKT {name}: "))
             .unwrap_or_default();
-        SpicError::Parse(format!(
-            "{}:{}: {scope}{message}",
-            self.source,
-            self.location.line_at(offset)
-        ))
+        self.sources.error(
+            self.location.line_at(offset),
+            format_args!("{scope}{message}"),
+        )
     }
 
     fn model_error(&self, name: &str, key: &str, reason: &str) -> SpicError {
@@ -95,8 +100,21 @@ fn deck(input: &str) -> &str {
     &input[..end]
 }
 
-pub(in crate::parser) fn prepare(input: &str, source: &str) -> Result<PreparedNetlist> {
+/// Without `includes`, any include card is an error at its original location.
+pub(in crate::parser) fn prepare(
+    input: &str,
+    label: &str,
+    includes: Option<&IncludeSources>,
+) -> Result<PreparedNetlist> {
     let input = deck(input);
+    let (input, sources) = match includes {
+        Some(includes) => {
+            let (text, sources) = include::expand(input, label, includes)?;
+            (Cow::Owned(text), sources)
+        }
+        None => (Cow::Borrowed(input), SourceMap::single(label)),
+    };
+    let input = input.as_ref();
     let mut locations: Vec<Location> = Vec::new();
     let joined = lines::located_lines(input, |index, start, line| {
         if start == 0 {
@@ -108,7 +126,7 @@ pub(in crate::parser) fn prepare(input: &str, source: &str) -> Result<PreparedNe
             locations[index].continuations.push((start, line));
         }
     })
-    .map_err(|(line, message)| SpicError::Parse(format!("{source}:{line}: {message}")))?;
+    .map_err(|(line, error)| sources.error(line, error.on_line(sources.authored_line(line))))?;
     let parser = NetlistParser {
         input,
         lines: Ok(joined),
@@ -116,7 +134,7 @@ pub(in crate::parser) fn prepare(input: &str, source: &str) -> Result<PreparedNe
     let lines = parser.logical_lines()?;
     let mut scope = None;
     let mut models = Vec::new();
-    let mut definitions = HashMap::new();
+    let mut definitions: HashMap<String, usize> = HashMap::new();
     let mut devices = Vec::new();
     let mut device_names = HashMap::new();
     for (index, (raw, location)) in lines.iter().zip(&locations).enumerate() {
@@ -127,7 +145,7 @@ pub(in crate::parser) fn prepare(input: &str, source: &str) -> Result<PreparedNe
             continue;
         }
         let card = Card {
-            source,
+            sources: &sources,
             text,
             location,
             scope,
@@ -137,7 +155,8 @@ pub(in crate::parser) fn prepare(input: &str, source: &str) -> Result<PreparedNe
             // repeated instances share one definition and one name table.
             if let Some(first) = device_names.insert((scope, name.to_uppercase()), location.first) {
                 return Err(card.error(format!(
-                    "duplicate device '{name}' first declared on line {first}"
+                    "duplicate device '{name}' first declared {}",
+                    sources.reference(first, location.first)
                 )));
             }
             devices.push((index, card));
@@ -153,6 +172,13 @@ pub(in crate::parser) fn prepare(input: &str, source: &str) -> Result<PreparedNe
                     if !close.eq_ignore_ascii_case(open) || parts.next().is_some() {
                         return Err(card.error(format!("mismatched '{text}'")));
                     }
+                }
+                let opened = definitions[&open.to_uppercase()];
+                if !sources.same_source(opened, location.first) {
+                    return Err(card.error(format!(
+                        "'{name}' cannot close a definition opened {}",
+                        sources.reference(opened, location.first)
+                    )));
                 }
                 scope = None;
             }
@@ -202,10 +228,10 @@ pub(in crate::parser) fn prepare(input: &str, source: &str) -> Result<PreparedNe
         }
     }
     if let Some(sub) = scope {
-        return Err(SpicError::Parse(format!(
-            "{source}:{}: .SUBCKT {sub} missing .ENDS",
-            definitions[&sub.to_uppercase()]
-        )));
+        return Err(sources.error(
+            definitions[&sub.to_uppercase()],
+            format_args!(".SUBCKT {sub} missing .ENDS"),
+        ));
     }
 
     // Keep the source of each model through evaluation of forward parameter

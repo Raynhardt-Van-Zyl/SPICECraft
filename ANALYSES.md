@@ -38,8 +38,9 @@ deck, so a refusal never reaches the CLI's CSV writer.
   JFETs and switches must name a compatible declaration. The parser checks
   the final model fields against the [implemented subset](spice-core/src/parser/parser/strict/model_fields.rs).
   For [diode breakdown](#reverse-diode-breakdown), `IBV` and `NBV` require `BV`.
-- External libraries and includes, conditional directives, `.CONTROL`,
-  `.ENDC`, and unrecognized directives fail. The supported print form is
+- Library sections, conditional directives, `.CONTROL`, `.ENDC`, and
+  unrecognized directives fail. So does an include, unless the caller
+  [supplies its text](#supplied-includes). The supported print form is
   `.PRINT DISTO V(node)`. The CLI still runs one inferred analysis.
 - Strict diagnostics identify the source and one-based physical line.
   Model errors inside devices identify the definition and, when reachable,
@@ -52,6 +53,53 @@ entry points keep the legacy behavior, including skipping unknown directives,
 allowing generic models in some cases, ignoring some model fields, and
 processing cards after `.END` (one third of a volt at `y` above).
 Neither mode loads external netlists.
+
+### Supplied includes
+
+A deck can share `.MODEL` and `.SUBCKT` text through `.INC` or `.INCLUDE`
+once the caller hands over every text by name. The parser still never opens
+a file. In this example both the deck and `parts/clamp.inc` use an include.
+
+```rust
+use spice_core::{engine::SimulationSession, parser::IncludeSources};
+
+fn main() -> spice_core::Result<()> {
+    let mut parts = IncludeSources::new();
+    parts.insert("parts/clamp.inc", ".inc diodes.inc\n.subckt clamp k\nD1 0 k Z\n.ends")?;
+    parts.insert("parts/diodes.inc", ".model Z D(IS=1e-14 BV=5.1 IBV=1m)")?;
+    let deck = "V1 in 0 10\nR1 in rail 1k\nX1 rail clamp\n.include parts/clamp.inc\n.op";
+    let _session = SimulationSession::from_netlist_strict_with_includes(deck, "bench.cir", &parts)?;
+    Ok(())
+}
+```
+
+`parser::parse_prepared_netlist_strict_with_includes` returns the prepared
+deck instead. On the command line, bind each name to a file with
+`--strict --include NAME=FILE`. The first `=` ends the name, so a name that
+contains one needs the Rust API. The [split clamp](spice-core/examples/includes/clamp.cir)
+gives 5.140889 V, the same as one file with the parts pasted in.
+
+- A name is a case-sensitive relative path with `/` separators. The deck
+  sits at a virtual root and a reference starts from the directory of the
+  source that contains it. `.` and `..` are resolved as text. A name that
+  leaves the root, an absolute path, a backslash or a drive letter fails.
+  Quote a name that contains spaces or a semicolon.
+- Each card is replaced by its text at that position. The prepared deck is
+  self-contained, so parameter and temperature trials work after
+  `without_source_text()`. Supplied texts that no card names are ignored.
+- A `+` line cannot continue a card across the start or end of an include.
+  A `.SUBCKT` must close in the source that opened it, and `.END` belongs
+  in the deck. An include inside a definition can supply local models.
+- Include errors and strict checks name the source and its original line,
+  followed by the chain of include cards, as in
+  `parts/z.inc:4: … (included from bench.cir:3)`. A value that fails to
+  parse usually keeps its existing message without a line.
+- One deck can nest 16 levels, expand 1,024 include cards and add 1,000,000
+  lines or 16 MiB of text, counting repeated texts each time. A cycle fails
+  at the card that closes it.
+
+`.LIB` sections, conditional cards and `.CONTROL` remain unsupported inside
+supplied texts. The compatibility parser ignores includes as before.
 
 ### Subcircuit model scope
 

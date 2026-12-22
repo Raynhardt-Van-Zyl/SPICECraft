@@ -7,10 +7,28 @@ fn before_comment(line: &str) -> &str {
         .trim_end()
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ContinuationError {
+    Orphan,
+    Empty,
+}
+
+impl ContinuationError {
+    /// Callers that splice sources supply the line number to display.
+    pub(super) fn on_line(self, line: usize) -> String {
+        match self {
+            Self::Orphan => {
+                format!("orphan continuation '+' on line {line} without a preceding card")
+            }
+            Self::Empty => format!("empty continuation on line {line}"),
+        }
+    }
+}
+
 /// Most cards borrow their single physical line. Only a continued card
 /// needs a buffer. Inline comments end at the physical newline.
 pub(super) fn logical_lines(input: &str) -> Result<Vec<Cow<'_, str>>, String> {
-    located_lines(input, |_, _, _| {}).map_err(|(_, message)| message)
+    located_lines(input, |_, _, _| {}).map_err(|(line, error)| error.on_line(line))
 }
 
 /// Report each fragment's card index, byte offset in the joined card, and
@@ -18,7 +36,7 @@ pub(super) fn logical_lines(input: &str) -> Result<Vec<Cow<'_, str>>, String> {
 pub(super) fn located_lines(
     input: &str,
     mut record: impl FnMut(usize, usize, usize),
-) -> Result<Vec<Cow<'_, str>>, (usize, String)> {
+) -> Result<Vec<Cow<'_, str>>, (usize, ContinuationError)> {
     let mut lines = Vec::new();
     let mut previous: Option<usize> = None;
     let mut control = false;
@@ -32,20 +50,11 @@ pub(super) fn located_lines(
         if !control {
             if let Some(rest) = text.strip_prefix('+') {
                 let Some(index) = previous else {
-                    return Err((
-                        number + 1,
-                        format!(
-                            "orphan continuation '+' on line {} without a preceding card",
-                            number + 1
-                        ),
-                    ));
+                    return Err((number + 1, ContinuationError::Orphan));
                 };
                 let part = before_comment(rest).trim_start();
                 if part.is_empty() {
-                    return Err((
-                        number + 1,
-                        format!("empty continuation on line {}", number + 1),
-                    ));
+                    return Err((number + 1, ContinuationError::Empty));
                 }
                 // Strip the first comment once. Rescanning the joined string
                 // on each continuation would make large PWL tables quadratic.
