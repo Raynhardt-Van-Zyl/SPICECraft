@@ -1,6 +1,6 @@
 use super::{ac_sweep_mode, ParameterSweepKind, TransientMeasurementRequest};
 use crate::{
-    analysis::{ACSweepMode, WindowType},
+    analysis::{ACSweepMode, TransientAnalysis, TransientStartup, WindowType},
     netlist::{AnalysisSpec, DcSweepRange, DistortionSweep, VoltageNoiseSweep},
     parser::{AcSweep, NetlistParser},
 };
@@ -152,7 +152,58 @@ pub enum AnalysisRequest {
     },
 }
 
+pub(super) struct TransientRun {
+    pub analysis: TransientAnalysis,
+    pub start: f64,
+    pub max_step: Option<f64>,
+    pub startup: TransientStartup,
+}
+
 impl AnalysisRequest {
+    pub(super) fn transient_run(&self) -> crate::Result<TransientRun> {
+        use TransientStartup::{OperatingPoint, UseInitialConditions, Zero};
+        let (step, stop, start, max_step, startup) = match *self {
+            Self::Transient {
+                time_step,
+                stop_time,
+            } => (time_step, stop_time, 0., None, Zero),
+            Self::TransientWindow {
+                time_step,
+                stop_time,
+                start_time,
+                max_step,
+            } => (time_step, stop_time, start_time, max_step, Zero),
+            Self::TransientDeck {
+                time_step,
+                stop_time,
+                start_time,
+                max_step,
+                uic,
+            } => (
+                time_step,
+                stop_time,
+                start_time,
+                max_step,
+                if uic {
+                    UseInitialConditions
+                } else {
+                    OperatingPoint
+                },
+            ),
+            _ => {
+                return Err(crate::SpicError::Analysis(
+                    "expected an explicit transient request".into(),
+                ))
+            }
+        };
+        Ok(TransientRun {
+            analysis: TransientAnalysis::new(stop, step),
+            start,
+            max_step,
+            startup,
+        })
+    }
+
     pub fn infer_from_specs(specs: &[AnalysisSpec]) -> Self {
         for spec in specs {
             match spec {
