@@ -53,3 +53,5 @@ jobs:
           done
           cmp target/rc-1.svg target/rc-4.svg
       - run: cargo test --locked --workspace --doc
+      - name: Exercise the optional sparse DC block solve
+        run: cargo test --locked -p spice-core --features experimental-dc-batch --test integration_dc_source_reuse
