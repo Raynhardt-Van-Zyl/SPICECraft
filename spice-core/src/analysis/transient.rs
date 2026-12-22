@@ -209,6 +209,31 @@ pub struct TransientSample<'a> {
     pub branch_currents: &'a HashMap<String, f64>,
 }
 
+/// Work performed during one transient integration, including the part
+/// before the saved window. The initial bias and time-zero sample do not
+/// count as steps. Counts remain available after an error or cancellation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TransientStepCounts {
+    /// Full time intervals submitted to the solver, including retries.
+    pub attempted: usize,
+    /// Successfully committed intervals, including the one that stopped a visitor.
+    pub accepted: usize,
+    /// Full intervals rejected specifically by the passive startup estimate.
+    pub startup_rejections: usize,
+    /// Private half-step solves attempted during startup, separate from full intervals.
+    pub estimate_solves: usize,
+    /// Optional estimates that could not be evaluated for an otherwise valid step.
+    pub unavailable_estimates: usize,
+}
+
+impl TransientStepCounts {
+    /// Uncommitted full intervals, including a terminal solve or history error.
+    pub fn rejected(&self) -> usize {
+        self.attempted.saturating_sub(self.accepted)
+    }
+}
+
 pub struct TransientAnalysis {
     pub stop_time: f64,
     pub time_step: f64,
@@ -285,12 +310,19 @@ impl TransientAnalysis {
     ) -> Result<TransientResult> {
         let mut time_points = Vec::new();
         let mut voltages = Vec::new();
-        let _ = self.integrate(circuit, start_time, max_step, startup, |solution, state| {
-            record(state)?;
-            time_points.push(state.time);
-            voltages.push(solution.clone());
-            Ok(ControlFlow::Continue(()))
-        })?;
+        let _ = self.integrate(
+            circuit,
+            start_time,
+            max_step,
+            startup,
+            &mut TransientStepCounts::default(),
+            |solution, state| {
+                record(state)?;
+                time_points.push(state.time);
+                voltages.push(solution.clone());
+                Ok(ControlFlow::Continue(()))
+            },
+        )?;
         Ok(TransientResult {
             time_points,
             voltages,
@@ -308,15 +340,44 @@ impl TransientAnalysis {
         start_time: f64,
         max_step: Option<f64>,
         startup: TransientStartup,
+        visit: impl FnMut(TransientSample<'_>) -> Result<ControlFlow<()>>,
+    ) -> Result<ControlFlow<()>> {
+        self.visit_window_with_counts(
+            circuit,
+            start_time,
+            max_step,
+            startup,
+            &mut TransientStepCounts::default(),
+            visit,
+        )
+    }
+
+    /// Like [`Self::visit_window`], recording the work done on this call.
+    /// Resets `counts` before validation. The last committed interval counts
+    /// even if the callback for that sample returns an error.
+    pub fn visit_window_with_counts(
+        &self,
+        circuit: &Circuit,
+        start_time: f64,
+        max_step: Option<f64>,
+        startup: TransientStartup,
+        counts: &mut TransientStepCounts,
         mut visit: impl FnMut(TransientSample<'_>) -> Result<ControlFlow<()>>,
     ) -> Result<ControlFlow<()>> {
-        self.integrate(circuit, start_time, max_step, startup, |solution, state| {
-            visit(TransientSample {
-                time: state.time,
-                voltages: solution.as_slice(),
-                branch_currents: &state.branch_currents,
-            })
-        })
+        self.integrate(
+            circuit,
+            start_time,
+            max_step,
+            startup,
+            counts,
+            |solution, state| {
+                visit(TransientSample {
+                    time: state.time,
+                    voltages: solution.as_slice(),
+                    branch_currents: &state.branch_currents,
+                })
+            },
+        )
     }
 
     fn integrate(
@@ -325,8 +386,10 @@ impl TransientAnalysis {
         start_time: f64,
         max_step: Option<f64>,
         startup: TransientStartup,
+        counts: &mut TransientStepCounts,
         mut visit: impl FnMut(&DVector<f64>, &ElementState) -> Result<ControlFlow<()>>,
     ) -> Result<ControlFlow<()>> {
+        *counts = TransientStepCounts::default();
         if !self.stop_time.is_finite() || self.stop_time <= 0.0 {
             return Err(SpicError::Analysis(
                 "transient stop time must be finite and positive".into(),
@@ -363,7 +426,6 @@ impl TransientAnalysis {
         let mut roundoff = 0.0;
         let mut dt = clamp_step(self.time_step);
         let mut retries = 0;
-        let mut accepted_steps = 0;
 
         let (mut solution_old, mut state) = startup.initialize(circuit, nonlinear)?;
         state.integration.method = self.method;
@@ -377,6 +439,7 @@ impl TransientAnalysis {
 
         let mut events = self.source_events(circuit)?;
         let reltol = controller.reltol;
+        let mut passive = None;
         // Preserve explicit TMAX startup intervals and fixed-grid runs.
         if startup == TransientStartup::UseInitialConditions
             && max_step.is_none()
@@ -397,6 +460,8 @@ impl TransientAnalysis {
                 events
                     .bounded
                     .add(0.0, -2.0 * reltol.ln() * tau, fraction * tau);
+            } else {
+                passive = startup::coupled::PassiveSteps::new(circuit, &solution_old, &state);
             }
         }
         events.bounded.finalize();
@@ -406,9 +471,12 @@ impl TransientAnalysis {
             return Ok(ControlFlow::Break(()));
         }
 
+        // A single sparse workspace serves full steps, retries and private
+        // startup estimates. Each solve stamps and verifies its own system.
+        // A numeric LU survives only for bit-identical coefficient tables.
         let mut workspace = TransientWorkspace::default();
         while t < self.stop_time {
-            if accepted_steps >= MAX_STEPS {
+            if counts.accepted >= MAX_STEPS {
                 return Err(SpicError::Analysis(format!(
                     "transient reached the {MAX_STEPS} step limit at t={t:e} s before stop time {:e} s",
                     self.stop_time
@@ -445,7 +513,8 @@ impl TransientAnalysis {
             let increment = dt - roundoff;
             let target = t + increment;
             let precision = boundary * f64::EPSILON;
-            let tolerance = (precision * (accepted_steps + 1) as f64).min(dt * f64::EPSILON.sqrt());
+            let tolerance =
+                (precision * (counts.accepted + 1) as f64).min(dt * f64::EPSILON.sqrt());
             let aligned = retries == 0
                 && target > t
                 && (target - boundary).abs() <= tolerance
@@ -461,9 +530,36 @@ impl TransientAnalysis {
 
             // Only the source evaluation time changes during a trial.
             // Failed solves leave the accepted device histories untouched.
+            let initial = passive
+                .as_ref()
+                .filter(|_| t == 0.0 && step_dt > controller.min_timestep)
+                .map(|steps| (steps, state.clone()));
             state.time = t_next;
+            counts.attempted += 1;
             match Self::solve_step(circuit, step_dt, &mut state, nonlinear, &mut workspace) {
                 Ok(sol) => {
+                    if let Some((steps, initial)) = initial {
+                        if steps.needs_retry(
+                            circuit,
+                            &initial,
+                            (&sol, &state),
+                            reltol,
+                            counts,
+                            &mut workspace,
+                        ) {
+                            counts.startup_rejections += 1;
+                            let reduced = clamp_step(step_dt * controller.shrink_factor);
+                            if retries >= MAX_RETRIES || reduced >= step_dt {
+                                return Err(SpicError::Analysis(format!(
+                                    "passive startup error exceeds tolerance at step {step_dt:e} s after {retries} retries"
+                                )));
+                            }
+                            state = initial;
+                            dt = reduced;
+                            retries += 1;
+                            continue;
+                        }
+                    }
                     let error = controller.compute_error(&sol, &solution_old, step_dt);
                     // Only a genuine clip should change the controller's dt.
                     let interval = if reaches_boundary && !aligned {
@@ -476,7 +572,12 @@ impl TransientAnalysis {
                     } else {
                         step_dt - increment
                     };
-                    dt = clamp_step(controller.suggest_timestep(interval, error));
+                    dt = clamp_step(match &mut passive {
+                        Some(steps) => {
+                            steps.next_step(&sol, &state, step_dt, interval, error, controller)
+                        }
+                        None => controller.suggest_timestep(interval, error),
+                    });
                     // Step growth on a flat plateau says nothing about the
                     // slope on the other side of a source corner. Resume at
                     // most at the initial step without growing a shorter retry.
@@ -511,7 +612,7 @@ impl TransientAnalysis {
                 }
             }
 
-            accepted_steps += 1;
+            counts.accepted += 1;
             if t >= start_time && visit(&solution_old, &state)?.is_break() {
                 return Ok(ControlFlow::Break(()));
             }

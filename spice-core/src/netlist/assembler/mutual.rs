@@ -77,18 +77,8 @@ impl Couplings {
             )));
         }
 
-        // Avoid underflow and overflow in the intermediate product even when
-        // the geometric mean itself is representable.
-        let product = l1 * l2;
-        let mean = if product.is_normal() {
-            product.sqrt()
-        } else {
-            l1.sqrt() * l2.sqrt()
-        };
-        let mutual = coupling * mean;
-        if !mutual.is_finite() || (coupling != 0. && mutual == 0.) {
-            return Err(invalid("unrepresentable mutual inductance".into()));
-        }
+        let mutual = MutualInductor::pair_value(l1, l2, coupling)
+            .ok_or_else(|| invalid("unrepresentable mutual inductance".into()))?;
         circuit.add_element(Box::new(
             MutualInductor::new(name, primary, secondary, coupling).with_mutual_inductance(mutual),
         ));

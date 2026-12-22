@@ -2029,6 +2029,42 @@ fn coarse_passive_uic_matches_fine_grid_charging_and_discharge() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn coupled_rlc_uic_matches_fine_grid_voltage_and_current_at_stop() {
+    use std::ops::ControlFlow::Continue;
+
+    let deck = "* Underdamped RLC\nVin in 0 1\nR1 in mid 200\nL1 mid out 1m\nC1 out 0 1n\n";
+    let session = SimulationSession::from_netlist(&format!("{deck}.tran 1u 12u UIC\n")).unwrap();
+    let out = session.circuit().get_node_index("out").unwrap() - 1;
+    let request = AnalysisRequest::infer_from_specs(session.analyses());
+    let mut endpoint = None;
+    let status = session
+        .visit_transient(request, |sample| {
+            endpoint = Some((
+                sample.time,
+                sample.voltages[out],
+                sample.branch_currents["l1"],
+            ));
+            Ok(Continue(()))
+        })
+        .unwrap();
+    assert_eq!(status, Continue(()));
+    let (time, voltage, current) = endpoint.unwrap();
+    assert_eq!(time, 12e-6);
+
+    // Read the last accepted point directly in both simulators. Positive
+    // inductor current flows from mid to out. It has reversed by 12 µs.
+    let [stop, v_ref, i_ref] = ngspice(
+        deck,
+        "tran 1n 12u 0 0.2n UIC\nlet last = length(time) - 1",
+        ["time[last]", "v(out)[last]", "i(L1)[last]"],
+    );
+    assert!((stop - time).abs() <= 1e-18);
+    compare("RLC UIC V(out) at 12 µs", voltage, v_ref, 3e-6, 0.);
+    compare("RLC UIC I(L1) at 12 µs", current, i_ref, 3e-9, 0.);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn damped_sine_resolves_the_envelope_before_the_first_cycle() {
     // The 1 µs decay is much shorter than either the 1 ms period or
     // SPICECraft's initial 10 µs step. Give ngspice 1 ns as its maximum.

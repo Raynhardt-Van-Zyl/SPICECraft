@@ -4,7 +4,8 @@ use crate::{Result, SpicError};
 use rayon::{prelude::*, ThreadPool, ThreadPoolBuilder};
 use std::ops::ControlFlow;
 
-/// A reusable worker pool for AC solves and prepared DC parameter trials.
+/// A reusable worker pool for AC solves, prepared DC parameter trials and
+/// seeded Monte Carlo trials on unchanged prepared sessions.
 ///
 /// The default executes on the calling thread. Larger budgets use a private
 /// Rayon pool. No global Rayon settings are changed. The budget sets the pool
@@ -50,7 +51,7 @@ impl SweepExecutor {
     // Query all the test threads that could have run a factorization.
     // Individual slots may move between those threads.
     #[cfg(test)]
-    pub(super) fn take_factorization_counts(&self) -> (usize, usize) {
+    pub(crate) fn take_factorization_counts(&self) -> (usize, usize) {
         use crate::solver::sparse_solver::take_factorization_counts;
         let Some(pool) = &self.pool else {
             return take_factorization_counts();
@@ -91,6 +92,43 @@ impl SweepExecutor {
                     Err(error) => Some(error),
                 },
             )
+        });
+        failure.map_or(Ok(()), Err)
+    }
+
+    // Each Rayon job creates and drops its own mutable state on the same
+    // thread, so S can contain non-Send devices. Limit splitting to amortize
+    // setup while still allowing load balancing across nonlinear trials.
+    pub(super) fn fill_indexed_trials<S, T: Send>(
+        &self,
+        rows: &mut [T],
+        init: impl Fn() -> Result<S> + Sync + Send,
+        compute: impl Fn(&mut S, usize) -> Result<T> + Sync + Send,
+    ) -> Result<()> {
+        let Some(pool) = &self.pool else {
+            let mut state = init()?;
+            for (trial, row) in rows.iter_mut().enumerate() {
+                *row = compute(&mut state, trial)?;
+            }
+            return Ok(());
+        };
+        let min_len = (rows.len() / (2 * self.workers())).max(1);
+        let failure = pool.install(|| {
+            rows.par_iter_mut()
+                .enumerate()
+                .with_min_len(min_len)
+                .map_init(
+                    || None,
+                    |slot, (trial, row)| -> Result<()> {
+                        let state = match slot {
+                            Some(state) => state,
+                            None => slot.insert(init()?),
+                        };
+                        *row = compute(state, trial)?;
+                        Ok(())
+                    },
+                )
+                .find_map_first(Result::err)
         });
         failure.map_or(Ok(()), Err)
     }
@@ -221,6 +259,41 @@ impl SweepExecutor {
 mod tests {
     use super::*;
     use std::{cell::Cell, thread};
+
+    #[test]
+    fn indexed_jobs_reuse_non_send_state_and_keep_errors_in_trial_order() {
+        use std::{
+            rc::Rc,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+
+        for workers in [1, 2, 4] {
+            let pool = SweepExecutor::new(workers).unwrap();
+            let setups = AtomicUsize::new(0);
+            let init = || {
+                setups.fetch_add(1, Ordering::Relaxed);
+                Ok(Rc::new(thread::current().id()))
+            };
+            let mut rows = [0; 256];
+            pool.fill_indexed_trials(&mut rows, init, |owner, trial| {
+                assert_eq!(**owner, thread::current().id());
+                Ok(trial)
+            })
+            .unwrap();
+            assert_eq!(rows, std::array::from_fn(|i| i));
+            assert!((1..=2 * workers).contains(&setups.load(Ordering::Relaxed)));
+
+            let error = pool
+                .fill_indexed_trials(&mut rows, init, |_, trial| {
+                    if matches!(trial, 71 | 129 | 199) {
+                        return Err(SpicError::Analysis(trial.to_string()));
+                    }
+                    Ok(trial)
+                })
+                .unwrap_err();
+            assert!(matches!(error, SpicError::Analysis(message) if message == "71"));
+        }
+    }
 
     #[test]
     fn streaming_rows_live_for_at_most_one_batch() {

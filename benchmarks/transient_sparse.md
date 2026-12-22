@@ -15,8 +15,11 @@ the cache. Branch names and results come from the current stamp.
 
 The workspace belongs to one integration run. It retains one factorization
 and the previous stamp’s coefficient table until the next matrix arrives.
-A mismatch releases both before the replacement factorization. The dense
-and nonlinear solve paths retain their existing behavior.
+A mismatch releases both before the replacement factorization. The
+private Euler half-steps used to estimate passive UIC startup error borrow
+this same workspace. Their history stays private. Tests count live sparse
+factors through both first-try acceptance and rejection followed by retry.
+The dense and nonlinear solve paths retain their existing behavior.
 
 ## Symbolic reuse
 
@@ -96,8 +99,9 @@ same strict comparison. The changing case uses the binary grid plus
 
 ### Release results
 
-One warmup and seven measured pairs alternated order on the same machine
-and CPU as above. Wall times are medians ± median absolute deviations,
+These measurements compare `939bfa8` with `9563ce6`. One warmup
+and seven measured pairs alternated order on the same machine and CPU
+as above. Wall times are medians ± median absolute deviations,
 in milliseconds. The CPU column compares median child process user plus
 system times. Both ratios divide the baseline by the current median.
 

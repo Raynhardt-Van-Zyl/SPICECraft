@@ -7,7 +7,7 @@ mod profile;
 use super::{matrix::solve_ac_verified, real_residual::AcSystem, MNAMatrixComplex, SolverConfig};
 use crate::{
     circuit::{
-        elements::{Capacitor, CurrentSource, Inductor, Resistor, VoltageSource},
+        elements::{Capacitor, CurrentSource, Inductor, MutualInductor, Resistor, VoltageSource},
         Circuit,
     },
     solver::{sparse_solver::CachedSymbolic, SparseSolver},
@@ -31,11 +31,13 @@ impl AcPlan {
         enum Reactive<'a> {
             Cap(&'a Capacitor),
             Coil(&'a Inductor),
+            Pair(&'a MutualInductor),
         }
         // Check concrete types before doing any stamping. A custom element
         // can identify itself as a resistor and still depend on frequency.
         let mut nodes = circuit.node_count().saturating_sub(1);
         let mut reactive = Vec::new();
+        let mut coupled = false;
         for element in circuit.elements() {
             let kind = element.as_ref().type_id();
             if kind == TypeId::of::<VoltageSource>() {
@@ -55,6 +57,9 @@ impl AcPlan {
                 if coil.value != 0. {
                     reactive.push(Reactive::Coil(coil));
                 }
+            } else if kind == TypeId::of::<MutualInductor>() {
+                coupled = true;
+                reactive.push(Reactive::Pair(element.as_any().downcast_ref()?));
             } else if kind != TypeId::of::<Resistor>() && kind != TypeId::of::<CurrentSource>() {
                 return None;
             }
@@ -69,6 +74,18 @@ impl AcPlan {
         let mut equations = MNAMatrixComplex::stamp_ac(circuit, 0.)
             .into_checked_equations()
             .ok()?;
+        // K cards can precede both windings. Index only live native coils
+        // using the actual branch registry, which also contains V sources.
+        let mut windings = Vec::new();
+        if coupled {
+            windings.resize(nodes - equations.node_unknowns, None);
+            for device in &reactive {
+                if let Reactive::Coil(coil) = device {
+                    let branch = equations.branch_current_index(&coil.name)?;
+                    windings[branch - equations.node_unknowns] = Some(coil.value);
+                }
+            }
+        }
         let mut fixed = std::mem::take(&mut equations.matrix_entries);
         let mut contributions = Vec::new();
         for device in reactive {
@@ -84,6 +101,25 @@ impl AcPlan {
                     let branch = equations.branch_current_index(&coil.name)?;
                     equations.add_matrix(branch, branch, -Complex64::i());
                     coil.value
+                }
+                Reactive::Pair(pair) => {
+                    // Taking each winding once restricts the plan to disjoint
+                    // pairs. Pairwise checks cannot establish passivity of
+                    // a larger group. Leave edited or stale M stamps alone.
+                    let a = equations.branch_current_index(&pair.inductor1_name)?;
+                    let b = equations.branch_current_index(&pair.inductor2_name)?;
+                    let l1 = windings[a - equations.node_unknowns].take()?;
+                    let l2 = windings[b - equations.node_unknowns].take()?;
+                    let stored = pair.mutual_inductance?;
+                    if stored != MutualInductor::pair_value(l1, l2, pair.coupling_factor)? {
+                        return None;
+                    }
+                    if stored == 0. {
+                        continue;
+                    }
+                    equations.add_matrix(a, b, -Complex64::i());
+                    equations.add_matrix(b, a, -Complex64::i());
+                    stored
                 }
             };
             for (coordinate, unit) in equations.matrix_entries.drain() {
@@ -179,5 +215,10 @@ impl AcSystem for Point<'_> {
 
     fn sparse_entries(&self) -> impl Iterator<Item = (usize, usize, Complex64)> + '_ {
         self.plan.columns.ac_entries(self.values)
+    }
+
+    fn correction_entries(&self) -> impl Iterator<Item = (usize, usize, Complex64)> + '_ {
+        // The compiled layout already traverses columns in order.
+        self.sparse_entries()
     }
 }

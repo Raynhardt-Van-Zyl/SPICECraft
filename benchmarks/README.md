@@ -88,7 +88,9 @@ between runs, so this comparison makes no claim about solver speed.
 ## Transient memory and current balance
 
 The [sparse transient comparison](transient_sparse.md) measures symbolic
-reuse on RLC filters with changing step sizes and checks factorization counts.
+reuse on RLC filters with changing step sizes and numeric LU reuse on
+fixed grids. It includes a changing-coefficient control and checks
+factorization counts.
 
 Run `python3 -B benchmarks/transient_stream.py target/release/spicecraft`
 after building the release CLI. A 1 V linear ramp drives a 1 kΩ, 10 nF
@@ -113,3 +115,31 @@ divider loads and node shunts within 1 pA at every sample. At the ramp
 endpoint of duration T the expected voltage is
 `G × (1 − τ/T × (1 − exp(−T/τ)))`, with `G = 1/(1 + R × GMIN)` and
 `τ = G × R × C`. The final voltage must agree within 1 nV.
+
+## Seeded Monte Carlo
+
+Run the checked Rust example from the repository root.
+
+```sh
+cargo run --release --locked -p spice-core --example monte_carlo_bench -- --smoke
+cargo run --release --locked -p spice-core --example monte_carlo_bench
+```
+
+The study drives a series ladder of 1 kΩ resistors with a 1 mA current
+source. It varies the source and resistors by ±5% using seed 42. The
+4-node and 48-node ladders use dense LU. The 192-node ladder uses sparse
+LU. Smoke mode checks seven trials per ladder without timing.
+
+The example checks each serial voltage against an independent series
+reduction with a 1 pS shunt at each node and a sequential SplitMix64
+stream. Relative error must be at most 1e−10. Every subsequent run must
+reproduce all voltage bits and summary statistics. A separate divider
+exercise verifies that competing failures return the first invalid draw.
+
+One prepared session per worker count keeps parsing, assembly of the
+nominal circuit and pool creation outside the timed region. The timer
+includes the complete seeded API call with trial setup, all DC solves
+and statistics. After one warmup per session, six rounds rotate through
+1, 2 and 4 workers. MAD is the median absolute deviation from each median.
+Speedup divides the serial median by the indicated median. There are no
+timing thresholds.

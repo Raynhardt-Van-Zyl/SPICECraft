@@ -16,6 +16,14 @@ mod structural_rank;
 thread_local! {
     static SYMBOLIC_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static NUMERIC_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // The owner plus one handle per live LU created by this thread.
+    static FACTORS: std::sync::Arc<()> = std::sync::Arc::new(());
+    static PEAK_FACTORS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_peak_factors() -> usize {
+    PEAK_FACTORS.take()
 }
 
 #[cfg(test)]
@@ -264,7 +272,16 @@ where
     #[cfg(test)]
     NUMERIC_CALLS.set(NUMERIC_CALLS.get() + 1);
     let lu = Lu::try_new_with_symbolic(symbolic, sparse).map_err(map_lu_error)?;
+    #[cfg(test)]
+    let handle = FACTORS.with(|owner| {
+        let handle = std::sync::Arc::clone(owner);
+        let live = std::sync::Arc::strong_count(owner) - 1;
+        PEAK_FACTORS.set(PEAK_FACTORS.get().max(live));
+        handle
+    });
     Ok(move |rhs: &DVector<T>| {
+        #[cfg(test)]
+        let _lifetime = &handle;
         let rhs_col = Col::from_fn(rhs.len(), |i| rhs[i]);
         let solution = lu.solve(rhs_col.as_ref());
         DVector::from_iterator(solution.nrows(), (0..solution.nrows()).map(|i| solution[i]))

@@ -1,4 +1,5 @@
 mod charge;
+pub(super) mod coupled;
 mod voltage_paths;
 
 use super::{

@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     circuit::{elements::Resistor, Element, ElementType},
-    solver::sparse_solver::take_factorization_counts,
+    solver::sparse_solver::{take_factorization_counts, take_peak_factors},
     stamping::{ComplexEquationSystem, EquationSystem},
 };
 use std::{any::Any, cell::RefCell, rc::Rc, time::Instant};
@@ -158,6 +158,52 @@ fn exact_steps_reuse_the_numeric_lu_after_startup() {
         assert_eq!(take_factorization_counts(), (1, factors));
         assert_ne!(actual[1], actual[2]);
         assert_eq!(actual, replay(&circuit, method, &grid, false));
+    }
+}
+
+#[test]
+fn private_estimates_share_one_workspace_on_acceptance_and_rejection() {
+    let circuit = filters(100);
+    let uic = TransientStartup::UseInitialConditions;
+    for (dt, rejected) in [(2f64.powi(-32), false), (2f64.powi(-22), true)] {
+        let analysis = TransientAnalysis::new(dt, dt);
+        let mut counts = TransientStepCounts::default();
+        let mut accepted = None;
+        let flow = analysis
+            .visit_window_with_counts(&circuit, 0., None, uic, &mut counts, |row| {
+                if row.time == 0. {
+                    take_factorization_counts(); // Exclude the UIC bias solve.
+                    take_peak_factors();
+                    return Ok(ControlFlow::Continue(()));
+                }
+                accepted = Some((row.time, row.voltages.to_vec(), row.branch_currents.clone()));
+                Ok(ControlFlow::Break(()))
+            })
+            .unwrap();
+        assert!(flow.is_break());
+        assert_eq!(counts.accepted, 1);
+        assert_eq!(counts.startup_rejections > 0, rejected);
+        assert_eq!(counts.attempted, 1 + counts.startup_rejections);
+        assert_eq!(counts.estimate_solves, 2 * counts.attempted);
+        assert_eq!(counts.unavailable_estimates, 0);
+        // Just one symbolic plan. Each pair of private Euler steps
+        // replaces the full-step LU once. A retry at half the original
+        // interval reuses that same LU for its full step.
+        assert_eq!(take_factorization_counts(), (1, 1 + counts.attempted));
+        assert_eq!(take_peak_factors(), 1);
+        let (time, nodes, currents) = accepted.unwrap();
+        // Solve the accepted interval alone without private estimates.
+        let flow = TransientAnalysis::new(time, time)
+            .visit_window(&circuit, 0., Some(time), uic, |row| {
+                if row.time > 0. {
+                    assert_eq!(row.time, time);
+                    assert_eq!(row.voltages, nodes);
+                    assert_eq!(row.branch_currents, &currents);
+                }
+                Ok(ControlFlow::Continue(()))
+            })
+            .unwrap();
+        assert!(flow.is_continue());
     }
 }
 

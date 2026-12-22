@@ -42,7 +42,7 @@ fn expanded(equations: &impl AcSystem, solution: &DVector<Complex64>) -> Vec<[Ro
 
 fn assert_same_rows(equations: &impl AcSystem, solution: &DVector<Complex64>) {
     let expected = expanded(equations, solution);
-    let actual = ac_residual_rows(equations, solution).unwrap();
+    let actual = ac_residual_rows(equations, solution, equations.sparse_entries()).unwrap();
     assert_eq!(actual.len(), expected.len());
     // Compare the full state used for both the acceptance test and the
     // correction RHS, including signed zeros and unrepresentable shifts.

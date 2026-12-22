@@ -127,7 +127,7 @@ fn overflowing_companion_bound_keeps_a_representable_coarse_step() {
 }
 
 #[test]
-fn resistor_view_of_a_custom_load_does_not_enable_a_dc_probe_or_change_startup() {
+fn resistor_view_of_a_custom_load_does_not_enable_probes_or_change_startup() {
     use spice_core::{
         circuit::{elements::Resistor, Element, ElementState, ElementType},
         stamping::{ComplexEquationSystem, EquationSystem},
@@ -137,6 +137,7 @@ fn resistor_view_of_a_custom_load_does_not_enable_a_dc_probe_or_change_startup()
     struct CustomLoad {
         model: Resistor,
         probes: Rc<Cell<usize>>,
+        trials: Rc<Cell<usize>>,
     }
 
     impl Element for CustomLoad {
@@ -163,24 +164,30 @@ fn resistor_view_of_a_custom_load_does_not_enable_a_dc_probe_or_change_startup()
             self.model.stamp_ac(eq, omega);
         }
         fn stamp_transient(&self, eq: &mut EquationSystem, _: f64, _: &ElementState) {
+            self.trials.set(self.trials.get() + 1);
             // The device doubles its conductance after the initial solve.
             self.model.stamp_dc(eq);
             self.model.stamp_dc(eq);
         }
     }
 
-    let mut circuit = parse_netlist("I1 0 out 1m\nC1 out 0 1n\n").unwrap();
-    let out = circuit.get_node_index("out").unwrap();
-    let probes = Rc::new(Cell::new(0));
-    circuit.add_element(Box::new(CustomLoad {
-        model: Resistor::new("Rcustom", out, 0, 1e3),
-        probes: Rc::clone(&probes),
-    }));
-    let result = TransientAnalysis::new(TAU, TAU)
-        .run_window_with_startup(&circuit, 0., None, TransientStartup::UseInitialConditions)
-        .unwrap();
-    assert_eq!(probes.get(), 0);
-    assert_eq!(result.time_points, [0., TAU]);
-    // Euler adds C/h = 1 mS to the custom load's 2 mS.
-    assert!((result.voltages[1][out - 1] - 1. / 3.).abs() < 1e-9);
+    for capacitors in ["C1 out 0 1n", "C1 out 0 0.5n\nC2 out 0 0.5n"] {
+        let trials = Rc::new(Cell::new(0));
+        let mut circuit = parse_netlist(&format!("I1 0 out 1m\n{capacitors}")).unwrap();
+        let out = circuit.get_node_index("out").unwrap();
+        let probes = Rc::new(Cell::new(0));
+        circuit.add_element(Box::new(CustomLoad {
+            model: Resistor::new("Rcustom", out, 0, 1e3),
+            probes: Rc::clone(&probes),
+            trials: Rc::clone(&trials),
+        }));
+        let result = TransientAnalysis::new(TAU, TAU)
+            .run_window_with_startup(&circuit, 0., None, TransientStartup::UseInitialConditions)
+            .unwrap();
+        assert_eq!(probes.get(), 0);
+        assert_eq!(trials.get(), 1);
+        assert_eq!(result.time_points, [0., TAU]);
+        // Euler adds C/h = 1 mS to the custom load's 2 mS.
+        assert!((result.voltages[1][out - 1] - 1. / 3.).abs() < 1e-9);
+    }
 }

@@ -1,20 +1,22 @@
 # Transient convergence with adaptive steps
 
-**A coarse first interval can dominate the whole trace.** In the underdamped
-RLC step response below, tightening `reltol` from `1e-3` to `1e-4` raised
-the trapezoidal step count from 3,398 to 10,012. Both errors at exactly
-12 µs rounded to 103.5 mV. Starting at 1 ns instead of 1 µs with
-`reltol=1e-3` reduced that error to 0.8075 µV in 6,619 steps.
+**The startup interval matters even on a long adaptive trace.** For the
+underdamped RLC step below, a 1 µs request once left 103.5 mV of error
+at 12 µs. The [passive startup check](../ANALYSES.md) reduced the first
+interval to 1.953 ns and the endpoint error to 1.171 µV. This cost 5,221
+accepted steps, up from 3,398 with the original trapezoidal controller
+at `reltol=1e-3`. Both runs have a 1 ns minimum.
 
 Run this [opt-in study](../spice-core/tests/transient_convergence.rs) from
-the repository root. It prints the table below and requires no external simulator.
+the repository root. It prints current results and requires no external simulator.
 
 ```sh
 cargo test --locked -q -p spice-core --test transient_convergence -- --ignored --nocapture --test-threads=1
 ```
 
-The measurements used the solver at `206970ba` with Rust 1.100.1 on Linux
-x86-64. Two runs agreed at the displayed precision. The test checks ordered,
+For the original table use [f7c64df](https://github.com/Raynhardt-Van-Zyl/SPICECraft/tree/f7c64dfd),
+which adds the study to the solver at `206970ba`. Measurements used Rust
+1.100.1 on Linux x86-64. The test checks ordered,
 finite output samples and complete grid coverage. The measured errors are observations
 so future solver changes can improve them.
 
@@ -25,9 +27,12 @@ so future solver changes can improve them.
   first interval. The extra RLC runs request 1 ns. All runs set controller
   bounds of 1 ns and 100 µs independently of the initial request. The
   absolute tolerance is `1e-6`, shrink factor 0.5 and growth factor 1.5.
-- `visit_window` starts at zero. **Steps** counts positive-time callbacks,
-  excluding the initial solve. The visitor exposes accepted states only.
-  No rejected-trial or Newton-iteration counts are inferred.
+- `visit_window_with_counts` starts at zero. **Steps** counts accepted
+  intervals and must match the number of positive-time callbacks.
+  **Rejected** counts full trials discarded before commitment. **Half
+  solves** counts private startup solves separately. The initial bias is
+  excluded. The original baseline predates these last two counters.
+  Neither counter measures Newton iterations.
 - All errors are absolute differences in `V(out)` from a closed-form
   solution. **First** gives the actual first interval. **First error** and
   **Final error** use solver samples directly. The first sample time can
@@ -77,7 +82,57 @@ As an independent check, ngspice 44.2 matched both RLC references at 1 and
 12 µs within 38 nV. The separate runs used `.options reltol=1e-7 abstol=1e-14
 vntol=1e-10`, `tran 1u 12u 0 0.2n UIC` and `linearize v(out)`.
 
-## Limits observed
+## Adaptive UIC with multiple storage elements
+
+The following rows replace the Ring results in the baseline table. All
+other rows were unchanged in this experiment. At `reltol=1e-3`, the worst
+trapezoidal error on the comparison grid fell from 266.8 mV to 2.514 µV.
+Tighter tolerances eventually reach the minimum step. Backward Euler still
+has a 1.841 mV worst error at the 1 ns floor. These observations apply to
+the specific step response above. They give no general bound for stiff or
+weakly excited modes.
+
+At the default tolerance all three methods rejected nine initial trials.
+Ten full trials had two private solves each. At `reltol=1e-4` the tenth
+rejection reaches the minimum step, which needs no further private estimate.
+Starting directly at that floor skips startup estimation. The other 30
+cases in this run had no rejected trials or private solves.
+
+| Circuit | Method | reltol | Request (ns) | Steps | First (ns) | First error (V) | Worst error (V) | Interp (V) | Final error (V) | Rejected | Half solves |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Ring | BackwardEuler | 1e-2 | 1000 | 1534 | 15.625 | 1.214e-4 | 1.420e-2 | 2.808e-5 | 1.202e-2 | 6 | 14 |
+| Ring | BackwardEuler | 1e-3 | 1000 | 11999 | 1.953 | 1.906e-6 | 1.841e-3 | 4.239e-8 | 1.566e-3 | 9 | 20 |
+| Ring | BackwardEuler | 1e-4 | 1000 | 12000 | 1.000 | 4.998e-7 | 1.841e-3 | 6.661e-16 | 1.566e-3 | 10 | 20 |
+| Ring | BackwardEuler | 1e-3 | 1 | 12000 | 1.000 | 4.998e-7 | 1.841e-3 | 6.661e-16 | 1.566e-3 | 0 | 0 |
+| Ring | Trapezoidal | 1e-2 | 1000 | 524 | 15.625 | 1.214e-4 | 1.842e-4 | 6.366e-5 | 9.895e-5 | 6 | 14 |
+| Ring | Trapezoidal | 1e-3 | 1000 | 5221 | 1.953 | 1.906e-6 | 2.514e-6 | 6.116e-7 | 1.171e-6 | 9 | 20 |
+| Ring | Trapezoidal | 1e-4 | 1000 | 12000 | 1.000 | 4.998e-7 | 4.987e-7 | 6.661e-16 | 2.560e-7 | 10 | 20 |
+| Ring | Trapezoidal | 1e-3 | 1 | 5223 | 1.000 | 4.998e-7 | 1.630e-6 | 6.047e-7 | 8.021e-7 | 0 | 0 |
+| Ring | Gear | 1e-2 | 1000 | 1044 | 15.625 | 1.214e-4 | 2.038e-4 | 3.534e-5 | 1.163e-4 | 6 | 14 |
+| Ring | Gear | 1e-3 | 1000 | 10439 | 1.953 | 1.906e-6 | 2.920e-6 | 1.580e-7 | 1.400e-6 | 9 | 20 |
+| Ring | Gear | 1e-4 | 1000 | 12000 | 1.000 | 4.998e-7 | 1.227e-6 | 6.661e-16 | 6.977e-7 | 10 | 20 |
+| Ring | Gear | 1e-3 | 1 | 10441 | 1.000 | 4.998e-7 | 1.622e-6 | 1.575e-7 | 8.809e-7 | 0 | 0 |
+
+## Longer runs and signals near equilibrium
+
+The [long-run regressions](../spice-core/tests/passive_long.rs) use the
+same Ring network with a 200 µs stop. With 50 Ω in series, controlling all
+methods by the same fractional change exhausted the 100,000-step budget
+at 103.81 µs. The method-dependent controller finished in 73,475 steps.
+The worst error at any accepted sample was 6.56 µV against the ideal
+unshunted step response. At 20, 10 and 1 Ω the run took 86,603–86,609
+steps and stayed within 81 µV. These checks use the default trapezoidal
+method and a 1 µs initial request. Longer oscillations or tighter
+tolerances can still exhaust the budget.
+
+A second test holds two 1 µF capacitors at 1 V initially. An ideal 1 V
+rail clamps one and drives the other through 1 kΩ or 10 kΩ. Only the
+node shunt disturbs equilibrium. Differencing successive slopes without
+allowing for rounding can spend 100,000 steps tracking nanovolts. With
+the rounding allowance, both 10 ms simulations finished within 1,040
+accepted intervals and agreed with the shunted exponential within 1 pV.
+
+## Baseline limitations before the startup check
 
 - For both first-order loads the adaptive UIC limit shortens the initial
   interval. Backward Euler reaches the 1 ns floor by `reltol=1e-3`. Another
@@ -93,7 +148,7 @@ vntol=1e-10`, `tran 1u 12u 0 0.2n UIC` and `linearize v(out)`.
   **final** error still rises from 5.388 mV to 6.151 mV between `1e-3` and
   `1e-4`. A single endpoint is a poor proxy for accuracy over an oscillation.
 
-## Results
+## Original 42-case baseline
 
 | Circuit | Method | reltol | Request (ns) | Steps | First (ns) | First error (V) | Worst error (V) | Interp (V) | Final error (V) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|

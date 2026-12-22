@@ -30,7 +30,7 @@ pub use fourier::{
 pub use measure::{MeasureEvaluator, MeasureResult, MeasureType, Measurement};
 pub use monte_carlo::{
     parse_monte_carlo_directive, parse_wcase_directive, MonteCarloAnalysis, MonteCarloResult,
-    WorstCaseAnalysis, WorstCaseResult,
+    SeededMonteCarloResult, WorstCaseAnalysis, WorstCaseResult,
 };
 pub use noise::{
     InputNoiseResult, NoiseAnalysis, NoiseContribution, NoiseInputKind, NoiseResult, NoiseType,
@@ -40,7 +40,7 @@ pub use pz::{PZResult, PoleZeroAnalysis, PoleZeroInput, PoleZeroRoots, PoleZeroS
 pub use sens::{
     parse_sens_directive, CurrentSensResult, SensResult, SensValue, SensitivityAnalysis,
 };
-pub use transient::{TransientAnalysis, TransientSample, TransientStartup};
+pub use transient::{TransientAnalysis, TransientSample, TransientStartup, TransientStepCounts};
 
 use crate::circuit::Circuit;
 use crate::Result;
