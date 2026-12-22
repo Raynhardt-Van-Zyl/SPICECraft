@@ -240,25 +240,38 @@ searches, in this order:
 
 Each stage starts from the device biases of the last one. A failed stage is
 split, up to 60 stages for each search. Only a solution of the original
-equations is accepted, never one of a modified circuit. A solution above 1 kV
-that relies on the 1 pS node shunts to absorb a current source is refused,
-since it indicates a missing current path. Every DC sweep point, trial and
-transient operating point is recovered by itself, so its result does not
+equations is accepted, never one of a modified circuit. Every DC sweep point,
+trial and transient start is recovered by itself, so its result does not
 depend on its neighbors. A singular first matrix, transient Newton trials and
 an iteration budget below 200 do not trigger a search. Biases that converge
 without help are unchanged.
+
+A recovered bias is also refused if it exists only because of the solver's 1 pS
+node shunts. This applies to a node more than 1 kV beyond the sum of all
+independent source voltages. If doubling the shunts would move such a node by
+more than 1%, in a linear estimate at that bias, the original error is returned.
+The usual cause is a current source without a path, such as a transistor stage
+with an open supply. A high-voltage circuit is unaffected unless such a node has
+a resistance to ground of about 10 GΩ or more. In that case add the real leakage
+resistance.
+
+The check covers recovered biases only. Ordinary Newton iteration can still
+return a voltage near I / 1 pS for a current source without a path, for example
+1e9 V for 1 mA. Treat such a voltage as a missing connection.
 
 [Recovery tests](spice-core/tests/integration_dc_recovery.rs) bias a
 seven-transistor CMOS follower over its input range and an operational
 amplifier macromodel with a loop gain in the millions. ngspice
 [gives the same voltages](NGSPICE.md#dc-recovery).
 
-If both searches fail, the original error remains. The CLI then adds the node
-that still moved most in the last ordinary iteration, the elements connected
-to it and the reach of each search. Rust callers get this text from
-`spice_core::analysis::dc::convergence_failure(session.circuit())` after
-`SpicError::ConvergenceFailed`. The call repeats the solve and returns `None`
-if the circuit has an operating point, for example after a failed sweep trial.
+If both searches fail, the original error remains. For
+`SpicError::ConvergenceFailed` the CLI adds the node that still moved most in the
+last ordinary iteration, the elements connected to it, the reach of each search and
+any refused voltage. Rust callers get this text from
+`spice_core::analysis::dc::convergence_failure(session.circuit())`. The call repeats
+the solve at the nominal DC values, which the text states. After a failed sweep point,
+trial or waveform start it can therefore describe another bias than the failed one. It
+returns `None` if the circuit has a nominal operating point.
 
 The [diode](spice-core/tests/diode_forward_bias.rs),
 [BJT](spice-core/tests/bjt_forward_bias.rs), MOSFET body and JFET gate

@@ -133,6 +133,7 @@ fn a_failure_names_the_node_its_elements_and_the_reach_of_each_method() {
         "Q1, Ie",
         "Shunt stepping",
         "source stepping",
+        "A solution with V(e) = -2.0e8 V was refused",
     ] {
         assert!(report.contains(part), "{report}");
     }
@@ -141,5 +142,69 @@ fn a_failure_names_the_node_its_elements_and_the_reach_of_each_method() {
     // Nothing to explain for a bias that exists or a topology error.
     for deck in [FOLLOWER, "V1 a 0 1\nV2 a 0 2\nR1 a 0 1\n"] {
         assert_eq!(convergence_failure(&parse_netlist(deck).unwrap()), None);
+    }
+}
+
+#[test]
+fn a_high_voltage_rail_does_not_block_recovery() {
+    let follower = FOLLOWER.replace("IB b 0 20u", "RB b 0 204k");
+    assert_ne!(follower, FOLLOWER);
+    for (rail, volts) in [
+        ("Vhv hv 0 2000\nRhv hv 0 1meg\n", 2000.),
+        // A controlled source beyond all supplies does not lean on the shunts.
+        ("E1 hv 0 ip 0 1000\nRhv hv 0 1meg\n", 2500.),
+        // The midpoint of an off half bridge does, but stays within its supply.
+        (
+            "Vhv hv 0 3300\nMU hv 0 m m NH W=10u L=1u\nML m 0 0 0 NH W=10u L=1u\n\
+             .model NH NMOS(VTO=3 KP=1m)\n",
+            3300.,
+        ),
+    ] {
+        let circuit = parse_netlist(&format!("{follower}{rail}")).unwrap();
+        let nodes = DCAnalysis::new().run(&circuit).unwrap();
+        assert!((voltage(&circuit, &nodes, "hv") - volts).abs() < 1e-6 * volts);
+        assert!(
+            (voltage(&circuit, &nodes, "o") - 2.5).abs() < 1e-5,
+            "{rail}"
+        );
+    }
+}
+
+#[test]
+fn a_bias_that_only_the_node_shunts_support_is_refused() {
+    let follower = FOLLOWER.replace("IB b 0 20u", "RB b 0 204k");
+    // The switch opens only after the search, when it settles.
+    let opened = "Iload 0 k 1m\nSk k 0 cc 0 MS ON\nVc cc 0 0\n.model MS SW(RON=1 VT=1 VH=.5)\n";
+    for (deck, node) in [
+        // An unrelated load must not hide the missing path.
+        (format!("{OPEN_BASE}IL 0 x 1\nRL x 0 1\n"), "V(e)"),
+        (format!("{follower}{opened}"), "V(k)"),
+        (format!("{follower}G1 0 k ip 0 1m\n"), "V(k)"),
+    ] {
+        let circuit = parse_netlist(&deck).unwrap();
+        assert!(matches!(
+            DCAnalysis::new().run(&circuit),
+            Err(SpicError::ConvergenceFailed { .. })
+        ));
+        let report = convergence_failure(&circuit).unwrap();
+        let refused = format!("A solution with {node} = ");
+        assert!(report.contains(&refused), "{report}");
+    }
+}
+
+#[test]
+fn a_transient_start_recovers_from_a_singular_iteration() {
+    // The first matrix is solvable, a later linearization is singular.
+    let deck = "VCC vcc 0 5\nVIN vin 0 1\nJ2 vcc vin n2 jp\nJ6 0 n1 n2 jp\n\
+                .model jp PJF(VTO=-2 BETA=1m LAMBDA=.01 IS=1e-14)\n";
+    let circuit = parse_netlist(deck).unwrap();
+    let bias = DCAnalysis::new().run(&circuit).unwrap();
+    let trace = TransientAnalysis::new(1e-9, 1e-9)
+        .run_window_with_startup(&circuit, 0., None, TransientStartup::OperatingPoint)
+        .unwrap();
+    for name in ["n1", "n2"] {
+        let difference =
+            voltage(&circuit, &trace.voltages[0], name) - voltage(&circuit, &bias, name);
+        assert!(difference.abs() < 1e-6, "{name}: {difference:e}");
     }
 }

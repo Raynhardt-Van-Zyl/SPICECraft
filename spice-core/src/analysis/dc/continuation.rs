@@ -2,7 +2,7 @@
 //! misses. Every stage solves a modified circuit from the device biases of
 //! the last one. Only a solution of the original equations is returned.
 use super::{
-    Bias, Circuit, CurrentSource, DCAnalysis, DVector, ElementState, Iteration, MNAMatrix,
+    Bias, Circuit, DCAnalysis, DVector, ElementState, HashMap, Iteration, MNAMatrix, VoltageSource,
 };
 use crate::stamping::EquationSystem;
 use crate::{Result, SpicError};
@@ -14,6 +14,8 @@ const LAST_SHUNT: f64 = 1e-12;
 // needs more iterations is better split.
 const MAX_STAGES: usize = 60;
 const STAGE_ITERATIONS: usize = 100;
+// A node this far beyond all supplies must not depend on the node shunts.
+const HEADROOM: f64 = 1e3;
 
 /// The circuit of one stage: a conductance from every node to ground and
 /// the fraction of the independent sources.
@@ -33,6 +35,7 @@ const ORIGINAL: Stage = Stage {
 pub(super) struct Progress {
     shunt: Option<f64>,
     drive: Option<f64>,
+    refused: Option<(usize, f64)>,
 }
 
 pub(super) fn can_recover(error: &SpicError) -> bool {
@@ -43,25 +46,61 @@ pub(super) fn can_recover(error: &SpicError) -> bool {
 }
 
 /// `stamp` linearizes the circuit with its independent sources scaled by
-/// the last argument. Hysteretic switches keep their states in `initial`.
+/// the last argument. Hysteretic switches keep their states in `initial`
+/// during the search. They settle before a bias is returned.
 pub(super) fn recover(
     analysis: &DCAnalysis,
     circuit: &Circuit,
     initial: &ElementState,
     progress: &mut Progress,
-    mut stamp: impl FnMut(&ElementState, Option<&DVector<f64>>, f64) -> Result<MNAMatrix>,
+    stamp: impl FnMut(&ElementState, Option<&DVector<f64>>, f64) -> Result<MNAMatrix>,
 ) -> Option<Bias> {
     // Never bypass a deliberately reduced iteration budget.
     let limit = DCAnalysis::new().newton.max_iterations;
     if analysis.newton.max_iterations < limit {
         return None;
     }
-    let mut solve = |seed: &ElementState, stage: Stage| {
+    let mut search = Search {
+        analysis,
+        circuit,
+        initial,
+        progress,
+        limit,
+        stamp,
+    };
+    search
+        .remove_shunts()
+        .and_then(|seed| search.solve(&seed, ORIGINAL))
+        .and_then(|bias| search.accept(bias))
+        .or_else(|| {
+            let bias = search.raise_sources()?;
+            search.accept(bias)
+        })
+}
+
+struct Search<'a, F> {
+    analysis: &'a DCAnalysis,
+    circuit: &'a Circuit,
+    initial: &'a ElementState,
+    progress: &'a mut Progress,
+    limit: usize,
+    stamp: F,
+}
+
+impl<F> Search<'_, F>
+where
+    F: FnMut(&ElementState, Option<&DVector<f64>>, f64) -> Result<MNAMatrix>,
+{
+    fn solve(&mut self, seed: &ElementState, stage: Stage) -> Option<Bias> {
         let original = stage.shunt == 0.0 && stage.drive == 1.0;
         let mut newton = DCAnalysis {
-            newton: analysis.newton,
+            newton: self.analysis.newton,
         };
-        newton.newton.max_iterations = if original { limit } else { STAGE_ITERATIONS };
+        newton.newton.max_iterations = if original {
+            self.limit
+        } else {
+            STAGE_ITERATIONS
+        };
         log::debug!(
             "DC continuation with {:e} S shunts and drive {}",
             stage.shunt,
@@ -76,124 +115,159 @@ pub(super) fn recover(
                 watch: &mut |_, _| {},
             };
             newton
-                .iterate(circuit, seed.clone(), iteration, |bias, previous| {
-                    let mut matrix = stamp(bias, previous, stage.drive)?;
+                .iterate(self.circuit, seed.clone(), iteration, |bias, previous| {
+                    let mut matrix = (self.stamp)(bias, previous, stage.drive)?;
                     if stage.shunt != 0.0 {
-                        for node in 0..circuit.node_count().saturating_sub(1) {
-                            matrix.eq.add_matrix(node, node, stage.shunt);
-                        }
+                        add_shunts(&mut matrix, self.circuit, stage.shunt);
                     }
                     Ok(matrix)
                 })
                 .ok()
         })
-    };
-    remove_shunts(initial, progress, &mut solve)
-        .and_then(|seed| solve(&seed, ORIGINAL))
-        .filter(|bias| !leans_on_shunts(circuit, &bias.0))
-        .or_else(|| raise_sources(initial, progress, &mut solve))
-        .filter(|bias| !leans_on_shunts(circuit, &bias.0))
-}
+    }
 
-/// Without a current path, the node shunts of 1 pS alone balance a current
-/// source, at a voltage near I/GMIN. A long search that ends there has
-/// found a broken circuit, not its operating point.
-fn leans_on_shunts(circuit: &Circuit, nodes: &DVector<f64>) -> bool {
-    let driven: f64 = circuit
-        .elements()
-        .iter()
-        .filter_map(|e| e.as_any().downcast_ref::<CurrentSource>())
-        .map(|i| i.value.abs())
-        .sum();
-    let shunted: f64 = nodes.iter().map(|v| EquationSystem::GMIN * v.abs()).sum();
-    nodes.amax() > 1e3 && shunted > 0.01 * driven
-}
+    fn accept(&mut self, bias: Bias) -> Option<Bias> {
+        let stamp = &mut self.stamp;
+        // A switch that opens here can leave a node without a current path.
+        let bias = self
+            .analysis
+            .settle_latches(self.circuit, bias, |bias, previous| {
+                stamp(bias, previous, 1.0)
+            })
+            .ok()?;
+        let refused = self.shunt_dependence(&bias);
+        self.progress.refused = refused.or(self.progress.refused);
+        refused.is_none().then_some(bias)
+    }
 
-fn remove_shunts(
-    initial: &ElementState,
-    progress: &mut Progress,
-    solve: &mut impl FnMut(&ElementState, Stage) -> Option<Bias>,
-) -> Option<ElementState> {
-    let mut seed = initial.clone();
-    let mut shunt = FIRST_SHUNT;
-    let mut ratio: f64 = 0.1;
-    for _ in 0..MAX_STAGES {
-        let solved = solve(&seed, Stage { shunt, drive: 1.0 });
-        match (solved, progress.shunt) {
-            (Some((_, state)), _) => {
-                seed = state;
-                progress.shunt = Some(shunt);
-                if shunt <= LAST_SHUNT {
-                    return Some(seed);
+    /// Without a current path, the node shunts of 1 pS alone balance a
+    /// current source, at a voltage near I/GMIN. That bias depends on a
+    /// conductance outside the netlist: doubling it halves the voltage.
+    /// Return the farthest node that would move by more than 1%.
+    fn shunt_dependence(&mut self, (nodes, state): &Bias) -> Option<(usize, f64)> {
+        let voltage = |node: usize| if node == 0 { 0.0 } else { nodes[node - 1] };
+        let supplied: f64 = self
+            .circuit
+            .elements()
+            .iter()
+            .filter_map(|e| (e.as_ref() as &dyn std::any::Any).downcast_ref::<VoltageSource>())
+            .map(|v| (voltage(v.node_p) - voltage(v.node_n)).abs())
+            .sum();
+        let limit = HEADROOM + supplied;
+        if nodes.amax() <= limit {
+            return None;
+        }
+        let moved = (self.stamp)(state, Some(nodes), 1.0)
+            .and_then(|mut matrix| {
+                add_shunts(&mut matrix, self.circuit, EquationSystem::GMIN);
+                let solution = matrix.solve_dc()?;
+                Ok(matrix.node_solution(&solution))
+            })
+            .ok();
+        let steady = |i: usize, v: f64| {
+            moved
+                .as_ref()
+                .is_some_and(|m| (m[i] - v).abs() <= 0.01 * v.abs())
+        };
+        nodes
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(i, v)| v.abs() > limit && !steady(i, v))
+            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .map(|(i, v)| (i + 1, v))
+    }
+
+    fn remove_shunts(&mut self) -> Option<ElementState> {
+        let mut seed = self.initial.clone();
+        let mut shunt = FIRST_SHUNT;
+        let mut ratio: f64 = 0.1;
+        for _ in 0..MAX_STAGES {
+            let solved = self.solve(&seed, Stage { shunt, drive: 1.0 });
+            match (solved, self.progress.shunt) {
+                (Some((_, state)), _) => {
+                    seed = state;
+                    self.progress.shunt = Some(shunt);
+                    if shunt <= LAST_SHUNT {
+                        return Some(seed);
+                    }
+                    ratio = ratio.powf(1.5).max(0.1);
+                    shunt = (shunt * ratio).max(LAST_SHUNT);
                 }
-                ratio = ratio.powf(1.5).max(0.1);
-                shunt = (shunt * ratio).max(LAST_SHUNT);
-            }
-            // The first shunt may still be too small.
-            (None, None) if shunt < 1.0 => shunt *= 10.0,
-            (None, None) => return None,
-            (None, Some(solved)) => {
-                ratio = ratio.sqrt();
-                if ratio > 0.95 {
-                    return None;
+                // The first shunt may still be too small.
+                (None, None) if shunt < 1.0 => shunt *= 10.0,
+                (None, None) => return None,
+                (None, Some(solved)) => {
+                    // The last stage may be closer than the ratio asks for.
+                    ratio = (shunt / solved).sqrt();
+                    if ratio > 0.95 {
+                        return None;
+                    }
+                    shunt = solved * ratio;
                 }
-                shunt = solved * ratio;
             }
         }
+        None
     }
-    None
-}
 
-fn raise_sources(
-    initial: &ElementState,
-    progress: &mut Progress,
-    solve: &mut impl FnMut(&ElementState, Stage) -> Option<Bias>,
-) -> Option<Bias> {
-    let mut seed = initial.clone();
-    let mut drive = 0.0;
-    let mut step: f64 = 0.1;
-    for _ in 0..MAX_STAGES {
-        let solved = solve(&seed, Stage { shunt: 0.0, drive });
-        match (solved, progress.drive) {
-            (Some(bias), _) if drive == 1.0 => return Some(bias),
-            (Some((_, state)), previous) => {
-                seed = state;
-                progress.drive = Some(drive);
-                if previous.is_some() {
-                    step = (step * 1.5).min(0.25);
+    fn raise_sources(&mut self) -> Option<Bias> {
+        let mut seed = self.initial.clone();
+        let mut drive = 0.0;
+        let mut step: f64 = 0.1;
+        for _ in 0..MAX_STAGES {
+            let solved = self.solve(&seed, Stage { shunt: 0.0, drive });
+            match (solved, self.progress.drive) {
+                (Some((nodes, state)), previous) => {
+                    self.progress.drive = Some(drive);
+                    if drive == 1.0 {
+                        return Some((nodes, state));
+                    }
+                    seed = state;
+                    if previous.is_some() {
+                        step = (step * 1.5).min(0.25);
+                    }
+                    drive = (drive + step).min(1.0);
                 }
-                drive = (drive + step).min(1.0);
-            }
-            (None, None) => return None,
-            (None, Some(solved)) => {
-                step *= 0.25;
-                if step < 1e-4 {
-                    return None;
+                (None, None) => return None,
+                (None, Some(solved)) => {
+                    // Full drive may be closer than the step asks for.
+                    step = 0.25 * (drive - solved);
+                    if step < 1e-4 {
+                        return None;
+                    }
+                    drive = solved + step;
                 }
-                drive = solved + step;
             }
         }
+        None
     }
-    None
+}
+
+fn add_shunts(matrix: &mut MNAMatrix, circuit: &Circuit, conductance: f64) {
+    for node in 0..circuit.node_count().saturating_sub(1) {
+        matrix.eq.add_matrix(node, node, conductance);
+    }
 }
 
 /// Explain why the DC operating point of a circuit cannot be found.
 ///
 /// Call after [`crate::SpicError::ConvergenceFailed`]. The report repeats the
-/// solve and names the node voltage with the largest change in its last Newton
-/// iteration, the elements at that node and how far each recovery method
-/// got. It returns `None` if the circuit has an operating point, or fails
-/// for another reason, such as a transient step.
+/// solve at the present element values, so after a failed sweep or trial it
+/// describes the nominal circuit. It names the node voltage with the largest
+/// change in the last ordinary Newton iteration, the elements at that node and
+/// how far each recovery method got. It also names a node whose voltage was
+/// refused because only the node shunts carry its current. The result is
+/// `None` if this circuit has an operating point, or fails for another reason.
 pub fn convergence_failure(circuit: &Circuit) -> Option<String> {
     let analysis = DCAnalysis::new();
+    let mut progress = Progress::default();
     if !matches!(
-        analysis.operating_point_state(circuit),
+        analysis.operating_point_traced(circuit, &HashMap::new(), &mut progress),
         Err(SpicError::ConvergenceFailed { .. })
     ) {
         return None;
     }
     let mut worst = (0, 0.0);
-    let initial = ElementState::new();
     let iteration = Iteration {
         released: None,
         averaged: true,
@@ -204,21 +278,13 @@ pub fn convergence_failure(circuit: &Circuit) -> Option<String> {
                 .fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
         },
     };
-    let _ = analysis.iterate(circuit, initial.clone(), iteration, |bias, _| {
+    let _ = analysis.iterate(circuit, ElementState::new(), iteration, |bias, _| {
         Ok(MNAMatrix::stamp_operating_point(circuit, bias))
     });
-    let mut progress = Progress::default();
-    recover(
-        &analysis,
-        circuit,
-        &initial,
-        &mut progress,
-        |bias, _, drive| Ok(super::stamp_driven(circuit, bias, drive)),
-    );
 
     let node = worst.0 + 1;
     let mut text = format!(
-        "V({}) still changed by {:.3e} V in iteration {}",
+        "At the nominal DC values, V({}) still changed by {:.3e} V in iteration {}",
         circuit.node_name(node)?,
         worst.1,
         analysis.newton.max_iterations
@@ -253,5 +319,14 @@ pub fn convergence_failure(circuit: &Circuit) -> Option<String> {
         None => write!(text, ", source stepping found none without drive"),
     }
     .ok()?;
+    if let Some((node, voltage)) = progress.refused {
+        write!(
+            text,
+            ". A solution with V({}) = {voltage:.1e} V was refused because it depends on the \
+             1 pS node shunts. Check for a missing current path",
+            circuit.node_name(node)?
+        )
+        .ok()?;
+    }
     Some(text)
 }

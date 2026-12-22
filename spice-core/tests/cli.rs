@@ -431,7 +431,7 @@ fn a_missing_bias_is_explained_after_the_recovery_attempts() {
     assert!(!output.status.success() && output.stdout.is_empty());
     let error = String::from_utf8_lossy(&output.stderr);
     for part in [
-        "Convergence failed after 200 iterations. V(e) still changed by",
+        "Convergence failed after 200 iterations. At the nominal DC values, V(e) still changed by",
         "Connected elements: Q1, Ie.",
         "Shunt stepping converged down to",
     ] {

@@ -216,6 +216,15 @@ impl DCAnalysis {
         circuit: &Circuit,
         latches: &HashMap<usize, bool>,
     ) -> Result<Bias> {
+        self.operating_point_traced(circuit, latches, &mut Progress::default())
+    }
+
+    fn operating_point_traced(
+        &self,
+        circuit: &Circuit,
+        latches: &HashMap<usize, bool>,
+        progress: &mut Progress,
+    ) -> Result<Bias> {
         let mut initial = ElementState::new();
         initial.switch_latches.clone_from(latches);
         let mut advanced = false;
@@ -231,32 +240,36 @@ impl DCAnalysis {
             }
             result => result,
         };
-        self.or_continue(result, advanced, circuit, &initial, |bias, _, drive| {
-            Ok(stamp_driven(circuit, bias, drive))
-        })
+        match result {
+            Err(e) if advanced && continuation::can_recover(&e) => {
+                continuation::recover(self, circuit, &initial, progress, |bias, _, drive| {
+                    Ok(stamp_driven(circuit, bias, drive))
+                })
+                .ok_or(e)
+            }
+            result => result,
+        }
     }
 
-    /// Try continuation after a failed Newton iteration, then settle the
-    /// hysteretic switches. The original error survives a failed recovery.
-    /// A matrix that is singular before the first solve has no remedy here.
-    pub(super) fn or_continue(
+    /// Solve like [`Self::solve_bias`] from the initial state, then try
+    /// continuation if a Newton iteration fails. The last argument of `stamp`
+    /// scales the independent sources. The original error survives a failed
+    /// recovery. A matrix that is singular before the first solve has no
+    /// remedy here.
+    pub(super) fn solve_or_continue(
         &self,
-        result: Result<Bias>,
-        advanced: bool,
         circuit: &Circuit,
         initial: &ElementState,
         mut stamp: impl FnMut(&ElementState, Option<&DVector<f64>>, f64) -> Result<MNAMatrix>,
     ) -> Result<Bias> {
+        let mut advanced = false;
+        let result = self.solve_bias(circuit, initial.clone(), |bias, previous| {
+            advanced = previous.is_some();
+            stamp(bias, previous, 1.0)
+        });
         match result {
             Err(e) if advanced && continuation::can_recover(&e) => {
-                let mut progress = Progress::default();
-                continuation::recover(self, circuit, initial, &mut progress, &mut stamp)
-                    .and_then(|bias| {
-                        self.settle_latches(circuit, bias, |bias, previous| {
-                            stamp(bias, previous, 1.0)
-                        })
-                        .ok()
-                    })
+                continuation::recover(self, circuit, initial, &mut Progress::default(), stamp)
                     .ok_or(e)
             }
             result => result,
