@@ -1,22 +1,22 @@
 //! A switch crossing a threshold inside a step must not apply its new
 //! conductance over the interval that led up to the crossing.
 use spice_core::{
-    analysis::{TransientAnalysis, TransientStartup},
+    analysis::{TransientAnalysis, TransientStartup, TransientStepCounts},
     engine::{AnalysisRequest, RunOutput, SimulationSession},
     parser::parse_netlist,
     solver::IntegrationMethod,
 };
+use std::ops::ControlFlow::Continue;
 
 // Switch and solver conductances in siemens.
 const ON: f64 = 1.;
 const OFF: f64 = 1e-12;
 const SHUNT: f64 = 1e-12;
-const SUPPLY: f64 = 10.;
 
-// The switch feeds a parallel RC load. Its voltage is continuous as
-// the Thévenin voltage and the time constant change at each threshold.
+// Voltage across a parallel RC load per volt of supply. It is continuous
+// as the Thévenin voltage and time constant change at each threshold.
 fn equilibrium(switch: f64, load: f64) -> f64 {
-    SUPPLY * switch / (switch + load + SHUNT)
+    switch / (switch + load + SHUNT)
 }
 
 fn response(start: f64, switch: f64, load: f64, cap: f64, elapsed: f64) -> f64 {
@@ -52,7 +52,7 @@ fn check_ramp(drive: &str, falling: bool) {
         assert_eq!(result.time_points.last(), Some(&stop_time));
         assert!(result.time_points.windows(2).all(|w| w[0] < w[1]));
         for (&time, row) in result.time_points.iter().zip(&result.voltages) {
-            let expected = response(initial, after, load, 1e-9, (time - 105e-9).max(0.));
+            let expected = 10. * response(initial, after, load, 1e-9, (time - 105e-9).max(0.));
             // Even a single Euler restart over the last 10 ps has < 0.5 mV
             // truncation error. There is no charging before the threshold.
             let tolerance = if time < 105e-9 { 1e-8 } else { 6e-4 };
@@ -132,11 +132,12 @@ fn a_triangular_gate_pulse_preserves_both_rc_segments_on_refined_grids() {
                 8. * ratio * ratio
             };
             for (&time, row) in trace.time_points.iter().zip(&trace.voltages) {
-                let expected = if time < fall {
-                    response(initial, ON, 1., 100e-12, (time - rise).max(0.))
-                } else {
-                    response(charged, OFF, 1., 100e-12, time - fall)
-                };
+                let expected = 10.
+                    * if time < fall {
+                        response(initial, ON, 1., 100e-12, (time - rise).max(0.))
+                    } else {
+                        response(charged, OFF, 1., 100e-12, time - fall)
+                    };
                 assert!(
                     (row[out] - expected).abs() < tolerance,
                     "{method:?}, limit={limit:e}, t={time:e}: {} V vs {expected} V",
@@ -145,4 +146,54 @@ fn a_triangular_gate_pulse_preserves_both_rc_segments_on_refined_grids() {
             }
         }
     }
+}
+
+#[test]
+fn rejected_crossing_trials_do_not_advance_the_gate_or_output_capacitor() {
+    let session = SimulationSession::from_netlist(
+        "Vs vdd 0 1\nIg 0 g 1m\nCg g 0 1n\nS1 vdd out g 0 SW1\n\
+         .model SW1 SW(RON=1 ROFF=1e12 VT=.5253)\nR1 out 0 100k\nC1 out 0 1n\n\
+         .tran 2n 525.31n UIC\n.end\n",
+    )
+    .unwrap();
+    let gate = session.circuit().get_node_index("g").unwrap() - 1;
+    let out = session.circuit().get_node_index("out").unwrap() - 1;
+    let request = AnalysisRequest::infer_from_specs(session.analyses());
+    // Cg dV/dt = Ig - Gmin V, starting at zero. Solve for Vg = 0.5253 V.
+    let tau = 1e-9 / SHUNT;
+    let asymptote = 1e-3 / SHUNT;
+    let crossing = -tau * (-0.5253 / asymptote).ln_1p();
+    let mut counts = TransientStepCounts::default();
+    let mut previous = None;
+    let mut visited = 0;
+    let flow = session
+        .visit_transient_with_counts(request, &mut counts, |sample| {
+            let t = sample.time;
+            if let Some(last) = previous {
+                assert!(t > last);
+            } else {
+                assert_eq!(t, 0.);
+            }
+            previous = Some(t);
+            visited += 1;
+            let ramp = -asymptote * (-t / tau).exp_m1();
+            assert!(
+                (sample.voltages[gate] - ramp).abs() < 1e-10,
+                "gate at {t:e}"
+            );
+            // UIC starts C1 uncharged. Include the pre-crossing leakage via ROFF.
+            let leakage = response(0., OFF, 1e-5, 1e-9, t.min(crossing));
+            let expected = response(leakage, ON, 1e-5, 1e-9, (t - crossing).max(0.));
+            let voltage = sample.voltages[out];
+            assert!(
+                (voltage - expected).abs() < 6e-5,
+                "at {t:e}: {voltage} V vs {expected} V"
+            );
+            Ok(Continue(()))
+        })
+        .unwrap();
+    assert_eq!(flow, Continue(()));
+    assert!((previous.unwrap() - 525.31e-9).abs() < 1e-21);
+    assert_eq!(visited, counts.accepted + 1);
+    assert!(counts.rejected() > 0);
 }
