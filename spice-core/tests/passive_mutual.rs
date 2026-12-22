@@ -105,27 +105,39 @@ fn run(load: Load, k: f64, drive: f64, analysis: &TransientAnalysis, max: Option
     assert_eq!(samples, trace.counts.accepted + 1);
     assert_eq!(trace.counts.rejected(), trace.counts.startup_rejections);
     assert_eq!(trace.counts.unavailable_estimates, 0);
-    println!("{load:?} k={k} drive={drive:e} max={max:?} {trace:?}");
+    println!(
+        "{load:?} k={k} drive={drive:e} stop={:e} min={:e} max={max:?} {trace:?}",
+        analysis.stop_time, analysis.timestep_controller.min_timestep
+    );
     trace
 }
 
 #[test]
 fn adaptive_startup_resolves_both_winding_currents() {
-    let runs = [
+    for (load, k, drive, step) in [
         (Load::Matched, 0.99, 1., 20e-9),
+        (Load::Matched, -0.99, 1., 20e-9),
         (Load::Matched, -0.99, 1e-3, 20e-9),
         (Load::Matched, 0.999, 1., 2e-9),
         (Load::Short, 0.99, 1., 40e-9),
-    ]
-    .map(|(load, k, drive, step)| {
+    ] {
         let trace = run(load, k, drive, &TransientAnalysis::new(2e-6, step), None);
-        (step, trace)
-    });
-    for (step, trace) in runs {
-        assert!(trace.peak_v < 4e-6 && trace.peak_i < 4e-9, "{trace:?}");
+        // Compare both ports on a voltage scale. Allow 4 µV per volt
+        // of drive, with a 10 nV (10 pA across 1 kΩ) absolute floor.
+        let error = drive * trace.peak_v.max(R * trace.peak_i);
+        assert!(error < (4e-6 * drive).max(10e-9), "{trace:?}");
         assert!(trace.counts.startup_rejections > 0 && trace.first < step);
         assert!(trace.counts.estimate_solves >= 2 * trace.counts.startup_rejections);
     }
+}
+
+#[test]
+fn small_signal_tail_stays_within_the_absolute_tolerance() {
+    let analysis = TransientAnalysis::new(20e-6, 20e-9);
+    let drive = 1e-3;
+    let trace = run(Load::Matched, -0.99, drive, &analysis, None);
+    let error = drive * trace.peak_v.max(R * trace.peak_i);
+    assert!(error < analysis.timestep_controller.abstol, "{trace:?}");
 }
 
 #[test]
@@ -146,6 +158,7 @@ fn fast_leakage_mode_respects_the_configured_timestep_floor() {
     let mut analysis = TransientAnalysis::new(20e-9, 20e-9);
     let default = run(Load::Matched, 0.9999, 1., &analysis, None);
     assert!(default.first >= analysis.timestep_controller.min_timestep);
+    assert!(default.counts.startup_rejections > 0);
     // With a 100 ps leakage time constant the default 20 ps floor is coarse.
     analysis.timestep_controller.min_timestep = 1e-13;
     let finer = run(Load::Matched, 0.9999, 1., &analysis, None);
