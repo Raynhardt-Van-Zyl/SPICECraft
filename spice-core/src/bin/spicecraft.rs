@@ -6,18 +6,21 @@ use spice_core::{
 };
 use std::{
     env,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs,
     io::{self, BufWriter, Read, Write},
-    path::Path,
     process::ExitCode,
 };
 
 const HELP: &str = "\
-Usage: spicecraft [--workers N] <netlist.cir | ->
+Usage: spicecraft [--strict] [--workers N] <netlist.cir | ->
 
 Read a UTF-8 SPICE netlist from a file or use - for standard input.
 Write the first inferred analysis as CSV to standard output.
+
+Use --strict to reject unsupported directives, missing models and unsupported
+model parameters with source line numbers. Strict mode stops at .END and
+rejects .INCLUDE and .CONTROL without opening other files.
 
 Use --workers N to run .AC and .STEP PARAM sweeps with up to N workers
 (1 to 256, default 1). Other analyses run serially.
@@ -34,21 +37,13 @@ fn main() -> ExitCode {
     let result = match args.as_slice() {
         [arg] if arg == "--help" || arg == "-h" => writeln!(writer, "{HELP}"),
         [arg] if arg == "--version" => writeln!(writer, "spicecraft {}", env!("CARGO_PKG_VERSION")),
-        [input] if is_input(input) => simulate(input, 1, &mut writer),
-        [flag, count, input] if flag == "--workers" && is_input(input) => {
-            let Some(workers) = worker_count(count) else {
-                eprintln!(
-                    "spicecraft: --workers requires a decimal integer from 1 to {}",
-                    SweepExecutor::MAX_WORKERS
-                );
+        _ => match Request::parse(&args) {
+            Ok(request) => simulate(request, &mut writer),
+            Err(message) => {
+                eprintln!("{message}");
                 return ExitCode::from(2);
-            };
-            simulate(input, workers, &mut writer)
-        }
-        _ => {
-            eprintln!("{HELP}");
-            return ExitCode::from(2);
-        }
+            }
+        },
     };
     match result.and_then(|_| writer.flush()) {
         Ok(()) => ExitCode::SUCCESS,
@@ -60,12 +55,48 @@ fn main() -> ExitCode {
     }
 }
 
-fn is_input(arg: &OsStr) -> bool {
-    // Keep accepting paths that happen to start with a dash.
-    !matches!(
-        arg.to_str(),
-        Some("-h" | "--help" | "--version" | "--workers")
-    ) && !arg.as_encoded_bytes().starts_with(b"--workers=")
+struct Request<'a> {
+    input: &'a OsStr,
+    strict: bool,
+    workers: usize,
+}
+
+impl<'a> Request<'a> {
+    fn parse(args: &'a [OsString]) -> Result<Self, String> {
+        let (input, options) = args.split_last().ok_or(HELP)?;
+        // Keep accepting paths that happen to start with a dash.
+        if matches!(
+            input.to_str(),
+            Some("-h" | "--help" | "--version" | "--workers" | "--strict")
+        ) || input.as_encoded_bytes().starts_with(b"--workers=")
+            || input.as_encoded_bytes().starts_with(b"--strict=")
+        {
+            return Err(HELP.into());
+        }
+        let mut strict = false;
+        let mut workers = None;
+        let mut options = options.iter();
+        while let Some(option) = options.next() {
+            match option.to_str() {
+                Some("--strict") if !strict => strict = true,
+                Some("--workers") if workers.is_none() => {
+                    let count = options.next().ok_or(HELP)?;
+                    workers = Some(worker_count(count).ok_or_else(|| {
+                        format!(
+                            "spicecraft: --workers requires a decimal integer from 1 to {}",
+                            SweepExecutor::MAX_WORKERS
+                        )
+                    })?);
+                }
+                _ => return Err(HELP.into()),
+            }
+        }
+        Ok(Self {
+            input,
+            strict,
+            workers: workers.unwrap_or(1),
+        })
+    }
 }
 
 fn worker_count(arg: &OsStr) -> Option<usize> {
@@ -79,20 +110,23 @@ fn worker_count(arg: &OsStr) -> Option<usize> {
         .filter(|n| (1..=SweepExecutor::MAX_WORKERS).contains(n))
 }
 
-fn simulate(input: &OsStr, workers: usize, writer: &mut impl Write) -> io::Result<()> {
-    let text = if input == "-" {
+fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
+    let (text, source_name) = if request.input == "-" {
         let mut text = String::new();
         io::stdin().lock().read_to_string(&mut text)?;
-        text
+        (text, "<stdin>".into())
     } else {
-        fs::read_to_string(input).map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("{}: {error}", Path::new(input).display()),
-            )
-        })?
+        let name = request.input.to_string_lossy();
+        let text = fs::read_to_string(request.input)
+            .map_err(|error| io::Error::new(error.kind(), format!("{name}: {error}")))?;
+        (text, name)
     };
-    let mut session = SimulationSession::from_netlist(&text).map_err(io::Error::other)?;
+    let mut session = if request.strict {
+        SimulationSession::from_netlist_strict(&text, &source_name)
+    } else {
+        SimulationSession::from_netlist(&text)
+    }
+    .map_err(io::Error::other)?;
     if session.circuit().node_count() <= 1 {
         return Err(io::Error::other("netlist has no non-ground nodes"));
     }
@@ -102,7 +136,7 @@ fn simulate(input: &OsStr, workers: usize, writer: &mut impl Write) -> io::Resul
         ));
     }
     session
-        .set_sweep_workers(workers)
+        .set_sweep_workers(request.workers)
         .map_err(io::Error::other)?;
     let output = session
         .run(AnalysisRequest::Infer)

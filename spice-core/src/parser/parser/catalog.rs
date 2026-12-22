@@ -22,7 +22,7 @@ pub(crate) struct NetlistCatalog {
 
 impl<'a> NetlistParser<'a> {
     pub(crate) fn collect_catalog(&self) -> Result<NetlistCatalog> {
-        let catalog = self.collect_catalog_impl(false)?;
+        let catalog = self.collect_catalog_impl(false, |_, model| model)?;
         if let Some(message) = catalog.malformed_analysis {
             return Err(SpicError::Parse(message));
         }
@@ -30,10 +30,14 @@ impl<'a> NetlistParser<'a> {
     }
 
     pub(super) fn collect_prepared_catalog(&self) -> Result<NetlistCatalog> {
-        self.collect_catalog_impl(true)
+        self.collect_catalog_impl(true, |_, model| model)
     }
 
-    fn collect_catalog_impl(&self, prepared: bool) -> Result<NetlistCatalog> {
+    pub(super) fn collect_catalog_impl(
+        &self,
+        prepared: bool,
+        review_model: impl FnMut(usize, Result<ModelSpec>) -> Result<ModelSpec>,
+    ) -> Result<NetlistCatalog> {
         let mut params: HashMap<String, f64> = HashMap::new();
         let mut subcircuit_defs = Vec::new();
         let mut subcircuit_lines: Vec<String> = Vec::new();
@@ -271,7 +275,7 @@ impl<'a> NetlistParser<'a> {
         }
         // Model values can reference globals declared later in the deck.
         // Resolve once for both the typed and source assembly paths.
-        let models = Self::parse_models(&model_lines, &params)?;
+        let models = Self::parse_models(&model_lines, &params, review_model)?;
         if let Some(node) = disto_output {
             let mut sweeps = analyses.iter_mut().filter_map(|analysis| match analysis {
                 AnalysisDirective::DistoSweep(sweep) => Some(sweep),

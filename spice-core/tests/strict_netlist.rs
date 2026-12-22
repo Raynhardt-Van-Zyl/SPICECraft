@@ -1,0 +1,158 @@
+use spice_core::{
+    engine::{real_node_value, AnalysisRequest, RunOutput, SimulationSession},
+    parser::{parse_prepared_netlist, parse_prepared_netlist_strict},
+    SpicError,
+};
+
+const FILE: &str = "models/bench α.cir";
+
+fn rejected(deck: &str, line: usize, tokens: &[&str]) {
+    let error = |e| match e {
+        Some(SpicError::Parse(message)) => message,
+        _ => panic!("expected a strict parse failure for {deck}"),
+    };
+    // Fail at ingestion, before a reusable document can lose its source.
+    let message = error(parse_prepared_netlist_strict(deck, FILE).err());
+    assert_eq!(
+        message,
+        error(SimulationSession::from_netlist_strict(deck, FILE).err())
+    );
+    assert!(message.starts_with(&format!("{FILE}:{line}:")), "{message}");
+    for token in tokens {
+        assert!(message.contains(token), "{message} should identify {token}");
+    }
+}
+
+fn voltage(mut session: SimulationSession, node: &str) -> f64 {
+    let RunOutput::OperatingPoint { voltages, .. } = session.run(AnalysisRequest::Infer).unwrap()
+    else {
+        panic!("expected operating point");
+    };
+    real_node_value(session.circuit(), &voltages, node).unwrap()
+}
+
+#[test]
+fn external_access_and_conditional_selection_fail_before_simulation() {
+    let load = "I1 0 x 1m\nD1 x 0 NONEXISTENT\n.op";
+    rejected(
+        &format!("* Missing model\n.InClUdE missing.lib\n{load}"),
+        2,
+        &[".InClUdE", "missing.lib"],
+    );
+    rejected(load, 2, &["D1", "NONEXISTENT"]);
+    for directive in [
+        ".lib device.lib tt",
+        ".inc other.cir",
+        ".control",
+        ".endc",
+        ".endif",
+        ".else",
+        ".options quiet",
+        ".endless",
+    ] {
+        rejected(
+            directive,
+            1,
+            &[directive.split_whitespace().next().unwrap()],
+        );
+    }
+    let conditional = "* Conditional load\nV1 x 0 1\nR1 x y 1k\n.if (1)\nR2 y 0 1k\n.else\nR3 y 0 2k\n.endif\n.op";
+    rejected(conditional, 4, &[".if"]);
+}
+
+#[test]
+fn breakdown_parameters_and_malformed_models_have_source_locations() {
+    let bias = "* Breakdown\nV1 x 0 10\nR1 x y 1k\nD1 0 y Z\n";
+    rejected(
+        &format!("{bias}.model Z D(IS=1e-14 BV=5.1 IBV=1m)\n.op"),
+        5,
+        &["Z", "BV"],
+    );
+    rejected(
+        &format!("{bias}.model Z D(IS=1e-14 ; BV=ignored\r\n* comment\r\n\r\n + ibv=1m)\n.op"),
+        8,
+        &["Z", "IBV"],
+    );
+    rejected(&format!("{bias}.model Z D(IS=BAD)"), 5, &["Z", "IS"]);
+    rejected(
+        &format!("{bias}.model Z D(IS=1p"),
+        5,
+        &["Z", "unterminated"],
+    );
+    rejected(".param A=1\n.model\n.op", 2, &[".MODEL"]);
+    rejected(".model m NMOS(level=3)", 1, &["m", "LEVEL"]);
+    rejected(".model M Unknown", 1, &["M", "Unknown"]);
+    rejected(".model A D\n.MODEL a D", 2, &["duplicate", "a"]);
+}
+
+#[test]
+fn end_bounds_both_compilation_and_replay_while_legacy_still_reads_trailing_cards() {
+    let divider = "* .end\r\nV1 x 0 1\nR1 x y 1k ; .end\nR2 y 0 1k\n.op\n  .EnD; stop\nR3 y 0 1k\n";
+    let legacy = parse_prepared_netlist(divider)
+        .unwrap()
+        .without_source_text();
+    let value = voltage(SimulationSession::from_prepared(legacy).unwrap(), "y");
+    assert!((value - 1. / 3.).abs() < 1e-8, "{value}");
+    let deck = format!("{divider}.model Broken\n.include bad\n.end\n+ orphan\n");
+    let strict = parse_prepared_netlist_strict(&deck, FILE).unwrap();
+    assert!(strict.document().source_text.ends_with(".EnD; stop"));
+    assert_eq!(strict.document().components.len(), 3);
+    for session in [
+        SimulationSession::from_netlist_strict(&deck, FILE).unwrap(),
+        SimulationSession::from_prepared(strict.without_source_text()).unwrap(),
+    ] {
+        let value = voltage(session, "y");
+        assert!((value - 0.5).abs() < 1e-8, "{value}");
+    }
+}
+
+#[test]
+fn model_references_follow_device_syntax_and_preserve_definition_scope() {
+    for device in [
+        "D1 x 0 absent",
+        "M1 d g s b absent W=5u",
+        "Q1 c b e absent",
+        "Q2 c b e sub absent",
+        "J1 d g s absent",
+        "J2 d g s 0 absent AREA=2",
+        "S1 x y c 0 absent",
+        "W1 x y Vctrl absent",
+    ] {
+        let deck = format!("* One cell\n.subckt Cell x y\n{device}\n.ends Cell\nX1 in 0 Cell\n.op");
+        rejected(
+            &deck,
+            3,
+            &[
+                ".SUBCKT Cell",
+                device.split_whitespace().next().unwrap(),
+                "absent",
+            ],
+        );
+    }
+    rejected("D1 d 0\n+ missing\n.end", 2, &["D1", "missing"]);
+    rejected("D1 x 0 M\n.model M NMOS", 1, &["D1", "M", "NMOS"]);
+    rejected(".subckt Unit in\n.model S D\n.ends", 2, &["Unit", ".model"]);
+    rejected(".subckt Unit in\n.ends other", 2, &["Unit", "other"]);
+    rejected("X1 x 0 absent", 1, &["X1", "absent"]);
+    rejected("V1 x 0 1\nY1 x 0 unsupported", 2, &["Y1"]);
+    rejected("D1 x 0", 1, &["D1"]);
+    rejected("* x\n+ orphan", 2, &["+"]);
+}
+
+#[test]
+fn ends_does_not_terminate_the_deck_and_models_may_be_defined_later() {
+    let deck = ".TITLE test\n.SUBCKT Clamp x\nD1 x 0 dM\n.ends Clamp\nI1 0 x 1m\nX1 x Clamp\n.model DM D(IS={leak})\n.param leak=1e-14\n.op\n.end";
+    let prepared = parse_prepared_netlist_strict(deck, FILE)
+        .unwrap()
+        .without_source_text();
+    let value = voltage(SimulationSession::from_prepared(prepared).unwrap(), "x");
+    assert!((0.6..0.7).contains(&value), "{value}");
+}
+
+#[test]
+fn nested_model_errors_name_a_reachable_instance_even_if_the_definition_is_shared() {
+    let deck = ".subckt Unit i\nD1 i 0 absent\n.ends\n.subckt Filter i\nXclamp i Unit\n.ends\nXleft a Filter\nXright b Filter";
+    rejected(deck, 2, &[".SUBCKT Unit", "Xleft.Xclamp.D1", "absent"]);
+    let cycle = ".subckt Unit i\nXloop i Unit\nD1 i 0 absent\n.ends";
+    rejected(cycle, 3, &[".SUBCKT Unit", "D1", "absent"]);
+}

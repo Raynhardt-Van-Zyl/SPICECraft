@@ -10,26 +10,42 @@ fn before_comment(line: &str) -> &str {
 /// Most cards borrow their single physical line. Only a continued card
 /// needs a buffer. Inline comments end at the physical newline.
 pub(super) fn logical_lines(input: &str) -> Result<Vec<Cow<'_, str>>, String> {
+    located_lines(input, |_, _, _| {}).map_err(|(_, message)| message)
+}
+
+/// Report each fragment's card index, byte offset in the joined card, and
+/// one-based physical line. The default parser need not retain a source map.
+pub(super) fn located_lines(
+    input: &str,
+    mut record: impl FnMut(usize, usize, usize),
+) -> Result<Vec<Cow<'_, str>>, (usize, String)> {
     let mut lines = Vec::new();
     let mut previous: Option<usize> = None;
     let mut control = false;
     for (number, raw) in input.lines().enumerate() {
         let text = raw.trim_start();
         if text.is_empty() || text.starts_with(['*', ';']) {
+            record(lines.len(), 0, number + 1);
             lines.push(Cow::Borrowed(raw));
             continue;
         }
         if !control {
             if let Some(rest) = text.strip_prefix('+') {
                 let Some(index) = previous else {
-                    return Err(format!(
-                        "orphan continuation '+' on line {} without a preceding card",
-                        number + 1
+                    return Err((
+                        number + 1,
+                        format!(
+                            "orphan continuation '+' on line {} without a preceding card",
+                            number + 1
+                        ),
                     ));
                 };
                 let part = before_comment(rest).trim_start();
                 if part.is_empty() {
-                    return Err(format!("empty continuation on line {}", number + 1));
+                    return Err((
+                        number + 1,
+                        format!("empty continuation on line {}", number + 1),
+                    ));
                 }
                 // Strip the first comment once. Rescanning the joined string
                 // on each continuation would make large PWL tables quadratic.
@@ -39,6 +55,7 @@ pub(super) fn logical_lines(input: &str) -> Result<Vec<Cow<'_, str>>, String> {
                 }
                 let joined = card.to_mut();
                 joined.push(' ');
+                record(index, joined.len(), number + 1);
                 joined.push_str(part);
                 continue;
             }
@@ -64,6 +81,7 @@ pub(super) fn logical_lines(input: &str) -> Result<Vec<Cow<'_, str>>, String> {
         if keyword.eq_ignore_ascii_case(".endc") {
             control = false;
         }
+        record(lines.len(), 0, number + 1);
         lines.push(Cow::Borrowed(raw));
     }
     Ok(lines)
