@@ -1,4 +1,4 @@
-//! First-step error control for linear networks with multiple storage elements.
+//! Adaptive UIC for linear networks with multiple storage elements.
 use super::{
     Capacitor, Circuit, CurrentSource, DVector, ElementState, Inductor, Resistor, Result,
     SpicError, VoltageSource,
@@ -6,114 +6,195 @@ use super::{
 use crate::{analysis::TransientAnalysis, solver::IntegrationMethod};
 use std::any::Any;
 
-// Additional trial stamps are only safe for known, stateless devices. Verify
-// concrete types since a custom element can expose a different inner model.
-pub(in crate::analysis::transient) fn eligible(circuit: &Circuit) -> bool {
-    let mut count = 0;
-    for element in circuit.elements() {
-        let device = element.as_ref() as &dyn Any;
-        let value = if let Some(c) = device.downcast_ref::<Capacitor>() {
-            c.value
-        } else if let Some(l) = device.downcast_ref::<Inductor>() {
-            l.value
-        } else if device
-            .downcast_ref::<VoltageSource>()
-            .is_some_and(|v| v.waveform.is_none())
-            || device
-                .downcast_ref::<CurrentSource>()
-                .is_some_and(|i| i.waveform.is_none())
-            || device
-                .downcast_ref::<Resistor>()
-                .is_some_and(Resistor::valid_temperature_model)
-        {
-            continue;
-        } else {
-            return false;
-        };
-        if value <= 0. || !value.is_finite() {
-            return false;
-        }
-        count += 1;
-    }
-    count >= 2
+enum Probe {
+    Voltage(usize, usize),
+    Current(String),
 }
 
-/// Compare the Euler startup trial to two private half steps, both Euler.
-/// Neither half step contributes to the accepted clock, history or outputs.
-pub(in crate::analysis::transient) fn needs_retry(
-    circuit: &Circuit,
-    initial: &ElementState,
-    full: &ElementState,
-    full_voltages: &DVector<f64>,
-    reltol: f64,
-) -> bool {
-    // An optional half-step stamp may overflow even when the actual full
-    // step solved and passed the equation checks. Preserve that valid trial.
-    estimate(circuit, initial, full, full_voltages, reltol).unwrap_or_else(|error| {
-        log::debug!("Skipping unavailable passive startup estimate: {error}");
-        false
-    })
+impl Probe {
+    fn read(&self, v: &DVector<f64>, state: &ElementState) -> Option<f64> {
+        match self {
+            Self::Voltage(p, n) => Some(
+                TransientAnalysis::node_voltage(v, *p) - TransientAnalysis::node_voltage(v, *n),
+            ),
+            Self::Current(name) => state.branch_currents.get(name).copied(),
+        }
+    }
 }
 
-fn estimate(
-    circuit: &Circuit,
-    initial: &ElementState,
-    full: &ElementState,
-    full_voltages: &DVector<f64>,
-    reltol: f64,
-) -> Result<bool> {
-    let h = full.time * 0.5;
-    let mut fine = initial.clone();
-    fine.integration.method = IntegrationMethod::BackwardEuler;
-    fine.time = h;
-    let middle = TransientAnalysis::solve_step(circuit, h, &mut fine, false)?;
-    TransientAnalysis::update_device_state(circuit, &middle, h, &mut fine, false)?;
-    fine.time = full.time;
-    let refined = TransientAnalysis::solve_step(circuit, h, &mut fine, false)?;
+struct Storage {
+    probe: Probe,
+    weight: f64,
+    initial: f64,
+    last: f64,
+    slope: f64,
+}
 
-    // Compare changes in (sqrt(C) * Vc, sqrt(L) * Il). The components
-    // share units and an unrelated, already charged device cannot mask
-    // a large relative error in the changing part of the circuit.
-    let mut difference = 0_f64;
-    let mut scale = 0_f64;
-    for element in circuit.elements() {
-        let device = element.as_ref() as &dyn Any;
-        let (weight, old, a, b) = if let Some(c) = device.downcast_ref::<Capacitor>() {
-            let drop = |v| {
-                TransientAnalysis::node_voltage(v, c.node_p)
-                    - TransientAnalysis::node_voltage(v, c.node_n)
+impl Storage {
+    fn roundoff(&self) -> f64 {
+        64. * f64::EPSILON * self.initial.abs()
+    }
+}
+
+pub(in crate::analysis::transient) struct PassiveSteps {
+    storage: Vec<Storage>,
+    peak_slope: f64,
+    previous_step: Option<f64>,
+}
+
+impl PassiveSteps {
+    // Additional trial stamps are only safe for known, stateless devices.
+    // A custom element can expose a different inner model via as_any().
+    pub(in crate::analysis::transient) fn new(
+        circuit: &Circuit,
+        voltages: &DVector<f64>,
+        state: &ElementState,
+    ) -> Option<Self> {
+        let mut storage = Vec::new();
+        for element in circuit.elements() {
+            let device = element.as_ref() as &dyn Any;
+            let (value, probe) = if let Some(c) = device.downcast_ref::<Capacitor>() {
+                (c.value, Probe::Voltage(c.node_p, c.node_n))
+            } else if let Some(l) = device.downcast_ref::<Inductor>() {
+                (l.value, Probe::Current(l.name.to_ascii_lowercase()))
+            } else if device
+                .downcast_ref::<VoltageSource>()
+                .is_some_and(|v| v.waveform.is_none())
+                || device
+                    .downcast_ref::<CurrentSource>()
+                    .is_some_and(|i| i.waveform.is_none())
+                || device
+                    .downcast_ref::<Resistor>()
+                    .is_some_and(Resistor::valid_temperature_model)
+            {
+                continue;
+            } else {
+                return None;
             };
-            let old = initial.node_voltages[&c.node_p] - initial.node_voltages[&c.node_n];
-            (c.value.sqrt(), old, drop(full_voltages), drop(&refined))
-        } else if let Some(l) = device.downcast_ref::<Inductor>() {
-            let name = l.name.to_ascii_lowercase();
-            let current = |s: &ElementState| {
-                s.branch_currents.get(&name).copied().ok_or_else(|| {
-                    SpicError::Analysis(format!("missing startup current for {}", l.name))
-                })
-            };
-            (
-                l.value.sqrt(),
-                current(initial)?,
-                current(full)?,
-                current(&fine)?,
-            )
-        } else {
-            continue;
-        };
-        let excursion = (a - old).abs().max((b - old).abs());
-        if excursion <= 64. * f64::EPSILON * old.abs() {
-            continue;
+            if value <= 0. || !value.is_finite() {
+                return None;
+            }
+            let initial = probe.read(voltages, state)?;
+            storage.push(Storage {
+                probe,
+                weight: value.sqrt(),
+                initial,
+                last: initial,
+                slope: 0.,
+            });
         }
-        difference = difference.hypot(weight * (a - b));
-        scale = scale.hypot(weight * excursion);
+        (storage.len() >= 2).then_some(Self {
+            storage,
+            peak_slope: 0.,
+            previous_step: None,
+        })
     }
-    if !difference.is_finite() || !scale.is_finite() {
-        return Err(SpicError::Analysis(
-            "non-finite passive startup error estimate".into(),
-        ));
+
+    /// Compare the Euler startup trial to two private half steps, both Euler.
+    /// Neither half step contributes to the accepted clock, history or outputs.
+    pub(in crate::analysis::transient) fn needs_retry(
+        &self,
+        circuit: &Circuit,
+        initial: &ElementState,
+        full: &ElementState,
+        full_voltages: &DVector<f64>,
+        reltol: f64,
+    ) -> bool {
+        // An optional half-step stamp may overflow even when the actual full
+        // step solved and passed the equation checks. Preserve that valid trial.
+        self.estimate(circuit, initial, full, full_voltages, reltol)
+            .unwrap_or_else(|error| {
+                log::debug!("Skipping unavailable passive startup estimate: {error}");
+                false
+            })
     }
-    // The leading Euler error is proportional to h². Two half steps
-    // contribute half that error, leaving half in the observed difference.
-    Ok(difference > (0.5 * reltol) * scale)
+
+    fn estimate(
+        &self,
+        circuit: &Circuit,
+        initial: &ElementState,
+        full: &ElementState,
+        full_voltages: &DVector<f64>,
+        reltol: f64,
+    ) -> Result<bool> {
+        let h = full.time * 0.5;
+        let mut fine = initial.clone();
+        fine.integration.method = IntegrationMethod::BackwardEuler;
+        fine.time = h;
+        let middle = TransientAnalysis::solve_step(circuit, h, &mut fine, false)?;
+        TransientAnalysis::update_device_state(circuit, &middle, h, &mut fine, false)?;
+        fine.time = full.time;
+        let refined = TransientAnalysis::solve_step(circuit, h, &mut fine, false)?;
+
+        // Compare changes in (sqrt(C) * Vc, sqrt(L) * Il). The components
+        // share units and a steady, already charged device cannot mask a
+        // large relative error in the changing part of the circuit.
+        let mut difference = 0_f64;
+        let mut scale = 0_f64;
+        for s in &self.storage {
+            let (Some(a), Some(b)) = (
+                s.probe.read(full_voltages, full),
+                s.probe.read(&refined, &fine),
+            ) else {
+                return Err(SpicError::Analysis(
+                    "missing passive startup current".into(),
+                ));
+            };
+            let excursion = (a - s.initial).abs().max((b - s.initial).abs());
+            if excursion <= s.roundoff() {
+                continue;
+            }
+            difference = difference.hypot(s.weight * (a - b));
+            scale = scale.hypot(s.weight * excursion);
+        }
+        if !difference.is_finite() || !scale.is_finite() {
+            return Err(SpicError::Analysis(
+                "non-finite passive startup error estimate".into(),
+            ));
+        }
+        // The leading Euler error is proportional to h². Two half steps
+        // contribute half that error, leaving half in the observed difference.
+        Ok(difference > (0.5 * reltol) * scale)
+    }
+
+    /// The ordinary voltage controller can miss a small signal beside a
+    /// fixed rail. Also limit changes in the slope of the storage state,
+    /// measured relative to its largest slope so far. A linear ramp can
+    /// grow immediately after we have two intervals to compare.
+    pub(in crate::analysis::transient) fn accept(
+        &mut self,
+        v: &DVector<f64>,
+        state: &ElementState,
+        dt: f64,
+        reltol: f64,
+    ) -> f64 {
+        let mut change = 0_f64;
+        let mut speed = 0_f64;
+        for s in &mut self.storage {
+            let Some(value) = s.probe.read(v, state) else {
+                continue;
+            };
+            let delta = value - s.last;
+            s.last = value;
+            let slope = if delta.abs() <= s.roundoff() {
+                0.
+            } else {
+                s.weight * delta / dt
+            };
+            change = change.hypot(slope - s.slope);
+            speed = speed.hypot(slope);
+            s.slope = slope;
+        }
+        let previous = self.previous_step.replace(dt);
+        self.peak_slope = self.peak_slope.max(speed);
+        if self.peak_slope == 0. || !self.peak_slope.is_finite() || !change.is_finite() {
+            return 0.;
+        }
+        // Consecutive secant slopes are centered (dt + previous) / 2
+        // apart. Estimate their relative change over the current interval.
+        match previous {
+            Some(h) => (change / self.peak_slope) * (2. / (1. + h / dt)),
+            None => reltol,
+        }
+    }
 }
