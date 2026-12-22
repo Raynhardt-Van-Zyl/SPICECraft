@@ -15,6 +15,8 @@ The [bipolar study](bjt_ac.md) checks common-emitter gains, charge
 feedback and signed base and supply currents.
 The [controlled-source study](controlled_ac.md) checks E, F, G and H
 amplifier stages with reactive loads and forward current references.
+The [behavioral study](behavioral_ac.md) implements the same amplifiers
+with B expressions, DC offsets and signed current references.
 Use [dc_source.py](dc_source.py) to compare fixed-matrix sweeps against
 independent operating points. The [probe comparison](#selected-ac-probes)
 checks output fidelity and process memory on a long AC grid.
