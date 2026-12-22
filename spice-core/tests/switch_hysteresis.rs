@@ -649,11 +649,16 @@ fn a_switch_leaves_an_impossible_state_and_then_holds_inside_its_band() {
     let feedback = "Vp q 0 1\nR1 q a 1k\nS2 a d a 0 N\nR2 d 0 1.5k\n\
                     .model N SW(RON=1 ROFF=1G VT=.6 VH=.2)\n";
     let open = "Vp q 0 1\nR1 q a 1k\nS2 a 0 q 0 N\n.model N SW(RON=1 ROFF=1G VT=1 VH=.2)\n";
+    // The first Newton trial puts 2 V on this diode, which settles inside
+    // the band near 0.9 V. The trial must not close the switch.
+    let overshoot = "Id 0 d 1\nD1 d 0 DX\n.model DX D(IS=1e-15)\nVp q 0 1\nR1 q a 1k\n\
+                     S2 a 0 d 0 N\n.model N SW(RON=1 ROFF=1G VT=.9 VH=.5)\n";
     for flag in ["", "ON"] {
         for (block, expected) in [
             ("", None),
             (feedback, Some(1501. / 2501.)),
             (open, Some(1.)),
+            (overshoot, Some(1.)),
         ] {
             for deck in [format!("{lockout}{block}"), format!("{block}{lockout}")] {
                 let circuit = parse_netlist(&deck.replace('@', flag)).unwrap();
