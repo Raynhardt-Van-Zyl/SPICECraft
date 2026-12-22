@@ -38,7 +38,7 @@ pub(super) fn assemble_typed_document(
     if document.components.is_empty() {
         return None;
     }
-    let mut circuit = Circuit::new(if document.title.is_empty() {
+    let mut circuit = Circuit::for_netlist(if document.title.is_empty() {
         "flattened"
     } else {
         &document.title
@@ -79,7 +79,7 @@ pub(super) fn assemble_typed_document(
             _ => None,
         })
         .collect::<HashMap<_, _>>();
-    let voltage_sources = collect_voltage_sources(components(), &mut circuit, &mut node_map);
+    let voltage_sources = collect_voltage_sources(components(), &mut circuit);
     let has_instances = document
         .components
         .iter()
@@ -438,15 +438,14 @@ pub(super) fn assemble_typed_document(
 fn collect_voltage_sources<'a>(
     components: impl Iterator<Item = (usize, &'a ComponentSpec, &'a ComponentPayload)>,
     circuit: &mut Circuit,
-    node_map: &mut HashMap<String, usize>,
 ) -> HashMap<String, CurrentSenseSource> {
     components
         .filter_map(|(_, component, payload)| match (&component.kind, payload) {
             (ComponentKind::VoltageSource, ComponentPayload::IndependentSource { signal })
                 if component.pins.len() >= 2 =>
             {
-                let node_p = nodes::get_or_create_node(circuit, node_map, &component.pins[0]);
-                let node_n = nodes::get_or_create_node(circuit, node_map, &component.pins[1]);
+                let node_p = circuit.reserve_node_index(&component.pins[0]);
+                let node_n = circuit.reserve_node_index(&component.pins[1]);
                 Some((
                     component.name.to_uppercase(),
                     CurrentSenseSource {

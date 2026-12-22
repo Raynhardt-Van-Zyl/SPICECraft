@@ -36,10 +36,20 @@ pub struct Circuit {
 }
 
 impl Circuit {
+    /// A programmatic circuit keeps node names case-sensitive. Circuits
+    /// assembled from SPICE netlists use ASCII case-insensitive node lookup.
     pub fn new(name: impl Into<String>) -> Self {
+        Self::with_nodes(name, NodeTable::new())
+    }
+
+    pub(crate) fn for_netlist(name: impl Into<String>) -> Self {
+        Self::with_nodes(name, NodeTable::for_netlist())
+    }
+
+    fn with_nodes(name: impl Into<String>, nodes: NodeTable) -> Self {
         Self {
             name: name.into(),
-            nodes: NodeTable::new(),
+            nodes,
             elements: Vec::new(),
             ground_node: 0,
             ambient_temperature_c: None,
@@ -168,6 +178,10 @@ impl Circuit {
             circuit: self,
             restore: false,
         })
+    }
+
+    pub(crate) fn reserve_node_index(&mut self, name: &str) -> usize {
+        self.nodes.reserve_index(name)
     }
 
     pub fn get_or_create_node(&mut self, name: &str) -> usize {

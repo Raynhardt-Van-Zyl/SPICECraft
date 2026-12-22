@@ -1,52 +1,68 @@
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 #[derive(Debug, Clone)]
 pub struct NodeTable {
     names: HashMap<String, usize>,
-    indices: HashMap<usize, String>,
+    display_names: Vec<Option<String>>,
     voltages: Vec<f64>,
-    next_index: usize,
+    fold_ascii: bool,
 }
 
 impl NodeTable {
     pub fn new() -> Self {
-        let mut table = Self {
-            names: HashMap::new(),
-            indices: HashMap::new(),
+        Self {
+            names: HashMap::from([("0".to_owned(), 0)]),
+            display_names: vec![Some("0".to_owned())],
             voltages: vec![0.0],
-            next_index: 1,
-        };
-        table.names.insert("0".to_string(), 0);
-        table.indices.insert(0, "0".to_string());
-        table
+            fold_ascii: false,
+        }
+    }
+
+    pub(super) fn for_netlist() -> Self {
+        Self {
+            fold_ascii: true,
+            ..Self::new()
+        }
+    }
+
+    fn key<'a>(&self, name: &'a str) -> Cow<'a, str> {
+        if self.fold_ascii && name.as_bytes().iter().any(u8::is_ascii_uppercase) {
+            Cow::Owned(name.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(name)
+        }
+    }
+
+    // Forward references need an index before the first terminal using
+    // this net is assembled. Only that terminal sets the reported spelling.
+    pub(super) fn reserve_index(&mut self, name: &str) -> usize {
+        let key = self.key(name);
+        if let Some(&idx) = self.names.get(key.as_ref()) {
+            return idx;
+        }
+        let idx = self.voltages.len();
+        self.names.insert(key.into_owned(), idx);
+        self.display_names.push(None);
+        self.voltages.push(0.0);
+        idx
     }
 
     pub fn create(&mut self, name: &str) -> usize {
-        if let Some(&idx) = self.names.get(name) {
-            return idx;
-        }
-        let idx = self.next_index;
-        self.names.insert(name.to_string(), idx);
-        self.indices.insert(idx, name.to_string());
-        self.voltages.push(0.0);
-        self.next_index += 1;
+        let idx = self.reserve_index(name);
+        self.display_names[idx].get_or_insert_with(|| name.to_owned());
         idx
     }
 
     pub fn get_or_create(&mut self, name: &str) -> usize {
-        if let Some(&idx) = self.names.get(name) {
-            idx
-        } else {
-            self.create(name)
-        }
+        self.create(name)
     }
 
     pub fn get(&self, name: &str) -> Option<usize> {
-        self.names.get(name).copied()
+        self.names.get(self.key(name).as_ref()).copied()
     }
 
     pub fn get_name(&self, idx: usize) -> Option<&str> {
-        self.indices.get(&idx).map(|s| s.as_str())
+        self.display_names.get(idx)?.as_deref()
     }
 
     pub fn get_voltage(&self, idx: usize) -> Option<f64> {

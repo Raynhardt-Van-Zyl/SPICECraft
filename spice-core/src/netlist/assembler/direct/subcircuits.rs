@@ -91,7 +91,8 @@ impl SubcircuitAssembler<'_, '_> {
                 let [p, n] = self.bind_nodes(scope, [fields[1], fields[2]]);
                 let sense = scope.control_branch(fields[3], &name)?;
                 let branch = scope.element_name(&sense.name);
-                let [cp, cn] = self.bind_nodes(scope, [&sense.fields[1], &sense.fields[2]]);
+                let [cp, cn] = [&sense.fields[1], &sense.fields[2]]
+                    .map(|pin| self.circuit.reserve_node_index(&scope.sense_node_name(pin)));
                 // MNA resolves named E/H branches simultaneously, so do not
                 // follow an H chain here. Only a V card has an independent signal.
                 let signal = if sense.kind == SubcircuitBodyKind::VoltageSource {
