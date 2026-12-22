@@ -174,6 +174,26 @@ impl SubcircuitAssembler<'_, '_> {
             SubcircuitBodyKind::SubcircuitInstance => {
                 unreachable!("the library expands subcircuit calls before emitting elements");
             }
+            SubcircuitBodyKind::Unsupported { designator: 'S' } => {
+                let nodes = self.bind_nodes(scope, [fields[1], fields[2], fields[3], fields[4]]);
+                let model = self.model_registry.switch_model(fields[5])?;
+                let initially_on = NetlistParser::switch_starts_on(&fields, 6);
+                self.circuit
+                    .add_element(model.voltage_controlled(&name, nodes, initially_on)?);
+            }
+            SubcircuitBodyKind::Unsupported { designator: 'W' } => {
+                let nodes = self.bind_nodes(scope, [fields[1], fields[2]]);
+                let sense = scope.control_branch(fields[3], &name)?;
+                let branch = scope.element_name(&sense.name);
+                let model = self.model_registry.switch_model(fields[4])?;
+                let initially_on = NetlistParser::switch_starts_on(&fields, 5);
+                self.circuit.add_element(model.current_controlled(
+                    &name,
+                    nodes,
+                    &branch,
+                    initially_on,
+                )?);
+            }
             SubcircuitBodyKind::Unsupported { designator } => {
                 return Err(SpicError::Circuit(format!(
                     "subcircuit element '{name}' with designator '{designator}' is not directly assembled yet"

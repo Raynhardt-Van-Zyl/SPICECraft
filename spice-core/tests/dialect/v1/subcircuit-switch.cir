@@ -1,0 +1,18 @@
+* Each call has its own switch model scope and control
+Vin in 0 4
+Vc c 0 1
+X1 in a c cell
+X2 in b 0 cell
+.subckt cell in out ctl
+R1 in out 1k
+S1 out 0 ctl 0 M
+Vm in m 0
+Rm m 0 2k
+W1 out 0 Vm N
+.model M SW(RON=1k ROFF=1G VT=.5)
+.model N CSW(RON=500 ROFF=1G IT=1m)
+.ends
+.op
+.end
+* CSV in,c,a,X1.m,b,X2.m
+* CSV 4,1,1,4,1.33333288889,4
