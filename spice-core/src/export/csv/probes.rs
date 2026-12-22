@@ -1,6 +1,6 @@
-use super::{write_header, write_values};
+use super::{finite, validate_row, write_header, write_values};
 use crate::{
-    analysis::measure::SampleProbe,
+    analysis::{measure::SampleProbe, TransientStepCounts},
     engine::{AnalysisRequest, SimulationSession},
     netlist::AnalysisSpec,
     SpicError,
@@ -8,8 +8,18 @@ use crate::{
 use std::{
     collections::HashSet,
     io::{self, Write},
+    iter::once,
     ops::ControlFlow,
 };
+
+fn inferred_request(session: &SimulationSession) -> io::Result<AnalysisRequest> {
+    // A prepared parameter deck may defer a malformed directive. Its valid
+    // analysis specs alone would otherwise hide that error during export.
+    session
+        .validate_inferred_analysis()
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+    Ok(AnalysisRequest::infer_from_specs(session.analyses()))
+}
 
 /// Stream selected measurements from a session with exactly one AC sweep.
 ///
@@ -23,8 +33,8 @@ pub fn write_ac_probe_csv(
     session: &SimulationSession,
     expressions: &[&str],
 ) -> io::Result<()> {
+    let request = inferred_request(session)?;
     let mut rows = ProbeRows::new(session, expressions, Mode::Ac)?;
-    let request = AnalysisRequest::infer_from_specs(session.analyses());
     let _ = session
         .visit_ac(request, |point| {
             rows.write(writer, point.frequency, |probe, index| {
@@ -46,16 +56,85 @@ pub fn write_transient_probe_csv(
     session: &SimulationSession,
     expressions: &[&str],
 ) -> io::Result<()> {
+    write_transient_probe_csv_with_counts(
+        writer,
+        session,
+        expressions,
+        &mut TransientStepCounts::default(),
+    )
+}
+
+/// Like [write_transient_probe_csv], recording the work of this single visit.
+/// Counts reset before validation and include accepted steps before the saved
+/// window and any accepted step whose probe or write fails.
+pub fn write_transient_probe_csv_with_counts(
+    writer: &mut impl Write,
+    session: &SimulationSession,
+    expressions: &[&str],
+    counts: &mut TransientStepCounts,
+) -> io::Result<()> {
+    *counts = TransientStepCounts::default();
+    let request = inferred_request(session)?;
     let mut rows = ProbeRows::new(session, expressions, Mode::Transient)?;
-    let request = AnalysisRequest::infer_from_specs(session.analyses());
     let _ = session
-        .visit_transient(request, |point| {
+        .visit_transient_with_counts(request, counts, |point| {
             rows.write(writer, point.time, |probe, index| {
                 probe.read_transient(point, index)
             })
         })
         .map_err(io::Error::other)?;
     rows.finish(writer)
+}
+
+fn single_transient(session: &SimulationSession) -> bool {
+    matches!(
+        session.analyses(),
+        [AnalysisSpec::Transient { .. }
+            | AnalysisSpec::TransientWindow { .. }
+            | AnalysisSpec::TransientUic { .. }]
+    )
+}
+
+/// Stream the node voltage table of one transient analysis in the same format
+/// as [super::write_csv]. Reports and controls are unsupported. Counts reset
+/// before validation and include work before the saved window. A late solver
+/// or I/O error can leave partial output and the counts at the point of failure.
+pub fn write_transient_csv_with_counts(
+    writer: &mut impl Write,
+    session: &SimulationSession,
+    counts: &mut TransientStepCounts,
+) -> io::Result<()> {
+    *counts = TransientStepCounts::default();
+    let request = inferred_request(session)?;
+    if !single_transient(session) || session.control_block().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "transient export requires one .TRAN analysis and no reports or controls",
+        ));
+    }
+    let nodes = session.node_names();
+    let mut index = 0;
+    let mut output = Ok(());
+    let _ = session
+        .visit_transient_with_counts(request, counts, |point| {
+            let values = once(point.time).chain(point.voltages.iter().copied());
+            output = (|| {
+                validate_row("transient", index, &nodes, point.voltages.len())?;
+                finite("transient", index, values.clone())?;
+                if index == 0 {
+                    write_header(writer, Some("Time (s)"), &nodes, &[""])?;
+                }
+                write_values(writer, values)
+            })();
+            if output.is_err() {
+                return Ok(ControlFlow::Break(()));
+            }
+            index += 1;
+            Ok(ControlFlow::Continue(()))
+        })
+        .map_err(io::Error::other)?;
+    output?;
+    writer.flush()
 }
 
 enum Mode {
@@ -86,12 +165,7 @@ impl<'a> ProbeRows<'a> {
                 "transient",
                 "Time (s)",
                 ".TRAN analysis",
-                matches!(
-                    session.analyses(),
-                    [AnalysisSpec::Transient { .. }
-                        | AnalysisSpec::TransientWindow { .. }
-                        | AnalysisSpec::TransientUic { .. }]
-                ),
+                single_transient(session),
             ),
         };
         if !valid || session.control_block().is_some() || expressions.is_empty() {

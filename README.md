@@ -154,6 +154,32 @@ probes in a separate run. Check the exit status before using the full
 trace. See [transient CSV](ANALYSES.md#selected-transient-columns) and the
 [long ramp comparison](benchmarks/README.md#transient-memory-and-current-balance).
 
+### Inspect transient step counts
+
+Use `--tran-stats` with one `.TRAN` to check how much work the solver
+performed, with or without probes. Here a short initial interval matters
+because the coupled windings have a 10 ns leakage mode.
+
+```sh
+target/release/spicecraft --strict --tran-stats --tran-probe 'V(s)' \
+  --tran-probe 'I(L2)' - >windings.csv <<'SPICE'
+* Resistively terminated windings
+V1 in 0 1
+R1 in p 1k
+L1 p 0 1m
+R2 s 0 1k
+L2 s 0 1m
+K1 L1 L2 .99
+.tran 20n 2u UIC
+.end
+SPICE
+```
+
+CSV goes to standard output. The [step counts](ANALYSES.md#transient-step-statistics)
+go to standard error. If `startup_at_minimum=true`, the controller
+reached its minimum step before it could check the accepted initial
+interval. Repeat with a finer initial step and compare the results.
+
 ## Compare diode recovery times
 
 The [reverse recovery example](spice-core/examples/diode_recovery.cir) drives
