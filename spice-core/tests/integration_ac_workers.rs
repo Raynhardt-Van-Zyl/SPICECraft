@@ -122,6 +122,29 @@ fn sparse_sweep_preserves_serial_grid_and_complex_outputs() {
 }
 
 #[test]
+fn custom_storage_in_a_sparse_rl_bank_still_stamps_each_frequency_on_the_caller() {
+    let mut deck = String::from("V1 in 0 AC 1\n");
+    // The drive and 49 output voltages plus 50 branches reach 100 unknowns.
+    for i in 0..49 {
+        deck.push_str(&format!("L{i} in n{i} 2m\nR{i} n{i} 0 1k\n"));
+    }
+    let mut circuit = parse_netlist(&deck).unwrap();
+    let node = circuit.get_node_index("n0").unwrap();
+    let stamps = add_probe(&mut circuit, node, 1e-6);
+    let results = ACAnalysis::new(100., 500., 5)
+        .with_sweep_mode(ACSweepMode::Linear)
+        .run_with_executor(&circuit, &SweepExecutor::new(3).unwrap())
+        .unwrap();
+    assert_eq!(stamps.borrow().len(), results.len());
+    for (row, omega) in results.iter().zip(stamps.borrow().iter()) {
+        assert_eq!(*omega, row.omega);
+        let load = Complex64::new(1e-3 + 1e-12, row.omega * 1e-6);
+        let expected = load / (1. + Complex64::i() * row.omega * 2e-3 * load);
+        assert!((row.branch_currents["l0"] - expected).norm() < 1e-12);
+    }
+}
+
+#[test]
 fn inferred_octaves_preserve_the_grid_and_skip_unneeded_singular_dc_bias() {
     let mut session =
         SimulationSession::from_netlist("V1 a 0 AC 1\nL1 a 0 1m\n.AC OCT 1 100 1800\n").unwrap();
