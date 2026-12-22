@@ -61,3 +61,28 @@ the floating 512-unknown ladder at DC. Explicit zeros changed the sparse
 factorization order. The plan now keeps the capacitor slots and factors only
 active entries at such points. The regression test compares against fresh
 solves at zero and positive frequencies.
+
+## Timing the solver stages
+
+Run the manual release test on an idle machine.
+
+```sh
+cargo test --release --locked --lib profile_compiled_ac -- --ignored --nocapture --test-threads=1
+```
+
+The profile uses grounded 1 kΩ ladders at 1 kHz. It checks each full complex
+solution against a fresh stamp and checks the layout size at 100, 512, 1,024
+and 4,096 unknowns. Each column reports the median of 21 calls after a warmup.
+Sizes include the voltage source branch. The returned object's destruction is
+outside the timed region.
+
+- `compile_us` includes the initial stamp, column construction and symbolic
+  analysis. `cold_stamp_us` measures one ordinary stamp. `symbolic_us` repeats
+  symbolic analysis on the same columns in isolation. These costs overlap.
+- `update_us` fills the coefficient buffer for a frequency. `numeric_us` factors
+  it. `solve_us` includes RHS conversion and the triangular solve. `verify_us`
+  checks the resulting complex phasors against every equation.
+- `extra_correction_us` measures an additional residual computation, solve and
+  update on the same factors, deliberately invoked even for a passing solution.
+  Count it only if refinement is needed. The profile does not measure LU fill,
+  process memory or parallel scheduling.
