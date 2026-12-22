@@ -113,8 +113,10 @@ impl SimulationSession {
         }
     }
 
-    /// Set the worker count for AC solves, prepared parameter trials and
-    /// [seeded Monte Carlo](Self::run_seeded_monte_carlo) on prepared sessions.
+    /// Set the worker count for AC solves, prepared parameter trials,
+    /// temperature steps and [seeded Monte Carlo](Self::run_seeded_monte_carlo).
+    /// Temperature steps can use private circuits for an unchanged prepared
+    /// session with multiple points. Other sessions use the live circuit.
     ///
     /// Sessions start with a single worker on the calling thread. Changing
     /// this setting leaves the circuit and prepared netlist intact. Other
@@ -185,12 +187,21 @@ impl SimulationSession {
         limit: Option<f64>,
         seed: u64,
     ) -> Result<SeededMonteCarloResult> {
+        let (circuit, parallel) = self.private_trial_inputs();
+        analysis.run_seeded_with_executor(circuit, output_node, limit, seed, parallel)
+    }
+
+    // Private trials may rebuild only the exact circuit the session owns.
+    // Keep the live circuit on the caller for validation and serial fallback.
+    fn private_trial_inputs(
+        &mut self,
+    ) -> (&mut Circuit, Option<(&NetlistDocument, &SweepExecutor)>) {
         let parallel = self
             .prepared_origin
             .as_ref()
             .filter(|origin| origin.circuit_matches && self.sweep_workers() > 1)
             .map(|origin| (origin.netlist.document(), &self.sweep_executor));
-        analysis.run_seeded_with_executor(&mut self.circuit, output_node, limit, seed, parallel)
+        (&mut self.circuit, parallel)
     }
 
     pub fn circuit(&self) -> &Circuit {
@@ -198,7 +209,7 @@ impl SimulationSession {
     }
 
     /// Mutable access invalidates the prepared parameter sweep origin and
-    /// makes subsequent seeded Monte Carlo runs use the live circuit serially.
+    /// makes temperature steps and seeded Monte Carlo use the live circuit serially.
     pub fn circuit_mut(&mut self) -> &mut Circuit {
         if let Some(origin) = &mut self.prepared_origin {
             origin.circuit_matches = false;
@@ -793,7 +804,16 @@ impl SimulationSession {
                         analysis.sweep_source(&mut self.circuit, &target, start, stop, points)?
                     }
                     ParameterSweepKind::Temperature => {
-                        analysis.sweep_temp(&mut self.circuit, start, stop, points)?
+                        let (circuit, parallel) = self.private_trial_inputs();
+                        analysis.sweep_temperature_grid(
+                            circuit,
+                            crate::analysis::param_sweep::TemperatureGrid::Fixed {
+                                start,
+                                end: stop,
+                                points,
+                            },
+                            parallel,
+                        )?
                     }
                     ParameterSweepKind::Parameter { target } => analysis
                         .sweep_prepared_with_executor(

@@ -1,9 +1,9 @@
-//! DC temperature steps operate on the assembled circuit, so they need no
-//! parameter bindings or copy of the original netlist.
+//! DC temperature steps can use the live circuit or independent copies
+//! assembled from an unchanged prepared netlist.
 use super::{AnalysisSpec, ParamSweepAnalysis, RunOutput, SimulationSession};
 use crate::{
-    circuit::validate_temperature, decimal::literal_value, netlist::ParameterStep, Result,
-    SpicError,
+    analysis::param_sweep::TemperatureGrid, circuit::validate_temperature, decimal::literal_value,
+    netlist::ParameterStep, Result, SpicError,
 };
 
 impl SimulationSession {
@@ -43,7 +43,12 @@ impl SimulationSession {
         }
 
         let (start, stop, values) = temperature_grid(words)?;
-        let result = ParamSweepAnalysis::new().sweep_temperatures(&mut self.circuit, &values)?;
+        let (circuit, parallel) = self.private_trial_inputs();
+        let result = ParamSweepAnalysis::new().sweep_temperature_grid(
+            circuit,
+            TemperatureGrid::Values(&values),
+            parallel,
+        )?;
         Ok(Some(RunOutput::ParameterSweep {
             nodes: self.node_names(),
             start,

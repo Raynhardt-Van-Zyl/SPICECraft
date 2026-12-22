@@ -31,7 +31,7 @@ Use --strict to reject unsupported directives, missing models and unsupported
 model parameters with source line numbers. Strict mode stops at .END and
 rejects .INCLUDE and .CONTROL without opening other files.
 
-Use --workers N for .AC, .STEP PARAM and seeded Monte Carlo trials
+Use --workers N for .AC, .STEP PARAM, .STEP TEMP and seeded Monte Carlo trials
 (1 to 256, default 1). Other analyses run serially.
 
 Use --monte-carlo with a node name and an .OP deck (or no analysis).
