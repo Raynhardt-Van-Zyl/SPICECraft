@@ -222,6 +222,7 @@ impl DCAnalysis {
                 .extend(voltages.iter().enumerate().map(|(i, &v)| (i + 1, v)));
         };
         let mut previous: Option<DVector<f64>> = None;
+        let mut reverse_limited = false;
 
         for iteration in 0..self.newton.max_iterations {
             let mut mna = stamp(&state, previous.as_ref())?;
@@ -236,7 +237,10 @@ impl DCAnalysis {
                     .fold(0.0, f64::max);
                 // Damp only intermediate trials. The accepted node voltages
                 // and branch currents must come from the same linear solve.
-                if iteration >= 4 && max_delta >= self.newton.vntol {
+                // A current source driving a reverse-blocking junction can
+                // put I/gmin on a node before breakdown. Averaging that raw
+                // iterate into the next solve defeats the diode's own limit.
+                if iteration >= 4 && !reverse_limited && max_delta >= self.newton.vntol {
                     solution = prev.zip_map(&solution, f64::midpoint);
                 }
             }
@@ -273,7 +277,8 @@ impl DCAnalysis {
                 set_node_bias(&mut state, &solution);
             }
 
-            let state_delta = Self::update_device_state(circuit, &solution, &mut state);
+            let (state_delta, limited) = Self::update_device_state(circuit, &solution, &mut state);
+            reverse_limited = limited;
 
             if !switched && max_delta.max(state_delta) < self.newton.vntol {
                 if !has_switches {
@@ -302,7 +307,8 @@ impl DCAnalysis {
         circuit: &Circuit,
         solution: &DVector<f64>,
         state: &mut ElementState,
-    ) -> f64 {
+    ) -> (f64, bool) {
+        let mut reverse_limited = false;
         let previous_diode_states = state.diode_state_snapshot();
         let previous_mosfet_states = state.mosfet_state_snapshot();
         let previous_fet = std::mem::take(&mut state.fet_junction_biases);
@@ -319,6 +325,7 @@ impl DCAnalysis {
                             - Self::node_voltage(solution, diode.node_n);
                         let previous = previous_diode_states.get(&element_id);
                         let vd = diode.limit_bias(raw, previous);
+                        reverse_limited |= diode.bv.is_some() && raw < vd;
                         // A stable limited tangent alone cannot establish convergence.
                         max_state_delta = max_state_delta.max((raw - vd).abs());
                         let (current, conductance) = diode.shockley(vd);
@@ -435,7 +442,7 @@ impl DCAnalysis {
             }
         }
 
-        max_state_delta
+        (max_state_delta, reverse_limited)
     }
 }
 

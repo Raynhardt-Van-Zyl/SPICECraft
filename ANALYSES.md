@@ -37,7 +37,7 @@ deck, so a refusal never reaches the CLI's CSV writer.
   work. Model names must be unique ignoring case. Diodes, BJTs, MOSFETs,
   JFETs and switches must name a compatible declaration. The parser checks
   the final model fields against the [implemented subset](spice-core/src/parser/parser/strict/model_fields.rs).
-  A reverse-biased diode with `BV` or `IBV` fails because breakdown is unimplemented.
+  For [diode breakdown](#reverse-diode-breakdown), `IBV` and `NBV` require `BV`.
 - External libraries and includes, conditional directives, `.CONTROL`,
   `.ENDC`, and unrecognized directives fail. The supported print form is
   `.PRINT DISTO V(node)`. The CLI still runs one inferred analysis.
@@ -620,6 +620,46 @@ check the following laws. Here r is the kelvin temperature ratio to TNOM,
 
 Both channel coefficients default to no change. Explicit zero VTOTC and
 BETATCE override the alternative coefficients.
+
+## Reverse diode breakdown
+
+In the [breakdown example](spice-core/tests/dialect/v1/breakdown-nominal.cir),
+a 6 V supply drives a 1 kΩ resistor and a diode with its anode grounded.
+The cathode settles near 5 V at 1 mA.
+
+```spice
+V1 in 0 6
+R1 in n 1k
+D1 0 n Dm
+.model Dm D(IS=1e-14 BV=5 IBV=1m)
+.op
+```
+
+For a standalone `D` or `DIODE` model, `BV` enables breakdown at a
+specified reverse voltage magnitude in volts. `IBV` sets the nominal
+reverse current there in amperes (default 1 mA). `NBV` sets the reverse
+emission coefficient (default `N`). All three must be finite and positive.
+Omitting `BV` disables breakdown and makes either companion field invalid.
+[Global expressions and flat parameter sweeps](spice-core/tests/parser_diode_breakdown.rs)
+can set each field. Nested diodes use the same global model registry.
+
+Let `IS` and `VT` include the [operating temperature](#semiconductor-temperatures).
+For a junction voltage `Vj` below `−K`, the anode-to-cathode current is
+`−IS × exp((−Vj − K) / (NBV × VT))`. The positive knee magnitude `K` is
+`BV − NBV × VT × y`, with `y` the positive root of
+`expm1(y) − NBV × y = IBV / IS − BV / VT`. For
+`IBV ≤ IS × BV / VT` the knee stays at `BV` and the specified current
+may differ substantially from the actual leakage. The model requires
+positive finite `IS` and a finite knee above `3 × N × VT` at each
+operating temperature. Series resistance adds the terminal drop `I × RS`.
+
+DC, AC, transient and distortion use the same junction law. The charge
+term `TT × Ij` includes reverse conduction. Noise includes ordinary shot
+and series thermal noise. Avalanche multiplication noise, breakdown
+temperature coefficients and diode area or multiplicity scaling are
+outside this model. Strict input rejects unsupported fields such as
+`TCV` and extra instance options. Compatibility input can silently ignore
+them. The qualified cases cover only the listed model subset.
 
 ## Diode charge and reverse recovery
 
@@ -1469,7 +1509,9 @@ evaluate to finite constants using the netlist parameters.
   and `RunOutput` for two-target DC sweeps. The one-target variants are unchanged.
 - `NetlistDocument` literals now include `temperature_c: Option<f64>`. Use `None`
   for device defaults. Match `SubcircuitBodyKind::Diode` for nested diodes.
-- Set the `Diode` fields `cjo`, `vj`, `m`, `fc` and `tt` for junction storage.
+- Set `Diode::bv` to `Some(volts)` for breakdown. The defaults are
+  `bv: None`, `ibv: 1e-3` and `nbv: None` (use the current `n`).
+  Set the fields `cjo`, `vj`, `m`, `fc` and `tt` for junction storage.
   `Element::stamp_transient_operating_point` now returns `Result<()>` so a
   failed device iteration can trigger a shorter retry.
 - Construct diodes with `Diode::new` or `Diode::with_params`. Update exhaustive matches

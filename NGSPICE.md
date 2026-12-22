@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 128 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,812 scalar
+The 129 [reference tests](spice-core/tests/ngspice_reference.rs) compare 2,832 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -59,6 +59,7 @@ control commands or output conventions.
 | Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |
 | Diode at −150 °C, 1 to 5 mA | 0.2 µV absolute |
 | Diode between two 100 Ω resistors, 22 terminal voltages | 0.3 µV absolute |
+| Reverse diode clamp, five DC voltages, supply currents and complex AC gains | 1 µV and 1 nA absolute for DC, larger of 1e−11 and 5 ppm per gain component |
 | Diode complex admittance at 1, 10 and 100 MHz with 0 or 22 Ω series resistance | Larger of 2 pS and 20 ppm per component |
 | Diode recovery after drive reversal at 27 and 85 °C, 11 voltage samples per circuit | 5 µV absolute |
 | Diode-connected NPN at 1 mA and 20, 60 and 100 °C | 2 µV absolute and on changes from 20 °C |
@@ -433,6 +434,17 @@ sink in parallel with 1 kΩ. The two circuits have the same output noise, but th
 sink reverses the transfer polarity. At 10 Hz the gains are about 0.5 V/V
 and −500 V/A. Dividing the output noise by the transfer magnitude gives
 approximately 9.97 nV/√Hz and 9.97 pA/√Hz at the respective inputs.
+
+## Reverse diode breakdown
+
+A 10 V source drives a 5.1 V diode through 1 kΩ with the anode grounded.
+Both simulators read the same model cards, with strict parsing in SPICECraft.
+At 27 °C with `IS=1e-14 IBV=1m`, ngspice 44.2 gives 5.140889 V at the cathode,
+−4.859111 mA through the source and a gain of 0.00529479 V/V at 100 kHz.
+The other decks exercise default `IBV` and `NBV` with `N=1.5`, a separate
+`NBV=2`, and 10 Ω or 100 Ω in series with a junction that has `TT=1u`.
+The 100 Ω cases compare both components of the gain at −40 and 100 °C
+with `TNOM=35`.
 
 ## Diode charge storage
 

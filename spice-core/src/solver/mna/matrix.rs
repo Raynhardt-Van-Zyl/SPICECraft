@@ -4,7 +4,7 @@ use super::{
     real_residual, SolverConfig,
 };
 use crate::circuit::elements::{
-    uses_nonlinear_bias, Inductor, Resistor, VoltageSource, CCCS, CCVS, VCVS,
+    uses_nonlinear_bias, Diode, Inductor, Resistor, VoltageSource, CCCS, CCVS, VCVS,
 };
 use crate::circuit::{Circuit, ElementState};
 use crate::solver::SparseSolver;
@@ -29,6 +29,17 @@ fn prepare_devices(circuit: &Circuit, mut register: impl FnMut(&str) -> usize) -
         if let Some(resistor) = device.downcast_ref::<Resistor>() {
             if let Some(message) = resistor.validate_resistance() {
                 return Some(message);
+            }
+            continue;
+        }
+        // Rust callers can change the public model fields after assembly.
+        // A malformed knee must never silently turn off reverse breakdown.
+        if let Some(d) = device.downcast_ref::<Diode>() {
+            if d.bv.is_some() && !d.valid_temperature_model() {
+                return Some(format!(
+                    "invalid breakdown parameters for diode '{}' (BV, IBV, NBV)",
+                    d.name
+                ));
             }
             continue;
         }

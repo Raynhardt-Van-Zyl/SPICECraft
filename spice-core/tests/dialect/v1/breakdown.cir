@@ -5,4 +5,5 @@ D1 0 n Dm
 .model Dm D(IS=1p BV=5 IBV=1m)
 .op
 .end
-* REJECT 5 'Dm' 'BV'
+* CSV in,n
+* CSV 10,5.041412871881
