@@ -3,7 +3,10 @@ use super::{
     Capacitor, Circuit, CurrentSource, DVector, ElementState, Inductor, Resistor, Result,
     SpicError, VoltageSource,
 };
-use crate::{analysis::TransientAnalysis, solver::IntegrationMethod};
+use crate::{
+    analysis::{TransientAnalysis, TransientStepCounts},
+    solver::IntegrationMethod,
+};
 use std::any::Any;
 
 enum Probe {
@@ -99,11 +102,13 @@ impl PassiveSteps {
         full: &ElementState,
         full_voltages: &DVector<f64>,
         reltol: f64,
+        counts: &mut TransientStepCounts,
     ) -> bool {
         // An optional half-step stamp may overflow even when the actual full
         // step solved and passed the equation checks. Preserve that valid trial.
-        self.estimate(circuit, initial, full, full_voltages, reltol)
+        self.estimate(circuit, initial, full, full_voltages, reltol, counts)
             .unwrap_or_else(|error| {
+                counts.unavailable_estimates += 1;
                 log::debug!("Skipping unavailable passive startup estimate: {error}");
                 false
             })
@@ -116,14 +121,17 @@ impl PassiveSteps {
         full: &ElementState,
         full_voltages: &DVector<f64>,
         reltol: f64,
+        counts: &mut TransientStepCounts,
     ) -> Result<bool> {
         let h = full.time * 0.5;
         let mut fine = initial.clone();
         fine.integration.method = IntegrationMethod::BackwardEuler;
         fine.time = h;
+        counts.estimate_solves += 1;
         let middle = TransientAnalysis::solve_step(circuit, h, &mut fine, false)?;
         TransientAnalysis::update_device_state(circuit, &middle, h, &mut fine, false)?;
         fine.time = full.time;
+        counts.estimate_solves += 1;
         let refined = TransientAnalysis::solve_step(circuit, h, &mut fine, false)?;
 
         // Compare changes in (sqrt(C) * Vc, sqrt(L) * Il). The components

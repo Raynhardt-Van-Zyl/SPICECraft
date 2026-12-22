@@ -27,9 +27,12 @@ so future solver changes can improve them.
   first interval. The extra RLC runs request 1 ns. All runs set controller
   bounds of 1 ns and 100 µs independently of the initial request. The
   absolute tolerance is `1e-6`, shrink factor 0.5 and growth factor 1.5.
-- `visit_window` starts at zero. **Steps** counts positive-time callbacks,
-  excluding the initial solve. The visitor exposes accepted states only.
-  No rejected-trial or Newton-iteration counts are inferred.
+- `visit_window_with_counts` starts at zero. **Steps** counts accepted
+  intervals and must match the number of positive-time callbacks.
+  **Rejected** counts full trials discarded before commitment. **Half
+  solves** counts private startup solves separately. The initial bias is
+  excluded. The original baseline predates these last two counters.
+  Neither counter measures Newton iterations.
 - All errors are absolute differences in `V(out)` from a closed-form
   solution. **First** gives the actual first interval. **First error** and
   **Final error** use solver samples directly. The first sample time can
@@ -89,20 +92,26 @@ has a 1.841 mV worst error at the 1 ns floor. These observations apply to
 the specific step response above. They give no general bound for stiff or
 weakly excited modes.
 
-| Circuit | Method | reltol | Request (ns) | Steps | First (ns) | First error (V) | Worst error (V) | Interp (V) | Final error (V) |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Ring | BackwardEuler | 1e-2 | 1000 | 1534 | 15.625 | 1.214e-4 | 1.420e-2 | 2.808e-5 | 1.202e-2 |
-| Ring | BackwardEuler | 1e-3 | 1000 | 11999 | 1.953 | 1.906e-6 | 1.841e-3 | 4.239e-8 | 1.566e-3 |
-| Ring | BackwardEuler | 1e-4 | 1000 | 12000 | 1.000 | 4.998e-7 | 1.841e-3 | 6.661e-16 | 1.566e-3 |
-| Ring | BackwardEuler | 1e-3 | 1 | 12000 | 1.000 | 4.998e-7 | 1.841e-3 | 6.661e-16 | 1.566e-3 |
-| Ring | Trapezoidal | 1e-2 | 1000 | 1533 | 15.625 | 1.214e-4 | 1.504e-4 | 2.982e-5 | 3.979e-5 |
-| Ring | Trapezoidal | 1e-3 | 1000 | 11998 | 1.953 | 1.906e-6 | 1.963e-6 | 6.030e-8 | 6.248e-7 |
-| Ring | Trapezoidal | 1e-4 | 1000 | 12000 | 1.000 | 4.998e-7 | 4.987e-7 | 6.661e-16 | 2.560e-7 |
-| Ring | Trapezoidal | 1e-3 | 1 | 12000 | 1.000 | 4.998e-7 | 4.987e-7 | 6.661e-16 | 2.560e-7 |
-| Ring | Gear | 1e-2 | 1000 | 1534 | 15.625 | 1.214e-4 | 1.746e-4 | 2.808e-5 | 7.568e-5 |
-| Ring | Gear | 1e-3 | 1000 | 11999 | 1.953 | 1.906e-6 | 2.702e-6 | 4.239e-8 | 1.200e-6 |
-| Ring | Gear | 1e-4 | 1000 | 12000 | 1.000 | 4.998e-7 | 1.227e-6 | 6.661e-16 | 6.977e-7 |
-| Ring | Gear | 1e-3 | 1 | 12000 | 1.000 | 4.998e-7 | 1.227e-6 | 6.661e-16 | 6.977e-7 |
+At the default tolerance all three methods rejected nine initial trials.
+Ten full trials had two private solves each. At `reltol=1e-4` the tenth
+rejection reaches the minimum step, which needs no further private estimate.
+Starting directly at that floor skips startup estimation. The other 30
+cases in this run had no rejected trials or private solves.
+
+| Circuit | Method | reltol | Request (ns) | Steps | First (ns) | First error (V) | Worst error (V) | Interp (V) | Final error (V) | Rejected | Half solves |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Ring | BackwardEuler | 1e-2 | 1000 | 1534 | 15.625 | 1.214e-4 | 1.420e-2 | 2.808e-5 | 1.202e-2 | 6 | 14 |
+| Ring | BackwardEuler | 1e-3 | 1000 | 11999 | 1.953 | 1.906e-6 | 1.841e-3 | 4.239e-8 | 1.566e-3 | 9 | 20 |
+| Ring | BackwardEuler | 1e-4 | 1000 | 12000 | 1.000 | 4.998e-7 | 1.841e-3 | 6.661e-16 | 1.566e-3 | 10 | 20 |
+| Ring | BackwardEuler | 1e-3 | 1 | 12000 | 1.000 | 4.998e-7 | 1.841e-3 | 6.661e-16 | 1.566e-3 | 0 | 0 |
+| Ring | Trapezoidal | 1e-2 | 1000 | 1533 | 15.625 | 1.214e-4 | 1.504e-4 | 2.982e-5 | 3.979e-5 | 6 | 14 |
+| Ring | Trapezoidal | 1e-3 | 1000 | 11998 | 1.953 | 1.906e-6 | 1.963e-6 | 6.030e-8 | 6.248e-7 | 9 | 20 |
+| Ring | Trapezoidal | 1e-4 | 1000 | 12000 | 1.000 | 4.998e-7 | 4.987e-7 | 6.661e-16 | 2.560e-7 | 10 | 20 |
+| Ring | Trapezoidal | 1e-3 | 1 | 12000 | 1.000 | 4.998e-7 | 4.987e-7 | 6.661e-16 | 2.560e-7 | 0 | 0 |
+| Ring | Gear | 1e-2 | 1000 | 1534 | 15.625 | 1.214e-4 | 1.746e-4 | 2.808e-5 | 7.568e-5 | 6 | 14 |
+| Ring | Gear | 1e-3 | 1000 | 11999 | 1.953 | 1.906e-6 | 2.702e-6 | 4.239e-8 | 1.200e-6 | 9 | 20 |
+| Ring | Gear | 1e-4 | 1000 | 12000 | 1.000 | 4.998e-7 | 1.227e-6 | 6.661e-16 | 6.977e-7 | 10 | 20 |
+| Ring | Gear | 1e-3 | 1 | 12000 | 1.000 | 4.998e-7 | 1.227e-6 | 6.661e-16 | 6.977e-7 | 0 | 0 |
 
 ## Baseline limitations before the startup check
 

@@ -877,6 +877,18 @@ targets at most `reltol × τ` for the first step and for backward Euler, or
 remaining excursion drops to `reltol²` of its initial size, the extra limit
 expires. Settled states skip it.
 
+For [step counts](spice-core/tests/transient_step_counts.rs), pass a mutable
+`TransientStepCounts::default()` to `TransientAnalysis::visit_window_with_counts`
+immediately before the visitor. It resets the counts on entry. Full intervals
+include integration before the saved window and exclude the initial bias.
+`attempted` counts all full trials, `accepted` counts committed intervals,
+and `rejected()` gives the difference. A callback that cancels or fails still
+sees a committed sample. A failed solve before commitment counts as rejected.
+`startup_rejections` identifies the subset caused by the passive error check.
+`estimate_solves` counts every private half-step solve attempted separately.
+An unavailable estimate increments `unavailable_estimates`. The counts
+remain readable after cancellation and errors.
+
 For [several storage elements](spice-core/tests/coupled_startup.rs), the
 adaptive UIC controller checks the first Euler interval against two private
 Euler half steps. It compares capacitor voltages and signed inductor currents

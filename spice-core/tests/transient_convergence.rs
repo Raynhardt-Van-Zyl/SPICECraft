@@ -1,7 +1,7 @@
 //! Opt-in numerical study. Reproduction and equations in benchmarks/transient.md.
 use num_complex::Complex64;
 use spice_core::{
-    analysis::{TransientAnalysis, TransientStartup},
+    analysis::{TransientAnalysis, TransientStartup, TransientStepCounts},
     parser::parse_netlist,
     solver::IntegrationMethod,
 };
@@ -75,12 +75,14 @@ fn measure(case: Case, method: IntegrationMethod, reltol: f64, initial: f64) {
     let mut tick = 1;
     let mut worst = 0_f64;
     let mut interpolation = 0_f64;
+    let mut counts = TransientStepCounts::default();
     let status = run
-        .visit_window(
+        .visit_window_with_counts(
             &circuit,
             0.,
             None,
             TransientStartup::UseInitialConditions,
+            &mut counts,
             |sample| {
                 let t = sample.time;
                 let v = sample.voltages[out];
@@ -119,15 +121,19 @@ fn measure(case: Case, method: IntegrationMethod, reltol: f64, initial: f64) {
 
     assert_eq!(status, ControlFlow::Continue(()));
     assert_eq!(tick, INTERVALS + 1);
+    assert_eq!(counts.accepted, steps);
+    assert_eq!(counts.unavailable_estimates, 0);
     let (last, value, exact) = previous.unwrap();
     assert_eq!(last, STOP);
     let end = (value - exact).abs();
     println!(
         "| {case:?} | {method:?} | {reltol:e} | {} | {steps} | {:.3} | {:.3e} | \
-         {worst:.3e} | {interpolation:.3e} | {end:.3e} |",
+         {worst:.3e} | {interpolation:.3e} | {end:.3e} | {} | {} |",
         initial * 1e9,
         first.0 * 1e9,
         first.1,
+        counts.rejected(),
+        counts.estimate_solves,
     );
 }
 
@@ -136,9 +142,9 @@ fn measure(case: Case, method: IntegrationMethod, reltol: f64, initial: f64) {
 fn transient_convergence() {
     println!(
         "\n| Circuit | Method | reltol | Request (ns) | Steps | First (ns) | \
-         First error (V) | Worst error (V) | Interp (V) | Final error (V) |"
+         First error (V) | Worst error (V) | Interp (V) | Final error (V) | Rejected | Half solves |"
     );
-    println!("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|");
+    println!("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
     for case in [Case::Rc, Case::Rl, Case::Ring, Case::Resonance] {
         for method in [
             IntegrationMethod::BackwardEuler,
