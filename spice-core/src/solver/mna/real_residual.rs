@@ -66,6 +66,10 @@ impl RowResidual {
         // Terms beyond even the subnormal range after scaling are negligible
         // relative to the largest term in this row.
         let term = mantissa * power_of_two(exponent - self.exponent);
+        self.accumulate(term);
+    }
+
+    fn accumulate(&mut self, term: f64) {
         let next = self.sum + term;
         self.correction += if self.sum.abs() >= term.abs() {
             (self.sum - next) + term
@@ -335,8 +339,71 @@ pub(super) fn correction_rhs(
     Some(rhs)
 }
 
+// For ordinary scales we can postpone each row's exact power-of-two shift
+// until after summation. With operand exponents in [-200, 200], products
+// are below 2^402 and multiples of 2^-452 after rounding. Even cancellation
+// preserves that grid. A shift of at most 400 bits leaves ample room for
+// summing a usize-sized row, and the smallest nonzero result is >= 2^-852.
+// Thus the shift commutes with every rounding in the original accumulation.
+fn ordinary_rows(equations: &EquationSystem, solution: &DVector<f64>) -> Option<Vec<RowResidual>> {
+    // This range also excludes the zero/subnormal and nonfinite exponent fields.
+    let exponent = |value: f64| ((value.abs().to_bits() >> 52) as i32) - 1023;
+    let bounded = |value: f64| (-200..=200).contains(&exponent(value));
+    let n = equations.num_nodes;
+    let x = solution.as_slice();
+    if equations.rhs.len() != n || x.len() != n || x.iter().any(|&v| v != 0.0 && !bounded(v)) {
+        return None;
+    }
+
+    let mut rows = vec![RowResidual::default(); n];
+    for (row, &rhs) in rows.iter_mut().zip(equations.rhs.iter()) {
+        if rhs != 0.0 {
+            if !bounded(rhs) {
+                return None;
+            }
+            row.exponent = exponent(rhs);
+            row.sum = rhs;
+            row.magnitude = rhs.abs();
+        }
+    }
+    for (i, j, coefficient) in equations.sparse_entries() {
+        let row = rows.get_mut(i)?;
+        let value = *x.get(j)?;
+        if coefficient != 0.0 {
+            if !bounded(coefficient) {
+                return None;
+            }
+            if value != 0.0 {
+                row.exponent = row.exponent.max(exponent(coefficient) + exponent(value));
+                row.accumulate(-coefficient * value);
+            }
+        }
+    }
+    for row in &mut rows {
+        if row.exponent != i32::MIN {
+            let scale = f64::from_bits(((1023 - row.exponent) as u64) << 52);
+            row.sum *= scale;
+            row.correction *= scale;
+            row.magnitude *= scale;
+        }
+    }
+    Some(rows)
+}
+
+fn verification_rows(
+    equations: &EquationSystem,
+    solution: &DVector<f64>,
+) -> Result<Vec<RowResidual>> {
+    // Extreme values and malformed inputs retain the full-range arithmetic
+    // and diagnostic ordering. Refinement always uses its own sorted pass.
+    match ordinary_rows(equations, solution) {
+        Some(rows) => Ok(rows),
+        None => residual_rows(equations, solution, equations.sparse_entries()),
+    }
+}
+
 fn verify(equations: &EquationSystem, solution: &DVector<f64>) -> Result<()> {
-    let rows = residual_rows(equations, solution, equations.sparse_entries())?;
+    let rows = verification_rows(equations, solution)?;
     // Both sides of |b - Ax| <= tolerance * (|b| + sum |A_ij x_j|) have
     // been divided by the same power of two in each row.
     if let Some(row) = rows.iter().position(|row| !row.is_small()) {
@@ -441,6 +508,9 @@ fn verify_ac(equations: &impl AcSystem, solution: &DVector<Complex64>) -> Result
 
 #[cfg(test)]
 mod ac_parity;
+
+#[cfg(test)]
+mod real_parity;
 
 #[cfg(test)]
 mod tests {
