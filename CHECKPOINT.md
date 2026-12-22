@@ -1,19 +1,24 @@
 # SPICECraft engine checkpoint
 
-The [v0.0.1 release](https://github.com/Raynhardt-Van-Zyl/SPICECraft/releases/tag/v0.0.1)
-includes the branch-current measurements milestone. The verification baseline
-below was recorded at [5607cdc](https://github.com/Raynhardt-Van-Zyl/SPICECraft/commit/5607cdc7868cc84a9961601ff09570b938061a32)
-on `work/kernel-reliability`. Continue from `main` or check out the `v0.0.1`
-tag to reproduce the release exactly.
+The [integration preview](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/70)
+contains the combined engine work. Use it to continue development.
+The [roadmap tracker](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/31)
+links each review and milestone. The [v0.0.1 tag](https://github.com/Raynhardt-Van-Zyl/SPICECraft/releases/tag/v0.0.1)
+reproduces the earlier release. The crate version still reads 0.0.1 on
+the preview, so record the Git commit with any measurement.
 
 ## Resume from a fresh checkout
 
 ```sh
-git clone --branch main https://github.com/Raynhardt-Van-Zyl/SPICECraft.git
+git clone --branch integration/roadmap-preview https://github.com/Raynhardt-Van-Zyl/SPICECraft.git
 cd SPICECraft
-git merge-base --is-ancestor 5607cdc7868cc84a9961601ff09570b938061a32 HEAD
 git status -sb
-cargo run --locked --quiet --bin spicecraft -- spice-core/examples/sensor_charge.cir
+git log -8 --oneline --first-parent
+git rev-parse HEAD
+cargo build --locked --release --bin spicecraft
+target/release/spicecraft --strict --workers 4 spice-core/examples/sensor_charge.cir
+python3 benchmarks/sweeps.py --smoke
+python3 workflows/rc_lowpass/rc_lowpass.py --workers 4 --svg target/rc-lowpass.svg
 ```
 
 In an existing checkout, inspect local changes and any newer commits first.
@@ -21,7 +26,44 @@ The sensor example should return 2 mA peak, 500 µs at 1 mA, 1 V at that
 crossing and 1 µC total charge. The [RL example](spice-core/examples/rl_impedance.cir)
 should return 118.101 Ω at 1 kHz.
 
-## Where the work stands
+## Verified integration checkpoint
+
+At [206970b](https://github.com/Raynhardt-Van-Zyl/SPICECraft/tree/206970ba9b89df30c1f9ce6f293838051c5f9bf2)
+the complete local run passed 1,296 ordinary checks including doctests
+and 127 ngspice tests with 2,810 scalar comparisons. The 31 bundled decks
+produced identical CSV under default settings, strict serial execution and
+strict execution with four workers. The Python RC client reproduced the
+[checked response plot](workflows/rc_lowpass/response.svg) with one and four
+workers. The counts here describe that commit. Use [NGSPICE.md](NGSPICE.md)
+for current reference totals.
+
+To isolate an experiment in an existing clone, start with a clean worktree.
+
+```sh
+git fetch origin
+git worktree add -b experiment/my-change ../spicecraft-experiment origin/integration/roadmap-preview
+cd ../spicecraft-experiment
+git log --first-parent --oneline -8
+```
+
+### What to check when extending the preview
+
+| Area | Current boundary | Next evidence |
+| --- | --- | --- |
+| [Strict import](DIALECT.md) | Opt in with `--strict`. The versioned matrix lists the qualified construct and rejection cases. | Add a runnable deck to the matrix when changing model or hierarchy behavior. Compare typed and text input. |
+| [Sparse AC](benchmarks/ac_layout.md) | The caller builds a plan once for eligible circuits. Workers share columns and symbolic analysis, with private numeric state. Custom stamps stay on the caller. | Compare fresh, compiled and parallel phasors and branch currents, including DC where active entries disappear. Profile factor fill separately from temporary workspace. |
+| [DC and transfer](ANALYSES.md#dc-operating-point-and-sweeps) | Reuse factors only when the matrix stays fixed. Limited MOS continuation checks both nonlinear current balance and signed constraints. | Keep cold-solve, singularity and source-restoration tests alongside optimizations. |
+| [Transient integration](ANALYSES.md#transient-and-spectral-analyses) | Breakpoints, damped drives and some single-storage UIC decks have specific step limits. | Qualify general local error rejection and rollback with coupled storage and stiff switching. |
+| [Ordered outputs](ANALYSES.md#sweep-workers) | AC and transient visitors can stop early. Previous callbacks remain observable on cancellation or error. | Check long sweeps for memory growth, partial output and deterministic failure order. |
+
+The preview includes merge-specific wiring in
+[adeaf61](https://github.com/Raynhardt-Van-Zyl/SPICECraft/commit/adeaf61)
+and [f875108](https://github.com/Raynhardt-Van-Zyl/SPICECraft/commit/f875108).
+When porting the solver changes separately, preserve both per-slot sparse
+reuse and shared immutable AC plans. Recheck the combined branch before
+publishing performance numbers.
+
+## Release baseline and measurement conventions
 
 - The Rust workspace contains the standalone engine in `spice-core`. Read
   [CONTRIBUTING.md](CONTRIBUTING.md) for checks and [ANALYSES.md](ANALYSES.md)
@@ -29,7 +71,7 @@ should return 118.101 Ω at 1 kHz.
 - Recent work covered solver refinement, nonlinear startup and stored
   charge, temperature and parameter sweeps, JFET bias, MOS1 junctions,
   differential and current transfer and sensitivity reports.
-- The last four engine commits added and verified `.MEAS` current probes.
+- The v0.0.1 release included `.MEAS` current probes.
   [Report dispatch](spice-core/src/engine/reports.rs) runs one analysis.
   [BranchTraces](spice-core/src/analysis/measure/branches.rs) retains requested
   branches at accepted DC and transient samples. Plain DC and transient
@@ -88,7 +130,7 @@ the 1 µΩ series resistance of a scalar voltage source and expose its
 signed current in DC and transient analysis. AC supports the branch
 for stationary expressions. Time-only sources keep their passive AC stamp.
 
-## Verification baseline
+## Reproduce the checks
 
 At `5607cdc`, 1,160 regular tests, 120 ngspice tests covering 2,772 scalar
 comparisons and 31 release CLI decks passed. Formatting, strict Clippy,
@@ -104,14 +146,17 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --all-targets --no-fail-fast
 cargo test --locked --workspace --doc
 RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --workspace
-cargo test --locked --test ngspice_reference -- --ignored --nocapture --test-threads=1
+log="${CARGO_TARGET_DIR:-target}/reference.log"
+cargo test --locked --test ngspice_reference -- --ignored --nocapture --test-threads=1 > "$log" 2>&1
+python3 scripts/reference_counts.py "$log"
 for example in dc_operating_point diode_temperature ac_response transient_step
 do
     cargo run --locked --quiet --example "$example"
 done
 cargo build --locked --release --bin spicecraft
-for deck in spice-core/examples/*.cir
-do
-    "${CARGO_TARGET_DIR:-target}/release/spicecraft" "$deck" > /dev/null
-done
+binary="${CARGO_TARGET_DIR:-target}/release/spicecraft"
+python3 scripts/check_examples.py "$binary"
+python3 benchmarks/sweeps.py --smoke "$binary"
+python3 -B -m unittest discover -s workflows/rc_lowpass
+python3 workflows/rc_lowpass/rc_lowpass.py --binary "$binary" --workers 4
 ```
