@@ -1,8 +1,9 @@
 //! Run one SPICECraft netlist and stream its inferred analysis as CSV.
 use spice_core::{
-    analysis::SweepExecutor,
+    analysis::{dc::voltage_source_loop, SweepExecutor},
     engine::{AnalysisRequest, SimulationSession},
     export::{write_ac_probe_csv, write_csv},
+    SpicError,
 };
 use std::{
     env,
@@ -126,6 +127,16 @@ fn worker_count(arg: &OsStr) -> Option<usize> {
         .filter(|n| (1..=SweepExecutor::MAX_WORKERS).contains(n))
 }
 
+fn topology_error(session: &SimulationSession, problem: io::Error) -> io::Error {
+    let Some(path) = voltage_source_loop(session.circuit()) else {
+        return problem;
+    };
+    io::Error::other(format!(
+        "{problem}. Ideal voltage-source loop {path} (+ follows positive to negative). \
+         Check polarities, remove redundant sources or model the actual series impedance."
+    ))
+}
+
 fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
     let (text, source_name) = if request.input == "-" {
         let mut text = String::new();
@@ -144,7 +155,10 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
     }
     .map_err(io::Error::other)?;
     if session.circuit().node_count() <= 1 {
-        return Err(io::Error::other("netlist has no non-ground nodes"));
+        return Err(topology_error(
+            &session,
+            io::Error::other("netlist has no non-ground nodes"),
+        ));
     }
     if session.control_block().is_some() {
         return Err(io::Error::other(
@@ -159,6 +173,9 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
     }
     let output = session
         .run(AnalysisRequest::Infer)
-        .map_err(io::Error::other)?;
+        .map_err(|error| match error {
+            SpicError::SingularMatrix => topology_error(&session, io::Error::other(error)),
+            _ => io::Error::other(error),
+        })?;
     write_csv(writer, &output)
 }
