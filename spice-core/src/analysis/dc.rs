@@ -215,14 +215,47 @@ impl DCAnalysis {
             .solve_held(circuit, state.clone(), &mut stamp)
             .and_then(|held| self.settle_latches(circuit, held, &mut stamp));
         // A state that the controls rule out can leave the circuit without
-        // a solution. Let the switches follow each iterate then, choosing
-        // the initial state again whenever a control lies inside its band.
+        // a solution.
         match settled {
             Err(e @ (SpicError::ConvergenceFailed { .. } | SpicError::SingularMatrix)) => self
-                .solve_released(circuit, state, Some(&latches), stamp)
-                .map_err(|_| e),
+                .settle_released(circuit, &latches, state, stamp)
+                .ok_or(e),
             settled => settled,
         }
+    }
+
+    /// Leave an initial state without a solution. Newton iterates select
+    /// states that have one, but may overshoot a band on the way. Undo each
+    /// change that the circuit can do without, then settle as usual.
+    fn settle_released(
+        &self,
+        circuit: &Circuit,
+        latches: &Latches<'_>,
+        initial: ElementState,
+        mut stamp: impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
+    ) -> Option<(DVector<f64>, ElementState)> {
+        let first = latches.held(&initial);
+        let mut solved = self
+            .solve_released(circuit, initial.clone(), Some(latches), &mut stamp)
+            .ok()?;
+        let mut states = latches.held(&solved.1);
+        for i in 0..states.len() {
+            if states[i] == first[i] {
+                continue;
+            }
+            let mut trial = states.clone();
+            trial[i] = first[i];
+            if trial == first {
+                continue;
+            }
+            let mut start = initial.clone();
+            latches.set(&mut start, &trial);
+            if let Ok(bias) = self.solve_held(circuit, start, &mut stamp) {
+                solved = bias;
+                states = trial;
+            }
+        }
+        self.settle_latches(circuit, solved, stamp).ok()
     }
 
     /// Move each hysteretic switch to the state its control selects and
@@ -268,8 +301,8 @@ impl DCAnalysis {
         self.solve_released(circuit, state, None, stamp)
     }
 
-    // With `released` latches, convergence also requires that no switch
-    // changed after the last solve.
+    // Released latches follow every iterate, and convergence also requires
+    // that none of them changed after the last solve.
     fn solve_released(
         &self,
         circuit: &Circuit,
@@ -303,7 +336,6 @@ impl DCAnalysis {
         };
         let mut previous: Option<DVector<f64>> = None;
         let mut reverse_limited = false;
-        let initial = released.map(|latches| latches.held(&state));
 
         for iteration in 0..self.newton.max_iterations {
             let mut mna = stamp(&state, previous.as_ref())?;
@@ -348,9 +380,10 @@ impl DCAnalysis {
                         }
                     }
                 }
-                if let Some((latches, initial)) = released.zip(initial.as_ref()) {
-                    let states = latches.select(&next, initial);
-                    switched |= states != latches.held(&state);
+                if let Some(latches) = released {
+                    let held = latches.held(&state);
+                    let states = latches.select(&next, &held);
+                    switched |= states != held;
                     latches.set(&mut state, &states);
                 }
                 state.node_voltages = next.node_voltages;

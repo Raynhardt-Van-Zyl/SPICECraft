@@ -639,6 +639,36 @@ fn an_impossible_initial_state_does_not_block_the_bias() {
 }
 
 #[test]
+fn a_switch_leaves_an_impossible_state_and_then_holds_inside_its_band() {
+    // The open lockout leaves the follower without a supply. Closing it
+    // loads Rs, which moves the 5 V control into the band around 4 V.
+    let lockout = "Vdd p 0 5\nRs p s 1k\nS1 s x s 0 M @\nRc x cc 100\nRb cc b 100k\nQ1 cc b e Q\n\
+                   Ie e 0 1m\n.model Q NPN(IS=1e-15 BF=100)\n.model M SW(RON=1 VT=4 VH=.5)\n";
+    // An independent switch settles by itself, whatever the other does:
+    // closed through its own feedback, or held open inside its band.
+    let feedback = "Vp q 0 1\nR1 q a 1k\nS2 a d a 0 N\nR2 d 0 1.5k\n\
+                    .model N SW(RON=1 ROFF=1G VT=.6 VH=.2)\n";
+    let open = "Vp q 0 1\nR1 q a 1k\nS2 a 0 q 0 N\n.model N SW(RON=1 ROFF=1G VT=1 VH=.2)\n";
+    for flag in ["", "ON"] {
+        for (block, expected) in [
+            ("", None),
+            (feedback, Some(1501. / 2501.)),
+            (open, Some(1.)),
+        ] {
+            for deck in [format!("{lockout}{block}"), format!("{block}{lockout}")] {
+                let circuit = parse_netlist(&deck.replace('@', flag)).unwrap();
+                let bias = DCAnalysis::new().run(&circuit).unwrap();
+                assert!((bias[node(&circuit, "s")] - 4.).abs() < 1e-5, "{deck}");
+                if let Some(expected) = expected {
+                    let a = bias[node(&circuit, "a")];
+                    assert!((a - expected).abs() < 1e-5, "{a} in {deck}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn decimal_limits_hold_even_if_their_sum_rounds() {
     for (threshold, width) in [(0.7, 0.1), (0.8, 0.1), (0.3, 0.1), (1.1, 0.2), (2.3, 0.4)] {
         let limit = |sign: f64| format!("{:.1}", threshold + sign * width);
