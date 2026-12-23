@@ -54,6 +54,9 @@ impl SubcircuitAssembler<'_, '_> {
             .map(String::as_str)
             .collect::<Vec<_>>();
 
+        if let Some(signal) = BehavioralSignal::polynomial(&fields, self.params) {
+            return self.add_polynomial(scope, &name, &fields, signal?);
+        }
         match element.kind {
             SubcircuitBodyKind::Passive(kind) => {
                 let [node_p, node_n] = self.bind_nodes(scope, [fields[1], fields[2]]);
@@ -200,6 +203,26 @@ impl SubcircuitAssembler<'_, '_> {
                 )));
             }
         }
+        Ok(())
+    }
+
+    fn add_polynomial(
+        &mut self,
+        scope: &mut InstanceScope,
+        name: &str,
+        fields: &[&str],
+        mut signal: BehavioralSignal,
+    ) -> Result<()> {
+        let nodes = self.bind_nodes(scope, [fields[1], fields[2]]);
+        for branch in signal.branches() {
+            scope.control_branch(&branch, name)?;
+        }
+        let branch_prefix = scope.element_name("");
+        signal.bind_references(
+            |node| scope.node_name(node),
+            |branch| format!("{branch_prefix}{branch}"),
+        );
+        signal.add_to_circuit(name, nodes, self.params, self.circuit);
         Ok(())
     }
 

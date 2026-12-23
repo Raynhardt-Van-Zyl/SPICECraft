@@ -5,6 +5,7 @@ use crate::{
         Circuit,
     },
     expression::{parse_behavioral_checked, EvalContext, Expr},
+    parser::NetlistParser,
     Result, SpicError,
 };
 use std::collections::HashMap;
@@ -20,6 +21,12 @@ pub(super) fn assemble_behavioral_source(
             "behavioral source requires two nodes and a value".to_string(),
         ));
     };
+    if let Some(signal) = BehavioralSignal::polynomial(parts, params) {
+        let node_p = nodes::get_or_create_node(positive, node_map, circuit);
+        let node_n = nodes::get_or_create_node(negative, node_map, circuit);
+        signal?.add_to_circuit(name, [node_p, node_n], params, circuit);
+        return Ok(());
+    }
     let signal = BehavioralSignal::parse(spec, params).map_err(|error| match error {
         SpicError::Parse(message) => {
             SpicError::Parse(format!("behavioral source '{name}': {message}"))
@@ -40,6 +47,21 @@ pub(in crate::netlist) enum BehavioralSignal {
 }
 
 impl BehavioralSignal {
+    /// Read a `POLY(n)` form of an E, F, G or H card.
+    pub(in crate::netlist) fn polynomial(
+        fields: &[&str],
+        params: &HashMap<String, f64>,
+    ) -> Option<Result<Self>> {
+        let source = NetlistParser::polynomial_source(fields, params)?;
+        Some(source.map(|(is_current, value)| {
+            if is_current {
+                Self::Current(value)
+            } else {
+                Self::Voltage(value)
+            }
+        }))
+    }
+
     pub(in crate::netlist) fn parse(parts: &[&str], params: &HashMap<String, f64>) -> Result<Self> {
         let spec = parts.join(" ");
         let spec = spec
@@ -110,6 +132,21 @@ impl BehavioralSignal {
             }
             Self::Dc(_) => {}
         }
+    }
+
+    /// Names of the branches whose current sets the signal.
+    pub(super) fn branches(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        if let Self::Voltage(expression) | Self::Current(expression) = self {
+            expression.clone().bind_circuit_references(
+                &mut |node| node.to_string(),
+                &mut |branch| {
+                    names.push(branch.to_string());
+                    branch.to_string()
+                },
+            );
+        }
+        names
     }
 
     pub(super) fn add_to_circuit(

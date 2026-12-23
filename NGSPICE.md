@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 139 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,012 scalar
+The 140 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,032 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -59,6 +59,7 @@ control commands or output conventions.
 | Current-controlled switch and F source sensing either direction, output and mirrored voltage | Larger of 20 nV and 1e−8 relative |
 | Switches with a hold band, `.DC` control sweeps in both directions, and an `ON` flag at five controls | 10 nV absolute |
 | Switches in two subcircuit instances, `.DC` control sweeps in both directions | 20 nV absolute |
+| Linear `POLY(n)` forms of E, F, G and H sources in a subcircuit, five-point `.DC` sweep | 50 nV absolute |
 | Off switch with the default `ROFF`, both control types | 1 nV absolute, with the 1 pS node shunt accounted for |
 | CMOS follower at 13 inputs from 0.5 to 3.5 V, 52 node voltages | 0.1 µV absolute |
 | Operational amplifier macromodel as a follower, nine node voltages | 1 µV absolute |

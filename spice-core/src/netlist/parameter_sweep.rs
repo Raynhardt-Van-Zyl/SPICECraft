@@ -416,6 +416,15 @@ impl Bindings {
                     parameter_names(expression, &mut bindings.targets);
                     bindings.behavioral.push((index, signal));
                 }
+                (_, ComponentPayload::Raw) if NetlistParser::is_polynomial(&fields) => {
+                    let signal = BehavioralSignal::polynomial(&fields, &context.params)
+                        .ok_or_else(unsupported)?
+                        .map_err(|error| format!("{}: {error}", unsupported()))?;
+                    let expression = signal_expression(&signal)
+                        .map_err(|error| format!("{}: {error}", unsupported()))?;
+                    parameter_names(expression, &mut bindings.targets);
+                    bindings.behavioral.push((index, signal));
+                }
                 _ => return Err(unsupported()),
             }
         }

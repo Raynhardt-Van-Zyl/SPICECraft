@@ -105,7 +105,7 @@ fn unsupported_document(document: &NetlistDocument) -> SpicError {
     let Some(component) = document
         .components
         .iter()
-        .find(|component| !direct::supports_direct_assembly(&component.kind, &component.payload))
+        .find(|component| !direct::supports_direct_assembly(component, &component.payload))
     else {
         return SpicError::Circuit("netlist contains no components".into());
     };

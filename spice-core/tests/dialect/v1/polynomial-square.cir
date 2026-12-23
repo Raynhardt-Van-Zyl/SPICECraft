@@ -1,0 +1,7 @@
+* A quadratic term is not linear
+V1 a 0 2
+E1 o 0 POLY(1) a 0 0 0 1
+R1 o 0 1k
+.op
+.end
+* REJECT 3 E1 coefficient 3 nonlinear

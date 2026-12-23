@@ -1826,6 +1826,16 @@ evaluate to finite constants using the netlist parameters.
   and 4,096 nodes. Call `Expr::check_limits` for constructed expressions. Cloning and
   destruction are iterative. Match on `&expr` when binding owned fields because `Expr`
   implements `Drop`.
+- [Linear `POLY(n)` forms](spice-core/tests/integration_polynomial_sources.rs) of
+  E, F, G and H sources add a constant and one gain per control, at the top level and
+  in subcircuits. `E1 out 0 POLY(2) a 0 b 0 1 10 -5` gives
+  `1 + 10 × V(a) − 5 × V(b)`. Missing gains are zero. Coefficients beyond the
+  linear terms must be zero and must not depend on a parameter. A single coefficient
+  with `POLY(1)` is an error, since SPICE2 reads it as the gain and ngspice as the
+  constant. Write the two output nodes without parentheses, and arithmetic in
+  braces. These sources are behavioral devices and share the limits of
+  [behavioral expressions](README.md#subcircuits), including the 1 µΩ output
+  resistance of E and H.
 - [Nested E, G, F and H sources](spice-core/tests/integration_subcircuit_controlled.rs)
   bind their terminals in the local instance. F and H can sense [local V, E, H
   or voltage-output B branches](spice-core/tests/integration_subcircuit_branches.rs)
