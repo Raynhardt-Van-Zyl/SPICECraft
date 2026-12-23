@@ -177,6 +177,7 @@ pub(in crate::parser) fn prepare(
     let mut definitions: HashMap<String, Declared> = HashMap::new();
     let mut devices = Vec::new();
     let mut device_names = HashMap::new();
+    let mut analysis: Option<(&str, usize)> = None;
     for (index, (raw, location)) in lines.iter().zip(&locations).enumerate() {
         let text = raw.split_once(';').map_or(raw.as_ref(), |(s, _)| s);
         let mut parts = text.split_whitespace();
@@ -273,7 +274,18 @@ pub(in crate::parser) fn prepare(
                     text.trim()
                 )));
             }
-            _ if !keyword.starts_with("..") && NetlistParser::is_analysis_directive(name) => {}
+            _ if !keyword.starts_with("..") && NetlistParser::is_analysis_directive(name) => {
+                // These cards belong to another analysis. Only one of the
+                // others would run.
+                if !matches!(keyword.as_str(), ".STEP" | ".MEAS" | ".MEASURE" | ".FOUR") {
+                    if let Some((first, line)) = analysis.replace((name, location.first)) {
+                        return Err(card.error(format!(
+                            "only one analysis can run, '{name}' follows '{first}' {}",
+                            sources.reference(line, location.first)
+                        )));
+                    }
+                }
+            }
             _ => return Err(card.error(format!("unsupported directive '{name}' in strict mode"))),
         }
     }
@@ -377,14 +389,20 @@ fn review_instance_models(document: &NetlistDocument) -> Result<()> {
         if component.kind != ComponentKind::SubcircuitInstance {
             continue;
         }
-        let mut reviewed = None;
+        // Keep the last models alive. A freed list can give its address to the
+        // models of the next call, which would then look reviewed.
+        let mut reviewed: Option<Rc<_>> = None;
         library.expand_instance(component, &mut parameters, &mut names, |scope, _, _| {
             let Some(models) = scope.models.clone() else {
                 return Ok(());
             };
-            if reviewed.replace(Rc::as_ptr(&models)) == Some(Rc::as_ptr(&models)) {
+            if reviewed
+                .as_ref()
+                .is_some_and(|last| Rc::ptr_eq(last, &models))
+            {
                 return Ok(());
             }
+            reviewed = Some(Rc::clone(&models));
             for model in models.iter() {
                 if let Err((_, reason)) = model_fields::validate(&model.kind, &model.parameters) {
                     return Err(SpicError::Parse(format!(

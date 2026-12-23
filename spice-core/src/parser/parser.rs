@@ -46,6 +46,18 @@ impl<'a> NetlistParser<'a> {
             .map_err(|message| crate::SpicError::Parse(message.clone()))
     }
 
+    /// One-based line of the input on which a card starts.
+    fn physical_line(&self, card: usize) -> usize {
+        let mut first = 0;
+        // The input was split without an error before.
+        let _ = lines::located_lines(self.input, |index, start, line| {
+            if index == card && start == 0 {
+                first = line;
+            }
+        });
+        first
+    }
+
     // Share the title decision with the legacy assembler and its source prepasses.
     pub(crate) fn title_and_body(
         &self,

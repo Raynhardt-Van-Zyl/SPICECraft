@@ -198,7 +198,7 @@ fn duplicate_targets_invalid_controls_and_bad_ranges_fail_without_mutation() {
         range("missing", 1., 2., 1.),
         range("C1", 1., 2., 1.),
         range("E1", 1., 2., 1.),
-        range("R1", 1000., -1., -600.),
+        range("R1", 1000., -1000., -500.),
         range("TEMP", 27., -274., -200.),
         range("I1", 0., 1., 0.),
         range("I1", 0., 1., -1.),
