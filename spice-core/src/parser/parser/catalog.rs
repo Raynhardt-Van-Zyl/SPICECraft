@@ -1,8 +1,12 @@
 use super::types::*;
 use super::{ControlBlock, NetlistParser};
-use crate::netlist::{ModelSpec, SubcircuitSpec};
+use crate::expression::EvalContext;
+use crate::netlist::{
+    subcircuit::parameters::{Definition, HEADER},
+    ModelSpec, SubcircuitSpec,
+};
 use crate::{Result, SpicError};
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 
 pub(crate) struct NetlistCatalog {
     pub(crate) params: HashMap<String, f64>,
@@ -119,11 +123,9 @@ impl<'a> NetlistParser<'a> {
             }
 
             if keyword == Some(".PARAM") {
-                if in_subckt {
-                    return Err(SpicError::Parse(format!(
-                        "subcircuit '{current_subckt_name}' uses a local .PARAM directive. \
-                         Only global parameters are supported."
-                    )));
+                if in_subckt && !in_control {
+                    subcircuit_lines.push(trimmed.to_string());
+                    continue;
                 }
                 let operands = Self::parse_param_line(trimmed, &mut params)?;
                 if let Ok(declarations) = &mut parameter_declarations {
@@ -243,8 +245,13 @@ impl<'a> NetlistParser<'a> {
                 if parts.len() >= 2 {
                     in_subckt = true;
                     current_subckt_name = parts[1].to_string();
-                    current_subckt_nodes = parts[2..].iter().map(|s| s.to_string()).collect();
+                    let (ports, defaults) = parts[2..].split_at(Self::port_count(&parts[2..]));
+                    current_subckt_nodes = ports.iter().map(|s| s.to_string()).collect();
                     subcircuit_lines.clear();
+                    if !defaults.is_empty() {
+                        let defaults = strip_params_keyword(&defaults.join(" ")).to_owned();
+                        subcircuit_lines.push(format!("{HEADER} {defaults}"));
+                    }
                 }
                 continue;
             }
@@ -283,9 +290,25 @@ impl<'a> NetlistParser<'a> {
         // Resolve once for both the typed and source assembly paths.
         // Keep source order through review so strict diagnostics can recover
         // the original card, including continuation lines, in any scope.
+        // Give a local model the default values of its own definition.
+        let context = |params| EvalContext {
+            params,
+            ..EvalContext::default()
+        };
+        let globals = context(params.clone());
+        let mut locals = HashMap::new();
+        for index in model_lines.iter().filter_map(|&(_, scope)| scope) {
+            if let (Some(spec), Entry::Vacant(entry)) =
+                (subcircuit_defs.get(index), locals.entry(index))
+            {
+                entry.insert(context(Definition::new(spec)?.nominal(&params)));
+            }
+        }
         let parsed = Self::parse_models(
-            model_lines.iter().map(|&(line, _)| line),
-            &params,
+            model_lines.iter().map(|&(line, scope)| {
+                let local = scope.and_then(|index| locals.get(&index));
+                (line, local.unwrap_or(&globals))
+            }),
             review_model,
         )?;
         let models = if model_lines.iter().all(|(_, scope)| scope.is_none()) {
@@ -350,6 +373,15 @@ impl<'a> NetlistParser<'a> {
             incompatible_step_analysis,
             malformed_analysis,
         })
+    }
+}
+
+/// Remove the optional `PARAMS:` before the assignments of a `.SUBCKT` or
+/// X card.
+pub(crate) fn strip_params_keyword(text: &str) -> &str {
+    match text.split_once(':') {
+        Some((keyword, rest)) if keyword.trim().eq_ignore_ascii_case("PARAMS") => rest.trim(),
+        _ => text,
     }
 }
 

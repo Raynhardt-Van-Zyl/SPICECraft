@@ -5,7 +5,9 @@ use crate::circuit::elements::{
     LosslessTransmissionLine, Mosfet, Resistor, BJT, CCCS, CCVS, VCCS, VCVS,
 };
 use crate::circuit::{Circuit, CurrentControlledSwitch, VoltageControlledSwitch};
-use crate::netlist::{NetlistDocument, SubcircuitPassiveKind as PassiveKind};
+use crate::netlist::{
+    subcircuit::parameters::is_declaration, NetlistDocument, SubcircuitPassiveKind as PassiveKind,
+};
 use crate::parser::parser::catalog::NetlistCatalog;
 use crate::parser::parser::types::*;
 use crate::parser::{NetlistParser, ParsedNetlist};
@@ -29,6 +31,15 @@ impl<'a> NetlistParser<'a> {
         if let Some(definition) = subcircuit_defs.iter().find(|def| !def.models.is_empty()) {
             return Err(crate::SpicError::Circuit(format!(
                 "legacy assembly cannot preserve local models in subcircuit '{}'",
+                definition.name
+            )));
+        }
+        let mut declarations = subcircuit_defs
+            .iter()
+            .filter(|def| def.body.iter().any(is_declaration));
+        if let Some(definition) = declarations.next() {
+            return Err(crate::SpicError::Circuit(format!(
+                "legacy assembly cannot bind the parameters of subcircuit '{}'",
                 definition.name
             )));
         }

@@ -1,5 +1,5 @@
 use super::{EvalContext, Expr};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum CircuitReference<'a> {
@@ -142,6 +142,16 @@ pub(crate) fn uses_circuit_references(expression: &Expr) -> bool {
         Expr::VoltageAt(_) | Expr::CurrentAt(_) => true,
         Expr::Func(name, _) if is_reference_function(name) => true,
         _ => expression.children().any(uses_circuit_references),
+    }
+}
+
+/// Test for a parameter by its uppercase name.
+pub(crate) fn uses_parameter(expression: &Expr, names: &HashSet<String>) -> bool {
+    match expression {
+        Expr::Parameter(name) | Expr::Var(name) => names.contains(&name.to_uppercase()),
+        _ => expression
+            .children()
+            .any(|child| uses_parameter(child, names)),
     }
 }
 

@@ -330,10 +330,10 @@ fn component_pins(kind: &ComponentKind, fields: &[&str]) -> Vec<String> {
         kind => kind.pin_count_hint(),
     };
     if pin_count == usize::MAX {
-        fields
+        let operands = fields.get(1..).unwrap_or_default();
+        operands
             .iter()
-            .skip(1)
-            .take(fields.len().saturating_sub(2))
+            .take(NetlistParser::port_count(operands).saturating_sub(1))
             .map(|field| field.to_string())
             .collect()
     } else {

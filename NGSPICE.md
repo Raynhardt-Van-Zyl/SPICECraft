@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 141 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,050 scalar
+The 142 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,064 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -935,3 +935,9 @@ Each circuit also has a check independent of ngspice.
 
 These thresholds apply to the specified fixtures. A passing run only checks the
 quantities and operating points in the table.
+
+## Subcircuit parameters
+
+Two [amplifier stages](spice-core/tests/ngspice_reference/subcircuit_parameters.rs)
+share one parameterized definition with a local transistor model and a nested bias cell.
+Six DC voltages must agree within 5 µV, and the output from 100 Hz to 100 kHz within 10 ppm.

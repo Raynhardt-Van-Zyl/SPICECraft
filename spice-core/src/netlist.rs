@@ -327,6 +327,8 @@ pub struct SubcircuitSpec {
     /// Models declared here shadow globals within this definition only.
     /// An instance calling another definition passes only its pins.
     pub models: Vec<ModelSpec>,
+    /// Devices, calls and parameter declarations. A `PARAMS:` card holds
+    /// the defaults of the `.SUBCKT` card, which calls can replace.
     pub body: Vec<SubcircuitBodySpec>,
 }
 

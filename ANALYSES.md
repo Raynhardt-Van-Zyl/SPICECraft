@@ -101,6 +101,40 @@ gives 5.140889 V, the same as one file with the parts pasted in.
 `.LIB` sections, conditional cards and `.CONTROL` remain unsupported inside
 supplied texts. The compatibility parser ignores includes as before.
 
+### Subcircuit parameters
+
+A definition can have parameters with default values, and a call can
+replace them:
+
+```spice
+.param load=1k
+X1 in out divider PARAMS: top={2*load}
+.subckt divider p n PARAMS: top=1k ratio=3
+.param bottom={ratio*top}
+R1 p n {top}
+R2 n 0 {bottom}
+.ends
+```
+
+`PARAMS:` is optional on both cards. The scope rules match ngspice 44.2:
+
+- A call evaluates its values with the names of the caller. Here `top` is
+  2 kΩ and `bottom` 6 kΩ.
+- Defaults, `.PARAM` cards in the definition, local models and devices see
+  the names of the definition first, then those of the caller, then the
+  global ones. So a nested cell also sees the parameters of the cell that
+  calls it.
+- Local `.PARAM` cards may follow the devices that use them.
+
+Stricter than ngspice, a call can set only parameters of the `.SUBCKT` card.
+Without a parameter `M`, a call with `M=2` therefore fails and does not
+multiply the cell. A definition can declare a name only once. A default or
+`.PARAM` that refers to a name declared later, or to itself, fails even if a
+caller has that name. Every parameter needs a default. Strict import checks
+the fields of a local model again with the values of each call. The
+[parameter tests](spice-core/tests/integration_subcircuit_parameters.rs)
+cover these rules. Nested calls can expand to at most 200,000 devices.
+
 ### Subcircuit model scope
 
 Each `.SUBCKT` can declare a local `.MODEL`. A device looks up the model
@@ -117,11 +151,11 @@ its separately defined child uses the global `TC1=.01`, and a sibling
 uses `TC1=.03`. Their voltages are 3, 2 and 4 V respectively. The child
 sees the same model no matter which definition calls it.
 
-A local model may refer to a global scalar parameter declared later.
-Keep the definitions themselves at top level. Local `.PARAM`, parameter
-overrides on calls, physically nested definitions and `.STEP PARAM` over
-hierarchical circuits remain unsupported. A nested call between separate
-definitions is supported.
+A local model may refer to a global scalar parameter declared later, and
+to the [parameters](#subcircuit-parameters) of its own definition.
+Keep the definitions themselves at top level. Physically nested
+definitions and `.STEP PARAM` over hierarchical circuits remain
+unsupported. A nested call between separate definitions is supported.
 
 `S` and `W` switches follow the same scope, with `VH`, `IH` and the `ON` and
 `OFF` flags. Each instance holds its own state. A nested `W` senses a voltage

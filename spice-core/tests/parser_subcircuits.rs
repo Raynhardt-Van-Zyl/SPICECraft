@@ -344,15 +344,18 @@ fn native_assembly_reports_an_unknown_parameter_with_its_instance_path() {
 }
 
 #[test]
-fn parse_refuses_local_parameters_instead_of_overwriting_globals() {
-    let source = ".TITLE Unsupported local parameters\n.PARAM LEVEL=2\nX1 out Driver\n\
-                  .SUBCKT Driver out\n.param LEVEL=7\nB1 out 0 V={LEVEL}\n.ENDS\n";
-    let Err(error) = parse_netlist_document(source) else {
-        panic!("a local parameter must not replace the global LEVEL");
-    };
-    let message = error.to_string();
-    assert!(message.contains("subcircuit 'Driver'"), "{message}");
-    assert!(message.contains("local .PARAM"), "{message}");
+fn local_parameters_do_not_overwrite_globals() {
+    let source = ".TITLE Local parameters\n.PARAM LEVEL=2\nX1 out Driver\n\
+                  .SUBCKT Driver out\n.param LEVEL=7\nB1 out 0 V={LEVEL}\n.ENDS\n\
+                  B2 top 0 V={LEVEL}\n";
+    let document = parse_netlist_document(source).unwrap();
+    assert_eq!(document.parameters.scalars["LEVEL"], 2.);
+    let circuit = assemble_document(&document).unwrap().circuit;
+    let voltages = DCAnalysis::new().run(&circuit).unwrap();
+    for (node, expected) in [("out", 7.), ("top", 2.)] {
+        let actual = voltages[circuit.get_node_index(node).unwrap() - 1];
+        assert!((actual - expected).abs() < 1e-9, "{node}: {actual}");
+    }
 }
 
 #[test]

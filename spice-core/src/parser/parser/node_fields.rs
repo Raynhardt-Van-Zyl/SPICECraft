@@ -29,7 +29,7 @@ fn node_count(fields: &[&str]) -> usize {
         // The substrate is optional. The last field is the model.
         Bjt if fields.len() < 6 => 3,
         // The last field before any parameters names the definition.
-        SubcircuitInstance => port_count(&fields[1..]).saturating_sub(1),
+        SubcircuitInstance => NetlistParser::port_count(&fields[1..]).saturating_sub(1),
         kind => kind.pin_count_hint(),
     }
 }
@@ -69,11 +69,16 @@ pub(crate) fn expression_message(owner: &str, control: &str) -> String {
     format!("unsupported expression '{control}' on '{owner}', use a linear B source")
 }
 
-fn port_count(fields: &[&str]) -> usize {
-    fields
-        .iter()
-        .position(|field| is_parameter(field))
-        .unwrap_or(fields.len())
+impl NetlistParser<'_> {
+    /// Number of fields before the parameters of a `.SUBCKT` or X card.
+    pub(crate) fn port_count(fields: &[impl AsRef<str>]) -> usize {
+        match fields.iter().position(|field| is_parameter(field.as_ref())) {
+            // In `r = 1k` the name is a field of its own.
+            Some(index) if fields[index].as_ref().starts_with('=') => index.saturating_sub(1),
+            Some(index) => index,
+            None => fields.len(),
+        }
+    }
 }
 
 /// Recognize `PARAMS:` or an assignment on a `.SUBCKT` or X card.
@@ -104,7 +109,7 @@ fn grouped_node<'a>(fields: &[&'a str]) -> Option<&'a str> {
 
 /// Return the first grouped port, given the fields after the definition name.
 pub(super) fn grouped_port<'a>(ports: &[&'a str]) -> Option<&'a str> {
-    let ports = &ports[..port_count(ports)];
+    let ports = &ports[..NetlistParser::port_count(ports)];
     ports.iter().copied().find(|field| is_grouped(field))
 }
 
