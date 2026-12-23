@@ -6,32 +6,220 @@ use crate::{
     Result, SpicError,
 };
 
-/// Number of leading fields that must be nodes. A shorter card returns at
-/// most the fields it has, before any check for missing operands.
-fn node_count(fields: &[&str]) -> usize {
+/// Split the grouped nodes of a device card, given its fields. All other
+/// fields stay as they are. Return the first field that cannot be read.
+pub(super) fn split_card<'a>(fields: &[&'a str]) -> std::result::Result<Vec<&'a str>, &'a str> {
     use ComponentKind::*;
-    match ComponentKind::from_designator(fields[0]) {
-        MutualInductor | Unknown(_) => 0,
+    let Some(&name) = fields.first() else {
+        return Ok(Vec::new());
+    };
+    let kind = ComponentKind::from_designator(name);
+    let mut reader = Nodes::new(&fields[1..]);
+    let mut nodes = vec![name];
+    match kind {
+        MutualInductor | Unknown(_) => return Ok(fields.to_vec()),
+        SubcircuitInstance => {
+            // The last field before any parameters names the definition. Its
+            // name may contain a comma, or follow a parenthesis directly.
+            let count = NetlistParser::port_count(&fields[1..]);
+            let Some(&last) = fields[1..=count].last() else {
+                return Ok(fields.to_vec());
+            };
+            let split = if is_balanced(last) {
+                0
+            } else {
+                last.rfind(')').map_or(0, |index| index + 1)
+            };
+            let (ports, definition) = last.split_at(split);
+            if definition.is_empty() {
+                return Err(last);
+            }
+            let mut operands = fields[1..count].to_vec();
+            operands.extend((!ports.is_empty()).then_some(ports));
+            nodes.extend(split_ports(&operands)?);
+            nodes.push(definition);
+            nodes.extend(&fields[count + 1..]);
+            return Ok(nodes);
+        }
         VoltageControlledVoltageSource
         | VoltageControlledCurrentSource
-        | VoltageControlledSwitch
-            if NetlistParser::is_polynomial(fields) || expression_control(fields).is_some() =>
-        {
-            2
+        | VoltageControlledSwitch => {
+            reader.read(2, &mut nodes)?;
+            let mut card = nodes.clone();
+            card.extend(reader.remaining());
+            if NetlistParser::is_polynomial(&card) || expression_control(&card).is_some() {
+                return Ok(card);
+            }
+            reader.read_open(1, &mut nodes)?;
+            if reader.open.is_none() {
+                // `TABLE (s,0) 5` would read as the nodes TABLE and s.
+                reader.finish()?;
+                if reader.rest.starts_with('(') {
+                    return Err(reader.fields[0]);
+                }
+            }
+            reader.read(1, &mut nodes)?;
         }
-        // Without this, `(POLY(1) VS)` names an unknown sense source.
-        CurrentControlledCurrentSource | CurrentControlledVoltageSource
-            if fields.get(3).is_some_and(|field| field.starts_with('(')) =>
-        {
-            3
+        Bjt => {
+            // The substrate is optional. The last field is the model.
+            reader.read_open(3, &mut nodes)?;
+            if reader.open.is_some() && !reader.rest.starts_with(')') {
+                reader.read_open(1, &mut nodes)?;
+                reader.finish()?;
+            } else {
+                reader.finish()?;
+                if nodes.len() == 4 && reader.remaining().len() > 1 {
+                    reader.read(1, &mut nodes)?;
+                }
+            }
         }
-        VoltageControlledSwitch => 4,
-        // The substrate is optional. The last field is the model.
-        Bjt if fields.len() < 6 => 3,
-        // The last field before any parameters names the definition.
-        SubcircuitInstance => NetlistParser::port_count(&fields[1..]).saturating_sub(1),
-        kind => kind.pin_count_hint(),
+        kind => reader.read(kind.pin_count_hint(), &mut nodes)?,
     }
+    nodes.extend(reader.remaining());
+    // Without this, `(POLY(1) VS)` names an unknown sense source.
+    if matches!(
+        ComponentKind::from_designator(name),
+        CurrentControlledCurrentSource | CurrentControlledVoltageSource
+    ) {
+        if let Some(sense) = nodes.get(3).filter(|field| field.starts_with('(')) {
+            return Err(sense);
+        }
+    }
+    Ok(nodes)
+}
+
+/// Split grouped ports. Every field must be a node.
+pub(super) fn split_ports<'a>(fields: &[&'a str]) -> std::result::Result<Vec<&'a str>, &'a str> {
+    let mut nodes = Vec::new();
+    let mut reader = Nodes::new(fields);
+    reader.read(usize::MAX, &mut nodes)?;
+    Ok(nodes)
+}
+
+/// Read nodes such as `a b`, `(a b)`, `a,b` or `(a) (b)` from fields that end
+/// at spaces. Parentheses inside a name must balance, as in `net(1)`.
+struct Nodes<'f, 'a> {
+    fields: &'f [&'a str],
+    /// Unread end of the first field.
+    rest: &'a str,
+    /// The field that opened the current group.
+    open: Option<&'a str>,
+    /// Whether a comma may follow, which only separates two nodes.
+    after_node: bool,
+}
+
+impl<'f, 'a> Nodes<'f, 'a> {
+    fn new(fields: &'f [&'a str]) -> Self {
+        Self {
+            fields,
+            rest: fields.first().copied().unwrap_or_default(),
+            open: None,
+            after_node: false,
+        }
+    }
+
+    fn remaining(&self) -> Vec<&'a str> {
+        let rest = (!self.rest.is_empty()).then_some(self.rest);
+        let next = self.fields.get(1..).unwrap_or_default();
+        rest.into_iter().chain(next.iter().copied()).collect()
+    }
+
+    fn advance(&mut self, length: usize) {
+        self.rest = &self.rest[length..];
+        if self.rest.is_empty() && !self.fields.is_empty() {
+            self.fields = &self.fields[1..];
+            self.rest = self.fields.first().copied().unwrap_or_default();
+        }
+    }
+
+    /// Read up to `count` nodes and the end of their group.
+    fn read(&mut self, count: usize, nodes: &mut Vec<&'a str>) -> std::result::Result<(), &'a str> {
+        self.read_open(count, nodes)?;
+        self.finish()
+    }
+
+    /// Read up to `count` nodes. A card with fewer fields ends early, since a
+    /// later check reports missing operands.
+    fn read_open(
+        &mut self,
+        count: usize,
+        nodes: &mut Vec<&'a str>,
+    ) -> std::result::Result<(), &'a str> {
+        let mut found = 0;
+        while found < count {
+            let Some(&field) = self.fields.first() else {
+                break;
+            };
+            match self.rest.chars().next() {
+                Some('(') if self.open.is_none() => {
+                    self.open = Some(field);
+                    self.after_node = false;
+                    self.advance(1);
+                }
+                Some(')' | ',') => self.separator(field)?,
+                _ => {
+                    let length = name_length(self.rest).ok_or(field)?;
+                    let node = &self.rest[..length];
+                    if self.open.is_some() && node.contains('=') {
+                        return Err(field);
+                    }
+                    nodes.push(node);
+                    self.after_node = true;
+                    self.advance(length);
+                    found += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn separator(&mut self, field: &'a str) -> std::result::Result<(), &'a str> {
+        // This refuses `()`, `(,a)` and `a,,b`.
+        if !self.after_node {
+            return Err(field);
+        }
+        if self.rest.starts_with(',') {
+            self.after_node = false;
+        } else if self.open.take().is_none() {
+            return Err(field);
+        }
+        self.advance(1);
+        Ok(())
+    }
+
+    /// Read the separators after the last node.
+    fn finish(&mut self) -> std::result::Result<(), &'a str> {
+        while self.rest.starts_with([')', ',']) {
+            self.separator(self.fields[0])?;
+        }
+        self.open.map_or(Ok(()), Err)
+    }
+}
+
+/// Length of the node name at the start, or `None` for `a(1`, `net(a,1)` or a
+/// nested group.
+fn name_length(text: &str) -> Option<usize> {
+    let mut depth = 0;
+    for (index, c) in text.char_indices() {
+        match c {
+            '(' if index == 0 => return None,
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            ',' if depth > 0 => return None,
+            ')' | ',' => return Some(index),
+            _ => {}
+        }
+    }
+    (depth == 0).then_some(text.len())
+}
+
+fn is_balanced(field: &str) -> bool {
+    let mut depth = 0;
+    let closed = field.chars().all(|c| {
+        depth += i32::from(c == '(') - i32::from(c == ')');
+        depth >= 0
+    });
+    closed && depth == 0
 }
 
 /// Return the control of an E, G or S card that is an expression instead of
@@ -55,7 +243,7 @@ pub(crate) fn expression_control<'a>(fields: &[&'a str]) -> Option<&'a str> {
     if is_expression(first) {
         return Some(first);
     }
-    if is_grouped(first) {
+    if !is_balanced(first) || first.starts_with('(') || first.contains(',') {
         return None;
     }
     // `TABLE V(a, b) = (0,0)`, but not the comparison in `{if(k == 1, 5, 2)}`.
@@ -89,48 +277,45 @@ pub(super) fn is_parameter(field: &str) -> bool {
             .is_some_and(|(key, _)| key.eq_ignore_ascii_case("PARAMS"))
 }
 
-/// Names such as `net(1)` and `Net-(D1-Pad1)` are common in exported decks.
-fn is_grouped(field: &str) -> bool {
-    let mut depth = 0;
-    for c in field.chars() {
-        depth += i32::from(c == '(') - i32::from(c == ')');
-        if depth < 0 {
-            return true;
-        }
+impl NetlistParser<'_> {
+    /// Fields of a card before any comment, with one node in each field. A
+    /// card that [`split_card`] refuses stays as written.
+    pub(crate) fn split_card_before_comment(line: &str) -> Vec<&str> {
+        let fields = Self::split_line_before_comment(line);
+        split_card(&fields).unwrap_or(fields)
     }
-    depth != 0 || field.starts_with('(') || field.contains(',')
 }
 
-/// Return the first grouped node field of a device card.
-fn grouped_node<'a>(fields: &[&'a str]) -> Option<&'a str> {
-    let nodes = fields.get(1..)?.iter().take(node_count(fields));
-    nodes.copied().find(|field| is_grouped(field))
-}
-
-/// Return the first grouped port, given the fields after the definition name.
-pub(super) fn grouped_port<'a>(ports: &[&'a str]) -> Option<&'a str> {
-    let ports = &ports[..NetlistParser::port_count(ports)];
-    ports.iter().copied().find(|field| is_grouped(field))
-}
-
-/// Find the first field of a device card that cannot be a node. `used` is
-/// false for a card that may belong to a definition without calls.
-pub(super) fn refused<'a>(fields: &[&'a str], used: bool) -> Option<(&'a str, String)> {
-    if let Some(node) = grouped_node(fields) {
-        return Some((node, grouping_message(fields[0], node)));
+/// Read the fields of a device card. A failure returns the field to locate
+/// and a message. `used` is false for a card that may belong to a definition
+/// without calls. ngspice takes the first line of a deck as the title, so a
+/// grouped card there is probably no device.
+pub(super) fn device_fields<'a>(
+    fields: &[&'a str],
+    used: bool,
+    first_line: bool,
+) -> std::result::Result<Vec<&'a str>, (&'a str, String)> {
+    let hint = if first_line { TITLE_HINT } else { "" };
+    let refuse = |field: &'a str| (field, grouping_message(fields[0], field) + hint);
+    let card = split_card(fields).map_err(refuse)?;
+    if first_line && card[..] != *fields {
+        let grouped = fields.iter().zip(&card).find(|(field, node)| field != node);
+        return Err(refuse(grouped.map_or(fields[0], |(field, _)| *field)));
     }
-    let control = expression_control(fields).filter(|_| used)?;
-    Some((control, expression_message(fields[0], control)))
+    match expression_control(&card).filter(|_| used) {
+        Some(control) => Err((control, expression_message(fields[0], control) + hint)),
+        None => Ok(card),
+    }
 }
 
 /// Titles such as `Diode clamp (5 V, 1 A)` also read as device cards.
-pub(super) const TITLE_HINT: &str = " (start a title with .TITLE or '*')";
+const TITLE_HINT: &str = " (start a title with .TITLE or '*')";
 
 pub(super) fn grouping_message(owner: &str, field: &str) -> String {
-    format!(
-        "invalid node '{field}' on '{owner}', separate nodes by spaces \
-         without parentheses or commas"
-    )
+    if let Some((name, _)) = owner.split_once('(').filter(|_| !is_balanced(owner)) {
+        return format!("invalid node '{field}' on '{owner}', write a space after '{name}'");
+    }
+    format!("invalid node '{field}' on '{owner}', write nodes as 'a b', '(a b)' or 'a,b'")
 }
 
 pub(super) fn check_definition(definition: &SubcircuitSpec) -> Result<()> {
@@ -140,13 +325,17 @@ pub(super) fn check_definition(definition: &SubcircuitSpec) -> Result<()> {
         .iter()
         .map(String::as_str)
         .collect();
-    if let Some(port) = grouped_port(&ports) {
+    // The ports of a parsed definition are split already.
+    if let Some(port) = ports
+        .iter()
+        .find(|port| name_length(port) != Some(port.len()))
+    {
         let message = grouping_message(&format!(".SUBCKT {name}"), port);
         return Err(SpicError::Parse(message));
     }
     for card in &definition.body {
         let fields: Vec<&str> = card.fields.iter().map(String::as_str).collect();
-        if let Some(node) = grouped_node(&fields) {
+        if let Err(node) = split_card(&fields) {
             let message = grouping_message(fields[0], node);
             return Err(SpicError::Parse(format!(".SUBCKT {name}: {message}")));
         }

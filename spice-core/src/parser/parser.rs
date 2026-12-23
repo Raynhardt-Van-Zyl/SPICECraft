@@ -51,6 +51,7 @@ impl<'a> NetlistParser<'a> {
         params: &HashMap<String, f64>,
     ) -> Result<(&str, &[Cow<'a, str>])> {
         let lines = self.logical_lines()?;
+        let first = first_line(lines);
         for (index, line) in lines.iter().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with(['*', ';']) {
@@ -66,7 +67,7 @@ impl<'a> NetlistParser<'a> {
                     &lines[index + 1..],
                 ));
             }
-            if looks_like_title_line(line, params) {
+            if looks_like_title_line(line, first == Some(index), params) {
                 return Ok((line, &lines[index + 1..]));
             }
             break;
@@ -132,6 +133,11 @@ impl<'a> NetlistParser<'a> {
             node_fields::check_definition(definition)?;
         }
 
+        let lines = self.logical_lines()?;
+        let first = first_line(lines).unwrap_or_default();
+        let first = lines
+            .get(first)
+            .map_or(std::ptr::null(), std::ptr::from_ref);
         let mut in_control_block = false;
         let mut in_subcircuit = false;
         let mut components = Vec::new();
@@ -167,12 +173,8 @@ impl<'a> NetlistParser<'a> {
             let Some(&name) = fields.first() else {
                 continue;
             };
-            if let Some((_, mut message)) = node_fields::refused(&fields, true) {
-                if std::ptr::eq(line, &self.logical_lines()?[0]) {
-                    message.push_str(node_fields::TITLE_HINT);
-                }
-                return Err(crate::SpicError::Parse(message));
-            }
+            let fields = node_fields::device_fields(&fields, true, std::ptr::eq(line, first))
+                .map_err(|(_, message)| crate::SpicError::Parse(message))?;
             let kind = ComponentKind::from_designator(name);
             let pins = component_pins(&kind, &fields);
             let payload = component_payload(&kind, &fields, &catalog.params, &catalog.models)?;
@@ -233,10 +235,19 @@ impl<'a> NetlistParser<'a> {
     }
 }
 
-fn looks_like_title_line(line: &str, params: &HashMap<String, f64>) -> bool {
+/// Index of the first line with text, which ngspice takes as the title.
+fn first_line(lines: &[Cow<'_, str>]) -> Option<usize> {
+    lines.iter().position(|line| !line.trim().is_empty())
+}
+
+fn looks_like_title_line(line: &str, first: bool, params: &HashMap<String, f64>) -> bool {
     use ComponentKind::*;
 
-    let fields = NetlistParser::split_line_before_comment(line);
+    let fields = if first {
+        NetlistParser::split_line_before_comment(line)
+    } else {
+        NetlistParser::split_card_before_comment(line)
+    };
     let Some(name) = fields.first() else {
         return false;
     };

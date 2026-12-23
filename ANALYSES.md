@@ -1919,6 +1919,13 @@ card or an empty continuation gives a parse error with the physical line
 number. The parser leaves control commands separate. The document retains
 the original physical lines with normalized line endings.
 
+[Node lists](spice-core/tests/integration_node_fields.rs) may use parentheses and
+commas, so `R1 (a o) 1k`, `R1 a,o 1k` and `R1 a o 1k` are the same card. This includes
+control nodes and `.SUBCKT` ports, but not sense sources or the coils on a K card.
+Balanced parentheses inside a name belong to it, as in `net(1)`. Unbalanced or nested
+parentheses and `net(a,1)` are errors. So is such a card on the first line with text,
+which ngspice takes as the title.
+
 Use braces or single quotes around expressions that contain spaces.
 The [analysis parser](spice-core/tests/parser_analysis_expressions.rs)
 keeps grouped expressions intact in `.DC`, `.AC`, `.NOISE`, `.DISTO` and
@@ -1963,8 +1970,7 @@ evaluate to finite constants using the netlist parameters.
   `1 + 10 × V(a) − 5 × V(b)`. Missing gains are zero. Coefficients beyond the
   linear terms must be zero and must not depend on a parameter. A single coefficient
   with `POLY(1)` is an error, since SPICE2 reads it as the gain and ngspice as the
-  constant. Write the two output nodes without grouping parentheses, and
-  arithmetic in braces. These sources are behavioral devices and share the limits of
+  constant. Write arithmetic in braces. These sources are behavioral devices and share the limits of
   [behavioral expressions](README.md#subcircuits), including the 1 µΩ output
   resistance of E and H.
 - [Nested E, G, F and H sources](spice-core/tests/integration_subcircuit_controlled.rs)
