@@ -1678,13 +1678,21 @@ requested magnitude, phase or component.
 
 Use `FourierAnalysis::try_run` or `try_run_with_signal` for checked results.
 The legacy methods return a default result on invalid input. Fourier analysis uses the
-latest complete cycles, interpolating adaptive samples onto a uniform grid. Phase is
-relative to the first retained sample. Only harmonics below Nyquist are reported.
-A rectangular window is used when the requested window would mix adjacent harmonic
-bins. Sampling density still limits accuracy.
+latest complete cycles. It joins the samples of a transient trace with straight lines
+and integrates each line exactly against the sine and cosine of every harmonic. A pulse
+counts in full, however short it is. [Pulses with a duty of 1%, 5% and
+25%](spice-core/tests/integration_fourier.rs) agree with their formula within 10⁻⁹ of
+their height. Evenly spaced samples of whole cycles use a discrete Fourier transform
+instead, which is exact for sine waves.
+
+Phase is relative to the start of the retained cycles. Harmonics are reported only while
+the retained samples give each more than two samples per period on average. A rectangular
+window is used when the requested window would mix adjacent harmonics. The spacing of the
+samples still limits the accuracy of curved waveforms.
 
 `dc_component` is signed. `total_rms` covers the reported AC harmonics and
-`signal_rms` includes DC. THD is the root sum of squared higher harmonic amplitudes
+`signal_rms` includes DC. The DC value is the same as `.MEAS TRAN ... AVG` over the same
+cycles. THD is the root sum of squared higher harmonic amplitudes
 divided by the fundamental amplitude. The [tests](spice-core/tests/integration_fourier.rs)
 include a pure sine and a three-tone signal with 50% THD.
 
@@ -1921,7 +1929,8 @@ Either endpoint may instead use `AT=time`, a fixed reference time that
 can lie outside the recorded interval.
 
 Use one `.FOUR 1k V(out)` with a `.TRAN` analysis for a Fourier report
-instead of measurements. It reports up to ten harmonics below Nyquist.
+instead of measurements. It reports up to ten harmonics of the [latest complete
+cycles](#single-tone-distortion).
 The CSV includes peak amplitude, cosine phase in degrees, DC component,
 THD in percent, RMS of the reported harmonics and full signal RMS.
 [Report tests](spice-core/tests/parser_reports.rs) check differential inputs,

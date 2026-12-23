@@ -80,9 +80,13 @@ impl FourierAnalysis {
     }
 
     /// Analyse the latest complete cycles of a finite, strictly timed signal.
-    /// Adaptive samples are linearly interpolated onto a uniform grid. Only
-    /// harmonics strictly below its Nyquist frequency are reported. An
-    /// untapered window is used if tapering would mix adjacent harmonic bins.
+    ///
+    /// The straight lines between adaptive samples are integrated exactly, so a
+    /// pulse counts in full however short it is. Evenly spaced samples of whole
+    /// cycles use a discrete Fourier transform, which is exact for sine waves.
+    /// Harmonics need more than two samples each on average. An untapered window
+    /// is used if tapering would mix adjacent harmonics. The time for adaptive
+    /// samples grows with the number of samples times harmonics.
     pub fn try_run_with_signal(
         &self,
         time_points: &[f64],
@@ -109,8 +113,8 @@ impl FourierAnalysis {
                 "Fourier samples must be finite and times strictly increasing".into(),
             ));
         }
-        let (mut samples, cycles) = self.uniform_cycles(time_points, signal)?;
-        let n = samples.len();
+        let (mut record, cycles) = self.whole_cycles(time_points, signal)?;
+        let n = record.intervals();
         // Only strictly sub-Nyquist frequencies have distinct positive and negative bins.
         let count = self.num_harmonics.min((n - 1) / 2 / cycles);
         if count == 0 {
@@ -121,45 +125,41 @@ impl FourierAnalysis {
 
         // Normalize before transforming, so summing and squaring large finite
         // voltages doesn't overflow when their mean and RMS are representable.
-        let peak = samples.iter().fold(0.0_f64, |max, x| max.max(x.abs()));
-        if peak != 0.0 {
-            for value in &mut samples {
-                *value /= peak;
-            }
-        }
-        let mean = samples.iter().sum::<f64>() / n as f64;
-        let signal_rms = (samples.iter().map(|x| x * x).sum::<f64>() / n as f64).sqrt() * peak;
-        let mut bins = Vec::with_capacity(n);
-        let mut gain = 0.0;
+        let peak = record.normalize();
+        let (mean, mean_square) = record.mean_and_square();
+        let signal_rms = mean_square.sqrt() * peak;
         // A periodic taper spreads every line by one or two bins. When
         // harmonics or their negative-frequency images would overlap, use
         // the untapered complete cycles instead of creating spurious THD.
-        let separation = cycles.min(n - 2 * (cycles * count));
-        for (i, value) in samples.into_iter().enumerate() {
-            let angle = 2.0 * PI * i as f64 / n as f64;
-            let weight = match self.window_type {
-                WindowType::Hanning if separation > 1 => 0.5 - 0.5 * angle.cos(),
-                WindowType::Hamming if separation > 1 => 0.54 - 0.46 * angle.cos(),
-                WindowType::Blackman if separation > 2 => {
-                    0.42 - 0.5 * angle.cos() + 0.08 * (2.0 * angle).cos()
-                }
-                _ => 1.0,
-            };
-            gain += weight;
-            bins.push(Complex64::new((value - mean) * weight, 0.0));
-        }
-        fft(&mut bins);
+        let separation = match record {
+            Record::Uniform(_) => cycles.min(n - 2 * (cycles * count)),
+            Record::Lines(_) => cycles,
+        };
+        // The taper is c0 - 2*c1*cos(x) + 2*c2*cos(2x) over the whole record.
+        let [c0, c1, c2] = match self.window_type {
+            WindowType::Hanning if separation > 1 => [0.5, 0.25, 0.0],
+            WindowType::Hamming if separation > 1 => [0.54, 0.23, 0.0],
+            WindowType::Blackman if separation > 2 => [0.42, 0.25, 0.04],
+            _ => [1.0, 0.0, 0.0],
+        };
+        let spectrum = record.spectrum(mean);
         let mut harmonics = Vec::with_capacity(count);
         let mut total_rms = 0.0_f64;
         for harmonic in 1..=count {
-            let bin = bins[harmonic * cycles];
-            let amplitude = (2.0 * bin.norm() / gain) * peak;
+            let bin = harmonic * cycles;
+            let mut line = spectrum(bin) * c0;
+            for (distance, weight) in [(1, -c1), (2, c2)] {
+                if weight != 0.0 {
+                    line += (spectrum(bin - distance) + spectrum(bin + distance)) * weight;
+                }
+            }
+            let amplitude = (2.0 * line.norm() / c0) * peak;
             total_rms = total_rms.hypot(amplitude / std::f64::consts::SQRT_2);
             harmonics.push(Harmonic {
                 harmonic,
                 frequency: harmonic as f64 * self.fundamental_frequency,
                 amplitude,
-                phase_degrees: bin.arg().to_degrees(),
+                phase_degrees: line.arg().to_degrees(),
             });
         }
         let thd_percent = compute_thd(&harmonics, harmonics[0].amplitude);
@@ -185,8 +185,7 @@ impl FourierAnalysis {
 
     /// Use the latest whole periods to avoid rounding the requested frequency
     /// to a nearby bin. Uniform, coherent records often omit the final endpoint.
-    /// Transient traces include it, so interpolate onto a half-open grid.
-    fn uniform_cycles(&self, times: &[f64], signal: &[f64]) -> Result<(Vec<f64>, usize)> {
+    fn whole_cycles(&self, times: &[f64], signal: &[f64]) -> Result<(Record, usize)> {
         let n = signal.len();
         let first = times[0];
         let last = times[n - 1];
@@ -208,7 +207,10 @@ impl FourierAnalysis {
                 && open_periods >= 0.5
                 && (open_periods - open_periods.round()).abs() <= tolerance * open_periods
             {
-                return Ok((signal.to_vec(), open_periods.round() as usize));
+                return Ok((
+                    Record::Uniform(signal.to_vec()),
+                    open_periods.round() as usize,
+                ));
             }
         }
         let exact_cycles = (periods - periods.round()).abs() <= tolerance * periods;
@@ -223,31 +225,132 @@ impl FourierAnalysis {
             ));
         }
         if uniform && exact_cycles {
-            return Ok((signal[..n - 1].to_vec(), cycles));
+            // The two ends are the same moment of the cycle. Their average gives
+            // the trapezoidal mean if the record has not settled.
+            let mut samples = signal[..n - 1].to_vec();
+            samples[0] = 0.5 * signal[0] + 0.5 * signal[n - 1];
+            return Ok((Record::Uniform(samples), cycles));
         }
         let start = if exact_cycles {
             first
         } else {
             last - cycles as f64 / self.fundamental_frequency
         };
-        let mut j = times.partition_point(|&t| t <= start).saturating_sub(1);
-        let intervals = n - 1 - j;
-        if intervals < 3 || start < first {
+        let j = times.partition_point(|&t| t <= start).saturating_sub(1);
+        if n - 1 - j < 3 || start < first {
             return Err(SpicError::Analysis(
                 "Fourier analysis lacks samples in the selected cycles".into(),
             ));
         }
-        let mut samples = Vec::with_capacity(intervals);
-        for i in 0..intervals {
-            let t = start + (last - start) * (i as f64 / intervals as f64);
-            while j + 1 < n - 1 && times[j + 1] < t {
-                j += 1;
-            }
-            let fraction = (t - times[j]) / (times[j + 1] - times[j]);
-            samples.push(signal[j] * (1.0 - fraction) + signal[j + 1] * fraction);
-        }
-        Ok((samples, cycles))
+        let fraction = (start - times[j]) / (times[j + 1] - times[j]);
+        let entry = signal[j] * (1.0 - fraction) + signal[j + 1] * fraction;
+        // Positions are fractions of the record, from 0 to 1.
+        let mut points = Vec::with_capacity(n - j);
+        points.push((0.0, entry));
+        points.extend(
+            times[j + 1..]
+                .iter()
+                .zip(&signal[j + 1..])
+                .map(|(&t, &value)| ((t - start) / (last - start), value)),
+        );
+        Ok((Record::Lines(points), cycles))
     }
+}
+
+/// Whole cycles of a signal.
+enum Record {
+    /// Evenly spaced samples without the final endpoint.
+    Uniform(Vec<f64>),
+    /// Corners of straight lines as position and value, with both endpoints.
+    Lines(Vec<(f64, f64)>),
+}
+
+impl Record {
+    fn intervals(&self) -> usize {
+        match self {
+            Self::Uniform(samples) => samples.len(),
+            Self::Lines(points) => points.len() - 1,
+        }
+    }
+
+    /// Divide by the largest magnitude and return it.
+    fn normalize(&mut self) -> f64 {
+        let values: Vec<&mut f64> = match self {
+            Self::Uniform(samples) => samples.iter_mut().collect(),
+            Self::Lines(points) => points.iter_mut().map(|(_, value)| value).collect(),
+        };
+        let peak = values.iter().fold(0.0_f64, |max, x| max.max(x.abs()));
+        if peak != 0.0 {
+            for value in values {
+                *value /= peak;
+            }
+        }
+        peak
+    }
+
+    fn mean_and_square(&self) -> (f64, f64) {
+        match self {
+            Self::Uniform(samples) => {
+                let n = samples.len() as f64;
+                let square = samples.iter().map(|x| x * x).sum::<f64>();
+                (samples.iter().sum::<f64>() / n, square / n)
+            }
+            Self::Lines(points) => points.windows(2).fold((0.0, 0.0), |(sum, square), pair| {
+                let [(start, a), (end, b)] = [pair[0], pair[1]];
+                let width = end - start;
+                (
+                    sum + width * (a + b) / 2.0,
+                    square + width * (a * a + a * b + b * b) / 3.0,
+                )
+            }),
+        }
+    }
+
+    /// The coefficient of `exp(j*2*pi*bin*x)` for positions `x` from 0 to 1.
+    fn spectrum(self, mean: f64) -> Box<dyn Fn(usize) -> Complex64> {
+        match self {
+            Self::Uniform(samples) => {
+                let n = samples.len();
+                let mut bins: Vec<_> = samples
+                    .into_iter()
+                    .map(|value| Complex64::from(value - mean))
+                    .collect();
+                fft(&mut bins);
+                Box::new(move |bin| bins[bin] / n as f64)
+            }
+            Self::Lines(points) => Box::new(move |bin| {
+                let rate = 2.0 * PI * bin as f64;
+                points
+                    .windows(2)
+                    .map(|pair| line_integral(pair[0], pair[1], mean, rate))
+                    .sum()
+            }),
+        }
+    }
+}
+
+/// Integral of a straight line less `mean`, times `exp(-j*rate*x)`.
+fn line_integral(start: (f64, f64), end: (f64, f64), mean: f64, rate: f64) -> Complex64 {
+    let width = end.0 - start.0;
+    let middle = (start.1 - mean) / 2.0 + (end.1 - mean) / 2.0;
+    let half_rise = (end.1 - start.1) / 2.0;
+    let half_turn = rate * width / 2.0;
+    let (sin, cos) = half_turn.sin_cos();
+    // sin(x)/x and (sin(x) - x*cos(x))/x^2. Both lose digits near zero.
+    let (even, odd) = if half_turn < 1e-2 {
+        let square = half_turn * half_turn;
+        (
+            1.0 - square / 6.0 * (1.0 - square / 20.0),
+            half_turn / 3.0 * (1.0 - square / 10.0 * (1.0 - square / 28.0)),
+        )
+    } else {
+        (
+            sin / half_turn,
+            (sin - half_turn * cos) / (half_turn * half_turn),
+        )
+    };
+    let center = start.0 + width / 2.0;
+    Complex64::from_polar(width, -rate * center) * Complex64::new(middle * even, -half_rise * odd)
 }
 
 // Bluestein's identity 2jk = j² + k² - (j-k)² rewrites the arbitrary-length
@@ -330,7 +433,7 @@ pub struct FourierResult {
     pub thd_percent: f64,
     /// RMS of the reported AC harmonics, excluding DC.
     pub total_rms: f64,
-    /// RMS of the unwindowed uniform record, including DC.
+    /// RMS of the selected cycles without a window, including DC.
     pub signal_rms: f64,
 }
 
@@ -413,4 +516,22 @@ pub fn parse_fourier_directive(line: &str) -> Option<(String, f64, usize)> {
 #[allow(non_snake_case)]
 pub fn parse_fourierDirective(line: &str) -> Option<(String, f64, usize)> {
     parse_fourier_directive(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_and_long_lines_use_the_same_integral() {
+        // Over [-w/2, w/2] the line 1 + 2*x/w gives w*sin(q)/q in the real
+        // part and -w*(sin(q) - q*cos(q))/q^2 in the imaginary part.
+        for q in [0.0099_f64, 0.0101, 1.0] {
+            let width = 0.5;
+            let line = line_integral((-0.25, 5.0), (0.25, 7.0), 5.0, 2.0 * q / width);
+            let odd = (q.sin() - q * q.cos()) / (q * q);
+            assert!((line.re / (width * q.sin() / q) - 1.0).abs() < 1e-10);
+            assert!((line.im / (-width * odd) - 1.0).abs() < 1e-10, "{q}");
+        }
+    }
 }
