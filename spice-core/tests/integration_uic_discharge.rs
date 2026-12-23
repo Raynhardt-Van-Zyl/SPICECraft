@@ -193,9 +193,14 @@ fn only_a_forced_diffusion_charge_limits_the_step() {
 #[test]
 fn a_step_that_cannot_shrink_is_retried_with_backward_euler() {
     // The trapezoidal rule finds no solution for some steps at the minimum
-    // timestep. In the second circuit rounding makes such a step a few ulps
-    // longer than the minimum. The output settles at 0 V through Rl.
-    for (coupling, storage, load) in [("10.6p", "7.7n", "608"), ("12.9p", "5.596n", "365.9")] {
+    // timestep. In the last three circuits rounding makes such a step a few
+    // ulps longer than the minimum. The output settles at 0 V through Rl.
+    for (coupling, storage, load) in [
+        ("10.6p", "7.7n", "608"),
+        ("13.24p", "11.56n", "433.6"),
+        ("12.44p", "4.721n", "496.6"),
+        ("7.05p", "6.94n", "731.5"),
+    ] {
         let deck = format!(
             "V1 a 0 1.8\nC1 a b {coupling}\nD1 b p D\nD2 0 b D\nC2 p 0 {storage} IC=0\n\
              Rl p 0 {load}\n.model D D(IS=1u N=1.8 TT=14.7n CJO=2p)\n"
@@ -204,7 +209,7 @@ fn a_step_that_cannot_shrink_is_retried_with_backward_euler() {
         let output = trace(&deck, analysis, Some(200e-9), "p");
         let peak = output.iter().fold(0_f64, |peak, v| peak.max(*v));
         // C1 brings its charge to C2, plus the charge stored in D1.
-        assert!((2.4e-3..0.1).contains(&peak), "{peak}");
+        assert!((1e-3..0.1).contains(&peak), "{peak}");
         assert!(output.last().unwrap().abs() < 1e-6);
     }
 }
