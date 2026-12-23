@@ -200,9 +200,9 @@ impl Element for LosslessTransmissionLine {
     }
 }
 
-#[derive(Debug, Clone)]
 /// Incomplete: each port only loads its own nodes, so nothing reaches the far end.
 /// Netlist import refuses these lines. Do not add one to a circuit.
+#[derive(Debug, Clone)]
 pub struct LossyTransmissionLine {
     pub name: String,
     pub node_p1: usize,
