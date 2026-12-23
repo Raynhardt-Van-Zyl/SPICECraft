@@ -64,6 +64,12 @@ the same worker count across builds.
 
 ## Two independent runs
 
+> **Measured before the worker change.** These builds do not contain `42e1858`,
+> which keeps sparse LU on the calling thread. That change alone made the
+> 256-stage amplifier about twice as fast with one worker
+> ([data](sparse_workers.md)). The speedup of 7.00 to 7.16 times below is
+> therefore too high for `main`. Measure again before any decision.
+
 Linux x86-64, Intel Xeon Platinum 8573C, five allowed CPUs, four-core
 quota and rustc 1.100.1. The [amplifier bank](fet_ac.md) has a separate
 drain unknown at each stage. The [diode bank](diode_ac.md) has coupled
