@@ -7,13 +7,9 @@ use crate::{
 };
 use std::collections::HashMap;
 
-const GROUPING: [char; 3] = ['(', ')', ','];
-
 impl NetlistParser<'_> {
     /// Find `POLY (` on an E, F, G or H card. Return the text before the
-    /// word and the text after it. Parentheses and commas around the output
-    /// nodes can touch the word. A card that has them there would load as a
-    /// plain source with wrong nodes, so then the word needs no `(` after it.
+    /// word and the text after it.
     fn polynomial_operand(fields: &[&str]) -> Option<(String, String)> {
         if !fields
             .first()?
@@ -22,24 +18,19 @@ impl NetlistParser<'_> {
             return None;
         }
         let text = fields[1..].join(" ");
-        // Later fields can hold a gain such as `max(k,poly)`.
-        let grouped = text
-            .find(GROUPING)
-            .filter(|&at| text[..at].matches(' ').count() < 3)
-            .unwrap_or(text.len());
         let (start, operand) = text.char_indices().find_map(|(start, _)| {
             let word = text.get(start..start + 4)?;
             let (before, operand) = (&text[..start], text[start + 4..].trim_start());
-            let separate = start == 0 || before.ends_with([' ', '(', ')', ',']);
-            (separate
+            // A gain can end with a parameter, as in `max(3, poly)`.
+            ((start == 0 || before.ends_with(' '))
                 && word.eq_ignore_ascii_case("POLY")
-                && (operand.starts_with('(') || grouped < start))
-                .then_some((start, operand))
+                && operand.starts_with('('))
+            .then_some((start, operand))
         })?;
         let outputs = text[..start].trim_end();
         // A plain card may end with a node `poly` and a gain in parentheses.
         let gain = operand.ends_with(')') && !operand.trim_end_matches(')').contains(')');
-        if gain && outputs.split(' ').count() == 3 && !outputs.contains(GROUPING) {
+        if gain && outputs.split(' ').count() == 3 {
             return None;
         }
         Some((outputs.to_string(), operand.to_string()))
@@ -58,8 +49,8 @@ impl NetlistParser<'_> {
         let (outputs, text) = Self::polynomial_operand(fields)?;
         let name = fields[0];
         let kind = name.as_bytes()[0].to_ascii_uppercase();
-        let source = if outputs.contains(GROUPING) || outputs.split(' ').count() != 2 {
-            Err("write two output nodes before POLY, without parentheses or commas".into())
+        let source = if outputs.split(' ').count() != 2 {
+            Err("write two output nodes before POLY".into())
         } else {
             polynomial(&text, matches!(kind, b'E' | b'G'), params)
         };

@@ -47,6 +47,7 @@ fn each_source_adds_its_constant_and_linear_terms() {
         // Nodes of that name on plain cards, 0 V here.
         ("E1 o 0 a poly (3)\nRP poly 0 1", 6.),
         ("E1 o 0 a poly ((3))\nRP poly 0 1", 6.),
+        ("E1 o 0 a xpoly (3)\nRP xpoly 0 1", 6.),
         ("E1 o 0 a 0 max(3,poly)\n.param poly=1", 6.),
         ("F1 0 o VM {max(3, poly)}\n.param poly=1", 6.),
         // Currents of 2 and 3 mA, into 1 kohm for the current outputs.
@@ -133,6 +134,7 @@ fn coefficients_follow_a_parameter_step() {
 }
 
 const OUTPUTS: &str = "write two output nodes before POLY";
+const GROUPED: &str = "separate nodes by spaces";
 
 #[test]
 fn unsupported_polynomials_name_the_card_and_the_reason() {
@@ -155,14 +157,14 @@ fn unsupported_polynomials_name_the_card_and_the_reason() {
         // ngspice reads only the leading number of these.
         ("E1 o 0 POLY(2) a 0 b 0 1 10-5", "'10-5' in braces"),
         ("E1 o 0 POLY(1) a 0 1 2*k", "'2*k' in braces"),
-        ("E1 (o 0) POLY(1) (a 0) 0 5", OUTPUTS),
-        ("G1 (o,0) POLY(1) (a,0) 0 5", OUTPUTS),
-        ("F1 (0 o) poly (1) VM 0 5", OUTPUTS),
-        ("H1 o,0 POLY(1) VM 0 5", OUTPUTS),
-        ("E1 (o 0)POLY(1) (a,0) 0 5", OUTPUTS),
-        ("E1 o,0,POLY(1) a 0 0 5", OUTPUTS),
-        ("G1 (0,o)POLY (1) (a 0) 0 5m", OUTPUTS),
-        ("E1 o 0,Poly(1) (a,0) 0 5", OUTPUTS),
+        ("E1 (o 0) POLY(1) (a 0) 0 5", GROUPED),
+        ("G1 (o,0) POLY(1) (a,0) 0 5", GROUPED),
+        ("F1 (0 o) poly (1) VM 0 5", GROUPED),
+        ("H1 o,0 POLY(1) VM 0 5", GROUPED),
+        ("E1 (o 0)POLY(1) (a,0) 0 5", GROUPED),
+        ("E1 o,0,POLY(1) a 0 0 5", GROUPED),
+        ("G1 (0,o)POLY (1) (a 0) 0 5m", GROUPED),
+        ("E1 o 0,Poly(1) (a,0) 0 5", GROUPED),
         ("E1 o 0 POLY(1) a 0 1e-3e-2 1", "'1e-3e-2' in braces"),
         ("E1 o 0 POLY(1) a 0 10ke-5 1", "'10ke-5' in braces"),
         ("E1 o 0 POLY(1) a 0 {k}-{k} 1", "'{k}-{k}' in braces"),
@@ -170,12 +172,11 @@ fn unsupported_polynomials_name_the_card_and_the_reason() {
         ("E1 o 0 x POLY(1) a 0 0 5", OUTPUTS),
         ("E1 o 0 a POLY(1 5", OUTPUTS),
         ("E1 POLY(1) a 0 0 5", OUTPUTS),
-        // These would load as plain sources with nodes such as `(POLY(1)`.
-        ("E1 (o,0) (POLY(1) (a,0)) 0 5", OUTPUTS),
-        ("E1 (o,0) POLY=1 (a,0) 0 5", OUTPUTS),
-        ("E1 o 0 (POLY=1 (a,0) 5", OUTPUTS),
-        ("E1 (o,0) POLY 1 (a,0),0 5", OUTPUTS),
-        ("E1 o,0,POLY{1} a 0 0 5", OUTPUTS),
+        ("E1 (o,0) (POLY(1) (a,0)) 0 5", GROUPED),
+        ("E1 (o,0) POLY=1 (a,0) 0 5", GROUPED),
+        ("E1 o 0 (POLY=1 (a,0) 5", GROUPED),
+        ("E1 (o,0) POLY 1 (a,0),0 5", GROUPED),
+        ("E1 o,0,POLY{1} a 0 0 5", GROUPED),
     ] {
         let deck = format!("* poly\n.param k=1\n{CONTROLS}{card}\nRL o 0 1k\n.op\n.end\n");
         let error = match SimulationSession::from_netlist_strict(&deck, "poly.cir") {

@@ -5,7 +5,7 @@ mod model_fields;
 
 pub use include::IncludeSources;
 
-use super::{lines, ComponentKind, NetlistParser, PreparedNetlist};
+use super::{lines, node_fields, ComponentKind, NetlistParser, PreparedNetlist};
 use crate::{Result, SpicError};
 use include::SourceMap;
 use std::borrow::Cow;
@@ -13,13 +13,6 @@ use std::collections::{HashMap, VecDeque};
 
 // A scope borrows its name from the opening .SUBCKT card. None is global.
 type ModelKinds<'a> = HashMap<Option<&'a str>, HashMap<String, String>>;
-
-fn subcircuit_parameter(field: &str) -> bool {
-    field.contains('=')
-        || field
-            .split_once(':')
-            .is_some_and(|(key, _)| key.eq_ignore_ascii_case("params"))
-}
 
 // Lines of the expanded deck. SourceMap translates them for diagnostics.
 struct Location {
@@ -197,7 +190,12 @@ pub(in crate::parser) fn prepare(
                 let sub = parts
                     .next()
                     .ok_or_else(|| card.error("missing .SUBCKT name"))?;
-                if let Some(field) = parts.find(|part| subcircuit_parameter(part)) {
+                let fields: Vec<&str> = parts.collect();
+                if let Some(node) = node_fields::grouped_port(&fields) {
+                    let message = node_fields::grouping_message(&format!(".SUBCKT {sub}"), node);
+                    return Err(card.field_error(node, message));
+                }
+                if let Some(field) = fields.iter().find(|f| node_fields::is_parameter(f)) {
                     return Err(card.field_error(
                         field,
                         format!("unsupported parameter '{field}' on .SUBCKT {sub}"),
@@ -329,6 +327,12 @@ impl Card<'_> {
         use ComponentKind::*;
         let fields = NetlistParser::split_line(self.text);
         let name = fields[0];
+        if let Some((field, mut message)) = node_fields::refused(&fields, self.scope.is_none()) {
+            if self.location.first == 1 {
+                message.push_str(node_fields::TITLE_HINT);
+            }
+            return Err(self.field_error(field, message));
+        }
         let component = ComponentKind::from_designator(name);
         // A separately defined child never inherits the caller's models.
         // A local declaration hides the global even if its kind is wrong.
@@ -382,7 +386,10 @@ impl Card<'_> {
             CurrentControlledSwitch => (4, &["CSW"]),
             LossyTransmissionLine => return self.validate_lossy_line(&fields, params),
             SubcircuitInstance => {
-                if let Some(&field) = fields[1..].iter().find(|part| subcircuit_parameter(part)) {
+                if let Some(&field) = fields[1..]
+                    .iter()
+                    .find(|part| node_fields::is_parameter(part))
+                {
                     return Err(self.field_error(
                         field,
                         format!("unsupported parameter override '{field}' on '{name}'"),

@@ -1,0 +1,7 @@
+* ngspice splits this group into two nodes and gives V(o) = 1 V
+V1 a 0 2
+R1 (a o) 1k
+R2 o 0 1k
+.op
+.end
+* REJECT 3 R1 (a parentheses
