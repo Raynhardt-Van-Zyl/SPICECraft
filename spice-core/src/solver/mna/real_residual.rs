@@ -2,7 +2,7 @@ use crate::{
     stamping::{ComplexEquationSystem, EquationSystem},
     Result, SpicError,
 };
-use nalgebra::DVector;
+use nalgebra::{ComplexField, DVector};
 use num_complex::Complex64;
 
 const RELATIVE_TOLERANCE: f64 = 1e-8;
@@ -349,7 +349,7 @@ pub(super) fn correction_rhs(
     let rows = residual_rows(equations, solution, terms).ok()?;
     let mut rhs = DVector::zeros(rows.len());
     for (value, row) in rhs.iter_mut().zip(rows) {
-        *value = row.unscaled()?;
+        *value = row.rounded()?;
     }
     Some(rhs)
 }
@@ -547,6 +547,60 @@ fn ac_row_is_small(row: &[RowResidual; 2]) -> bool {
     ac_row_residual(row) <= RELATIVE_TOLERANCE * (row[0].magnitude + row[1].magnitude)
 }
 
+/// Apply [`all_rounding`] to a real system. Every linearized device adds to
+/// the RHS, so a row may have one. It must be as small as the noise. A bias
+/// needs no digits below that, unlike an AC output that falls by decades.
+pub(super) fn residual_is_rounding(
+    equations: &EquationSystem,
+    solution: &DVector<f64>,
+    correction: &DVector<f64>,
+) -> bool {
+    let Ok(rows) = verification_rows(equations, solution) else {
+        return false;
+    };
+    let failed = rows.iter().zip(&equations.rhs).map(|(row, drive)| {
+        let residual = (row.sum + row.correction).abs() * 2f64.powi(row.exponent);
+        (!row.is_small()).then(|| residual.max(drive.abs()))
+    });
+    all_rounding(
+        equations.node_unknowns,
+        equations.sparse_entries(),
+        solution,
+        correction,
+        1.0,
+        failed,
+    )
+}
+
+/// Apply [`all_rounding`] to an AC system. An equation with its own
+/// excitation must still balance that.
+pub(super) fn ac_residual_is_rounding(
+    equations: &impl AcSystem,
+    solution: &DVector<Complex64>,
+    correction: &DVector<Complex64>,
+) -> bool {
+    let Ok(rows) = ac_residual_rows(equations, solution, equations.sparse_entries()) else {
+        return false;
+    };
+    let failed = rows.iter().zip(equations.rhs()).map(|(row, &drive)| {
+        let scale = 2f64.powi(row[0].exponent.max(row[1].exponent));
+        let excess = if drive == Complex64::ZERO {
+            ac_row_residual(row) * scale
+        } else {
+            f64::INFINITY
+        };
+        (!ac_row_is_small(row)).then_some(excess)
+    });
+    all_rounding(
+        equations.node_unknowns(),
+        equations.sparse_entries(),
+        solution,
+        correction,
+        1e-6,
+        failed,
+    )
+}
+
 /// Decide whether every residual that fails the relative test is rounding
 /// noise of the solve. A diode in deep reverse bias can leave a node with a
 /// true current of 1e-200 A. The solve then returns a value near 1e-36 A,
@@ -555,46 +609,43 @@ fn ac_row_is_small(row: &[RowResidual; 2]) -> bool {
 /// Elimination loses about n ε of the largest terms that a row can have, so
 /// weigh its coefficients with the largest voltage or current of the whole
 /// solution. The absolute limit keeps a wild solution from raising its own
-/// allowance. An equation with its own excitation must still balance that.
+/// allowance.
 ///
 /// A tiny current can matter where a large gain senses it. The last
 /// refinement step estimates the remaining error of each unknown, so it must
-/// be small too. Unknowns that are noise themselves count from n ε.
-pub(super) fn ac_residual_is_rounding(
-    equations: &impl AcSystem,
-    solution: &DVector<Complex64>,
-    correction: &DVector<Complex64>,
+/// be small too, relative to the unknown or to the noise of the solve.
+fn all_rounding<T: ComplexField<RealField = f64>>(
+    nodes: usize,
+    entries: impl Iterator<Item = (usize, usize, T)>,
+    solution: &DVector<T>,
+    correction: &DVector<T>,
+    // Error to allow in any unknown, in units of the rounding noise.
+    noise: f64,
+    // The amount to explain in each row that failed.
+    failed: impl Iterator<Item = Option<f64>>,
 ) -> bool {
     // Amperes for a node equation, volts for a branch equation.
     const ABSOLUTE_LIMIT: f64 = 1e-12;
     const CORRECTION_LIMIT: f64 = 1e-6;
-    let Ok(rows) = ac_residual_rows(equations, solution, equations.sparse_entries()) else {
-        return false;
-    };
-    let nodes = equations.node_unknowns();
-    let largest = |values: &[Complex64]| values.iter().map(|v| v.norm()).fold(0.0, f64::max);
+    let size = |value: &T| value.clone().modulus();
+    let largest = |values: &[T]| values.iter().map(size).fold(0.0, f64::max);
     let (voltages, currents) = solution.as_slice().split_at(nodes);
     let scales = [largest(voltages), largest(currents)];
-    let rounding = rows.len() as f64 * f64::EPSILON;
+    let rounding = solution.len() as f64 * f64::EPSILON;
     let mut unknowns = solution.iter().zip(correction).enumerate();
     if !unknowns.all(|(index, (value, change))| {
         let floor = rounding * scales[usize::from(index >= nodes)];
-        change.norm() <= CORRECTION_LIMIT * value.norm().max(floor)
+        size(change) <= (CORRECTION_LIMIT * size(value)).max((noise * floor).min(ABSOLUTE_LIMIT))
     }) {
         return false;
     }
-    let mut terms = vec![0.0; rows.len()];
-    for (row, column, a) in equations.sparse_entries() {
-        terms[row] += a.norm() * scales[usize::from(column >= nodes)];
+    let mut terms = vec![0.0; solution.len()];
+    for (row, column, a) in entries {
+        terms[row] += size(&a) * scales[usize::from(column >= nodes)];
     }
-    let mut rows = rows.iter().zip(terms).zip(equations.rhs());
-    rows.all(|((row, terms), &drive)| {
-        ac_row_is_small(row)
-            || drive == Complex64::ZERO && {
-                let [real, imag] = row;
-                let residual = ac_row_residual(row) * 2f64.powi(real.exponent.max(imag.exponent));
-                residual <= (rounding * terms).min(ABSOLUTE_LIMIT)
-            }
+    let mut rows = failed.zip(terms);
+    rows.all(|(excess, terms)| {
+        excess.is_none_or(|excess| excess <= (rounding * terms).min(ABSOLUTE_LIMIT))
     })
 }
 
