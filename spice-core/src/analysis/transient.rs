@@ -695,6 +695,7 @@ impl TransientAnalysis {
                 state.integration.previous_step = None;
                 step_limit = step_limit.min(limit);
             }
+            step_limit = step_limit.min(state.integration.initial_discharge_step());
             dt = dt.min(clamp_step(step_limit.max(t.next_up() - t)));
             let event = events.breakpoints.next_breakpoint(t);
             let jump = events.jumps.next_breakpoint(t);
@@ -736,7 +737,7 @@ impl TransientAnalysis {
                 )));
             }
 
-            state.integration.follow_initial_discharge(step_dt);
+            state.integration.damp_initial_discharge(step_dt);
 
             // Only the source evaluation time changes during a trial.
             // Failed solves leave the accepted device histories untouched.

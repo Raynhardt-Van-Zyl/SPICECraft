@@ -149,3 +149,43 @@ fn a_junction_that_starts_in_equilibrium_needs_no_euler_steps() {
         .fold(0_f64, |peak, v| peak.max(*v));
     assert!((peak - 2.).abs() < 0.02, "{peak}");
 }
+
+#[test]
+fn a_forced_junction_is_discharged_before_the_next_edge() {
+    // Rc saturates the transistor from 5 V at time zero. The edge at 8 us
+    // must then find only the charge of the steady base current.
+    let deck = "V1 a 0 PULSE(5 0 8u 20n 20n 20u 40u)\nC1 a b 10n\nRb b 0 10k\nVcc vcc 0 5\n\
+                Rc vcc c 1k\nQ1 c b 0 Q\n\
+                .model Q NPN(IS=14f BF=200 TF=400p TR=50n CJE=25p CJC=8p)\n";
+    for step in [100e-9, 50e-9] {
+        let analysis = TransientAnalysis::new(40e-6, 100e-9);
+        let base = trace(deck, analysis, Some(step), "b");
+        let lowest = base.iter().fold(0., |low: f64, v| low.min(*v));
+        // A maximum step of 1 ns gives -4.14 V.
+        assert!((-4.3..-3.9).contains(&lowest), "{step}: {lowest}");
+        let analysis = TransientAnalysis::new(40e-6, 100e-9);
+        let collector = trace(deck, analysis, Some(step), "c");
+        let high = collector
+            .iter()
+            .skip(10)
+            .fold(0_f64, |high, v| high.max(*v));
+        assert!(high > 4.99, "{step}: {high}");
+    }
+}
+
+#[test]
+fn only_a_forced_diffusion_charge_limits_the_step() {
+    // The base discharges with a time constant of half a maximum step.
+    let cards = |initial: &str, transit: &str| {
+        format!(
+            ".ic v(b)={initial}\nRb b 0 5k\nCx b 0 1p\nVc c 0 5\nQ1 c b 0 Q\n\
+             .model Q NPN(IS=1f BF=100 CJE=10p{transit})\n"
+        )
+    };
+    for (initial, transit) in [("0.6", ""), ("0.05", " TF=1p"), ("-1", " TF=1p")] {
+        let deck = cards(initial, transit);
+        let analysis = TransientAnalysis::new(10e-6, 100e-9);
+        let samples = trace(&deck, analysis, Some(100e-9), "b").len();
+        assert!(samples < 200, "{samples}\n{deck}");
+    }
+}
