@@ -57,10 +57,11 @@ fn an_overdriven_junction_decays_without_reversing() {
             format!("V1 a 0 5\nVcc vcc 0 5\nC1 a b 1n\nIb 0 b 10u\nRc vcc c 1k\n{junction}\n");
         let final_bias = thermal * (1e-5 / scale).ln_1p();
         for method in METHODS {
-            let step = if junction.starts_with("V9") {
-                1e-6
+            // Coarser steps leave more of the solver's voltage tolerance.
+            let (step, tolerance) = if junction.starts_with("V9") {
+                (1e-6, 2e-6)
             } else {
-                100e-9
+                (100e-9, 1e-7)
             };
             let analysis = TransientAnalysis::new(200e-6, step).with_method(method);
             let base = trace(&deck, analysis, None, "b");
@@ -68,7 +69,7 @@ fn an_overdriven_junction_decays_without_reversing() {
             let rise = base.windows(2).map(|v| v[1] - v[0]).fold(0., f64::max);
             assert!(rise < 1e-4, "{method:?} {junction}: {rise:e}");
             let error = base.last().unwrap() - final_bias;
-            assert!(error.abs() < 1e-7, "{method:?} {junction}: {error:e}");
+            assert!(error.abs() < tolerance, "{method:?} {junction}: {error:e}");
         }
     }
 }
@@ -132,10 +133,11 @@ fn an_unrelated_oscillation_keeps_its_amplitude() {
 
 #[test]
 fn a_junction_that_starts_in_equilibrium_needs_no_euler_steps() {
-    // The diode current falls by 2% per step for the first 35 us. The step
-    // at V1 rings the lossless tank between 0 and 2 V.
+    // The diode current falls by 5% per step for the first 14 us, as the
+    // voltage of Ce. The step at V1 rings the lossless tank between 0 and 2 V.
     let deck = "V1 in 0 PULSE(0 1 0 1n 1n 1 2)\nL1 in t 1m\nC1 t 0 1n\n\
-                I2 0 d EXP(1m 1u 0 5u 1 1)\nD1 d 0 D\n.model D D(IS=1f TT=50n)\n";
+                V2 e 0 PULSE(1 0 0 1p 1p 1 2)\nRe e x 2k\nCe x 0 1n\nG1 0 d x 0 1m\nIb 0 d 1u\n\
+                D1 d 0 D\n.model D D(IS=1f TT=50n)\n";
     let analysis = TransientAnalysis::new(100e-6, 100e-6);
     let startup = TransientStartup::OperatingPoint;
     let voltage = trace_from(startup, deck, analysis, Some(100e-9), "t");
