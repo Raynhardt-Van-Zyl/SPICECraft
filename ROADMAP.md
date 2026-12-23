@@ -188,11 +188,10 @@ named "Before v0.0.2" hold most of the issues behind it.
 - a first line that is a title but reads as a component
 - nodes in parentheses, such as `R1 (a o) 1k`
 
-The default mode also misreads a deck that starts with a byte order mark.
-
-It must also report every card and field that it ignores. The release
-also needs [corrected pages](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/144), a change log, a list of supported devices and a list of known differences
-from ngspice 44.2.
+The default mode also misreads a deck that starts with a byte order mark. It must
+report every card and field that it ignores. The release also needs [corrected
+pages](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/144), a change log, a
+list of supported devices and a list of known differences from ngspice 44.2.
 
 **Exit checks.**
 
@@ -216,7 +215,7 @@ and tolerance statistics, and you can raise the step limit for long runs.
 3. Let the user set the limit of 100,000 steps.
 4. Correct unseeded Monte Carlo and the worst case in the Rust interface.
 5. Add ordinary, random and damaged decks as a repeatable check.
-6. Make the Python studies work with line ends of Windows ([#152](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/152)).
+6. Let the Python studies write their output to a file on Windows.
 7. Put the [analysis guide](ANALYSES.md) into an order that users can follow.
 
 **Exit checks.**
