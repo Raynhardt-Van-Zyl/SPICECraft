@@ -635,7 +635,27 @@ impl Card<'_> {
                 return Err(self.error(format!("unsupported option '{option}' on '{name}'")));
             }
         }
-        self.validate_model(name, model, lookup(model), allowed)
+        self.validate_model(name, model, lookup(model), allowed)?;
+        if component == Mosfet {
+            self.validate_mosfet_options(name, &fields[index + 1..])?;
+        }
+        Ok(())
+    }
+
+    fn validate_mosfet_options(&self, name: &str, operands: &[&str]) -> Result<()> {
+        let first = operands.first();
+        let start = first.and_then(|first| self.text.substr_range(first));
+        let start = start.map_or(self.text.len(), |range| range.start);
+        let option = NetlistParser::unsupported_mosfet_option(name, &self.text[start..]);
+        match option {
+            Ok(None) => Ok(()),
+            Ok(Some((offset, option))) => {
+                let message = format!("unsupported option '{option}' on '{name}'");
+                Err(self.at(start + offset, message))
+            }
+            Err(SpicError::Parse(message)) => Err(self.error(message)),
+            Err(error) => Err(error),
+        }
     }
 
     fn validate_model(

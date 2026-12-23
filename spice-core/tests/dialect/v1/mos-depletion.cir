@@ -1,0 +1,10 @@
+* The channel of this device conducts without a gate voltage
+VDD vdd 0 5
+Vg gate 0 0
+R1 vdd out 1k
+M1 out gate 0 0 N W=10u L=10u
+.model N NMOS(KP=2m
++ VTO=-1)
+.op
+.end
+* REJECT 7 NMOS VTO
