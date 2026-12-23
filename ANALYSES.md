@@ -268,7 +268,7 @@ stages must pass the ordinary convergence checks and satisfy signed source
 constraints and physical current balance, including the node shunts, to a
 scaled tolerance of 1e−8.
 
-This fallback covers built-in resistors, independent sources and MOS1
+This fallback covers built-in positive resistors, independent sources and MOS1
 channels without body diodes. It requires a nonzero current drive, distinct
 ground-referenced voltage sources and fixed gate and bulk voltages. It
 leaves source values intact.
@@ -660,7 +660,10 @@ does not calculate self-heating.
 A [negative resistance](spice-core/tests/integration_negative_resistor.rs)
 keeps its sign, as in ngspice 44.2. Such a resistor delivers power, so a
 circuit with one can be unstable. A transient run then grows without limit, or
-stops at the step limit. Zero is an error. When a negative resistor cancels the
+stops at the step limit. With `UIC`, the startup check covers circuits of
+resistors, capacitors, inductors and independent sources. If the circuit also has
+a diode or a controlled source, give a maximum step well below the shortest time
+constant, or the first values can be far off. Zero is an error. When a negative resistor cancels the
 rest of a node exactly, only the 1 pS shunt sets its voltage, which is then very
 large. `.NOISE` refuses a circuit with a negative resistor,
 because it has no thermal noise of its own. Negative capacitances and
@@ -1210,7 +1213,7 @@ status. A request that fails validation before integration has no counts.
 | `startup_rejections` | Rejections caused by the passive startup error estimate |
 | `estimate_solves` | Additional private half steps attempted during startup |
 | `unavailable_estimates` | Optional estimates that could not be evaluated |
-| `startup_at_minimum` | The multi-storage adaptive startup accepted its first interval at or below the minimum step without a half-step check on that interval |
+| `startup_at_minimum` | The adaptive startup check accepted its first interval at or below the minimum step without a half-step check on that interval |
 
 The time-zero point adds no steps. Private estimates produce no rows and
 do not advance the accepted clock. A minimum-step flag indicates that
@@ -1495,8 +1498,9 @@ variable grids and multimode circuits. The
 [convergence study](benchmarks/transient.md) reports errors and costs
 for each method.
 
-The passive startup checks apply to native positive R, L and C elements
-with constant independent drives. Disjoint pairs of coupled inductors also
+The startup checks apply to native R, L and C elements with constant
+independent drives, including negative resistors. Next to a negative resistor
+they also run with a single capacitor or inductor. Disjoint pairs of coupled inductors also
 qualify when the stored mutual inductance agrees with both live winding
 values and remains strictly below perfect coupling in magnitude. The
 controller tracks each winding current separately, so nearly cancelling
