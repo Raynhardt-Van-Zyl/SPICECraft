@@ -141,11 +141,8 @@ fn a_transistor_with_an_extra_node_is_not_dropped() {
 #[test]
 fn the_deck_ends_at_an_end_card_with_a_comment() {
     for end in [".end $ x", ".end,$ x", ".END // x", ".end ; x"] {
-        for (count, _) in [solve(strict(&format!(
-            "* t\n{DIVIDER}{end}\nR9 series 0 2k\n"
-        )))] {
-            assert_eq!(count, 3, "{end}");
-        }
+        let deck = format!("* t\n{DIVIDER}{end}\nR9 series 0 2k\n");
+        assert_eq!(solve(strict(&deck)).0, 3, "{end}");
     }
 }
 
