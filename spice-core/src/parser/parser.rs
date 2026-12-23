@@ -4,6 +4,7 @@ mod control;
 mod directives;
 mod lines;
 mod models;
+mod node_fields;
 mod polynomial;
 mod prepass;
 mod resistors;
@@ -127,6 +128,9 @@ impl<'a> NetlistParser<'a> {
             source_text.pop();
         }
         let (title, body) = self.title_and_body(&catalog.params)?;
+        for definition in &catalog.subcircuit_defs {
+            node_fields::check_definition(definition)?;
+        }
 
         let mut in_control_block = false;
         let mut in_subcircuit = false;
@@ -163,6 +167,13 @@ impl<'a> NetlistParser<'a> {
             let Some(&name) = fields.first() else {
                 continue;
             };
+            if let Some(node) = node_fields::grouped_node(&fields) {
+                let mut message = node_fields::grouping_message(name, node);
+                if std::ptr::eq(line, &self.logical_lines()?[0]) {
+                    message.push_str(node_fields::TITLE_HINT);
+                }
+                return Err(crate::SpicError::Parse(message));
+            }
             let kind = ComponentKind::from_designator(name);
             let pins = component_pins(&kind, &fields);
             let payload = component_payload(&kind, &fields, &catalog.params, &catalog.models)?;
