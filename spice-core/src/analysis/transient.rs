@@ -892,7 +892,9 @@ impl TransientAnalysis {
                     // clipped to a source breakpoint or the requested stop time.
                     let mut reduced = clamp_step(step_dt * controller.shrink_factor);
                     let mut stuck = t + reduced >= t_next;
-                    if stuck && state.integration.restart_initial_discharge() {
+                    // A rounded minimum step can be some ulps too long.
+                    let minimal = stuck || reduced >= step_dt * (1.0 - f64::EPSILON.sqrt());
+                    if minimal && state.integration.restart_initial_discharge() {
                         // The step cannot shrink, so change the method.
                         reduced = step_dt;
                         stuck = false;
