@@ -1959,8 +1959,10 @@ A negative base with an odd whole exponent keeps its sign: `(-2)^3` is −8, but
 - Global parameter assignments, passive values and controlled-source gains
   must be finite, complete expressions. A missing or malformed operand
   reports its owner. Scaled literals such as `913u` round once, as `913e-6`.
-- Single-line numeric `.MODEL` assignments may refer to global parameters. Invalid,
-  non-finite or runtime-dependent values report the model and parameter name.
+- Numeric `.MODEL` values may refer to global parameters, also on continuation
+  lines. A local model can also use the [parameters of its subcircuit](#subcircuit-parameters).
+  Invalid or non-finite values and values that depend on the solution report the
+  model and parameter name.
 - The explicit source fallback preserves typed validation errors. Use typed assembly
   directly for native decks. The legacy fallback supports only a subset of syntax.
 - Behavioral expressions allow 64 tree levels including leaves, 64 nested syntax levels

@@ -1,5 +1,9 @@
 # Mixed common-source AC sweeps
 
+> **Measured before the worker change.** These builds do not contain `42e1858`,
+> which keeps sparse LU on the [calling thread](sparse_workers.md). The times with
+> one worker are therefore too high for `main`.
+
 The [benchmark](fet_ac.py) compares ordinary per-frequency JFET and MOS1
 stamps with a compiled fixed-bias sweep. It runs two amplifier families on
 the same 10 V rail. Three voltage sources add six unknowns beyond the
@@ -76,6 +80,7 @@ Sparse sweeps improved by 1.21–2.24× across the two runs. The dense control
 showed no consistent gain at one worker. Four workers helped the larger
 case but barely changed the elapsed time at 128 stages on the compiled
 path. Doubling the stage count still increased serial latency roughly
-tenfold. The end-to-end benchmark cannot identify which solver phase
-caused that change. [Issue #106](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/106)
-tracks a separate experiment on partitioning shared-rail systems.
+tenfold. Part of this came from threads that the sparse library started by
+itself. A [later change](sparse_workers.md) removed them and cut the 256-stage
+time with one worker from 105 to 49 ms. The [partition experiment](ac_partitions.md)
+tested a split of circuits with shared rails. It stays in the tests.

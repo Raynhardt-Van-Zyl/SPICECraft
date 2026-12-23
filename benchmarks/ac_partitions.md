@@ -66,6 +66,12 @@ and 16 arms of 64 sections. Its variable rail couples all 1,025 unknowns.
 
 ## Median times in microseconds
 
+> **Measured before the worker change.** The measured code does not contain
+> `42e1858`, which keeps sparse LU on the [calling thread](sparse_workers.md).
+> Before it, one solve could use every thread of its pool. The `Whole 4` column
+> therefore does not describe `main`. The pool for `Whole 1` had only one
+> thread. Measure again if this work is resumed.
+
 Linux x86-64, Intel Xeon Platinum 8573C, five logical CPUs available,
 four-core CPU quota, rustc 1.100.1. Each process warms up, rotates
 measurement order over 21 rounds and reports medians. The table gives
@@ -92,7 +98,6 @@ the four-worker whole-matrix medians ranged from 1,053 to 1,394 µs.
 Splitting the 128 short ladders cost more than the original solve at
 either worker count. Some larger arms benefited from distributing work
 compared with serial blocks, but none consistently beat the one-worker
-whole-matrix solver. A useful next test is an opt-in all-singleton path
-with fallback, measuring the complete sweep and checking current and
-phase tolerances. These results do not justify enabling general block
-dispatch.
+whole-matrix solver. These results do not justify enabling general block
+dispatch. The case with only single unknowns became the opt-in
+[triangular solve](ac_scalar.md), which is measured on complete sweeps.

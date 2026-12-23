@@ -2,15 +2,19 @@
 
 Compare the compiled single-worker RC path to the previous sweep-local symbolic
 cache. Both versions validate every solution with the kernel's original-equation
-residual check. Run these commands on the compiled-layout branch with Rust and
-Python 3.10 or newer.
+residual check. Use Rust and Python 3.10 or newer. The second commit follows the
+first directly and adds the compiled layout.
 
 ```sh
 git worktree add --detach ../before-layout 602c1c2
-(cd ../before-layout && cargo build --release --locked --bin spicecraft)
-cargo build --release --locked --bin spicecraft
-python3 benchmarks/ac_layout.py ../before-layout/target/release/spicecraft target/release/spicecraft --pairs 8
+git worktree add --detach ../after-layout 08c16ac
+(cd ../before-layout && cargo build --release --locked --bin spicecraft --target-dir target)
+(cd ../after-layout && cargo build --release --locked --bin spicecraft --target-dir target)
+python3 benchmarks/ac_layout.py ../before-layout/target/release/spicecraft ../after-layout/target/release/spicecraft --pairs 8
 ```
+
+To measure `main`, build it and give its path as the second argument. The result
+then includes all later changes.
 
 The runner generates 65-point AC ladders. Each has one ideal voltage source.
 The dimension includes its branch equation. Each capacitor returns to ground
@@ -86,7 +90,7 @@ The benchmark checks every sample against the serial solver. After one
 warmup pair it alternates execution order over eight measured pairs. The
 table reports median wall times and median absolute deviations in ms.
 
-### Results on the compiled AC branch
+### Results at `b52c4ae` with batch scheduling
 
 These measurements use the solver from `b52c4ae` with the batch scheduling
 change on a Linux x86-64 Xeon Platinum 8573C container with a four-CPU quota

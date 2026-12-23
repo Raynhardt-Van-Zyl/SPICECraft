@@ -6,20 +6,25 @@ same behavior.
 
 Open a GitHub issue describing the expected change and link it in a focused pull request with
 `Closes #<issue>`. Include a test at the boundary you changed. When numerical behavior changes,
-give the expected result and how you derived it. Have the pull request independently reviewed
-and keep CI green before merging.
+give the expected result and how you derived it. Have the pull request independently reviewed.
+GitHub Actions is switched off for this repository to avoid cost. Run the checks below on your
+machine before merging, and give the commit and the results in the pull request.
 
 Use stable Rust for the kernel and Python 3 for the examples. The
-[engine checkpoint](CHECKPOINT.md) covers the state of `main`, external
-reference checks and commands for reproducing the performance tests.
+[engine checkpoint](CHECKPOINT.md) has checks for a fresh checkout and the rules
+to keep when you change the engine.
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace --all-targets
-cargo test --locked --workspace --doc
-python3 scripts/check_examples.py "${CARGO_TARGET_DIR:-target}/debug/spicecraft"
-python3 benchmarks/sweeps.py --smoke "${CARGO_TARGET_DIR:-target}/debug/spicecraft"
+scripts/check.sh
+```
+
+The script needs Bash. On Windows, use a clone made inside WSL. It stops at the
+first failure and also runs the bundled examples, the Python studies and the solvers that are
+off by default. When a change can alter a result, also compare with
+[ngspice 44.2](NGSPICE.md):
+
+```sh
+NGSPICE=/path/to/ngspice scripts/check.sh --reference
 ```
 
 Contributions are distributed under the [MIT License](LICENSE). Record the source and licence
