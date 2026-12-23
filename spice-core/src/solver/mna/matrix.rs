@@ -484,7 +484,7 @@ fn solve_real_verified(
         |x| real_residual::verify_candidate(original, x),
         |x| real_residual::correction_rhs(original, x),
         || solve_scaled(&equilibrate(original)?).ok(),
-        |_| false,
+        |_, _| false,
     )
 }
 
@@ -492,8 +492,8 @@ pub(super) fn solve_ac_verified(
     original: &impl real_residual::AcSystem,
     solve: impl Fn(&DVector<Complex64>) -> Result<DVector<Complex64>>,
 ) -> Result<DVector<Complex64>> {
-    solve_ac_checked(original, solve, |x| {
-        real_residual::ac_residual_is_rounding(original, x)
+    solve_ac_checked(original, solve, |x, correction| {
+        real_residual::ac_residual_is_rounding(original, x, correction)
     })
 }
 
@@ -504,13 +504,13 @@ pub(super) fn solve_ac_shortcut(
     original: &impl real_residual::AcSystem,
     solve: impl Fn(&DVector<Complex64>) -> Result<DVector<Complex64>>,
 ) -> Result<DVector<Complex64>> {
-    solve_ac_checked(original, solve, |_| false)
+    solve_ac_checked(original, solve, |_, _| false)
 }
 
 fn solve_ac_checked(
     original: &impl real_residual::AcSystem,
     solve: impl Fn(&DVector<Complex64>) -> Result<DVector<Complex64>>,
-    accept: impl Fn(&DVector<Complex64>) -> bool,
+    accept: impl Fn(&DVector<Complex64>, &DVector<Complex64>) -> bool,
 ) -> Result<DVector<Complex64>> {
     solve_verified(
         original.rhs(),
@@ -530,7 +530,8 @@ fn solve_verified<T: nalgebra::ComplexField, F>(
     verify: impl Fn(&mut DVector<T>) -> Result<()>,
     correction_rhs: impl Fn(&DVector<T>) -> Option<DVector<T>>,
     fallback: impl FnOnce() -> Option<DVector<T>>,
-    accept: impl Fn(&DVector<T>) -> bool,
+    // Given the solution and its last correction.
+    accept: impl Fn(&DVector<T>, &DVector<T>) -> bool,
 ) -> Result<DVector<T>> {
     let lu = factor.as_ref().expect("factorized before verification");
     let mut solution = solve(lu, rhs)?;
@@ -546,6 +547,7 @@ fn solve_verified<T: nalgebra::ComplexField, F>(
     // Floating sources can leave a reference only picovolts from ground.
     // Reuse the factorization for A dx = b - Ax to recover digits lost
     // during elimination. Bound retries and check all original rows.
+    let mut correction = None;
     for _ in 0..2 {
         let Some(residual) = correction_rhs(&solution) else {
             break;
@@ -556,8 +558,10 @@ fn solve_verified<T: nalgebra::ComplexField, F>(
         if delta.len() != rhs.len() || delta.iter().any(|value| !value.is_finite()) {
             break;
         }
-        let candidate = &solution + delta;
-        if candidate == solution {
+        let candidate = &solution + &delta;
+        let changed = candidate != solution;
+        correction = Some(delta);
+        if !changed {
             break;
         }
         solution = candidate;
@@ -573,7 +577,7 @@ fn solve_verified<T: nalgebra::ComplexField, F>(
             return Ok(candidate);
         }
     }
-    if accept(&solution) {
+    if correction.is_some_and(|correction| accept(&solution, &correction)) {
         return Ok(solution);
     }
     Err(error)

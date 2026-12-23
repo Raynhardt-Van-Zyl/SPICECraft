@@ -160,3 +160,19 @@ fn reverse_biased_clamps_do_not_block_an_amplifier_sweep() {
         assert_eq!(a.branch_currents, b.branch_currents);
     }
 }
+
+#[test]
+fn a_tiny_residual_in_front_of_a_large_gain_is_no_rounding() {
+    // A current near 1e-18 A decides V(n3) = 1.11 V through a gain of 1e7.
+    let gains = "V1 n1 0 AC 1\nC2 n2 n1 1e-15\nRL n2 0 1e4\nE3 n3 n1 n6 n2 1e6\n\
+                 E4 n4 0 n3 n5 1.4e7\nVm6 n6 n4 0\nRx1 n4 n6 17\nF3 n5 n4 Vm6 1e7\n\
+                 R5 n5 0 1e12\nR6 n6 0 1e12\n";
+    // R2 connects node n2 to 1 V, but elimination returns 1e12 V.
+    let wild = "V1 n1 0 AC 1\nR2 n2 n1 1.639219962411015e-2\nR4 n4 n2 1e10\n\
+                R5 n5 n3 1e13\nR7 n7 n4 1e-6\nE10 n10 n2 n5 n3 1e1\n";
+    for deck in [gains, wild] {
+        let circuit = parse_netlist(deck).unwrap();
+        let error = ACAnalysis::new(1., 1., 1).run(&circuit).unwrap_err();
+        assert!(error.to_string().contains("residual"), "{error}");
+    }
+}

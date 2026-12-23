@@ -547,12 +547,18 @@ fn ac_row_is_small(row: &[RowResidual; 2]) -> bool {
 /// weigh its coefficients with the largest voltage or current of the whole
 /// solution. The absolute limit keeps a wild solution from raising its own
 /// allowance. An equation with its own excitation must still balance that.
+///
+/// A tiny current can matter where a large gain senses it. The last
+/// refinement step estimates the remaining error of each unknown, so it must
+/// be small too. Unknowns that are noise themselves count from n ε.
 pub(super) fn ac_residual_is_rounding(
     equations: &impl AcSystem,
     solution: &DVector<Complex64>,
+    correction: &DVector<Complex64>,
 ) -> bool {
     // Amperes for a node equation, volts for a branch equation.
     const ABSOLUTE_LIMIT: f64 = 1e-12;
+    const CORRECTION_LIMIT: f64 = 1e-6;
     let Ok(rows) = ac_residual_rows(equations, solution, equations.sparse_entries()) else {
         return false;
     };
@@ -560,11 +566,18 @@ pub(super) fn ac_residual_is_rounding(
     let largest = |values: &[Complex64]| values.iter().map(|v| v.norm()).fold(0.0, f64::max);
     let (voltages, currents) = solution.as_slice().split_at(nodes);
     let scales = [largest(voltages), largest(currents)];
+    let rounding = rows.len() as f64 * f64::EPSILON;
+    let mut unknowns = solution.iter().zip(correction).enumerate();
+    if !unknowns.all(|(index, (value, change))| {
+        let floor = rounding * scales[usize::from(index >= nodes)];
+        change.norm() <= CORRECTION_LIMIT * value.norm().max(floor)
+    }) {
+        return false;
+    }
     let mut terms = vec![0.0; rows.len()];
     for (row, column, a) in equations.sparse_entries() {
         terms[row] += a.norm() * scales[usize::from(column >= nodes)];
     }
-    let rounding = rows.len() as f64 * f64::EPSILON;
     let mut rows = rows.iter().zip(terms).zip(equations.rhs());
     rows.all(|((row, terms), &drive)| {
         ac_row_is_small(row)
@@ -630,9 +643,10 @@ mod tests {
             equations
         };
         let candidate = |values: [f64; 4]| DVector::from_iterator(4, values.map(Complex64::from));
+        let settled = DVector::zeros(4);
 
         let equations = system(1.);
-        let accepts = |values| ac_residual_is_rounding(&equations, &candidate(values));
+        let accepts = |values| ac_residual_is_rounding(&equations, &candidate(values), &settled);
         let relative = |values| verify_ac(&equations, &candidate(values)).is_ok();
         let exact = [1., 0., -1e-3, g];
         assert!(relative(exact) && accepts(exact));
@@ -648,14 +662,37 @@ mod tests {
             assert!(!accepts(wrong), "{wrong:?}");
         }
 
+        // The last correction must be small beside each unknown. The noise
+        // of 1e-28 A counts from 4 ε of the largest current, 1e-3 A.
+        for (correction, expected) in [
+            ([0.9e-6, 0., 0., 0.], true),
+            ([1.1e-6, 0., 0., 0.], false),
+            ([0., 0., 0.9e-9, 0.], true),
+            ([0., 0., 1.1e-9, 0.], false),
+            ([0., 0., 0., 0.8e-24], true),
+            ([0., 0., 0., 1e-24], false),
+            ([0., 0.8e-21, 0., 0.], true),
+            ([0., 1e-21, 0., 0.], false),
+            ([f64::NAN, 0., 0., 0.], false),
+        ] {
+            let correction = candidate(correction);
+            let accepted = ac_residual_is_rounding(&equations, &candidate(noisy), &correction);
+            assert_eq!(accepted, expected, "{correction}");
+        }
+
         // The same noise must not hide a current source at the clamp.
         let mut equations = system(1.);
         equations.rhs[1] = 1e-20.into();
-        assert!(!ac_residual_is_rounding(&equations, &candidate(noisy)));
+        assert!(!ac_residual_is_rounding(
+            &equations,
+            &candidate(noisy),
+            &settled
+        ));
 
         // A large solution cannot raise its own allowance above 1 pA.
         let equations = system(1e30);
-        let accepts = |i| ac_residual_is_rounding(&equations, &candidate([1e30, 0., -1e27, i]));
+        let accepts =
+            |i| ac_residual_is_rounding(&equations, &candidate([1e30, 0., -1e27, i]), &settled);
         assert!(accepts(1e-13) && !accepts(1e-11));
     }
 
@@ -701,7 +738,11 @@ mod tests {
             for scale in [1. + 1e-6, 1. - 1e-6] {
                 let mut wrong = solution.clone();
                 wrong[7] *= scale;
-                assert!(!ac_residual_is_rounding(&equations, &wrong));
+                assert!(!ac_residual_is_rounding(
+                    &equations,
+                    &wrong,
+                    &DVector::zeros(28)
+                ));
             }
         }
     }
