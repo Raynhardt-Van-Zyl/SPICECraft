@@ -205,7 +205,7 @@ pub(in crate::parser) fn prepare(
             continue;
         }
         let keyword = name.to_ascii_uppercase();
-        card.check_suffixes(card.directive_values(&keyword))?;
+        card.check_values(card.directive_values(&keyword), true)?;
         match keyword.as_str() {
             ".ENDS" | ".ENDE" => {
                 let Some(open) = scope else {
@@ -594,7 +594,16 @@ impl Card<'_> {
         !used && !has_ground(&fields)
     }
 
-    fn check_suffixes(&self, values: &str) -> Result<()> {
+    /// Refuse forms that the parser reads differently from ngspice. ngspice
+    /// gives a sign after an operator its usual meaning only in a B source.
+    fn check_values(&self, values: &str, is_constant: bool) -> Result<()> {
+        let hidden = crate::decimal::hide_probes(values);
+        if let Some(power) = crate::expression::unclear_power(&hidden, is_constant) {
+            let start = hidden.substr_range(power).map_or(0, |range| range.start);
+            let power = &values[start..start + power.len()];
+            let message = format!("unclear power '{power}', add parentheses to show the order");
+            return Err(self.field_error(power, message));
+        }
         let Some(literal) = crate::decimal::atto_literal(values) else {
             return Ok(());
         };
@@ -671,7 +680,8 @@ impl Card<'_> {
             .map_err(|(field, message)| self.field_error(field, message))?;
         let name = fields[0];
         let component = ComponentKind::from_designator(name);
-        self.check_suffixes(self.device_values(&component, &fields))?;
+        let is_constant = component != ComponentKind::BehavioralSource;
+        self.check_values(self.device_values(&component, &fields), is_constant)?;
         // A value may need a parameter of the definition or of its caller.
         // Then leave the card to the assembly of each instance, which
         // reports the instance path.
