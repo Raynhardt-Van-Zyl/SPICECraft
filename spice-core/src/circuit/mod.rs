@@ -17,6 +17,7 @@ pub use mixed_signal::{
     PHSDetector, SRFlipFlop, SchmittTrigger, StateCondition, StateMachine, StateMachineState,
     StateTransition, VoltageComparator, XorGate, ADC, DAC,
 };
+pub(crate) use nodes::is_ground;
 pub use nodes::NodeTable;
 pub(crate) use switches::Latches;
 pub use switches::{
@@ -97,7 +98,10 @@ impl Circuit {
                 Some(None) => {
                     return Err(SpicError::Circuit(format!("ambiguous .IC node '{name}'")))
                 }
-                None => return Err(SpicError::Circuit(format!("unknown .IC node '{name}'"))),
+                // A netlist has a second name for ground.
+                None => self
+                    .get_node_index(name)
+                    .ok_or_else(|| SpicError::Circuit(format!("unknown .IC node '{name}'")))?,
             };
             if !voltage.is_finite() || (node == 0 && *voltage != 0.0) {
                 return Err(SpicError::Circuit(format!(

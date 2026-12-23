@@ -9,11 +9,12 @@ fn resistor_stamps_conductance_between_two_nodes() {
     resistor.stamp_dc(&mut eq);
 
     assert_eq!(resistor.element_type(), ElementType::Resistor);
-    assert_eq!(resistor.get_value(), 1_000.0);
-    assert_eq!(eq.matrix_entries[&(0, 0)], 0.001);
-    assert_eq!(eq.matrix_entries[&(1, 1)], 0.001);
-    assert_eq!(eq.matrix_entries[&(0, 1)], -0.001);
-    assert_eq!(eq.matrix_entries[&(1, 0)], -0.001);
+    // A negative resistance keeps its sign.
+    assert_eq!(resistor.get_value(), -1_000.0);
+    assert_eq!(eq.matrix_entries[&(0, 0)], -0.001);
+    assert_eq!(eq.matrix_entries[&(1, 1)], -0.001);
+    assert_eq!(eq.matrix_entries[&(0, 1)], 0.001);
+    assert_eq!(eq.matrix_entries[&(1, 0)], 0.001);
 }
 
 #[test]

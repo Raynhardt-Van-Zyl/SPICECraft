@@ -220,8 +220,8 @@ fn failed_later_trial_leaves_the_original_operating_point_usable() {
 #[test]
 fn unstamped_passive_values_follow_their_domain_before_dc_solving() {
     let cases = [
-        ("Rbad 0 0 {G}", 1.0, 0.0, "Rbad", "positive"),
-        ("Rbad 0 0 {G}", -2.0, -1.0, "Rbad", "positive"),
+        ("Rbad 0 0 {G}", 1.0, 0.0, "Rbad", "zero"),
+        ("Rbad 0 0 {G}", -1.0, 0.0, "Rbad", "zero"),
         ("Cbad 0 0 {G}", 1.0, -1.0, "Cbad", "nonnegative"),
         ("Lbad unused 0 {G}", 1.0, -1.0, "Lbad", "nonnegative"),
     ];
@@ -412,12 +412,6 @@ fn parameter_sweeps_reject_non_dc_source_clauses_even_with_a_dc_value() {
 #[test]
 fn untracked_dependencies_refuse_the_sweep_without_changing_nominal_assembly() {
     let cases = [
-        (
-            ".TITLE Conditional topology\n.PARAM RVAL=1\nV1 in 0 10\nRUP in out {1k*RVAL}\n.IF (RVAL>1)\nR2 out 0 1k\n.ELSE\nR3 out 0 2k\n.ENDIF\n",
-            "RVAL",
-            4.0,
-            ".IF",
-        ),
         (
             ".PARAM RVAL=1k rval=2k\nV1 in 0 10\nRUP in out {RVAL}\nRDOWN out 0 1k\n",
             "RVAL",

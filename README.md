@@ -34,7 +34,10 @@ nonzero exit status. Run `cargo build --locked --release --bin spicecraft` to bu
 The command runs the first analysis inferred by the engine. It supports `.OP`
 (the default), `.DC`, `.AC`, `.TRAN`, `.TF`, `.NOISE`, `.PZ`, `.SENS`, `.DISTO` and DC sweeps with `.STEP PARAM`
 or `.STEP TEMP`.
-Use one analysis per input file. The command does not execute `.CONTROL` blocks.
+Use one analysis per input file. Strict mode refuses a second one, such as `.TRAN` beside
+`.OP`, while the default mode runs the first one. A `.STEP`, `.MEAS` or `.FOUR` card may accompany
+its analysis. Both modes refuse `.IF` and `.GLOBAL`. The command does not execute
+`.CONTROL` blocks.
 Add `.TEMP 85` to select an operating temperature of 85 °C for bias and thermal noise.
 
 Run the [diode temperature sweep](spice-core/examples/diode_temperature.cir) to
@@ -458,10 +461,13 @@ equation in the solver error.
 
 In a netlist, `input` and `INPUT` connect to the same electrical node.
 SPICECraft ignores ASCII letter case when assembling and looking up these
-nodes. The first terminal spelling is retained for display. This applies
-to circuits built from parsed documents as well as sessions loaded from text.
-Callers that construct a circuit with `Circuit::new` or a table with
-`NodeTable::new` keep exact, case-sensitive names.
+nodes. The first terminal spelling is retained for display. `GND`, in any case,
+is a second name of node 0. A subcircuit pin called `gnd` is an ordinary pin.
+Strict import refuses a call that does not tie it to ground, because ngspice
+connects it to node 0. These rules apply to circuits built from parsed
+documents as well as sessions loaded from text. Callers that construct a circuit
+with `Circuit::new` or a table with `NodeTable::new` keep exact, case-sensitive
+names.
 
 ## Subcircuits
 

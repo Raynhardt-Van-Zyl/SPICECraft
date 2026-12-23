@@ -335,6 +335,8 @@ fn noise_node(circuit: &Circuit, name: &str) -> Result<usize> {
     });
     let node = nodes
         .next()
+        // A netlist has a second name for ground.
+        .or_else(|| circuit.get_node_index(name))
         .ok_or_else(|| SpicError::NodeNotFound(name.to_owned()))?;
     if nodes.next().is_some() {
         return Err(SpicError::Analysis(format!(
@@ -387,6 +389,12 @@ fn noise_sources<'a>(
         match element.element_type() {
             ElementType::Resistor => {
                 let r = device.downcast_ref::<Resistor>().ok_or_else(unavailable)?;
+                if r.effective_resistance() < 0.0 {
+                    return Err(SpicError::Analysis(format!(
+                        "negative resistor '{}' has no thermal noise model, use a noiseless G source",
+                        r.name
+                    )));
+                }
                 add(
                     r.node_p,
                     r.node_n,

@@ -1,0 +1,11 @@
+* A parameter step may accompany its operating point
+.param rt=1k
+V1 in 0 6
+R1 in out {rt}
+R2 out 0 1k
+.op
+.step param rt 1k 2k 1k
+.end
+* CSV Parameter (rt),in,out
+* CSV 1000,6,3
+* CSV 2000,6,2
