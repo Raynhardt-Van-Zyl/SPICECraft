@@ -335,6 +335,8 @@ fn noise_node(circuit: &Circuit, name: &str) -> Result<usize> {
     });
     let node = nodes
         .next()
+        // A netlist has a second name for ground.
+        .or_else(|| circuit.get_node_index(name))
         .ok_or_else(|| SpicError::NodeNotFound(name.to_owned()))?;
     if nodes.next().is_some() {
         return Err(SpicError::Analysis(format!(

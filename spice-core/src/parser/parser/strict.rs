@@ -10,8 +10,9 @@ use super::{
     PreparedNetlist,
 };
 use crate::{
-    netlist::subcircuit::{parameters::Scope, ScopeNames, SubcircuitLibrary},
-    netlist::NetlistDocument,
+    circuit::is_ground,
+    netlist::subcircuit::{parameters::Scope, InstanceScope, ScopeNames, SubcircuitLibrary},
+    netlist::{NetlistDocument, SubcircuitSpec},
     Result, SpicError,
 };
 use include::SourceMap;
@@ -358,6 +359,7 @@ pub(in crate::parser) fn prepare(
         })?;
     }
     let prepared = parser.prepare_catalog(catalog)?;
+    review_ground_pins(prepared.document(), &devices)?;
     if !declared.is_empty() {
         review_instance_models(prepared.document())?;
     }
@@ -408,6 +410,68 @@ fn review_instance_models(document: &NetlistDocument) -> Result<()> {
         })?;
     }
     Ok(())
+}
+
+/// A pin called GND means node 0 in ngspice. Accept it only if both readings
+/// agree, so every call has to tie it to ground.
+fn review_ground_pins(document: &NetlistDocument, devices: &[(usize, Card<'_>)]) -> Result<()> {
+    let is_pin = |node: &String| node.eq_ignore_ascii_case("GND");
+    let has_pin = |definition: &SubcircuitSpec| definition.external_nodes.iter().any(is_pin);
+    if !document.subcircuits.iter().any(has_pin) {
+        return Ok(());
+    }
+    let library = SubcircuitLibrary::from_specs(&document.subcircuits)?;
+    let mut parameters = Scope::new(document.parameters.scalars.clone());
+    let mut names = ScopeNames::default();
+    for component in &document.components {
+        if component.kind != ComponentKind::SubcircuitInstance {
+            continue;
+        }
+        let review = |scope: &InstanceScope| {
+            let Some(net) = scope.floating_ground() else {
+                return Ok(());
+            };
+            let path = scope.element_name("");
+            let path = path.trim_end_matches('.');
+            let message = format!(
+                "subcircuit instance '{path}' connects its pin 'GND' to '{net}', use node 0 or \
+                 rename the pin"
+            );
+            Err(match instance_card(path, devices) {
+                Some(card) => card.error(message),
+                None => SpicError::Parse(message),
+            })
+        };
+        library.walk_instance(component, &mut parameters, &mut names, review, |_, _, _| {
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// The call that creates the instance at `path`. A name may contain a dot.
+fn instance_card<'c, 'a>(path: &str, devices: &'c [(usize, Card<'a>)]) -> Option<&'c Card<'a>> {
+    let mut scope = None::<String>;
+    let mut rest = path;
+    loop {
+        let calls = devices.iter().filter_map(|(_, card)| {
+            let name = card.text.split_whitespace().next()?;
+            let start = rest.get(..name.len())?;
+            let tail = &rest[name.len()..];
+            (card.scope.map(str::to_uppercase) == scope
+                && start.eq_ignore_ascii_case(name)
+                && (tail.is_empty() || tail.starts_with('.')))
+            .then_some((card, tail))
+        });
+        let (card, tail) = calls.min_by_key(|(_, tail)| tail.len())?;
+        let Some(tail) = tail.strip_prefix('.') else {
+            return Some(card);
+        };
+        let fields = NetlistParser::split_card_before_comment(card.text);
+        let operands = &fields[1..][..NetlistParser::port_count(&fields[1..])];
+        scope = operands.last().map(|target| target.to_uppercase());
+        rest = tail;
+    }
 }
 
 // Report one concrete path to a failed definition. Only traverse on error,
@@ -515,8 +579,8 @@ impl Card<'_> {
             Bjt => (if fields.len() == 6 { 5 } else { 4 }, &["NPN", "PNP"]),
             Mosfet => (5, &["NMOS", "PMOS"]),
             Jfet => {
-                let placeholder =
-                    fields.get(4) == Some(&"0") && fields.get(5).is_some_and(|s| !s.contains('='));
+                let placeholder = fields.get(4).is_some_and(|node| is_ground(node))
+                    && fields.get(5).is_some_and(|s| !s.contains('='));
                 (
                     if placeholder { 5 } else { 4 },
                     &["NJF", "NJFET", "JFET", "PJF", "PJFET"],

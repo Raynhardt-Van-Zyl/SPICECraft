@@ -125,11 +125,12 @@ fn legacy_flat_fallback_uses_the_same_node_identity() {
 }
 
 #[test]
-fn ground_and_non_ascii_names_keep_their_existing_identity() {
-    let circuit = parse_netlist("R1 Gnd 0 1k\nR2 gND 00 1k\nR3 Äa äA 1k\n").unwrap();
+fn only_gnd_shares_node_0_and_non_ascii_names_stay_distinct() {
+    let circuit = parse_netlist("R1 Gnd a 1k\nR2 a 00 1k\nR3 Äa äA 1k\n").unwrap();
     assert_eq!(circuit.node_count(), 5);
     assert_eq!(circuit.get_node_index("0"), Some(circuit.ground_node()));
-    assert_eq!(circuit.get_node_index("GND"), Some(1));
+    assert_eq!(circuit.get_node_index("GND"), Some(circuit.ground_node()));
+    assert_eq!(circuit.node_name(0), Some("0"));
     assert_eq!(circuit.get_node_index("00"), Some(2));
     assert_eq!(circuit.get_node_index("ÄA"), Some(3));
     assert_eq!(circuit.get_node_index("äa"), Some(4));

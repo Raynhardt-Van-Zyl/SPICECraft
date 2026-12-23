@@ -1,0 +1,10 @@
+* A pin named gnd that is not at ground
+V1 vin 0 12
+V2 low 0 1
+X1 vin low cell
+.subckt cell in gnd
+R1 in gnd 10k
+.ends
+.op
+.end
+* REJECT 4 X1 GND low
