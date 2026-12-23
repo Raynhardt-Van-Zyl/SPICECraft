@@ -297,7 +297,17 @@ pub(in crate::parser) fn prepare(
         if scope.insert(key, model.kind.to_ascii_uppercase()).is_some() {
             return Err(card.error(format!("duplicate .MODEL '{}'", model.name)));
         }
-        if let Err((token, reason)) = model_fields::validate(&model.kind, &model.parameters) {
+        // Values that use a parameter are missing until an instance binds
+        // them. Then check combinations with the values of each call.
+        let complete = NetlistParser::parameterized_model(&model.source_line)?
+            .iter()
+            .all(|(key, _)| model.parameters.contains_key(key));
+        let checked = if complete {
+            model_fields::validate(&model.kind, &model.parameters)
+        } else {
+            model_fields::validate_fields(&model.kind, &model.parameters)
+        };
+        if let Err((token, reason)) = checked {
             return Err(card.model_error(&model.name, &token, &reason));
         }
         Ok(model)

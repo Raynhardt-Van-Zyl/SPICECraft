@@ -1,9 +1,24 @@
 use std::collections::HashMap;
 
+/// Check each field, then the combinations that a device allows.
+pub(super) fn validate(
+    kind: &str,
+    parameters: &HashMap<String, f64>,
+) -> Result<(), (String, String)> {
+    validate_fields(kind, parameters)?;
+    if kind.eq_ignore_ascii_case("D") || kind.eq_ignore_ascii_case("DIODE") {
+        crate::netlist::DiodeBreakdown::read(parameters)?;
+    }
+    if kind.eq_ignore_ascii_case("SW") || kind.eq_ignore_ascii_case("CSW") {
+        crate::netlist::switch_hysteresis(kind, parameters)?;
+    }
+    Ok(())
+}
+
 /// Match the fields consumed by netlist/assembler/models.rs. The registry
 /// still checks device-specific ranges after applying instance overrides.
 /// Some fields are only supported at a single value, such as MOS LEVEL=1.
-pub(super) fn validate(
+pub(super) fn validate_fields(
     kind: &str,
     parameters: &HashMap<String, f64>,
 ) -> Result<(), (String, String)> {
@@ -79,12 +94,6 @@ pub(super) fn validate(
             format!("unsupported {kind} model parameter '{token}'")
         };
         return Err((token.to_owned(), reason));
-    }
-    if kind.eq_ignore_ascii_case("D") || kind.eq_ignore_ascii_case("DIODE") {
-        crate::netlist::DiodeBreakdown::read(parameters)?;
-    }
-    if kind.eq_ignore_ascii_case("SW") || kind.eq_ignore_ascii_case("CSW") {
-        crate::netlist::switch_hysteresis(kind, parameters)?;
     }
     Ok(())
 }

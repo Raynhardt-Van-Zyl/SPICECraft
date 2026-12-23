@@ -289,6 +289,32 @@ fn errors_name_the_card_the_parameter_and_the_instance() {
 
 #[test]
 fn strict_import_checks_a_local_model_with_the_values_of_each_call() {
+    // IBV requires BV, which only the call provides.
+    let zener = "X1 a o z vz=1.5\n.subckt z k a vz=3\nD1 a k dz\n\
+                 .model dz d(is=1f bv={vz} ibv=1m)\n.ends";
+    for session in sessions(&deck(zener)) {
+        // From ngspice 44.2.
+        assert!((output(&session.unwrap()) - 0.51706).abs() < 1e-5);
+    }
+    let missing = zener.replace("bv={vz} ibv=1m", "rs={vz} ibv=1m");
+    let error = SimulationSession::from_netlist_strict(&deck(&missing), "cell.cir")
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("X1.dz") && error.contains("IBV requires BV"),
+        "{error}"
+    );
+    // A model without parameters keeps its line.
+    let plain = zener.replace("bv={vz} ibv=1m", "ibv=1m");
+    let error = SimulationSession::from_netlist_strict(&deck(&plain), "cell.cir")
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("cell.cir:7: ") && error.contains("IBV requires BV"),
+        "{error}"
+    );
     let cards = |value: &str| {
         format!(
             "Ia 0 u 1m\nX1 u t\n.subckt t p\nX2 p s\nX3 p s c2={value}\n.ends\n\
