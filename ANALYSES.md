@@ -31,8 +31,8 @@ deck, so a refusal never reaches the CLI's CSV writer.
 - Use an explicit `.TITLE` or a `*` comment for a title. Keep subcircuit
   definitions at top level and use `Xname pins... definition` for calls.
   Device names must be unique within each definition and at top level,
-  ignoring case. Transmission lines (`T` and `O` cards) are unsupported and
-  fail in both import modes.
+  ignoring case. Transmission lines (`T` and `O` cards) are unsupported.
+  Strict import refuses every such card, and the default mode each one it uses.
 - Supply model definitions at top level or inside a definition. Forward
   references work. Model names must be unique ignoring case within a scope. Diodes, BJTs, MOSFETs,
   JFETs and switches must name a compatible declaration. The parser checks

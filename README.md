@@ -74,9 +74,9 @@ The first letter of a card selects the device.
 
 Transmission lines (`T` and `O`), BSIM and other MOSFET levels above 1, `VDMOS`
 models and digital parts are not supported. Vendor models often need one of
-these or a model parameter that is not supported. Run a new deck with `--strict`. It names the line of an undeclared model or of an
-unsupported model parameter. The [dialect matrix](DIALECT.md) shows the
-tested forms.
+these or a model parameter that is not supported. Run a new deck with
+`--strict`. It names the line of an undeclared model or of an unsupported model
+parameter. The [dialect matrix](DIALECT.md) shows the tested forms.
 
 ## Check a deck before simulation
 

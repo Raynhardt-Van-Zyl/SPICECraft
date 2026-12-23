@@ -189,6 +189,9 @@ pub(in crate::parser) fn prepare(
             location,
             scope,
         };
+        if name.starts_with('.') && !name.eq_ignore_ascii_case(".TITLE") {
+            card.check_functions()?;
+        }
         if !name.starts_with('.') {
             // The scope is borrowed from the opening .SUBCKT card, so
             // repeated instances share one definition and one name table.
@@ -328,6 +331,7 @@ pub(in crate::parser) fn prepare(
                 card.text.trim()
             )));
         }
+        card.check_functions()?;
         card.validate_device(
             first == Some(*index),
             &kinds,
@@ -435,6 +439,21 @@ fn instance_path(scope: &str, devices: &[(usize, Card<'_>)]) -> Option<String> {
 }
 
 impl Card<'_> {
+    /// Name the line of a lookup table before the expression fails without one.
+    fn check_functions(&self) -> Result<()> {
+        let text = self.text.to_ascii_uppercase();
+        let call = text.match_indices("TABLE").find(|(start, name)| {
+            // A node can be called table(1), so ask for an expression.
+            text[..*start]
+                .trim_end()
+                .ends_with(|c| "{'=(+-*/^,<>?:&|!".contains(c))
+                && text[start + name.len()..].trim_start().starts_with('(')
+        });
+        call.map_or(Ok(()), |(start, _)| {
+            Err(self.at(start, "the function table() is not supported"))
+        })
+    }
+
     fn validate_device(
         &self,
         first_line: bool,

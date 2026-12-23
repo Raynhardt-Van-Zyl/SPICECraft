@@ -1,4 +1,5 @@
 use spice_core::engine::SimulationSession;
+use spice_core::netlist::{assemble_document_with_source_fallback, NetlistDocument};
 use spice_core::parser::parse_netlist;
 
 #[test]
@@ -30,7 +31,7 @@ fn import_refuses_transmission_lines_in_both_modes() {
     ] {
         let name = &card[..2];
         let top = format!("* t\nV1 a 0 1\nR1 b 0 50\n{card}\n.op\n.end\n");
-        // The diode without a model selects the assembly of source text.
+        // The diode without a model needs the assembly of source text.
         let text = format!("* t\nV1 a 0 1\nR1 b 0 50\nD1 b 0\n{card}\n.op\n.end\n");
         let nested = format!(
             "* t\nV1 a 0 1\nX1 a b cell\nR1 b 0 50\n.subckt cell a b\n{card}\n.ends\n.op\n.end\n"
@@ -44,11 +45,10 @@ fn import_refuses_transmission_lines_in_both_modes() {
                 "{strict}"
             );
         }
-        for deck in [&top, &text, &nested] {
-            let error = SimulationSession::from_netlist(deck)
-                .err()
-                .expect(card)
-                .to_string();
+        let source = assemble_document_with_source_fallback(&NetlistDocument::new(&text));
+        let default = [&top, &nested].map(|deck| SimulationSession::from_netlist(deck).err());
+        for error in default.into_iter().chain([source.err()]) {
+            let error = error.expect(card).to_string();
             assert!(
                 error.contains(name) && error.contains("transmission lines"),
                 "{error}"
@@ -57,18 +57,74 @@ fn import_refuses_transmission_lines_in_both_modes() {
     }
 }
 
+/// Many titles start with T or O. A line card on the first line has a
+/// numbered name, a ground node or an assignment.
+#[test]
+fn a_title_that_starts_with_t_or_o_is_not_a_line() {
+    let rest = "V1 a 0 2\nR1 a b 1k\nR2 b 0 1k\n.op\n.end\n";
+    for title in [
+        "TTL inverter stage driving a 50 ohm load",
+        "Tank circuit driven from a 50 ohm source",
+        "Operational amplifier with unity gain feedback",
+        "Output stage of a class AB amplifier",
+    ] {
+        let deck = format!("{title}\n{rest}");
+        let session = SimulationSession::from_netlist(&deck).unwrap();
+        assert_eq!(session.node_names(), ["a", "b"], "{title}");
+        let error = SimulationSession::from_netlist_strict(&deck, "t.cir").err();
+        let error = error.unwrap().to_string();
+        assert!(
+            error.contains("t.cir:1") && error.contains(".TITLE"),
+            "{error}"
+        );
+    }
+    for card in [
+        "T1 a c d e 50 1n",
+        "TLINE a 0 b 0 50 1n",
+        "TLINE a c b d Z0=50",
+        "OLINE a c b d LEN=1",
+    ] {
+        let error = SimulationSession::from_netlist(&format!("{card}\n{rest}")).err();
+        let error = error.expect(card).to_string();
+        assert!(error.contains("transmission lines"), "{error}");
+    }
+}
+
 /// `table()` used to return its second argument whatever the first one was.
 #[test]
 fn import_refuses_table_functions_in_both_modes() {
-    for deck in [
-        "* t\n.param k={table(2,0,10)}\nV1 a 0 {k}\nR1 a 0 1k\n.op\n.end\n",
-        "* t\nV1 a 0 {table(2,0,10)}\nR1 a 0 1k\n.op\n.end\n",
-        "* t\nV1 s 0 2\nR2 s 0 1k\nB1 a 0 V=table(V(s),0,10)\nR1 a 0 1k\n.op\n.end\n",
+    const LOAD: &str = "R9 a 0 1k\n.op\n.end\n";
+    for (line, body) in [
+        (2, ".param k={table(2,0,10)}\nV1 a 0 {k}\n"),
+        (2, "V1 a 0 {1+Table (2,0,10)}\n"),
+        (3, "V1 a 0\n+ DC 'table(2,0,10)'\n"),
+        (2, "B1 a 0 V=table(time,2,3)\n"),
+        (
+            5,
+            "V1 a 0 1\nX1 a 0 cell\n.subckt cell p n\nR1 p n {table(1,1,1)}\n.ends\n",
+        ),
     ] {
+        let deck = format!("* t\n{body}{LOAD}");
+        let error = SimulationSession::from_netlist_strict(&deck, "t").err();
+        let error = error.expect(&deck).to_string();
         assert!(
-            SimulationSession::from_netlist_strict(deck, "t").is_err(),
-            "{deck}"
+            error.contains(&format!("t:{line}: ")) && error.contains("table()"),
+            "{error}\n{deck}"
         );
-        assert!(SimulationSession::from_netlist(deck).is_err(), "{deck}");
+        assert!(SimulationSession::from_netlist(&deck).is_err(), "{deck}");
     }
+    // The older AC card used to read an unknown function as zero.
+    for card in [
+        "AC {table(2,1,10)}",
+        "AC 1 'table(2,30,60)'",
+        "AC {nosuch(1)}",
+    ] {
+        let deck = format!("* t\nV1 a 0 1\n{card}\nR1 a 0 1k\n.ac dec 1 1 10\n.end\n");
+        let error = SimulationSession::from_netlist(&deck).err().expect(card);
+        assert!(error.to_string().contains("on 'AC'"), "{error}");
+    }
+    // A word that is not a function call stays valid.
+    let deck = "* the table (of loads)\nV1 table 0 1\nR1 table 0 1k ; table(1)\n\
+                B1 b 0 V=V(table)\nR2 b table(1) 1k\n.op\n.end\n";
+    SimulationSession::from_netlist_strict(deck, "t").unwrap();
 }

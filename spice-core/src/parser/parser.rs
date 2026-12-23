@@ -262,7 +262,14 @@ fn looks_like_title_line(line: &str, first: bool, params: &HashMap<String, f64>)
         SubcircuitInstance => return false,
         Bjt => return fields.len() < 5,
         Jfet => return fields.len() < 4,
-        LossyTransmissionLine => return fields.len() < 5,
+        // Import refuses both lines, so a card needs clear evidence. Without
+        // it `Two stage amplifier with feedback` keeps working as a title.
+        LosslessTransmissionLine | LossyTransmissionLine => {
+            return fields.len() < 5
+                || !name.contains(|c: char| c.is_ascii_digit())
+                    && !fields.contains(&"0")
+                    && !line.contains('=');
+        }
         // Two winding names identify a K card even if its coefficient is
         // missing or misspelled and none of the names contains a digit.
         MutualInductor

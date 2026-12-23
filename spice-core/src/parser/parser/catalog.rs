@@ -187,6 +187,14 @@ impl<'a> NetlistParser<'a> {
             }
 
             if let Some((magnitude, phase)) = Self::parse_legacy_ac_source(trimmed, &params) {
+                // Unlike a word of a title, an expression cannot mean zero.
+                for value in Self::split_line(trimmed).iter().skip(1).take(2) {
+                    if value.starts_with(['{', '\'']) {
+                        Self::scalar_value(value, &params).map_err(|error| {
+                            SpicError::Parse(format!("invalid value '{value}' on 'AC': {error}"))
+                        })?;
+                    }
+                }
                 default_ac_source = Some((magnitude, phase));
                 continue;
             }
