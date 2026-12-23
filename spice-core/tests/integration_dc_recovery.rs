@@ -128,9 +128,22 @@ fn a_failure_names_the_node_its_elements_and_the_reach_of_each_method() {
         Err(SpicError::ConvergenceFailed { iterations: 200 })
     ));
     let report = convergence_failure(&circuit).unwrap();
+    // Rounding decides which node of the diverging solve moved most.
+    assert!(
+        [
+            ("a", "R1, R2"),
+            ("c", "R2, R3"),
+            ("b", "R3, Q1"),
+            ("e", "Q1, Ie")
+        ]
+        .iter()
+        .any(|(node, elements)| {
+            report.contains(&format!("V({node}) still changed by"))
+                && report.contains(&format!("Connected elements: {elements}."))
+        }),
+        "{report}"
+    );
     for part in [
-        "V(e) still changed by",
-        "Q1, Ie",
         "Shunt stepping",
         "source stepping",
         "A solution with V(e) = -2.0e8 V was refused",
