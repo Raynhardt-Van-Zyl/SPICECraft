@@ -22,20 +22,23 @@ impl NetlistParser<'_> {
             return None;
         }
         let text = fields[1..].join(" ");
+        // Later fields can hold a gain such as `max(k,poly)`.
+        let grouped = text
+            .find(GROUPING)
+            .filter(|&at| text[..at].matches(' ').count() < 3)
+            .unwrap_or(text.len());
         let (start, operand) = text.char_indices().find_map(|(start, _)| {
             let word = text.get(start..start + 4)?;
             let (before, operand) = (&text[..start], text[start + 4..].trim_start());
             let separate = start == 0 || before.ends_with([' ', '(', ')', ',']);
-            // Later fields can hold a gain such as `max(k,poly)`.
-            let mut nodes = before.split(' ').take(3);
             (separate
                 && word.eq_ignore_ascii_case("POLY")
-                && (operand.starts_with('(') || nodes.any(|node| node.contains(GROUPING))))
-            .then_some((start, operand))
+                && (operand.starts_with('(') || grouped < start))
+                .then_some((start, operand))
         })?;
         let outputs = text[..start].trim_end();
         // A plain card may end with a node `poly` and a gain in parentheses.
-        let gain = !operand.trim_end_matches(')').contains(')');
+        let gain = operand.ends_with(')') && !operand.trim_end_matches(')').contains(')');
         if gain && outputs.split(' ').count() == 3 && !outputs.contains(GROUPING) {
             return None;
         }

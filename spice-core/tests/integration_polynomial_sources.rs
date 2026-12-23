@@ -168,6 +168,7 @@ fn unsupported_polynomials_name_the_card_and_the_reason() {
         ("E1 o 0 POLY(1) a 0 {k}-{k} 1", "'{k}-{k}' in braces"),
         ("E1 o 0 POLY(1) a 0 'k'-'k' 1", "''k'-'k'' in braces"),
         ("E1 o 0 x POLY(1) a 0 0 5", OUTPUTS),
+        ("E1 o 0 a POLY(1 5", OUTPUTS),
         ("E1 POLY(1) a 0 0 5", OUTPUTS),
         // These would load as plain sources with nodes such as `(POLY(1)`.
         ("E1 (o,0) (POLY(1) (a,0)) 0 5", OUTPUTS),
@@ -204,10 +205,15 @@ fn unsupported_polynomials_name_the_card_and_the_reason() {
 }
 
 #[test]
-fn deeply_nested_coefficients_are_an_error() {
+fn hostile_cards_end_with_an_error() {
+    // Quadratic work on this card would take minutes.
+    let name = "n".repeat(50_000);
+    let mut cards = vec![format!("E1 {name} {name}b{}", " poly".repeat(50_000))];
     for (open, close) in [("(", ")"), ("{", "}")] {
         let [open, close] = [open, close].map(|c| c.repeat(100_000));
-        let card = format!("E1 o 0 POLY(1) a 0 {open}1{close} 5");
+        cards.push(format!("E1 o 0 POLY(1) a 0 {open}1{close} 5"));
+    }
+    for card in cards {
         let deck = format!("* poly\nVA a 0 1\n{card}\nRL o 0 1k\n.op\n.end\n");
         assert!(SimulationSession::from_netlist_strict(&deck, "poly.cir").is_err());
     }
