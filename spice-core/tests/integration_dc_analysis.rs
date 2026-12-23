@@ -114,7 +114,7 @@ fn invalid_dc_grids_and_unsupported_targets_are_refused_without_mutation() {
         "C1 1 5 1",
         "E1 1 5 1",
         "R1 0 1000 500",
-        "R1 1000 -1 -600",
+        "R1 1000 -1000 -500",
         "TEMP -273.15 0 100",
         "TEMP 27 -274 -200",
     ] {
