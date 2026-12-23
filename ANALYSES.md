@@ -268,7 +268,7 @@ stages must pass the ordinary convergence checks and satisfy signed source
 constraints and physical current balance, including the node shunts, to a
 scaled tolerance of 1e−8.
 
-This fallback covers built-in resistors, independent sources and MOS1
+This fallback covers built-in positive resistors, independent sources and MOS1
 channels without body diodes. It requires a nonzero current drive, distinct
 ground-referenced voltage sources and fixed gate and bulk voltages. It
 leaves source values intact.
@@ -343,8 +343,8 @@ in logarithmic form when needed to keep the current and its derivative finite.
   The sample limit applies to the product of the two grid lengths.
 - All forms accept independent voltage and current sources, resistors in ohms
   and `TEMP` in °C. Element names are case-insensitive. Use a full name such as
-  `X1.Rload` to sweep a single subcircuit instance. Resistance must be positive
-  with finite conductance, and temperatures must exceed −273.15 °C. Both bounds
+  `X1.Rload` to sweep a single subcircuit instance. Resistance may have
+  either sign but not be zero, and temperatures must exceed −273.15 °C. Both bounds
   must be valid even when the stop falls between samples. Sweeps permit up to
   1,000,000 samples and restore all original values on success or error.
 - `.DC TEMP 100 -20 -35` visits 100, 65, 30 and −5 °C. A fixed `.TEMP` applies
@@ -485,8 +485,8 @@ nonnegative. Source values are signed. Voltage uses the first terminal
 relative to the second, and positive current flows from first to second.
 A tolerance above 1 can reverse a source. Controlled gains, model
 parameters, AC settings and waveforms stay fixed. Each trial solves a
-fresh DC bias. An invalid draw such as a negative resistance fails the
-run without clipping or resampling.
+fresh DC bias. An invalid draw, for example one that reverses the sign of a
+resistor, fails the run without clipping or resampling.
 
 The uniform draw `u` in [0, 1) uses the high 53 bits of a SplitMix64 output
 divided by 2^53. For seed `s`, zero-based trial `t` and assembled element
@@ -650,8 +650,24 @@ does not calculate self-heating.
   and coefficients may use [parameter expressions](spice-core/tests/resistor_temperature_step.rs).
 - [DC sweeps and sensitivities](spice-core/tests/integration_resistor_temperature.rs)
   use nominal resistance as the independent parameter. Conductance and thermal
-  noise use the effective resistance. A nonpositive or nonfinite resistance
-  or conductance fails the trial and restores the original settings.
+  noise use the effective resistance. A sweep of the resistance may use either
+  sign, but not zero. A temperature that reverses the sign, or a resistance or
+  conductance that is not finite, fails the trial and restores the original
+  settings.
+
+### Negative resistors
+
+A [negative resistance](spice-core/tests/integration_negative_resistor.rs)
+keeps its sign, as in ngspice 44.2. Such a resistor delivers power, so a
+circuit with one can be unstable. A transient run then grows without limit, or
+stops at the step limit. With `UIC`, the startup check covers circuits of
+resistors, capacitors, inductors and independent sources. If the circuit also has
+a diode or a controlled source, give a maximum step well below the shortest time
+constant, or the first values can be far off. Zero is an error. When a negative resistor cancels the
+rest of a node exactly, only the 1 pS shunt sets its voltage, which is then very
+large. `.NOISE` refuses a circuit with a negative resistor,
+because it has no thermal noise of its own. Negative capacitances and
+inductances are errors.
 
 ### Semiconductor temperatures
 
@@ -1197,7 +1213,7 @@ status. A request that fails validation before integration has no counts.
 | `startup_rejections` | Rejections caused by the passive startup error estimate |
 | `estimate_solves` | Additional private half steps attempted during startup |
 | `unavailable_estimates` | Optional estimates that could not be evaluated |
-| `startup_at_minimum` | The multi-storage adaptive startup accepted its first interval at or below the minimum step without a half-step check on that interval |
+| `startup_at_minimum` | The adaptive startup check accepted its first interval at or below the minimum step without a half-step check on that interval |
 
 The time-zero point adds no steps. Private estimates produce no rows and
 do not advance the accepted clock. A minimum-step flag indicates that
@@ -1482,8 +1498,9 @@ variable grids and multimode circuits. The
 [convergence study](benchmarks/transient.md) reports errors and costs
 for each method.
 
-The passive startup checks apply to native positive R, L and C elements
-with constant independent drives. Disjoint pairs of coupled inductors also
+The startup checks apply to native R, L and C elements with constant
+independent drives, including negative resistors. Next to a negative resistor
+they also run with a single capacitor or inductor. Disjoint pairs of coupled inductors also
 qualify when the stored mutual inductance agrees with both live winding
 values and remains strictly below perfect coupling in magnitude. The
 controller tracks each winding current separately, so nearly cancelling

@@ -387,6 +387,12 @@ fn noise_sources<'a>(
         match element.element_type() {
             ElementType::Resistor => {
                 let r = device.downcast_ref::<Resistor>().ok_or_else(unavailable)?;
+                if r.effective_resistance() < 0.0 {
+                    return Err(SpicError::Analysis(format!(
+                        "negative resistor '{}' has no thermal noise model, use a noiseless G source",
+                        r.name
+                    )));
+                }
                 add(
                     r.node_p,
                     r.node_n,

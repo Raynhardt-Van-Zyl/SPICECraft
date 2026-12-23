@@ -160,8 +160,9 @@ pub(super) fn passive_decay(circuit: &Circuit, state: &ElementState, reltol: f64
             -measured,
         ),
     };
-    // A passive network cannot amplify a single test drive. Discard
-    // numerically suspect probes even when the solver residual was small.
+    // A passive network cannot amplify a single test drive. Discard active
+    // networks that do, and numerically suspect probes even when the solver
+    // residual was small.
     let (voltages, currents) = response.as_slice().split_at(matrix.eq.node_unknowns);
     if tau <= 0.0
         || !tau.is_normal()

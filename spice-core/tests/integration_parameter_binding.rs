@@ -220,8 +220,8 @@ fn failed_later_trial_leaves_the_original_operating_point_usable() {
 #[test]
 fn unstamped_passive_values_follow_their_domain_before_dc_solving() {
     let cases = [
-        ("Rbad 0 0 {G}", 1.0, 0.0, "Rbad", "positive"),
-        ("Rbad 0 0 {G}", -2.0, -1.0, "Rbad", "positive"),
+        ("Rbad 0 0 {G}", 1.0, 0.0, "Rbad", "zero"),
+        ("Rbad 0 0 {G}", -1.0, 0.0, "Rbad", "zero"),
         ("Cbad 0 0 {G}", 1.0, -1.0, "Cbad", "nonnegative"),
         ("Lbad unused 0 {G}", 1.0, -1.0, "Lbad", "nonnegative"),
     ];

@@ -60,7 +60,7 @@ fn check_first_error() -> Result<()> {
             .run_seeded_monte_carlo(&study, "out", None, 26)
             .unwrap_err();
         assert!(
-            matches!(&error, SpicError::Analysis(m) if m.contains("negative") && m.contains("Rdown")),
+            matches!(&error, SpicError::Analysis(m) if m.contains("reverses the sign") && m.contains("Rdown")),
             "{error}"
         );
         assert_eq!(
