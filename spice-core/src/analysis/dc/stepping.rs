@@ -191,10 +191,13 @@ mod tests {
             FOLLOWER.replace("source 0 N", "source source N"),
             format!("{FOLLOWER}E1 out 0 gate 0 1\n"),
             format!("{FOLLOWER}B1 out 0 V=V(gate)\n"),
+            format!("{FOLLOWER}R9 source 0 -1k\n"),
         ] {
             let circuit = parse_netlist(&deck).unwrap();
             assert!(Steps::eligible(&circuit).is_none(), "{deck}");
         }
+        let circuit = parse_netlist(&format!("{FOLLOWER}R9 source 0 1k\n")).unwrap();
+        assert!(Steps::eligible(&circuit).is_some());
         let mut circuit = parse_netlist(FOLLOWER).unwrap();
         circuit.elements_mut()[1].set_value(f64::from_bits(1));
         assert!(Steps::eligible(&circuit).is_none());

@@ -45,10 +45,9 @@ impl Resistor {
             && self.tnom > -273.15
             && self.temperature_c.is_finite()
             && self.temperature_c > -273.15
-            && self.value != 0.0
             && resistance.is_finite()
-            && resistance != 0.0
             && (resistance > 0.0) == (self.value > 0.0)
+            // Also false for zero.
             && resistance.recip().is_finite()
     }
 
@@ -60,7 +59,7 @@ impl Resistor {
     pub(crate) fn validate_resistance(&self) -> Option<String> {
         (!self.valid_temperature_model()).then(|| {
             format!(
-                "resistor '{}' of {} Ω requires a finite, nonzero resistance of the same sign at {} °C",
+                "resistor '{}' of {:?} Ω requires a finite, nonzero resistance of the same sign at {} °C",
                 self.name, self.value, self.temperature_c
             )
         })

@@ -343,8 +343,8 @@ in logarithmic form when needed to keep the current and its derivative finite.
   The sample limit applies to the product of the two grid lengths.
 - All forms accept independent voltage and current sources, resistors in ohms
   and `TEMP` in °C. Element names are case-insensitive. Use a full name such as
-  `X1.Rload` to sweep a single subcircuit instance. Resistance must be positive
-  with finite conductance, and temperatures must exceed −273.15 °C. Both bounds
+  `X1.Rload` to sweep a single subcircuit instance. Resistance may have
+  either sign but not be zero, and temperatures must exceed −273.15 °C. Both bounds
   must be valid even when the stop falls between samples. Sweeps permit up to
   1,000,000 samples and restore all original values on success or error.
 - `.DC TEMP 100 -20 -35` visits 100, 65, 30 and −5 °C. A fixed `.TEMP` applies
@@ -659,8 +659,10 @@ does not calculate self-heating.
 
 A [negative resistance](spice-core/tests/integration_negative_resistor.rs)
 keeps its sign, as in ngspice 44.2. Such a resistor delivers power, so a
-circuit with one can be unstable, and a transient run then grows without
-limit. Zero is an error. `.NOISE` refuses a circuit with a negative resistor,
+circuit with one can be unstable. A transient run then grows without limit, or
+stops at the step limit. Zero is an error. When a negative resistor cancels the
+rest of a node exactly, only the 1 pS shunt sets its voltage, which is then very
+large. `.NOISE` refuses a circuit with a negative resistor,
 because it has no thermal noise of its own. Negative capacitances and
 inductances are errors.
 

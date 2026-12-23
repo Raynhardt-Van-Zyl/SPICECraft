@@ -68,7 +68,23 @@ pub(super) fn solve_dc_voltage(circuit: &Circuit, node: usize) -> Result<f64> {
     }
 }
 
+/// Check a value near the nominal one. A spread around the nominal
+/// resistance must not pass through zero.
 pub(super) fn validate_dc_trial_value(element: &dyn Element, value: f64) -> Result<f64> {
+    let reversed = element
+        .as_any()
+        .downcast_ref::<Resistor>()
+        .is_some_and(|r| r.value.signum() == -value.signum() && r.value != 0.0 && value != 0.0);
+    if reversed {
+        return Err(SpicError::Analysis(format!(
+            "trial value reverses the sign of resistor '{}'",
+            element.get_name()
+        )));
+    }
+    validate_dc_value(element, value)
+}
+
+fn validate_dc_value(element: &dyn Element, value: f64) -> Result<f64> {
     let name = element.get_name();
     if !value.is_finite() {
         return Err(SpicError::Analysis(format!(
@@ -76,15 +92,6 @@ pub(super) fn validate_dc_trial_value(element: &dyn Element, value: f64) -> Resu
         )));
     }
     let device = element.as_any();
-    // A spread around the nominal resistance must not pass through zero.
-    let reversed = device
-        .downcast_ref::<Resistor>()
-        .is_some_and(|r| (r.value > 0.0) != (value > 0.0) && value != 0.0);
-    if reversed {
-        return Err(SpicError::Analysis(format!(
-            "trial value reverses the sign of resistor '{name}'"
-        )));
-    }
     if value < 0.0 && (device.is::<Capacitor>() || device.is::<Inductor>()) {
         return Err(SpicError::Analysis(format!(
             "negative trial value for passive element '{name}'"
@@ -771,7 +778,7 @@ impl DcTarget {
             match self {
                 Self::Temperature => validate_temperature(value)?,
                 Self::Resistor(index) | Self::Source(index) => {
-                    validate_dc_trial_value(circuit.elements()[index].as_ref(), value)?;
+                    validate_dc_value(circuit.elements()[index].as_ref(), value)?;
                 }
             }
         }

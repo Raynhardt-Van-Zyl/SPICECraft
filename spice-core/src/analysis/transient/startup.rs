@@ -116,7 +116,7 @@ pub(super) fn passive_decay(circuit: &Circuit, state: &ElementState, reltol: f64
                 return None;
             }
         } else if let Some(r) = device.downcast_ref::<Resistor>() {
-            if !r.dissipates() {
+            if !r.valid_temperature_model() {
                 return None;
             }
             grounded.join(r.node_p, r.node_n).ok()?;
@@ -160,8 +160,9 @@ pub(super) fn passive_decay(circuit: &Circuit, state: &ElementState, reltol: f64
             -measured,
         ),
     };
-    // A passive network cannot amplify a single test drive. Discard
-    // numerically suspect probes even when the solver residual was small.
+    // A passive network cannot amplify a single test drive. Discard active
+    // networks that do, and numerically suspect probes even when the solver
+    // residual was small.
     let (voltages, currents) = response.as_slice().split_at(matrix.eq.node_unknowns);
     if tau <= 0.0
         || !tau.is_normal()

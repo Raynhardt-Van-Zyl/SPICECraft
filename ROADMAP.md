@@ -182,7 +182,6 @@ named "Before v0.0.2" hold most of the issues behind it.
 - unknown MOSFET instance options, and thresholds of the opposite sign
 - the number suffixes `mil` and `a`, `-x^2`, which is read as `(-x)^2`, and chains
   such as `2^3^2`
-- a resistor with a negative value
 - a second analysis card, which hides one of the two analyses
 - `.IF` and `.GLOBAL`, which only the default mode still ignores
 - a first line that is a title but reads as a component

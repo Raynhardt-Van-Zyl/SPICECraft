@@ -89,6 +89,7 @@ impl PassiveSteps {
     ) -> Option<Self> {
         let mut storage = Vec::new();
         let mut pairs = Vec::new();
+        let mut active = false;
         for element in circuit.elements() {
             let device = element.as_ref() as &dyn Any;
             let (value, probe) = if let Some(c) = device.downcast_ref::<Capacitor>() {
@@ -98,15 +99,18 @@ impl PassiveSteps {
             } else if let Some(pair) = device.downcast_ref::<MutualInductor>() {
                 pairs.push(pair);
                 continue;
+            } else if let Some(r) = device.downcast_ref::<Resistor>() {
+                if !r.valid_temperature_model() {
+                    return None;
+                }
+                active |= r.value < 0.;
+                continue;
             } else if device
                 .downcast_ref::<VoltageSource>()
                 .is_some_and(|v| v.waveform.is_none())
                 || device
                     .downcast_ref::<CurrentSource>()
                     .is_some_and(|i| i.waveform.is_none())
-                || device
-                    .downcast_ref::<Resistor>()
-                    .is_some_and(Resistor::dissipates)
             {
                 continue;
             } else {
@@ -128,7 +132,9 @@ impl PassiveSteps {
         if !pairs.is_empty() {
             validate_pairs(circuit, &pairs)?;
         }
-        (storage.len() >= 2).then_some(Self {
+        // One mode without a negative resistor has a closed form, so its
+        // caller only gets here when nothing changes.
+        (storage.len() >= 2 || active && !storage.is_empty()).then_some(Self {
             storage,
             peak_slope: 0.,
             previous_step: None,

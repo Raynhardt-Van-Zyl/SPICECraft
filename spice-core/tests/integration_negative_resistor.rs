@@ -1,5 +1,4 @@
-//! A negative resistor delivers power. Expected values come from the divider
-//! equations and agree with ngspice 44.2.
+//! A negative resistor delivers power. Expected values are the closed form.
 use spice_core::engine::{real_node_value, AnalysisRequest, RunOutput, SimulationSession};
 
 const DIVIDER: &str = "* t\nV1 a 0 1 AC 1\nR1 a b 1k\nR2 b 0 -3k\n";
@@ -86,7 +85,73 @@ fn ac_and_transient_results_keep_the_sign() {
 }
 
 #[test]
+fn a_run_from_initial_conditions_resolves_fast_modes() {
+    // TSTEP is longer than the time constants, so the run has to choose its
+    // first steps from the circuit. The ideal capacitor sees 1k || R2.
+    for (load, stop) in [(-100e3, 5e-6), (-3e3, 5e-6), (-500., 5e-6), (-400., 5e-6)] {
+        let resistance = 1e3 * load / (1e3 + load);
+        let deck = format!(
+            "* t\nV1 a 0 1\nR1 a b 1k\nR2 b 0 {load}\nC1 b 0 1n IC=0\n.tran 1u {stop} UIC\n"
+        );
+        for mut session in sessions(&deck) {
+            let RunOutput::Transient { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+            else {
+                panic!("expected transient data");
+            };
+            let b = session.circuit().get_node_index("b").unwrap();
+            let gain = resistance / 1e3;
+            for (time, actual) in result.node_voltage(b) {
+                let expected = -gain * (-time / (resistance * 1e-9)).exp_m1();
+                assert!(
+                    (actual - expected).abs() < 2e-3 * expected.abs().max(gain.abs()),
+                    "{load} at {time}: {actual} {expected}"
+                );
+            }
+        }
+    }
+    // Two capacitors behind equal resistors. The sum of the voltages sees
+    // 1 / (1k || -3k) and the difference 2/500 more.
+    let deck = "* t\nI1 0 a 1m\nR1 a 0 1k\nR2 a 0 -3k\nC1 a 0 1n IC=0\nR3 a b 500\n\
+        R4 b 0 1k\nR5 b 0 -3k\nC2 b 0 1n IC=0\n.tran 1u 5u UIC\n";
+    for mut session in sessions(deck) {
+        let RunOutput::Transient { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected transient data");
+        };
+        let mode = |conductance: f64, time: f64| {
+            -1e-3 / conductance * (-time * conductance / 1e-9).exp_m1()
+        };
+        let (slow, fast) = (1. / 1.5e3, 1. / 1.5e3 + 2. / 500.);
+        for (name, sign) in [("a", 1.), ("b", -1.)] {
+            let node = session.circuit().get_node_index(name).unwrap();
+            for (time, actual) in result.node_voltage(node) {
+                let expected = 0.5 * (mode(slow, time) + sign * mode(fast, time));
+                assert!(
+                    (actual - expected).abs() < 3e-3,
+                    "{name} {time}: {actual} {expected}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn sweeps_accept_either_sign_but_not_zero() {
+    // The grid replaces the value of the card, also a placeholder of zero.
+    for card in ["-3k", "3k", "0"] {
+        let deck = format!("* t\nV1 a 0 1\nR1 a b 1k\nR2 b 0 {card}\n");
+        for mut session in sessions(&format!("{deck}.dc R2 2k -2k -1.6k\n")) {
+            let RunOutput::DcSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+            else {
+                panic!("expected a sweep");
+            };
+            let b = session.circuit().get_node_index("b").unwrap() - 1;
+            assert_eq!(result.node_voltages.len(), 3);
+            for (row, expected) in result.node_voltages.iter().zip([2. / 3., 2. / 7., 6.]) {
+                assert!((row[b] - expected).abs() < 1e-7, "{} {expected}", row[b]);
+            }
+        }
+    }
     for mut session in sessions(&format!("{DIVIDER}.dc R2 -4k -2k 1k\n")) {
         let RunOutput::DcSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap() else {
             panic!("expected a sweep");
@@ -118,10 +183,7 @@ fn sweeps_accept_either_sign_but_not_zero() {
             format!("{with_tc}.step param r list 1k 0\n"),
             "must not be zero",
         ),
-        (
-            format!("{DIVIDER}.dc R2 2k -2k -1500\n"),
-            "reverses the sign",
-        ),
+        (format!("{DIVIDER}.dc R2 2k -2k -1k\n"), "'R2' of 0.0 Ω"),
         // The scale 1 - 0.02 * 100 is negative at 127 °C.
         (
             "* t\nV1 a 0 1\nR1 a b 1k\nR2 b 0 -3k TC=-20m\n.temp 127\n.op\n".into(),
