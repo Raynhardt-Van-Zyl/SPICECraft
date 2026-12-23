@@ -6,7 +6,8 @@ pub struct Resistor {
     pub name: String,
     pub node_p: usize,
     pub node_n: usize,
-    /// Nominal resistance in ohms at `tnom`. Sweeps vary this value.
+    /// Nominal resistance in ohms at `tnom`, negative for an active load.
+    /// Sweeps vary this value.
     pub value: f64,
     /// First- and second-order temperature coefficients, in 1/°C and 1/°C².
     pub tc1: f64,
@@ -22,7 +23,7 @@ impl Resistor {
             name: name.into(),
             node_p,
             node_n,
-            value: value.abs(),
+            value,
             tc1: 0.0,
             tc2: 0.0,
             tnom: 27.0,
@@ -37,23 +38,30 @@ impl Resistor {
         self.value * (1.0 + delta * (self.tc1 + delta * self.tc2))
     }
 
+    /// The temperature may scale the nominal value, but not reverse its sign.
     pub(crate) fn valid_temperature_model(&self) -> bool {
         let resistance = self.effective_resistance();
         self.tnom.is_finite()
             && self.tnom > -273.15
             && self.temperature_c.is_finite()
             && self.temperature_c > -273.15
-            && self.value > 0.0
+            && self.value != 0.0
             && resistance.is_finite()
-            && resistance > 0.0
+            && resistance != 0.0
+            && (resistance > 0.0) == (self.value > 0.0)
             && resistance.recip().is_finite()
+    }
+
+    /// Methods that rely on dissipation need this stronger condition.
+    pub(crate) fn dissipates(&self) -> bool {
+        self.value > 0.0 && self.valid_temperature_model()
     }
 
     pub(crate) fn validate_resistance(&self) -> Option<String> {
         (!self.valid_temperature_model()).then(|| {
             format!(
-                "resistor '{}' requires finite positive resistance and conductance at {} °C",
-                self.name, self.temperature_c
+                "resistor '{}' of {} Ω requires a finite, nonzero resistance of the same sign at {} °C",
+                self.name, self.value, self.temperature_c
             )
         })
     }

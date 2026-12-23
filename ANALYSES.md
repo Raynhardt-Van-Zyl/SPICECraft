@@ -485,8 +485,8 @@ nonnegative. Source values are signed. Voltage uses the first terminal
 relative to the second, and positive current flows from first to second.
 A tolerance above 1 can reverse a source. Controlled gains, model
 parameters, AC settings and waveforms stay fixed. Each trial solves a
-fresh DC bias. An invalid draw such as a negative resistance fails the
-run without clipping or resampling.
+fresh DC bias. An invalid draw, for example one that reverses the sign of a
+resistor, fails the run without clipping or resampling.
 
 The uniform draw `u` in [0, 1) uses the high 53 bits of a SplitMix64 output
 divided by 2^53. For seed `s`, zero-based trial `t` and assembled element
@@ -650,8 +650,19 @@ does not calculate self-heating.
   and coefficients may use [parameter expressions](spice-core/tests/resistor_temperature_step.rs).
 - [DC sweeps and sensitivities](spice-core/tests/integration_resistor_temperature.rs)
   use nominal resistance as the independent parameter. Conductance and thermal
-  noise use the effective resistance. A nonpositive or nonfinite resistance
-  or conductance fails the trial and restores the original settings.
+  noise use the effective resistance. A sweep of the resistance may use either
+  sign, but not zero. A temperature that reverses the sign, or a resistance or
+  conductance that is not finite, fails the trial and restores the original
+  settings.
+
+### Negative resistors
+
+A [negative resistance](spice-core/tests/integration_negative_resistor.rs)
+keeps its sign, as in ngspice 44.2. Such a resistor delivers power, so a
+circuit with one can be unstable, and a transient run then grows without
+limit. Zero is an error. `.NOISE` refuses a circuit with a negative resistor,
+because it has no thermal noise of its own. Negative capacitances and
+inductances are errors.
 
 ### Semiconductor temperatures
 

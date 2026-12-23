@@ -49,7 +49,7 @@ impl<'a> Steps<'a> {
                 driven |= i.value != 0.0;
                 Device::Current(i)
             } else if let Some(r) = actual.downcast_ref::<Resistor>() {
-                if !r.valid_temperature_model() {
+                if !r.dissipates() {
                     return None;
                 }
                 Device::Resistance(r)

@@ -116,7 +116,7 @@ pub(super) fn passive_decay(circuit: &Circuit, state: &ElementState, reltol: f64
                 return None;
             }
         } else if let Some(r) = device.downcast_ref::<Resistor>() {
-            if !r.valid_temperature_model() {
+            if !r.dissipates() {
                 return None;
             }
             grounded.join(r.node_p, r.node_n).ok()?;

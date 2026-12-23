@@ -76,9 +76,16 @@ pub(super) fn validate_dc_trial_value(element: &dyn Element, value: f64) -> Resu
         )));
     }
     let device = element.as_any();
-    if value < 0.0
-        && (device.is::<Resistor>() || device.is::<Capacitor>() || device.is::<Inductor>())
-    {
+    // A spread around the nominal resistance must not pass through zero.
+    let reversed = device
+        .downcast_ref::<Resistor>()
+        .is_some_and(|r| (r.value > 0.0) != (value > 0.0) && value != 0.0);
+    if reversed {
+        return Err(SpicError::Analysis(format!(
+            "trial value reverses the sign of resistor '{name}'"
+        )));
+    }
+    if value < 0.0 && (device.is::<Capacitor>() || device.is::<Inductor>()) {
         return Err(SpicError::Analysis(format!(
             "negative trial value for passive element '{name}'"
         )));

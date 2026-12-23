@@ -106,7 +106,7 @@ impl PassiveSteps {
                     .is_some_and(|i| i.waveform.is_none())
                 || device
                     .downcast_ref::<Resistor>()
-                    .is_some_and(Resistor::valid_temperature_model)
+                    .is_some_and(Resistor::dissipates)
             {
                 continue;
             } else {
