@@ -63,8 +63,9 @@ A full review on 23 December 2026 found these limits on `main`:
 - After a source ramp, a capacitor current or an inductor voltage can alternate
   from step to step, and `.FOUR` can miss a short pulse. See
   [v0.0.3](#v003--correct-waveforms-and-statistics).
-- Many vendor model cards are refused, for example bipolar RB, RC and RE,
-  MOSFET LEVEL above 1 and VDMOS.
+- Strict import refuses many vendor model cards, for example bipolar RB, RC and
+  RE, MOSFET LEVEL above 1 and VDMOS. The default mode ignores some of these
+  fields without a message.
 - Behavioral sources must be linear in the circuit voltages and currents.
 - Newton iterations in DC and nonlinear transient analysis repeat the symbolic
   factorization.
@@ -170,8 +171,8 @@ or an error that names the card. The default mode says what it ignored.
 | [#35 Sparse cache correctness](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/35) | Alternate real and complex solves, dimensions, structure and coefficients on one solver. Compare every solution to a fresh factorization. |
 | [#36 Strict import diagnostics](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/36) | Diagnose unresolved files and models and unsupported electrical parameters. Respect .END. Include location and hierarchy, and refuse misleading results in strict mode. |
 
-This release also ships all other work on `main` since v0.0.1. The milestones named
-"Before v0.0.2" hold these issues.
+This release also ships all other work on `main` since v0.0.1. The closed milestones
+named "Before v0.0.2" hold most of the issues behind it.
 
 **Still open.** Strict import must refuse these inputs or read them correctly:
 
@@ -184,10 +185,13 @@ This release also ships all other work on `main` since v0.0.1. The milestones na
 - a resistor with a negative value
 - a second analysis card, which hides one of the two analyses
 - `.IF` and `.GLOBAL`, which only the default mode still ignores
-- a first line that is a title but reads as a component, and a byte order mark
+- a first line that is a title but reads as a component
+- nodes in parentheses, such as `R1 (a o) 1k`
 
-The default mode must then report every card and field that it ignores. The release
-also needs a change log, a list of supported devices and a list of known differences
+The default mode also misreads a deck that starts with a byte order mark.
+
+It must also report every card and field that it ignores. The release
+also needs [corrected pages](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/144), a change log, a list of supported devices and a list of known differences
 from ngspice 44.2.
 
 **Exit checks.**
@@ -212,13 +216,15 @@ and tolerance statistics, and you can raise the step limit for long runs.
 3. Let the user set the limit of 100,000 steps.
 4. Correct unseeded Monte Carlo and the worst case in the Rust interface.
 5. Add ordinary, random and damaged decks as a repeatable check.
-6. Put the [analysis guide](ANALYSES.md) into an order that users can follow.
+6. Make the Python studies work with line ends of Windows ([#152](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/152)).
+7. Put the [analysis guide](ANALYSES.md) into an order that users can follow.
 
 **Exit checks.**
 
-- Do the ramp decks from the review agree with ngspice 44.2 within limits fixed before
+- Do the ramp decks in [#147](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/147) agree with ngspice 44.2 within limits fixed before
   the run?
-- Does a pulse with 1% duty give a DC value of 0.01 and a first harmonic near 0.02?
+- Does a pulse with 1% duty give a DC value of 0.01 and a first harmonic of
+  0.019997, both within 0.1%?
 - Does an unseeded Monte Carlo run repeat when its returned seed is used?
 - Does the ordinary deck set pass, or is each difference listed with its issue?
 
@@ -241,12 +247,13 @@ conditions, including junction charge.
 2. Estimate the local error of each capacitor charge and inductor flux, and reject a
    step that exceeds it.
 3. Take RELTOL, ABSTOL and VNTOL from the deck.
-4. Catch switch control pulses that are shorter than one step.
+4. Catch switch control pulses that are shorter than one step, and define a control
+   exactly at the threshold.
 5. Publish tolerance sweeps and long charge balance runs.
 
 **Exit checks.**
 
-- Do the millivolt decks from the review meet their error limit, also beside a 400 V
+- Do the millivolt decks in [#155](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/155) meet their error limit, also beside a 400 V
   rail?
 - Do the sine, pulse, inverter and converter decks finish within the default step limit?
 - Does a tighter RELTOL reduce the error on RC, RL, RLC, diode recovery, charge sharing
@@ -460,7 +467,7 @@ external deck needs it.
   above 1, the intrinsic channel charge of level 1 MOSFETs, and capacitor and inductor models.
 
 **On `main`.** Independent parameter and temperature trials reached 2.2 to 2.8 times the serial
-speed with four workers in a container. The [block DC solve](benchmarks/dc_batch.md) and the
+speed with four workers in a container. Small sweeps ran slower than with one worker. The [block DC solve](benchmarks/dc_batch.md) and the
 [triangular AC solve](benchmarks/ac_scalar.md) are off by default. The [block
 partition](benchmarks/ac_partitions.md) often cost more than the ordinary solve and stays in
 tests.
