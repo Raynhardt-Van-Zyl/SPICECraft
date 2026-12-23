@@ -131,9 +131,11 @@ fn native_passives_reject_negative_trials_and_restore_nominal_values() {
             .with_tolerance(1.5)
             .run(&mut circuit, "out")
             .unwrap_err();
-        assert!(
-            matches!(error, SpicError::Analysis(message) if message.contains(&format!("negative trial value for passive element '{name}'")))
-        );
+        let expected = match name {
+            "R1" => "trial value reverses the sign of resistor 'R1'".to_owned(),
+            _ => format!("negative trial value for passive element '{name}'"),
+        };
+        assert!(matches!(error, SpicError::Analysis(message) if message == expected));
         assert_eq!(element_values(&circuit), nominal);
 
         // Zero capacitance and zero inductance still stamp finite DC equations.
