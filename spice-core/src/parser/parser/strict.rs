@@ -176,6 +176,7 @@ pub(in crate::parser) fn prepare(
     let mut definitions: HashMap<String, Declared> = HashMap::new();
     let mut devices = Vec::new();
     let mut device_names = HashMap::new();
+    let mut analysis: Option<(&str, usize)> = None;
     for (index, (raw, location)) in lines.iter().zip(&locations).enumerate() {
         let text = raw.split_once(';').map_or(raw.as_ref(), |(s, _)| s);
         let mut parts = text.split_whitespace();
@@ -189,9 +190,6 @@ pub(in crate::parser) fn prepare(
             location,
             scope,
         };
-        if name.starts_with('.') && !name.eq_ignore_ascii_case(".TITLE") {
-            card.check_functions()?;
-        }
         if !name.starts_with('.') {
             // The scope is borrowed from the opening .SUBCKT card, so
             // repeated instances share one definition and one name table.
@@ -205,6 +203,7 @@ pub(in crate::parser) fn prepare(
             continue;
         }
         let keyword = name.to_ascii_uppercase();
+        card.check_values(card.directive_values(&keyword))?;
         match keyword.as_str() {
             ".ENDS" | ".ENDE" => {
                 let Some(open) = scope else {
@@ -275,7 +274,18 @@ pub(in crate::parser) fn prepare(
                     text.trim()
                 )));
             }
-            _ if !keyword.starts_with("..") && NetlistParser::is_analysis_directive(name) => {}
+            _ if !keyword.starts_with("..") && NetlistParser::is_analysis_directive(name) => {
+                // These cards belong to another analysis. Only one of the
+                // others would run.
+                if !matches!(keyword.as_str(), ".STEP" | ".MEAS" | ".MEASURE" | ".FOUR") {
+                    if let Some((first, line)) = analysis.replace((name, location.first)) {
+                        return Err(card.error(format!(
+                            "only one analysis can run, '{name}' follows '{first}' {}",
+                            sources.reference(line, location.first)
+                        )));
+                    }
+                }
+            }
             _ => return Err(card.error(format!("unsupported directive '{name}' in strict mode"))),
         }
     }
@@ -331,7 +341,6 @@ pub(in crate::parser) fn prepare(
                 card.text.trim()
             )));
         }
-        card.check_functions()?;
         card.validate_device(
             first == Some(*index),
             &kinds,
@@ -374,14 +383,20 @@ fn review_instance_models(document: &NetlistDocument) -> Result<()> {
         if component.kind != ComponentKind::SubcircuitInstance {
             continue;
         }
-        let mut reviewed = None;
+        // Keep the last models alive. A freed list can give its address to the
+        // models of the next call, which would then look reviewed.
+        let mut reviewed: Option<Rc<_>> = None;
         library.expand_instance(component, &mut parameters, &mut names, |scope, _, _| {
             let Some(models) = scope.models.clone() else {
                 return Ok(());
             };
-            if reviewed.replace(Rc::as_ptr(&models)) == Some(Rc::as_ptr(&models)) {
+            if reviewed
+                .as_ref()
+                .is_some_and(|last| Rc::ptr_eq(last, &models))
+            {
                 return Ok(());
             }
+            reviewed = Some(Rc::clone(&models));
             for model in models.iter() {
                 if let Err((_, reason)) = model_fields::validate(&model.kind, &model.parameters) {
                     return Err(SpicError::Parse(format!(
@@ -438,20 +453,81 @@ fn instance_path(scope: &str, devices: &[(usize, Card<'_>)]) -> Option<String> {
     None
 }
 
+/// Find a call of table() in an expression. A node can have this name too.
+fn table_call(values: &str) -> Option<&str> {
+    let text = crate::decimal::hide_probes(values).to_ascii_uppercase();
+    let mut calls = text.match_indices("TABLE").filter(|(start, name)| {
+        text[..*start]
+            .trim_end()
+            .ends_with(|c| "{'=(+-*/^,<>?:&|!".contains(c))
+            && text[start + name.len()..].trim_start().starts_with('(')
+    });
+    calls.next().map(|(start, _)| &values[start..])
+}
+
 impl Card<'_> {
-    /// Name the line of a lookup table before the expression fails without one.
-    fn check_functions(&self) -> Result<()> {
-        let text = self.text.to_ascii_uppercase();
-        let call = text.match_indices("TABLE").find(|(start, name)| {
-            // A node can be called table(1), so ask for an expression.
-            text[..*start]
-                .trim_end()
-                .ends_with(|c| "{'=(+-*/^,<>?:&|!".contains(c))
-                && text[start + name.len()..].trim_start().starts_with('(')
-        });
-        call.map_or(Ok(()), |(start, _)| {
-            Err(self.at(start, "the function table() is not supported"))
-        })
+    /// Refuse forms that the parser reads differently from ngspice or not at all.
+    fn check_values(&self, values: &str) -> Result<()> {
+        if let Some(call) = table_call(values) {
+            return Err(self.field_error(call, "the function table() is not supported"));
+        }
+        let Some(literal) = crate::decimal::atto_literal(values) else {
+            return Ok(());
+        };
+        let message = format!(
+            "unclear suffix in '{literal}', ngspice reads 'a' as 1e-18, \
+             remove it or write the exponent"
+        );
+        Err(self.field_error(literal, message))
+    }
+
+    /// The values of a directive. The names before them may look like values.
+    fn directive_values(&self, keyword: &str) -> &str {
+        match keyword {
+            ".TITLE" | ".PRINT" | ".PZ" | ".END" | ".ENDS" | ".ENDE" | ".INC" | ".INCLUDE"
+            | ".LIB" => "",
+            // The ports of a definition may be in parentheses.
+            ".SUBCKT" | ".MODEL" => {
+                let start = self.text.find('=');
+                start.map_or("", |start| &self.text[start..])
+            }
+            // The result has a name too.
+            ".MEAS" | ".MEASURE" => {
+                let fields = NetlistParser::split_line(self.text);
+                fields.get(3).map_or("", |field| self.text_from(field))
+            }
+            _ => self.text,
+        }
+    }
+
+    fn text_from(&self, field: &str) -> &str {
+        let start = self.text.substr_range(field).map(|range| range.start);
+        start.map_or("", |start| &self.text[start..])
+    }
+
+    /// The values of a device, behind the nodes, sources and models it names.
+    fn device_values(&self, component: &ComponentKind, fields: &[&str]) -> &str {
+        use ComponentKind::*;
+        let names = match component {
+            CurrentControlledCurrentSource | CurrentControlledVoltageSource | Diode => 3,
+            VoltageControlledVoltageSource
+            | VoltageControlledCurrentSource
+            | CurrentControlledSwitch
+            | Jfet => 4,
+            LosslessTransmissionLine | LossyTransmissionLine => 4,
+            Mosfet | VoltageControlledSwitch | Bjt => 5,
+            SubcircuitInstance => NetlistParser::port_count(&fields[1..]),
+            _ => 2,
+        };
+        if NetlistParser::is_polynomial(fields) {
+            // The word POLY follows two output nodes.
+            let controls = usize::from(names == 4) + 1;
+            let text = fields.get(3).map_or("", |field| self.text_from(field));
+            return NetlistParser::polynomial_coefficients(text, controls).unwrap_or_default();
+        }
+        fields
+            .get(names + 1)
+            .map_or("", |field| self.text_from(field))
     }
 
     fn validate_device(
@@ -468,6 +544,7 @@ impl Card<'_> {
             .map_err(|(field, message)| self.field_error(field, message))?;
         let name = fields[0];
         let component = ComponentKind::from_designator(name);
+        self.check_values(self.device_values(&component, &fields))?;
         // A value may need a parameter of the definition or of its caller.
         // Then leave the card to the assembly of each instance, which
         // reports the instance path.

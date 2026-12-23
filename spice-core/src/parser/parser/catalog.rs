@@ -62,7 +62,7 @@ impl<'a> NetlistParser<'a> {
         let mut incompatible_step_analysis = None;
         let mut malformed_analysis = None;
 
-        for line in self.logical_lines()? {
+        for (index, line) in self.logical_lines()?.iter().enumerate() {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('*') {
                 continue;
@@ -75,6 +75,15 @@ impl<'a> NetlistParser<'a> {
                 .next()
                 .and_then(|line| line.split_whitespace().next());
             let sweep_keyword = directive.filter(|_| !in_control && !in_subckt);
+            // The condition may follow without a space.
+            let keyword_alone = directive.and_then(|name| name.split('(').next());
+            if let Some(keyword) = keyword_alone.filter(|name| !in_control && changes_circuit(name))
+            {
+                return Err(SpicError::Parse(format!(
+                    "unsupported directive '{keyword}' on line {}",
+                    self.physical_line(index)
+                )));
+            }
             if !in_control && directive == Some(".IC") {
                 if in_subckt {
                     return Err(SpicError::Parse(".IC must be a top-level directive".into()));
@@ -402,6 +411,11 @@ fn directive_operands(line: &str) -> Vec<String> {
         .skip(1)
         .map(str::to_owned)
         .collect()
+}
+
+/// Ignoring one of these would solve another circuit.
+fn changes_circuit(keyword: &str) -> bool {
+    matches!(keyword, ".IF" | ".ELSEIF" | ".ELSE" | ".ENDIF" | ".GLOBAL")
 }
 
 fn supports_parameter_sweep_directive(keyword: &str) -> bool {

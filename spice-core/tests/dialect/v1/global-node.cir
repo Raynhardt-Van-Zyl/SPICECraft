@@ -1,0 +1,11 @@
+* A global node connects definitions without a pin
+.global vdd
+V1 vdd 0 5
+X1 out cell
+R1 out 0 1k
+.subckt cell a
+R1 vdd a 1k
+.ends
+.op
+.end
+* REJECT 2 .global

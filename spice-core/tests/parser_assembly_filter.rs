@@ -31,8 +31,6 @@ fn import_refuses_transmission_lines_in_both_modes() {
     ] {
         let name = &card[..2];
         let top = format!("* t\nV1 a 0 1\nR1 b 0 50\n{card}\n.op\n.end\n");
-        // The diode without a model needs the assembly of source text.
-        let text = format!("* t\nV1 a 0 1\nR1 b 0 50\nD1 b 0\n{card}\n.op\n.end\n");
         let nested = format!(
             "* t\nV1 a 0 1\nX1 a b cell\nR1 b 0 50\n.subckt cell a b\n{card}\n.ends\n.op\n.end\n"
         );
@@ -45,7 +43,7 @@ fn import_refuses_transmission_lines_in_both_modes() {
                 "{strict}"
             );
         }
-        let source = assemble_document_with_source_fallback(&NetlistDocument::new(&text));
+        let source = assemble_document_with_source_fallback(&NetlistDocument::new(&top));
         let default = [&top, &nested].map(|deck| SimulationSession::from_netlist(deck).err());
         for error in default.into_iter().chain([source.err()]) {
             let error = error.expect(card).to_string();
@@ -147,4 +145,17 @@ fn import_refuses_table_functions_in_both_modes() {
     let deck = "* the table (of loads)\nV1 table 0 1\nR1 table 0 1k ; table(1)\n\
                 B1 b 0 V=V(table)\nR2 b table(1) 1k\n.op\n.end\n";
     SimulationSession::from_netlist_strict(deck, "t").unwrap();
+    // Names in node fields, port lists and probes.
+    for body in [
+        "R1 (a ,table(1)) 1k\nR2 table(1) 0 1k\n.op\n",
+        "R1 a table(1 1k\nR2 table(1 0 1k\nB1 b 0 V=V(a,table(1)\nR3 b 0 1\n.op\n",
+    ] {
+        let session =
+            SimulationSession::from_netlist_strict(&format!("* t\nV1 a 0 1\n{body}"), "t");
+        let error = session
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(!error.contains("table() is not"), "{error}");
+    }
 }

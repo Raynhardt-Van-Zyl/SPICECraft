@@ -74,6 +74,11 @@ impl SubcircuitPassiveKind {
                     "resistor '{name}' does not support IC"
                 )));
             }
+            Self::Capacitor | Self::Inductor if value < 0.0 => {
+                return Err(SpicError::Circuit(format!(
+                    "'{name}' requires a nonnegative capacitance or inductance, got {value}"
+                )));
+            }
             Self::Resistor => circuit.add_element(Box::new(Resistor::new(name, p, n, value))),
             Self::Capacitor => circuit.add_element(Box::new(Capacitor {
                 initial_voltage: initial,

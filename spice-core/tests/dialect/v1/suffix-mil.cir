@@ -1,0 +1,12 @@
+* A mil is 25.4 um in every value, also in braces
+VDD vdd 0 5
+Vg gate 0 2
+R1 vdd out 1k
+M1 out gate 0 0 N W={2mil} L=25.4u
+.model N NMOS(VTO=1 KP=1m)
+R2 vdd x .001Meg
+R3 x 0 1kohm
+.op
+.end
+* CSV vdd,gate,out,x
+* CSV 5,2,4,2.5

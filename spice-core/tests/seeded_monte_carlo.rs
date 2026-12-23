@@ -120,7 +120,7 @@ fn first_invalid_draw_wins_and_the_live_circuit_survives() {
             .run_seeded_monte_carlo(&invalid, "out", None, 26)
             .unwrap_err();
         assert!(
-            matches!(error, SpicError::Analysis(ref message) if message.contains("negative") && message.contains("Rdown")),
+            matches!(error, SpicError::Analysis(ref message) if message.contains("reverses the sign") && message.contains("Rdown")),
             "{error}"
         );
         assert_eq!(values(session.circuit()), [10., 1e3, 1e3]);

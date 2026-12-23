@@ -14,9 +14,11 @@ and the CLI must emit no CSV. Unlisted forms are unqualified.
 | --- | --- | --- | --- | --- |
 | Operating point and `.END` | Supported | [divider](spice-core/tests/dialect/v1/divider.cir) | — | `Tap` and `tap` share a node. The 6 V divider gives 4 V and ignores a resistor after `.END`. |
 | Global scalar expressions | Supported | [expressions](spice-core/tests/dialect/v1/expressions.cir) | — | A derived `.PARAM` and braced arithmetic give 1.5 mA through 3 kΩ, or 4.5 V. |
+| Number suffixes | Partial | [suffix-mil](spice-core/tests/dialect/v1/suffix-mil.cir) | [suffix-atto](spice-core/tests/dialect/v1/suffix-atto.cir) | `W={2mil} L=25.4u` gives a ratio of two and 1 mA at 1 V overdrive. The suffix `a` fails, because `5A` is 5 aA in ngspice. |
 | Hierarchy | Supported | [hierarchy](spice-core/tests/dialect/v1/hierarchy.cir) | — | A global resistor model gives 4 V at `Xload.Xcell.Tap` through two calls. |
 | Local declarations | Supported | [local-model](spice-core/tests/dialect/v1/local-model.cir) | — | The original divider with its resistor model inside the definition gives 4 V at `Xload.Tap`. |
 | Local model shadowing | Partial | [local-shadow](spice-core/tests/dialect/v1/local-shadow.cir) | [local-wrong-type](spice-core/tests/dialect/v1/local-wrong-type.cir) | At 127 °C the caller, child and sibling use distinct values of `TC1` and give 3, 2 and 4 V. A local resistor model hides a global diode of the same name, so the diode reference fails. |
+| Negative resistance | Supported | [negative-resistor](spice-core/tests/dialect/v1/negative-resistor.cir) | — | A 1 V source drives 1 kΩ and −3 kΩ in series. The divider gives `−3 / (1 − 3)`, or 1.5 V. |
 | Forward diode | Supported | [diode](spice-core/tests/dialect/v1/diode.cir) | — | At 27 °C, 1 mA with `IS=1p N=1` gives 0.536006 V from the Shockley equation. |
 | Reverse clamp | Supported | [breakdown](spice-core/tests/dialect/v1/breakdown.cir) | — | The original 10 V clamp gives 5.041413 V. Solving `V = 5 + VT × ln((10 − V) / 1 V)` neglects less than 5 nV from leakage and the 1 pS shunt. |
 | Nominal breakdown and temperature coefficient | Partial | [breakdown-nominal](spice-core/tests/dialect/v1/breakdown-nominal.cir) | [breakdown-tcv](spice-core/tests/dialect/v1/breakdown-tcv.cir) | With a 6 V source and 1 kΩ load, `BV=5 IBV=1m` gives approximately 5 V across the diode. Strict import rejects `TCV` on the continuation line. |
@@ -36,6 +38,8 @@ and the CLI must emit no CSV. Unlisted forms are unqualified.
 | Transmission line | Rejected | — | [transmission-line](spice-core/tests/dialect/v1/transmission-line.cir) | `T1 a 0 b 0 50 1n` fails at the card. The device model does not connect the two ends yet. |
 | Lossy transmission line | Rejected | — | [lossy-line](spice-core/tests/dialect/v1/lossy-line.cir) | `O1` with inline `R`, `L`, `C` and `LEN` fails at the card for the same reason. |
 | Table function | Rejected | — | [table-function](spice-core/tests/dialect/v1/table-function.cir) | `table(V(s),0,0,1,10)` in a `B` source fails at the card. |
+| Second analysis | Partial | [step-op](spice-core/tests/dialect/v1/step-op.cir) | [analysis-second](spice-core/tests/dialect/v1/analysis-second.cir) | `.STEP` with `.OP` divides 6 V to 3 V and 2 V. `.TRAN` beside `.OP` fails, because only the first would run. |
+| Global nodes | Rejected | — | [global-node](spice-core/tests/dialect/v1/global-node.cir) | `.global vdd` fails, since a definition would use its own `vdd`. |
 | Conditional cards | Rejected | — | [conditional](spice-core/tests/dialect/v1/conditional.cir) | `.if` fails before either branch can supply a load. |
 
 Earlier revisions of this unreleased profile rejected `BV`. The

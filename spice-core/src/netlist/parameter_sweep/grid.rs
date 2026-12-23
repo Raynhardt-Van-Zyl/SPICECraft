@@ -218,7 +218,7 @@ impl Decimal {
     fn parse(input: &str) -> Option<Self> {
         let (mantissa, exponent) = split_literal(input)?;
         let negative = mantissa.starts_with('-');
-        let mantissa = mantissa.strip_prefix(['+', '-']).unwrap_or(mantissa);
+        let mantissa = mantissa.strip_prefix(['+', '-']).unwrap_or(&mantissa);
         let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
         let digits = format!("{integer}{fraction}");
         if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -278,6 +278,16 @@ mod tests {
             let error = ParameterStep::parse_list("bias", &["0".into(), bad]).unwrap_err();
             assert!(error.contains("item 2"), "{error}");
         }
+    }
+
+    #[test]
+    fn grids_in_mil_stay_exact() {
+        let step = ParameterStep::from_literals("w", "-1mil", "1mil", "0.5mil").unwrap();
+        let expected = [-25.4e-6, -12.7e-6, 0., 12.7e-6, 25.4e-6];
+        assert_eq!(step.sample_values().unwrap(), expected);
+        let operands = ["-2mil", "0mil", "500MILS"].map(String::from);
+        let step = ParameterStep::parse_list("w", &operands).unwrap();
+        assert_eq!(step.sample_values().unwrap(), [-50.8e-6, 0., 12.7e-3]);
     }
 
     #[test]
