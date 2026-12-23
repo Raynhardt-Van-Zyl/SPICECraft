@@ -55,7 +55,11 @@ impl<'a> NetlistParser<'a> {
         flattened.get_or_create_node("0");
         let mut default_ac_applied = false;
         let mut voltage_sources: HashMap<String, SenseSourceSpec> = HashMap::new();
-        let (_, body) = self.title_and_body(&params)?;
+        let is_model = |name: &str| {
+            let mut models = models.iter();
+            models.any(|model| model.name.eq_ignore_ascii_case(name))
+        };
+        let (_, body) = self.title_and_body(&params, &is_model)?;
         let voltage_source_defs = Self::collect_voltage_source_defs(body, &params)?;
         let mut couplings = Couplings::new(
             source

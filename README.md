@@ -95,7 +95,8 @@ printf 'I1 0 x 1m\nD1 x 0 Unknown\n.op\n' | cargo run --locked --quiet --bin spi
 
 Strict mode checks directives, requires declared device models, rejects
 unsupported model parameters such as diode `TCV`, and
-stops at the first `.END`. Put a title on a `.TITLE` or comment line.
+stops at the first `.END`. Put a title on a `.TITLE` or comment line, see
+[the first line](#the-first-line).
 The CLI reads only the requested input and any file you bind to an include
 name. For example, the [split clamp](spice-core/examples/includes/clamp.cir)
 takes its subcircuit and diode model from two shared files.
@@ -434,9 +435,19 @@ A current-controlled voltage source converts each milliampere to one volt.
 cargo run --locked --quiet --bin spicecraft -- spice-core/examples/bjt_curves.cir > curves.csv
 ```
 
-Use `.TITLE` when a title could also be a valid component, such as `Fgain out ref Vsense 2`.
-The parser accepts titleless decks and uses the first line's syntax to recognize a component.
-A numbered identifier or a braced value can help disambiguate an all-word first line.
+### The first line
+
+ngspice always takes the first line of a deck as the title. SPICECraft also accepts a
+card there, such as `V1 in 0 9`. A title can look like a card: `Resistor in series 5`
+reads as 5 Ω between `in` and `series`.
+
+- Start a title with `.TITLE` or `*`. Then it is never a card.
+- Strict mode refuses a first line that could be either. It accepts a card with a
+  ground node. It also accepts a card with a number in its name, if another card uses
+  one of its nodes. A title that is no possible card is an error too.
+- The default mode guesses. It takes an unknown word, a missing or impossible value, or
+  a diode or transistor without a number in its name and with an undeclared model as a
+  title. `Resistor in series 5` adds a resistor.
 
 Start a continuation line with `+` to split a long model, source or directive.
 For example, the [turn-off deck](spice-core/examples/bjt_turnoff.cir) uses

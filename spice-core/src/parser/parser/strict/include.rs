@@ -1,5 +1,6 @@
 //! Splice texts supplied by the caller into a strict deck. This module
 //! has no way to open a file. An unknown name is always an error.
+use super::super::lines::{before_dollar, is_comment, without_byte_order_mark};
 use crate::{Result, SpicError};
 use std::collections::BTreeMap;
 
@@ -89,11 +90,12 @@ fn operand(card: &str) -> std::result::Result<&str, &'static str> {
         if let Some(rest) = text.strip_prefix(quote) {
             return rest
                 .split_once(quote)
-                .filter(|(_, tail)| tail.is_empty() || tail.trim_start().starts_with(';'))
+                .filter(|(_, tail)| tail.is_empty() || is_comment(tail.trim_start()))
                 .map(|(name, _)| name)
                 .ok_or("has mismatched quotes");
         }
     }
+    let text = before_dollar(text);
     let text = text.split_once(';').map_or(text, |(text, _)| text).trim();
     if text.is_empty() {
         return Err("needs a source name");
@@ -228,6 +230,7 @@ impl<'a> Expansion<'a> {
     }
 
     fn splice(&mut self, source: &'a str, frame: usize) -> Result<()> {
+        let source = without_byte_order_mark(source);
         let included = frame != 0;
         self.begin_segment(frame, 1);
         // Joining '+' lines only after the splice would let a source modify
@@ -244,7 +247,7 @@ impl<'a> Expansion<'a> {
                         "continuation '+' cannot cross an include boundary",
                     ));
                 }
-            } else if !card.is_empty() && !card.starts_with(['*', ';']) {
+            } else if !card.is_empty() && !is_comment(card) {
                 at_boundary = false;
                 let name = keyword(card);
                 if name.eq_ignore_ascii_case(".inc") || name.eq_ignore_ascii_case(".include") {

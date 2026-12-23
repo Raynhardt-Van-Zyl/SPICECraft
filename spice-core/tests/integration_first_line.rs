@@ -1,0 +1,195 @@
+//! Titles, byte order marks and comments with `$` or `//`. ngspice 44.2 takes
+//! the first line of a deck as the title.
+use spice_core::{
+    engine::{AnalysisRequest, RunOutput, SimulationSession},
+    netlist::{assemble_document_with_source_fallback, NetlistDocument},
+    parser::{parse_netlist_document, IncludeSources},
+};
+
+const FILE: &str = "first.cir";
+const DIVIDER: &str = "V1 in 0 9\nR1 in series 1k\nR2 series 0 2k\n.op\n";
+
+fn strict(deck: &str) -> Result<SimulationSession, String> {
+    SimulationSession::from_netlist_strict(deck, FILE).map_err(|error| error.to_string())
+}
+
+/// Return the number of elements and the voltage of the last node.
+fn solve(session: Result<SimulationSession, String>) -> (usize, f64) {
+    let mut session = session.unwrap();
+    let count = session.circuit().elements().len();
+    let RunOutput::OperatingPoint { voltages, .. } = session.run(AnalysisRequest::Infer).unwrap()
+    else {
+        panic!("expected an operating point");
+    };
+    (count, voltages[voltages.len() - 1])
+}
+
+fn both(deck: &str) -> [(usize, f64); 2] {
+    let default = SimulationSession::from_netlist(deck).map_err(|error| error.to_string());
+    [strict(deck), default].map(solve)
+}
+
+fn assert_divider(deck: &str) {
+    for (count, volts) in both(deck) {
+        assert_eq!(count, 3, "{deck}");
+        assert!((volts - 6.).abs() < 1e-6, "{deck}: {volts}");
+    }
+}
+
+#[test]
+fn strict_import_refuses_a_first_line_that_may_be_a_title() {
+    for title in [
+        "Resistor in series 5",
+        "Rev 2 board 5",
+        "R2 board rev 5",
+        // The nodes are a value and a device name of other cards.
+        "R3 9 r1 5",
+        "Voltage divider 5",
+        "Capacitor in series 1u",
+        "Diode clamp test circuit",
+        "Switch bank in the output stage",
+        "K1 lamp coupler .5",
+        "Rload in series 1k",
+    ] {
+        for blank in ["", "\n \n"] {
+            // The node of `R2` names a second resistor, but no other card
+            // uses the nodes of the title.
+            let body = DIVIDER.replace("R2", "R9");
+            let error = strict(&format!("{blank}{title}\n{body}")).err().unwrap();
+            let line = 1 + blank.lines().count();
+            let expected =
+                format!("Parse error: {FILE}:{line}: ambiguous first card '{title}', use .TITLE");
+            assert!(error.starts_with(&expected), "{error}");
+        }
+        assert_divider(&format!(".title {title}\n{DIVIDER}"));
+        assert_divider(&format!("* {title}\n{DIVIDER}"));
+    }
+}
+
+#[test]
+fn strict_import_accepts_a_first_line_that_is_clearly_a_card() {
+    // A ground node, or a number in the name and a node that others use.
+    for deck in [
+        DIVIDER.to_string(),
+        "Vin 0 in -9\nR1 in series 1k\nR2 series 0 2k\n.op\n".into(),
+        "R1 in series 1k\nV1 in 0 9\nR2 series 0 2k\n.op\n".into(),
+        "R1 in\n+ series 1k\nV1 in 0 9\nR2 series 0 2k\n.op\n".into(),
+        // A card after a comment is no title.
+        "* t\nRup in series 1k\nV1 in 0 9\nR2 series 0 2k\n.op\n".into(),
+    ] {
+        assert_divider(&deck);
+    }
+    let coupled = "K1 L1 L2 .5\nL1 a 0 1m\nL2 b 0 1m\nR1 b 0 1\nI1 0 a 1\n.op\n";
+    strict(coupled).unwrap();
+    for deck in [
+        "Xload a cell\n.subckt cell p\nR1 p 0 1k\n.ends\n.op\n",
+        "Dclamp a b DX\n.model DX D\nV1 a 0 1\nR1 b 0 1k\n.op\n",
+    ] {
+        strict(deck).unwrap();
+    }
+}
+
+#[test]
+fn default_import_takes_a_device_without_a_model_as_the_title() {
+    for title in [
+        "Diode clamp test circuit",
+        "Darlington pair with load",
+        "Quad amplifier in a loop",
+        "JFET buffer with bias",
+        "MOSFET inverter with a load",
+        "Switch bank in the output stage",
+        "Wien bridge oscillator test",
+    ] {
+        let deck = format!("{title}\n{DIVIDER}");
+        assert_eq!(parse_netlist_document(&deck).unwrap().title, title);
+        let session = SimulationSession::from_netlist(&deck).map_err(|error| error.to_string());
+        let (count, volts) = solve(session);
+        assert_eq!(count, 3, "{title}");
+        assert!((volts - 6.).abs() < 1e-6, "{title}: {volts}");
+        let source = NetlistDocument::new(deck);
+        let assembly = assemble_document_with_source_fallback(&source).unwrap();
+        assert_eq!(assembly.circuit.elements().len(), 3, "{title}");
+    }
+    // A number, a ground node or a declared model marks a card.
+    for (first, model) in [
+        ("D1 in out DX", ""),
+        ("Dclamp in 0 DX", ""),
+        ("Dclamp in out DX", ".model dx D\n"),
+        ("Qamp in out e QX", ".model qx NPN\n"),
+        ("Qamp in out e sub QX", ".model qx NPN\n"),
+        ("Jbuf in out s JX", ".model jx NJF\n"),
+        ("Mload in out s b MX", ".model mx NMOS\n"),
+        ("Sbank in out c d SX", ".model sx SW\n"),
+        ("Wbank in out V1 WX", ".model wx CSW\n"),
+        ("* t\nDclamp in out DX", ""),
+    ] {
+        let deck = format!("{first}\n{model}{DIVIDER}");
+        let document = parse_netlist_document(&deck).unwrap();
+        assert_eq!(document.components.len(), 4, "{first}");
+    }
+}
+
+#[test]
+fn a_byte_order_mark_is_no_part_of_the_first_line() {
+    let mark = '\u{feff}';
+    for first in ["", "* t\n", ".title t\n", "\n"] {
+        assert_divider(&format!("{mark}{first}{DIVIDER}"));
+    }
+    // Only one mark. A second one is text.
+    assert!(strict(&format!("{mark}{mark}{DIVIDER}")).is_err());
+
+    let deck = format!("{mark}* t\nV1 in 0 9\n.inc a\n.inc b\n.op\n");
+    let mut includes = IncludeSources::new();
+    includes
+        .insert("a", format!("{mark}R1 in series 1k\n"))
+        .unwrap();
+    includes
+        .insert("b", format!("{mark}R2 series 0 2k"))
+        .unwrap();
+    let session = SimulationSession::from_netlist_strict_with_includes(&deck, FILE, &includes);
+    let (count, volts) = solve(session.map_err(|error| error.to_string()));
+    assert_eq!(count, 3);
+    assert!((volts - 6.).abs() < 1e-6, "{volts}");
+}
+
+#[test]
+fn a_dollar_or_two_slashes_after_a_space_start_a_comment() {
+    for deck in [
+        "* t\nV1 in 0 9 $ supply\nR1 in series 1k // top 5\nR2 series 0 2k\t$ low\n.op $ run\n",
+        "* t\n$ R9 in 0 1\nV1 in 0 9\n// R9 in 0 1\n  $ x\nR1 in series 1k\nR2 series 0 2k\n.op\n",
+        "* t\nV1 in 0 9\nR1 in $ a\n$ b\n+ series // c\n+ 1k $ d ; e\nR2 series 0 2k ; $ f\n.op\n",
+        "* t\n.param r=1k $ r=5\nV1 in 0 9\nR1 in series {r}\nR2 series 0 {2*r} $ x\n.op\n",
+        "$ t\nV1 in 0 9\nR1 in series 1k\nR2 series 0 2k\n.op\n.end $ x\n",
+    ] {
+        assert_divider(deck);
+    }
+    // Without the space these are names.
+    let deck = "* t\nV1 in 0 9\nR1 in net$1 .5k\nR3 net$1 a//b .5k\nR2 a//b 0 2k\n.op\n";
+    for (count, volts) in both(deck) {
+        assert_eq!(count, 4);
+        assert!((volts - 6.).abs() < 1e-6, "{volts}");
+    }
+    assert!(strict("* t\nR1 a 0 1k\nR2 a 0 $ 2k\n.op\n").is_err());
+}
+
+#[test]
+fn a_transistor_with_a_comment_keeps_its_model() {
+    let deck = "* t\nV1 c 0 5\nI1 0 b 1u\nQ1 c b 0 QN $ output stage\n.model QN NPN(BF=50)\n\
+                .op\n";
+    let document = parse_netlist_document(deck).unwrap();
+    assert_eq!(document.components[2].raw_fields.len(), 5);
+    let results = both(deck);
+    assert_eq!(results[0], results[1]);
+}
+
+#[test]
+fn a_title_and_a_control_command_keep_dollars() {
+    let title = "Filter // two stages $ 5";
+    let document = parse_netlist_document(&format!("{title}\n{DIVIDER}")).unwrap();
+    assert_eq!(document.title, title);
+    let deck = format!(".title Cost $ 5\n{DIVIDER}");
+    assert_eq!(parse_netlist_document(&deck).unwrap().title, "Cost $ 5");
+    let deck = format!("* t\n{DIVIDER}.control\nprint $ x\n.endc\n");
+    let block = parse_netlist_document(&deck).unwrap().control_block;
+    assert!(format!("{block:?}").contains("$ X"), "{block:?}");
+}

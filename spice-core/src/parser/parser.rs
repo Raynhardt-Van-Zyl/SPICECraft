@@ -33,6 +33,7 @@ pub struct NetlistParser<'a> {
 
 impl<'a> NetlistParser<'a> {
     pub fn new(input: &'a str) -> Self {
+        let input = lines::without_byte_order_mark(input);
         Self {
             input,
             lines: lines::logical_lines(input),
@@ -49,9 +50,16 @@ impl<'a> NetlistParser<'a> {
     pub(crate) fn title_and_body(
         &self,
         params: &HashMap<String, f64>,
+        is_model: &dyn Fn(&str) -> bool,
     ) -> Result<(&str, &[Cow<'a, str>])> {
         let lines = self.logical_lines()?;
         let first = first_line(lines);
+        // Every line before the first card stands alone, so the index is also
+        // that of the physical line. A title may contain `$` or `//`.
+        let authored = |index: usize| match &lines[index] {
+            Cow::Borrowed(_) => self.input.lines().nth(index).unwrap_or_default().trim(),
+            Cow::Owned(joined) => joined.trim(),
+        };
         for (index, line) in lines.iter().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with(['*', ';']) {
@@ -61,14 +69,14 @@ impl<'a> NetlistParser<'a> {
                 .get(..6)
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case(".TITLE"))
             {
-                let title = line[6..].trim();
+                let title = authored(index)[6..].trim();
                 return Ok((
                     if title.is_empty() { "untitled" } else { title },
                     &lines[index + 1..],
                 ));
             }
-            if looks_like_title_line(line, first == Some(index), params) {
-                return Ok((line, &lines[index + 1..]));
+            if looks_like_title_line(line, first == Some(index), params, is_model) {
+                return Ok((authored(index), &lines[index + 1..]));
             }
             break;
         }
@@ -128,7 +136,11 @@ impl<'a> NetlistParser<'a> {
         if source_text.ends_with('\n') {
             source_text.pop();
         }
-        let (title, body) = self.title_and_body(&catalog.params)?;
+        let is_model = |name: &str| {
+            let mut models = catalog.models.iter();
+            models.any(|model| model.name.eq_ignore_ascii_case(name))
+        };
+        let (title, body) = self.title_and_body(&catalog.params, &is_model)?;
         for definition in &catalog.subcircuit_defs {
             node_fields::check_definition(definition)?;
         }
@@ -240,7 +252,12 @@ fn first_line(lines: &[Cow<'_, str>]) -> Option<usize> {
     lines.iter().position(|line| !line.trim().is_empty())
 }
 
-fn looks_like_title_line(line: &str, first: bool, params: &HashMap<String, f64>) -> bool {
+fn looks_like_title_line(
+    line: &str,
+    first: bool,
+    params: &HashMap<String, f64>,
+    is_model: &dyn Fn(&str) -> bool,
+) -> bool {
     use ComponentKind::*;
 
     let fields = if first {
@@ -255,13 +272,27 @@ fn looks_like_title_line(line: &str, first: bool, params: &HashMap<String, f64>)
         return false;
     }
     let kind = ComponentKind::from_designator(name);
-    // A model or subcircuit name may be any word. Prefer a possible device in
-    // those ambiguous cases. Three-terminal BJTs omit the substrate pin.
+    // On the first line `Diode clamp test circuit` is a title, not a diode
+    // with a default model.
+    let undeclared = |model: usize| {
+        first
+            && !name.contains(|c: char| c.is_ascii_digit())
+            && !fields
+                .iter()
+                .any(|field| *field == "0" || field.eq_ignore_ascii_case("GND"))
+            && !fields.get(model).is_some_and(|model| is_model(model))
+    };
+    // A subcircuit name may be any word. Prefer a possible device there.
+    // Three-terminal BJTs omit the substrate pin.
     let operand = match kind {
         Unknown(_) => return true,
         SubcircuitInstance => return false,
-        Bjt => return fields.len() < 5,
-        Jfet => return fields.len() < 4,
+        Bjt => return fields.len() < 5 || undeclared(4) && undeclared(5),
+        Jfet => return fields.len() < 4 || undeclared(4) && undeclared(5),
+        Diode => return fields.len() < 4 || undeclared(3),
+        Mosfet => return fields.len() < 6 || undeclared(5),
+        VoltageControlledSwitch => return fields.len() < 6 || undeclared(5),
+        CurrentControlledSwitch => return fields.len() < 5 || undeclared(4),
         LossyTransmissionLine => return fields.len() < 5,
         // Two winding names identify a K card even if its coefficient is
         // missing or misspelled and none of the names contains a digit.

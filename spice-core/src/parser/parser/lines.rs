@@ -1,6 +1,27 @@
 //! Assemble SPICE cards once for all parser and assembler passes.
 use std::borrow::Cow;
 
+/// Editors on Windows can store this mark before the first character.
+pub(super) fn without_byte_order_mark(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+/// Remove a comment that starts with `$` or `//`. As in ngspice 44.2, `$`
+/// needs a space or a comma before it, since `net$1` is a name. Ask for the
+/// same before `//`, so that a file name keeps it.
+pub(super) fn before_dollar(line: &str) -> &str {
+    let comment = line.match_indices(['$', '/']).find(|&(at, mark)| {
+        (mark == "$" || line[at..].starts_with("//"))
+            && line[..at].ends_with(|c: char| c.is_whitespace() || c == ',')
+    });
+    comment.map_or(line, |(at, _)| line[..at].trim_end())
+}
+
+/// Whether a whole physical line is a comment.
+pub(super) fn is_comment(text: &str) -> bool {
+    text.starts_with(['*', ';', '$']) || text.starts_with("//")
+}
+
 fn before_comment(line: &str) -> &str {
     line.split_once(';')
         .map_or(line, |(text, _)| text)
@@ -42,9 +63,10 @@ pub(super) fn located_lines(
     let mut control = false;
     for (number, raw) in input.lines().enumerate() {
         let text = raw.trim_start();
-        if text.is_empty() || text.starts_with(['*', ';']) {
+        if text.is_empty() || is_comment(text) && !control {
             record(lines.len(), 0, number + 1);
-            lines.push(Cow::Borrowed(raw));
+            let is_known = text.is_empty() || text.starts_with(['*', ';']);
+            lines.push(Cow::Borrowed(if is_known { raw } else { "*" }));
             continue;
         }
         if !control {
@@ -52,7 +74,7 @@ pub(super) fn located_lines(
                 let Some(index) = previous else {
                     return Err((number + 1, ContinuationError::Orphan));
                 };
-                let part = before_comment(rest).trim_start();
+                let part = before_comment(before_dollar(rest)).trim_start();
                 if part.is_empty() {
                     return Err((number + 1, ContinuationError::Empty));
                 }
@@ -91,7 +113,11 @@ pub(super) fn located_lines(
             control = false;
         }
         record(lines.len(), 0, number + 1);
-        lines.push(Cow::Borrowed(raw));
+        lines.push(Cow::Borrowed(if control {
+            raw
+        } else {
+            before_dollar(raw)
+        }));
     }
     Ok(lines)
 }

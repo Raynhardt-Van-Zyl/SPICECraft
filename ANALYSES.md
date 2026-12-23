@@ -1914,10 +1914,16 @@ before opening the destination. A successful export replaces its contents.
 
 [Continuation lines](spice-core/tests/parser_continuation.rs) begin with
 `+` after optional whitespace. Blank lines and full-line comments may
-intervene. A `;` comment ends at its physical newline. A missing preceding
+intervene. A comment ends at its physical newline. A missing preceding
 card or an empty continuation gives a parse error with the physical line
 number. The parser leaves control commands separate. The document retains
 the original physical lines with normalized line endings.
+
+A full-line comment starts with `*`, `;`, `$` or `//`. Within a card `;` always starts a
+comment. [`$` and `//`](spice-core/tests/integration_first_line.rs) need a space or a
+comma before them, so `net$1` and `a//b` stay names. ngspice 44.2 agrees on `$`, but
+ends a card at any `//`. One UTF-8 byte order mark at the start of a deck or a
+supplied include text is ignored.
 
 [Node lists](spice-core/tests/integration_node_fields.rs) may use parentheses and
 commas, so `R1 (a o) 1k`, `R1 a,o 1k` and `R1 a o 1k` are the same card. This includes

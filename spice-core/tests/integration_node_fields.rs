@@ -433,11 +433,11 @@ fn expressions_in_place_of_control_nodes_are_refused_where_used() {
 
 #[test]
 fn a_title_that_reads_as_a_device_gets_a_hint() {
-    // The permissive import used to add a floating diode for this title.
-    let title = "Diode clamp (5 V, 1 A) test bench";
+    // The permissive import used to add a floating resistor for this title.
+    let title = "Resistor clamp (5 V, 1 A) test bench";
     let body = "V1 a 0 2\nR1 a 0 1k\n.op\n.end\n";
     let deck = format!("{title}\n{body}");
-    check(&deck, "(5", "Diode", 1);
+    check(&deck, "(5", "Resistor", 1);
     let message = |deck: &str| {
         SimulationSession::from_netlist(deck)
             .err()

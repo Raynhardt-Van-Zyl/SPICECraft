@@ -185,13 +185,11 @@ named "Before v0.0.2" hold most of the issues behind it.
 - a resistor with a negative value
 - a second analysis card, which hides one of the two analyses
 - `.IF` and `.GLOBAL`, which only the default mode still ignores
-- a first line that is a title but reads as a component
 - nodes in parentheses, such as `R1 (a o) 1k`
 
-The default mode also misreads a deck that starts with a byte order mark. It must
-report every card and field that it ignores. The release also needs [corrected
-pages](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/144), a change log, a
-list of supported devices and a list of known differences from ngspice 44.2.
+The default mode must report every card and field that it ignores. The release also needs
+[corrected pages](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/144), a change
+log, a list of supported devices and a list of known differences from ngspice 44.2.
 
 **Exit checks.**
 

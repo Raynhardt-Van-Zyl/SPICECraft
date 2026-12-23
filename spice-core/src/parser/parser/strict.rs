@@ -145,7 +145,7 @@ pub(in crate::parser) fn prepare(
     label: &str,
     includes: Option<&IncludeSources>,
 ) -> Result<PreparedNetlist> {
-    let input = deck(input);
+    let input = deck(lines::without_byte_order_mark(input));
     let (input, sources) = match includes {
         Some(includes) => {
             let (text, sources) = include::expand(input, label, includes)?;
@@ -314,7 +314,11 @@ pub(in crate::parser) fn prepare(
         Ok(model)
     })?;
     // Resolve forward references only after all scopes have been collected.
-    let (_, body) = parser.title_and_body(&catalog.params)?;
+    let is_model = |name: &str| {
+        let models = kinds.get(&None);
+        models.is_some_and(|models| models.contains_key(&name.to_uppercase()))
+    };
+    let (_, body) = parser.title_and_body(&catalog.params, &is_model)?;
     let start = lines.len() - body.len();
     let declared: HashSet<_> = definitions
         .values()
@@ -322,28 +326,25 @@ pub(in crate::parser) fn prepare(
         .collect();
     let first = super::first_line(lines);
     for (index, card) in &devices {
-        if *index < start {
+        let is_first = first == Some(*index);
+        // Grouped nodes have a message of their own on the first line.
+        let is_grouped = is_first && card.has_unclear_nodes();
+        if !is_grouped && (*index < start || is_first && card.may_be_a_title(&devices)) {
             return Err(card.error(format!(
                 "ambiguous first card '{}', use .TITLE for a title",
                 card.text.trim()
             )));
         }
-        card.validate_device(
-            first == Some(*index),
-            &kinds,
-            &definitions,
-            &catalog.params,
-            &declared,
-        )
-        .map_err(|mut error| {
-            if let (Some(scope), SpicError::Parse(message)) = (card.scope, &mut error) {
-                if let Some(path) = instance_path(scope, &devices) {
-                    let device = card.text.split_whitespace().next().unwrap_or_default();
-                    message.push_str(&format!(" (instance {path}.{device})"));
+        card.validate_device(is_first, &kinds, &definitions, &catalog.params, &declared)
+            .map_err(|mut error| {
+                if let (Some(scope), SpicError::Parse(message)) = (card.scope, &mut error) {
+                    if let Some(path) = instance_path(scope, &devices) {
+                        let device = card.text.split_whitespace().next().unwrap_or_default();
+                        message.push_str(&format!(" (instance {path}.{device})"));
+                    }
                 }
-            }
-            error
-        })?;
+                error
+            })?;
     }
     let prepared = parser.prepare_catalog(catalog)?;
     if !declared.is_empty() {
@@ -434,7 +435,70 @@ fn instance_path(scope: &str, devices: &[(usize, Card<'_>)]) -> Option<String> {
     None
 }
 
+fn has_ground(fields: &[&str]) -> bool {
+    let kind = ComponentKind::from_designator(fields[0]);
+    let pins = super::component_pins(&kind, fields);
+    pins.iter()
+        .any(|pin| pin == "0" || pin.eq_ignore_ascii_case("GND"))
+}
+
 impl Card<'_> {
+    fn has_unclear_nodes(&self) -> bool {
+        let fields = NetlistParser::split_line_before_comment(self.text);
+        node_fields::device_fields(&fields, true, true).is_err()
+    }
+
+    /// ngspice takes the first line as the title. Accept a card there only if
+    /// it is clearly one: `Resistor in series 5` and `Rev 2 board 5` are not.
+    fn may_be_a_title(&self, devices: &[(usize, Card<'_>)]) -> bool {
+        use ComponentKind::*;
+        let fields = NetlistParser::split_line_before_comment(self.text);
+        let name = fields[0];
+        // The model or definition of these cards must exist, which no title
+        // meets by chance.
+        if matches!(
+            ComponentKind::from_designator(name),
+            Diode
+                | Bjt
+                | Jfet
+                | Mosfet
+                | SubcircuitInstance
+                | VoltageControlledSwitch
+                | CurrentControlledSwitch
+        ) {
+            return false;
+        }
+        if !name.contains(|c: char| c.is_ascii_digit()) {
+            return !has_ground(&fields);
+        }
+        // A K card names two coils instead of nodes.
+        let coupling = name.starts_with(['K', 'k']);
+        let links = |fields: &[&str], coils: bool| match coils {
+            true => fields
+                .iter()
+                .skip(1)
+                .take(2)
+                .map(|f| f.to_uppercase())
+                .collect(),
+            false => super::component_pins(&ComponentKind::from_designator(fields[0]), fields)
+                .iter()
+                .map(|pin| pin.to_uppercase())
+                .collect::<Vec<_>>(),
+        };
+        let own = links(&fields, coupling);
+        let used = devices.iter().map(|(_, card)| card).any(|card| {
+            let other = NetlistParser::split_card_before_comment(card.text);
+            let is_other = card.scope.is_none() && !std::ptr::eq(card.text, self.text);
+            is_other
+                && if coupling {
+                    own.contains(&other[0].to_uppercase())
+                } else {
+                    links(&other, false).iter().any(|pin| own.contains(pin))
+                }
+        });
+        !used && !has_ground(&fields)
+    }
+
     fn validate_device(
         &self,
         first_line: bool,
