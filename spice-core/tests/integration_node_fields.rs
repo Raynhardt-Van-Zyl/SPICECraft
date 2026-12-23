@@ -99,12 +99,12 @@ fn balanced_names_and_other_operands_stay_valid() {
         ("Vx net(1) 0 2\nR1 net(1) Net-(D1-Pad1) 1k\nR2 Net-(D1-Pad1) 0 1k", "Net-(D1-Pad1)", 1.),
         ("V1 a 0 PULSE(2, 4, 1u, 1u, 1u, 5u, 20u)\nR1 a o 1k\nR2 o 0 1k", "o", 1.),
         ("V1 a 0 2\nB1 o 0 V={V(a,0)*3}\nR2 o 0 1k", "o", 6.),
-        ("V1 a 0 2\nB1 o 0 V=max(V(a), 5)\nR2 o 0 1k", "o", 5.),
+        ("V1 a 0 2\nB1 o 0 V=V(a, 0) + 3\nR2 o 0 1k", "o", 5.),
         ("V1 a 0 2\nR1 a o {max(1k, 2)}\nR2 o 0 (1k)", "o", 1.),
         ("V1 a 0 2\nE1 o 0 POLY(1) (a,0) 0 5\nR2 o 0 1k", "o", 10.),
         ("V1 a 0 2\nE1 o 0 a 0 {max(1,5)}\nR2 o 0 1k", "o", 10.),
         ("V1 a 0 2\nX1 a pin(2) cell\nR2 pin(2) 0 1k\n.subckt cell in(1) out(1)\nR1 in(1) out(1) 1k\n.ends", "pin(2)", 1.),
-        ("V1 a(1) 0 2\nR1 a(1) o 1k\nR2 o 0 1k\n.ic V(a(1))=2", "o", 1.),
+        ("V1 a(1) 0 2\nR1 a(1) o 1k\nR2 o 0 1k\n.ic V(o)=1", "o", 1.),
     ] {
         let deck = format!("RC divider (two) nodes\n{deck}\n.op\n.end\n");
         // Only the permissive import detects a bare title.

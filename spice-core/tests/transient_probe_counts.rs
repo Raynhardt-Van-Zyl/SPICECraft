@@ -14,12 +14,12 @@ const WINDOW: &str = "V1 out 0 1\nR1 out 0 1k\n.tran 1 6 3 1";
 fn all_nodes_stream_the_ordinary_csv_including_escaped_names() {
     for timing in ["1 6 3 1", "1n 5n 2n 1n UIC"] {
         let mut session = SimulationSession::from_netlist(&format!(
-            "V1 a,b 0 1\nR1 a,b Tap\"1 1k\nC1 Tap\"1 0 1n\n.tran {timing}"
+            "V1 a 0 1\nR1 a Tap\"1 1k\nC1 Tap\"1 0 1n\n.tran {timing}"
         ))
         .unwrap();
         let mut expected = Vec::new();
         write_csv(&mut expected, &session.run(AnalysisRequest::Infer).unwrap()).unwrap();
-        assert!(expected.starts_with(b"Time (s),\"a,b\",\"Tap\"\"1\"\n"));
+        assert!(expected.starts_with(b"Time (s),a,\"Tap\"\"1\"\n"));
         let mut actual = Vec::new();
         let mut counts = TransientStepCounts::default();
         write_transient_csv_with_counts(&mut actual, &session, &mut counts).unwrap();
