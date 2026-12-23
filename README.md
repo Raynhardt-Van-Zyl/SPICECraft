@@ -7,8 +7,8 @@ analyses including DC operating point, AC frequency response, and transient simu
 clients can use `spice_core::engine::SimulationSession` to load a netlist, run an analysis, and
 read named circuit values. The API is pre-alpha and may change.
 
-Read the [simulation roadmap](ROADMAP.md) for the planned multicore runtime,
-sparse solver architecture and model qualification criteria. Follow
+Read the [simulation roadmap](ROADMAP.md) for the status, the known limits and the
+order of the remaining work. Follow
 [delivery on GitHub](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/31).
 
 ## Run a netlist
