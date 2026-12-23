@@ -1,6 +1,6 @@
 use num_complex::Complex64;
 use spice_core::{
-    analysis::ACAnalysis,
+    analysis::{ACAnalysis, SweepExecutor},
     parser::parse_netlist,
     solver::{MNAMatrixComplex, SolverConfig},
     SpicError,
@@ -136,5 +136,56 @@ fn incompatible_ac_constraints_remain_singular() {
             matches!(result, Err(SpicError::SingularMatrix)),
             "{result:?}"
         );
+    }
+}
+
+#[test]
+fn reverse_biased_clamps_do_not_block_an_amplifier_sweep() {
+    // Two clamp diodes of the macromodel carry less than 1e-200 A.
+    let deck = include_str!("common/tl07x.cir").replace("VI in 0 1", "VI in 0 1 AC 1");
+    let circuit = parse_netlist(&deck).unwrap();
+    let out = circuit.get_node_index("out").unwrap() - 1;
+    let analysis = ACAnalysis::new(1., 1e8, 81);
+    let serial = analysis.run(&circuit).unwrap();
+    assert_eq!(serial.len(), 81);
+    // The follower has unity gain far below its 3 MHz bandwidth.
+    for point in serial.iter().take_while(|point| point.frequency < 1e3) {
+        assert!((point.voltages[out] - 1.).norm() < 1e-3, "{point:?}");
+    }
+    assert!(serial[80].voltages[out].norm() < 0.01);
+    let workers = SweepExecutor::new(4).unwrap();
+    let parallel = analysis.run_with_executor(&circuit, &workers).unwrap();
+    for (a, b) in serial.iter().zip(&parallel) {
+        assert_eq!(a.voltages, b.voltages);
+        assert_eq!(a.branch_currents, b.branch_currents);
+    }
+}
+
+#[test]
+fn a_starved_clamp_does_not_block_an_open_loop_amplifier() {
+    // At this frequency the residual of a clamp is a subnormal number.
+    let circuit = parse_netlist(include_str!("common/boyle.cir")).unwrap();
+    let out = circuit.get_node_index("out").unwrap() - 1;
+    let frequency = 10_f64.powf(7.8);
+    let points = ACAnalysis::new(frequency, frequency, 1).run(&circuit);
+    // ngspice 44.2.
+    let expected = Complex64::new(-4.31734e-4, -1.15533e-5);
+    let voltage = points.unwrap()[0].voltages[out];
+    assert!((voltage - expected).norm() < 1e-8, "{voltage}");
+}
+
+#[test]
+fn a_tiny_residual_in_front_of_a_large_gain_is_no_rounding() {
+    // A current near 1e-18 A decides V(n3) = 1.11 V through a gain of 1e7.
+    let gains = "V1 n1 0 AC 1\nC2 n2 n1 1e-15\nRL n2 0 1e4\nE3 n3 n1 n6 n2 1e6\n\
+                 E4 n4 0 n3 n5 1.4e7\nVm6 n6 n4 0\nRx1 n4 n6 17\nF3 n5 n4 Vm6 1e7\n\
+                 R5 n5 0 1e12\nR6 n6 0 1e12\n";
+    // R2 connects node n2 to 1 V, but elimination returns 1e12 V.
+    let wild = "V1 n1 0 AC 1\nR2 n2 n1 1.639219962411015e-2\nR4 n4 n2 1e10\n\
+                R5 n5 n3 1e13\nR7 n7 n4 1e-6\nE10 n10 n2 n5 n3 1e1\n";
+    for deck in [gains, wild] {
+        let circuit = parse_netlist(deck).unwrap();
+        let error = ACAnalysis::new(1., 1., 1).run(&circuit).unwrap_err();
+        assert!(error.to_string().contains("residual"), "{error}");
     }
 }

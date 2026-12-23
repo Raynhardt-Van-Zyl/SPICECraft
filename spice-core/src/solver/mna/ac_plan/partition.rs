@@ -138,7 +138,7 @@ impl<'a> PartitionPlan<'a> {
             factors.push(results.into_iter().collect::<Result<Vec<_>>>()?);
         }
 
-        solve_ac_verified(&point, |rhs| {
+        solve_ac_shortcut(&point, |rhs| {
             let mut remaining = rhs.clone();
             let mut solution = DVector::zeros(rhs.len());
             for (level, solves) in self.levels.iter().zip(&factors) {
