@@ -180,6 +180,18 @@ fn default_import_takes_a_device_without_a_model_as_the_title() {
         // A declared model name, but not in the place of the model.
         "Diode in series with DX model",
         "S1 bank test circuit",
+        // Short lines with a comma after the first word.
+        "Diode, DX model",
+        "Mixer, 0 dB gain",
+        "Q1,Q2 NPN pair",
+        "Q1,Q2 current mirror",
+        "Switch, NMOS type",
+        // Too short for a card.
+        "D1 test",
+        "J1 test",
+        "Q1 output curves",
+        "M1 output characteristics",
+        "Switch at 0",
         "W1 bank test",
         "Switch bank in the output stage",
         "Wien bridge oscillator test",

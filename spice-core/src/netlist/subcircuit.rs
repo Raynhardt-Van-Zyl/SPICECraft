@@ -2,6 +2,7 @@ pub(crate) mod parameters;
 
 use super::{ComponentSpec, ModelSpec, SubcircuitBodyKind, SubcircuitBodySpec, SubcircuitSpec};
 use crate::{
+    circuit::is_ground,
     parser::{parser::node_fields, NetlistParser},
     Result, SpicError,
 };
@@ -124,6 +125,18 @@ impl<'a> SubcircuitLibrary<'a> {
         component: &ComponentSpec,
         parameters: &mut Scope,
         names: &mut ScopeNames,
+        emit: impl FnMut(&mut InstanceScope, &Scope, &SubcircuitBodySpec) -> Result<()>,
+    ) -> Result<()> {
+        self.walk_instance(component, parameters, names, |_| Ok(()), emit)
+    }
+
+    /// Like [`Self::expand_instance`], and also visit each call before its body.
+    pub(crate) fn walk_instance(
+        &self,
+        component: &ComponentSpec,
+        parameters: &mut Scope,
+        names: &mut ScopeNames,
+        mut enter: impl FnMut(&InstanceScope) -> Result<()>,
         mut emit: impl FnMut(&mut InstanceScope, &Scope, &SubcircuitBodySpec) -> Result<()>,
     ) -> Result<()> {
         names.claim_component(&component.name, ComponentOrigin::Expanded)?;
@@ -138,6 +151,7 @@ impl<'a> SubcircuitLibrary<'a> {
                 .or_insert_with(|| pin.to_owned())
                 .clone()
         })?;
+        enter(&scope)?;
         let mut frames = vec![ExpansionFrame::new(scope)];
         let mut active_definitions = HashSet::from([call.definition.spec.name.as_str()]);
 
@@ -187,6 +201,7 @@ impl<'a> SubcircuitLibrary<'a> {
             let scope = InstanceScope::new(element_name, &call, parameters, |pin| {
                 frame.scope.node_name(pin)
             })?;
+            enter(&scope)?;
             frames.push(ExpansionFrame::new(scope));
         }
         Ok(())
@@ -364,7 +379,20 @@ impl<'a> InstanceScope<'a> {
                 )));
             }
         }
+        // A pin called GND keeps the net of the caller.
+        scope
+            .nodes
+            .entry("GND".to_string())
+            .or_insert_with(|| ScopedNode::Bound("0".to_string()));
         Ok(scope)
+    }
+
+    /// The net of a pin called GND that the call does not tie to ground.
+    pub(crate) fn floating_ground(&self) -> Option<&str> {
+        match self.nodes.get("GND")? {
+            ScopedNode::Bound(name) if is_ground(name) => None,
+            ScopedNode::Bound(name) | ScopedNode::Private { name, .. } => Some(name),
+        }
     }
 
     pub(crate) fn element_name(&self, name: &str) -> String {

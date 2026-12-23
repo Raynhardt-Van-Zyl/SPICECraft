@@ -1,0 +1,7 @@
+* ngspice reads 5A as five attoampere
+I1 0 a DC
++ 5A
+R1 a 0 1
+.op
+.end
+* REJECT 3 5A suffix

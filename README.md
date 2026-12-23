@@ -71,7 +71,7 @@ The first letter of a card selects the device.
 | `D` | Diode | `D` with [charge](ANALYSES.md#diode-charge-and-reverse-recovery) and [breakdown](ANALYSES.md#reverse-diode-breakdown) |
 | `Q` | Bipolar transistor | `NPN` and `PNP`. No terminal resistances |
 | `J` | [JFET](ANALYSES.md#junction-field-effect-transistors) | `NJF` and `PJF`, level 1 only. No terminal resistances |
-| `M` | MOSFET with four terminals | `NMOS` and `PMOS`, level 1 only. No terminal resistances |
+| `M` | MOSFET with four terminals | `NMOS` and `PMOS`, level 1 only. No terminal resistances or [depletion devices](ANALYSES.md#mosfet-threshold) |
 | `S`, `W` | Switch controlled by a voltage or a current | `SW` and `CSW` with a [hold band](ANALYSES.md#switch-hysteresis) |
 | `X` | [Subcircuit](#subcircuits) call | Definition name after the nodes, then optional parameters |
 
@@ -453,6 +453,8 @@ reads as 5 Ω between `in` and `series`.
 - The default mode guesses. It takes an unknown word or a missing or impossible value as
   a title. A diode, transistor or switch is also a title if its name has no number, none
   of its nodes is ground and its model is neither declared nor a type name such as `NPN`.
+  A line that names one of these but has grouped or missing nodes is an error, for example
+  `S1 (in,out) (c,0) SX`.
   `Resistor in series 5` adds a resistor.
 
 Start a continuation line with `+` to split a long model, source or directive.
@@ -475,10 +477,13 @@ equation in the solver error.
 
 In a netlist, `input` and `INPUT` connect to the same electrical node.
 SPICECraft ignores ASCII letter case when assembling and looking up these
-nodes. The first terminal spelling is retained for display. This applies
-to circuits built from parsed documents as well as sessions loaded from text.
-Callers that construct a circuit with `Circuit::new` or a table with
-`NodeTable::new` keep exact, case-sensitive names.
+nodes. The first terminal spelling is retained for display. `GND`, in any case,
+is a second name of node 0. A subcircuit pin called `gnd` is an ordinary pin.
+Strict import refuses a call that does not tie it to ground, because ngspice
+connects it to node 0. These rules apply to circuits built from parsed
+documents as well as sessions loaded from text. Callers that construct a circuit
+with `Circuit::new` or a table with `NodeTable::new` keep exact, case-sensitive
+names.
 
 ## Subcircuits
 

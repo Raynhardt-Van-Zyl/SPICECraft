@@ -309,6 +309,8 @@ fn looks_like_title_line(
             .map(|field| field.trim_matches(['(', ')', ',']))
             .any(|field| is_ground(field) || is_known(field))
     };
+    // `Mixer, 0 dB gain` and `Q1,Q2 pair` are titles, while `S1(in,out)` is a card.
+    let is_word_list = |refused: &str| refused == *name && !name.contains('(');
     let undeclared = |model: usize| {
         first
             && !name.contains(|c: char| c.is_ascii_digit())
@@ -323,7 +325,9 @@ fn looks_like_title_line(
     // `(in,out)` counts as two nodes.
     let is_shorter = |count: usize| match &ungrouped {
         Ok(fields) if first => fields.len() < count,
-        Err(_) if first => fields.len() < count && !names_a_node_or_model(),
+        Err(refused) if first => {
+            fields.len() < count && (is_word_list(refused) || !names_a_node_or_model())
+        }
         _ => fields.len() < count,
     };
     // An incomplete switch is a title only on the first line, like

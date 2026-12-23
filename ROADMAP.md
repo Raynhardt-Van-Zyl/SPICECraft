@@ -57,7 +57,7 @@ has been migrated yet.
 A full review on 23 December 2026 found these limits on `main`:
 
 - Strict import still accepts a few inputs that give wrong voltages, for example
-  transmission lines and a net named `GND`. See [v0.0.2](#v002--strict-import-and-multicore-baseline).
+  transmission lines. See [v0.0.2](#v002--strict-import-and-multicore-baseline).
 - The transient step control has no local error estimate for each storage
   element. Small signals need an explicit maximum step.
 - After a source ramp, a capacitor current or an inductor voltage can alternate
@@ -178,10 +178,7 @@ named "Before v0.0.2" hold most of the issues behind it.
 
 - transmission lines (`T` and `O` cards), whose two ports are not connected
 - `table()` in expressions
-- a net named `GND`, which is not ground yet
-- unknown MOSFET instance options, and thresholds of the opposite sign
-- the number suffixes `mil` and `a`, `-x^2`, which is read as `(-x)^2`, and chains
-  such as `2^3^2`
+- `-x^2`, which is read as `(-x)^2`, and chains such as `2^3^2`
 
 The default mode must report every card and field that it ignores. The release also needs
 [corrected pages](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/144), a change

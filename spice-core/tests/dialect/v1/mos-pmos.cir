@@ -1,0 +1,10 @@
+* An enhancement PMOS has a negative threshold
+VDD vdd 0 5
+Vg gate 0 3
+R1 out 0 1k
+M1 out gate vdd vdd P W=10u L=10u
+.model P PMOS(VTO=-1 KP=2m)
+.op
+.end
+* CSV vdd,gate,out
+* CSV 5,3,1
