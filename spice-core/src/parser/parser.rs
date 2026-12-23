@@ -343,7 +343,8 @@ fn looks_like_title_line(
         Jfet => return is_shorter(4) || undeclared(4) && undeclared(5),
         Diode => return is_shorter(4) || undeclared(3),
         Mosfet => return is_shorter(6) || undeclared(5),
-        VoltageControlledSwitch => return is_switch_title(6) || undeclared(5),
+        // `SW in out SWITCH` without controls stays closed.
+        VoltageControlledSwitch => return is_switch_title(6) || undeclared(3) && undeclared(5),
         CurrentControlledSwitch => return is_switch_title(5) || undeclared(4),
         LossyTransmissionLine => return fields.len() < 5,
         // Two winding names identify a K card even if its coefficient is

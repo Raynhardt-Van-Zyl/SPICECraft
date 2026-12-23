@@ -268,6 +268,19 @@ fn default_import_refuses_a_grouped_device_on_the_first_line() {
 }
 
 #[test]
+fn a_switch_without_controls_keeps_its_first_line() {
+    let rest = "V1 in 0 9\nR1 out 0 2k\n.model SWITCH SW RON=1k\n.op\n";
+    let deck = format!("SW in out SWITCH\n{rest}");
+    let (count, volts) = solve(SimulationSession::from_netlist(&deck).map_err(|e| e.to_string()));
+    assert_eq!(count, 3);
+    assert!((volts - 6.).abs() < 1e-6, "{volts}");
+    // The same words with a model that is not declared are a title.
+    let deck = format!("Switch in out demo\n{rest}");
+    let session = SimulationSession::from_netlist(&deck).unwrap();
+    assert_eq!(session.circuit().elements().len(), 2);
+}
+
+#[test]
 fn an_incomplete_switch_is_not_dropped() {
     for first in ["", "* t\n"] {
         for switch in ["S1 in series 0 SX", "W1 in series WX"] {
