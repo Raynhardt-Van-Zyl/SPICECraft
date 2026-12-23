@@ -33,6 +33,12 @@ fn an_option_without_effect_is_refused_at_its_line() {
         ("10u 1u", "10U", 5),
         // The same name is a parameter in the first value.
         ("W={T*1u}\n+ T=3", "T", 6),
+        ("W='T*1u'\n+ T=3", "T", 6),
+        ("W={10u*(T)}\n+ T=3", "T", 6),
+        ("W=10u L=1u\n+ T=3", "T", 6),
+        // A word behind a value.
+        ("W=10u\n+ L=1u\n+ thermal", "THERMAL", 7),
+        ("(W=10u,\n+ L=1u) L=1u\n+ x L=1u", "X", 7),
     ] {
         let card = format!("M1 d g 0 0 NM {operands}\n");
         let error = refusal(&format!("{BIAS}{card}.param T=10\n{RUN}"));
@@ -48,6 +54,16 @@ fn an_option_without_effect_is_refused_at_its_line() {
             "{operands}: {error}"
         );
     }
+    // A node with the name of the option.
+    let error = refusal(&format!(
+        "{BIAS}R2 off g 1k\nM1 off g 0 0 NM W=10u L=1u\n+ OFF\n{RUN}"
+    ));
+    assert!(
+        error.contains("mos.cir:7: unsupported option 'OFF'"),
+        "{error}"
+    );
+    let error = refusal(&format!("{BIAS}M1 d g 0 0 NM W=(10u L=1u\n{RUN}"));
+    assert!(error.contains("mos.cir:5: MOSFET 'M1'"), "{error}");
     let session =
         SimulationSession::from_netlist(&format!("{BIAS}M1 d g 0 0 NM W=10u L=1u TEMP=125\n{RUN}"));
     assert!((drain(session) - 4.5).abs() < 1e-6);
@@ -71,6 +87,12 @@ fn a_depletion_threshold_is_refused() {
             "NMOS with a negative VTO",
         ),
         (".model NM PMOS(VT0=1)", 6, "PMOS with a positive VT0"),
+        (
+            ".model NM NMOS(VTO=1\n+ VT0=-1)",
+            7,
+            "NMOS with a negative VT0",
+        ),
+        (".model NM NMOS(VTO=1\n+ VT0=1)", 7, "same parameter"),
         (
             ".param v=2\n.model NM NMOS(VTO={-v})",
             7,
@@ -116,6 +138,8 @@ fn a_sweep_cannot_turn_the_channel_into_a_depletion_device() {
         SimulationSession::from_netlist(deck).and_then(|mut s| s.run(AnalysisRequest::Infer))
     };
     run(&deck("1", "0")).unwrap();
+    // 0.3 - 3 * 0.1 is -5.6e-17.
+    run(&deck("0", "0.1").replace("VTO={v}", "VTO={0.3-3*v}")).unwrap();
     // A deck that starts with a depletion threshold keeps its earlier results.
     run(&deck("-1", "-2")).unwrap();
     let error = run(&deck("1", "-1")).unwrap_err().to_string();

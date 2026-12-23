@@ -299,11 +299,11 @@ pub(crate) fn ignored_threshold_sign(
         "PMOS" => -1.,
         _ => return None,
     };
-    // Same priority as the model registry.
+    // Rounding may leave -5e-17 where an expression means zero.
     ["VTO", "VT0"]
         .iter()
-        .find_map(|&key| Some((key, *parameters.get(key)?)))
-        .filter(|(_, value)| sign * value < 0.)
+        .filter_map(|&key| Some((key, *parameters.get(key)?)))
+        .find(|(_, value)| sign * value < -1e-12)
 }
 
 /// Half-width of a switch's hold band, zero without `VH` or `IH`.

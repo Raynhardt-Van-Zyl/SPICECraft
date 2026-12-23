@@ -561,27 +561,19 @@ impl Card<'_> {
     }
 
     fn validate_mosfet_options(&self, name: &str, operands: &[&str]) -> Result<()> {
-        let option = NetlistParser::unsupported_mosfet_option(name, operands);
-        let Some(option) = option.map_err(|error| match error {
-            SpicError::Parse(message) => self.error(message),
-            other => other,
-        })?
-        else {
-            return Ok(());
-        };
-        // Report the line of the option even if a node has the same name.
-        let start = self.text.substr_range(operands[0]).map_or(0, |r| r.start);
-        let text = self.text[start..].to_ascii_uppercase();
-        let part = |c: char| c.is_alphanumeric() || c == '_';
-        let offset = text
-            .match_indices(&option)
-            .find(|(i, _)| {
-                // Skip a parameter with the same name, as in W={t} T=1.
-                !text[..*i].ends_with(|c| part(c) || "{+-*/^".contains(c))
-                    && !text[i + option.len()..].starts_with(part)
-            })
-            .map_or(0, |(i, _)| start + i);
-        Err(self.at(offset, format!("unsupported option '{option}' on '{name}'")))
+        let first = operands.first();
+        let start = first.and_then(|first| self.text.substr_range(first));
+        let start = start.map_or(self.text.len(), |range| range.start);
+        let option = NetlistParser::unsupported_mosfet_option(name, &self.text[start..]);
+        match option {
+            Ok(None) => Ok(()),
+            Ok(Some((offset, option))) => {
+                let message = format!("unsupported option '{option}' on '{name}'");
+                Err(self.at(start + offset, message))
+            }
+            Err(SpicError::Parse(message)) => Err(self.error(message)),
+            Err(error) => Err(error),
+        }
     }
 
     fn validate_model(

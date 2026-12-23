@@ -724,7 +724,9 @@ Compatibility import ignores them.
 The Level 1 model covers enhancement devices. `VTO` is zero or positive for an
 NMOS and zero or negative for a PMOS. The device equations use its magnitude,
 so they cannot describe a depletion device, which conducts at zero gate
-voltage. Strict import refuses the other sign and names the model line.
+voltage. Strict import refuses the other sign and names the model line. If a
+subcircuit call sets the value, the message names the instance instead. `VT0` is
+the same parameter. ngspice uses the last of the two, and strict import refuses both.
 Compatibility import still reads the magnitude. A parameter sweep that moves a
 valid threshold through zero is an error in both modes.
 

@@ -19,6 +19,11 @@ pub(super) fn validate(
             format!("{kind} with a {sign} {key} (depletion mode) is not supported"),
         ));
     }
+    let is_mosfet = kind.eq_ignore_ascii_case("NMOS") || kind.eq_ignore_ascii_case("PMOS");
+    if is_mosfet && parameters.contains_key("VTO") && parameters.contains_key("VT0") {
+        let reason = "VTO and VT0 are the same parameter, keep one of them";
+        return Err(("VT0".to_owned(), reason.to_owned()));
+    }
     Ok(())
 }
 
@@ -190,12 +195,15 @@ mod tests {
             };
             check(&[("VTO", 0.)]).unwrap();
             check(&[("VT0", 0.5)]).unwrap();
-            // VTO takes priority over its alias.
-            check(&[("VTO", 0.5), ("VT0", -0.5)]).unwrap();
+            check(&[("VTO", -5e-17)]).unwrap();
+            // ngspice uses the last of the two.
+            let (token, reason) = check(&[("VTO", 0.5), ("VT0", 0.5)]).unwrap_err();
+            assert!(token == "VT0" && reason.contains("same"), "{reason}");
             for (key, fields) in [
                 ("VTO", vec![("VTO", -0.5)]),
                 ("VT0", vec![("VT0", -1e-9)]),
                 ("VTO", vec![("VTO", -0.5), ("VT0", 0.5)]),
+                ("VT0", vec![("VTO", 0.5), ("VT0", -0.5)]),
             ] {
                 let (token, reason) = check(&fields).unwrap_err();
                 assert_eq!(token, key);

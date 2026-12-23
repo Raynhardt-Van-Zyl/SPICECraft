@@ -57,16 +57,28 @@ impl<'a> super::NetlistParser<'a> {
         Ok(values)
     }
 
-    /// The first word on a MOSFET card that is not part of its geometry.
+    /// The first word on a MOSFET card that is not part of its geometry, with
+    /// its offset in the operands.
     pub(super) fn unsupported_mosfet_option(
         name: &str,
-        operands: &[&str],
-    ) -> Result<Option<String>> {
+        operands: &str,
+    ) -> Result<Option<(usize, String)>> {
         let mut unsupported = None;
-        mosfet_options(name, operands, |key, _| {
-            if !is_mosfet_geometry(key) {
-                unsupported.get_or_insert_with(|| key.to_owned());
-            }
+        located_mosfet_options(name, operands, |offset, key, (start, value)| {
+            // `L=1u thermal` has a word behind its value.
+            let extra = || {
+                Self::constant_expression(value).err()?;
+                let words = super::lines::split_operands(value, false).ok()?;
+                let word = *words.get(1)?;
+                let offset = start + value.substr_range(word)?.start;
+                Some((offset, word.to_ascii_uppercase()))
+            };
+            let found = if is_mosfet_geometry(key) {
+                extra()
+            } else {
+                Some((offset, key.to_owned()))
+            };
+            unsupported = unsupported.take().or(found);
             Ok(())
         })?;
         Ok(unsupported)
@@ -251,31 +263,50 @@ fn mosfet_options(
     operands: &[&str],
     mut visit: impl FnMut(&str, &str) -> Result<()>,
 ) -> Result<()> {
-    let mut text = operands.join(" ");
+    located_mosfet_options(name, &operands.join(" "), |_, key, (_, value)| {
+        visit(key, value)
+    })
+}
+
+/// Visit the offset and name of each option, and the offset and text of its
+/// value. The offsets are bytes of `operands`.
+fn located_mosfet_options(
+    name: &str,
+    operands: &str,
+    mut visit: impl FnMut(usize, &str, (usize, &str)) -> Result<()>,
+) -> Result<()> {
+    let mut text = std::borrow::Cow::Borrowed(operands);
     if text.contains(['(', ')']) {
         // Both (W=... L=...) and W=... (L=...) occur in legacy decks.
         // Keep parentheses belonging to scalar arithmetic and functions.
-        let mut groups = super::lines::split_operands(&text, true)
+        let groups = super::lines::split_operands(operands, true)
             .map_err(|error| SpicError::Parse(format!("MOSFET '{name}': {error}")))?;
-        for group in &mut groups {
+        // Write spaces for what goes, so that every offset stays the same.
+        let mut spaced = String::with_capacity(operands.len());
+        for mut group in groups {
             if let Some(inner) = group.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
                 if inner.contains('=') {
-                    *group = inner;
+                    group = inner;
                 }
             }
+            let start = operands.substr_range(group).map_or(0, |range| range.start);
+            spaced.extend(std::iter::repeat_n(' ', start - spaced.len()));
+            spaced.push_str(group);
         }
-        text = groups.join(" ");
+        text = spaced.into();
     }
+    let at = |part: &str| text.substr_range(part).map_or(0, |range| range.start);
     let (prefix, mut rest) = super::values::split_assignment_operand(&text);
     for flag in prefix.split_whitespace() {
-        visit(&flag.to_ascii_uppercase(), "")?;
+        visit(at(flag), &flag.to_ascii_uppercase(), (0, ""))?;
     }
     while !rest.is_empty() {
         let (key, value, next) = super::values::split_assignment(rest).ok_or_else(|| {
             SpicError::Parse(format!("malformed MOSFET options '{rest}' for '{name}'"))
         })?;
+        let start = at(key);
         let key = key.to_ascii_uppercase();
-        if let Some((operand, _)) = value
+        if let Some((operand, flag)) = value
             .rsplit_once(|ch: char| ch.is_whitespace() || ch == ',')
             .filter(|(operand, tail)| {
                 // OFF can also be a parameter, as in W=1u + OFF.
@@ -283,10 +314,11 @@ fn mosfet_options(
                     && !operand.trim_end().ends_with(['+', '-', '*', '/', '^'])
             })
         {
-            visit(&key, operand.trim_end_matches(',').trim_end())?;
-            visit("OFF", "")?;
+            let operand = operand.trim_end_matches(',').trim_end();
+            visit(start, &key, (at(operand), operand))?;
+            visit(at(flag), "OFF", (0, ""))?;
         } else {
-            visit(&key, value)?;
+            visit(start, &key, (at(value), value))?;
         }
         rest = next;
     }
