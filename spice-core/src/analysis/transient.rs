@@ -749,8 +749,8 @@ impl TransientAnalysis {
                 && state.integration.previous_step.is_some()
                 && self.method != IntegrationMethod::BackwardEuler
             {
-                counts.corner_solves += 2;
                 let mut probe = |fraction: f64| {
+                    counts.corner_solves += 1;
                     let step = step_dt * fraction;
                     Self::rates_after_corner(circuit, step, &state, nonlinear, &mut workspace)
                 };

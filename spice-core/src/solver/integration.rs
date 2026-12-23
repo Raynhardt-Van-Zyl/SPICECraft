@@ -147,6 +147,8 @@ impl IntegrationHistory {
         // Begin with backward Euler because neither a derivative nor a second
         // sample exists at t = 0. Restart Gear on excessive step growth to
         // keep its parasitic root r²/(1+2r) strictly inside the unit circle.
+        // The older sample is on the other side of a corner, so Gear needs the
+        // trapezoidal formula with the estimated rate there.
         let (slope, offset) = match (self.step_method(), self.previous_step) {
             (IntegrationMethod::Gear, Some(_)) if self.corner => (2.0 * base, old.conjugate),
             (IntegrationMethod::Trapezoidal, Some(_)) => (2.0 * base, old.conjugate),

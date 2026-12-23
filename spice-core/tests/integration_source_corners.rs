@@ -147,10 +147,11 @@ fn a_fast_time_constant_settles_after_a_corner() {
                 for (n, s) in after.iter().take(8).enumerate() {
                     let exact = -1e-6 * slope(&points, s.time);
                     let error = (s.current - exact).abs();
-                    // The current changes by 25 mA at the largest corner.
-                    let limit = if n == 0 { 2.5e-3 } else { 1e-4 };
+                    // The current changes by 25 mA at the largest corner. The
+                    // first sample may keep a few percent of that.
+                    let limit = if n == 0 { 2e-3 } else { 1e-4 };
                     assert!(
-                        error < 10. * limit,
+                        error < limit,
                         "{method:?} {max_step:?}: {error} A, step {n} after {corner} s"
                     );
                 }
@@ -211,6 +212,36 @@ fn a_densely_sampled_sine_keeps_second_order_accuracy() {
             assert!(worst < limit, "{method:?} with {knots} knots: {worst} V");
         }
     }
+}
+
+#[test]
+fn a_failed_estimate_leaves_the_corner_with_an_euler_step() {
+    let deck = "V1 a 0 PWL(0 0 1 1 2 1 3 0)\nC1 a 0 1\nR1 a 0 1k\n";
+    let circuit = parse_netlist(deck).unwrap();
+    let trapezoidal = IntegrationMethod::Trapezoidal;
+    let (samples, plain) = run(&circuit, "a", [0.125, 3.], Some(0.125), trapezoidal);
+    let first = samples.iter().find(|s| s.time > 1.).unwrap().time;
+    // This source has no value in the middle of the first step after 1 s,
+    // which only the private solve visits.
+    let middle = 1. + 0.5 * (first - 1.);
+    let circuit = parse_netlist(&format!(
+        "{deck}B1 o 0 V={{V(a)*1e-15/({middle:e}-TIME)}}\nR3 o 0 1k\n"
+    ))
+    .unwrap();
+    let (samples, counts) = run(&circuit, "a", [0.125, 3.], Some(0.125), trapezoidal);
+    assert!(counts.corner_solves < plain.corner_solves, "{counts:?}");
+    let flat = samples.iter().filter(|s| s.time > 1. && s.time <= 2.);
+    for s in flat {
+        let error = (s.current + s.voltage / 1e3).abs();
+        assert!(error < 1e-9, "{error} A at {} s", s.time);
+    }
+}
+
+#[test]
+fn only_circuits_with_storage_need_estimates() {
+    let circuit = parse_netlist("V1 a 0 PWL(0 0 1u 1 3u 0)\nR1 a 0 1k\n").unwrap();
+    let (_, counts) = run(&circuit, "a", [0.1e-6, 4e-6], None, METHODS[0]);
+    assert_eq!(counts.corner_solves, 0, "{counts:?}");
 }
 
 /// The junction charge q = CJO VJ (1 - (1 - V/VJ)^(1-M)) / (1-M) gives the

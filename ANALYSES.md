@@ -1277,21 +1277,25 @@ can require many steps and remain subject to the run's step budget.
 
 ### Source corners
 
-At a corner of a `PULSE` or `PWL` source the slope changes at once. So do the
+At a corner of a `PULSE` or `PWL` source, or where a delayed `SIN` source
+starts, the slope changes at once. So do the
 currents of capacitors and the voltages of inductors that follow the source.
 A trapezoidal step that starts from the old current would alternate around the
 new one from step to step. For the [first two steps after a
 corner](spice-core/tests/integration_source_corners.rs) the solver therefore
 estimates the new currents and voltages. It takes two private Euler steps, over
 half of the next step and over all of it, and extrapolates them back to the
-corner. The step itself still uses the chosen method. If an estimate fails, the
-step uses backward Euler. `corner_solves` in the [step
+corner. These two steps use the trapezoidal formula, also in a Gear run, because
+BDF2 would mix the slopes on both sides. If an estimate fails, the step uses
+backward Euler. `corner_solves` in the [step
 statistics](#transient-step-statistics) counts the private solves. Backward
 Euler runs need none.
 
 The sample at a corner still shows the current of the ramp that ends there. If
 the circuit has a time constant far below the step, the first sample after a
-corner can differ from the settled value by several percent of the change.
+corner can differ from the settled value by several percent of the change. A `PWL` source with a point at
+nearly every step has a corner there each time, which can more than double the
+run time.
 
 At an [ideal pulse edge](spice-core/tests/integration_transient_jumps.rs),
 the sample at the edge carries the new drive. Circuits with energy storage
@@ -1429,7 +1433,8 @@ including zero node voltages in the first sample.
 including mutual inductance. The first step uses backward Euler. Subsequent steps
 use trapezoidal integration by default, or the chosen backward Euler or Gear
 method. Gear uses variable-step BDF2 and restarts with backward Euler after step
-growth above 2×. The [integration tests](spice-core/tests/integration_methods.rs)
+growth above 2×. The first two steps after a [source corner](#source-corners) use the
+trapezoidal formula instead. The [integration tests](spice-core/tests/integration_methods.rs)
 check step-size changes, coupled windings, rejected steps and convergence order.
 
 With `UIC`, a capacitor can force a junction far into conduction. A
@@ -1939,6 +1944,14 @@ card or an empty continuation gives a parse error with the physical line
 number. The parser leaves control commands separate. The document retains
 the original physical lines with normalized line endings.
 
+[Node lists](spice-core/tests/integration_node_fields.rs) may use parentheses and
+commas, so `R1 (a o) 1k`, `R1 a,o 1k` and `R1 a o 1k` are the same card. This includes
+control nodes and `.SUBCKT` ports, but not sense sources or the coils on a K card.
+Balanced parentheses inside a name belong to it, as in `net(1)`. Unbalanced or nested
+parentheses, `net(a,1)`, a device name such as `S1(a,o)` and a model joined to other text
+are errors. So is such a card on the first line with text, which ngspice takes as the
+title. Start any other title with `*` or `.TITLE`, or it can read as a card.
+
 Use braces or single quotes around expressions that contain spaces.
 The [analysis parser](spice-core/tests/parser_analysis_expressions.rs)
 keeps grouped expressions intact in `.DC`, `.AC`, `.NOISE`, `.DISTO` and
@@ -1985,8 +1998,7 @@ evaluate to finite constants using the netlist parameters.
   `1 + 10 × V(a) − 5 × V(b)`. Missing gains are zero. Coefficients beyond the
   linear terms must be zero and must not depend on a parameter. A single coefficient
   with `POLY(1)` is an error, since SPICE2 reads it as the gain and ngspice as the
-  constant. Write the two output nodes without grouping parentheses, and
-  arithmetic in braces. These sources are behavioral devices and share the limits of
+  constant. Write arithmetic in braces. These sources are behavioral devices and share the limits of
   [behavioral expressions](README.md#subcircuits), including the 1 µΩ output
   resistance of E and H.
 - [Nested E, G, F and H sources](spice-core/tests/integration_subcircuit_controlled.rs)
