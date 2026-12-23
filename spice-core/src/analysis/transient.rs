@@ -685,7 +685,8 @@ impl TransientAnalysis {
         const CORNER_STEPS: usize = 2;
         const CORNER_FRACTION: f64 = 0.1;
         let mut corner = 0;
-        let mut after_corner = None;
+        // End and length of a step that is split after a corner.
+        let mut split = None;
         while t < self.stop_time {
             if counts.accepted >= MAX_STEPS {
                 return Err(SpicError::Analysis(format!(
@@ -714,7 +715,7 @@ impl TransientAnalysis {
             if corner > CORNER_STEPS && retries == 0 {
                 let segment = event.unwrap_or(self.stop_time) - t;
                 if controller.grow_factor > 1.0 && segment > 2.0 * dt {
-                    after_corner = Some(dt);
+                    split = Some((t + dt, dt));
                     dt = clamp_step((dt * CORNER_FRACTION).max(t.next_up() - t));
                 } else {
                     corner = CORNER_STEPS;
@@ -896,10 +897,18 @@ impl TransientAnalysis {
                         clamp_step(suggested)
                     };
                     // The short step after a corner is no reason to grow back
-                    // slowly. It must not hide a failed or a passive step.
-                    if let Some(step) = after_corner.take() {
-                        if retries == 0 && restart.is_none() && passive.is_none() {
+                    // slowly. Complete the split step, which keeps the grid,
+                    // and go on with its length. This must not hide a failed
+                    // or a passive step.
+                    if retries > 0 || restart.is_some() || passive.is_some() {
+                        split = None;
+                    }
+                    if let Some((end, step)) = split {
+                        if corner > CORNER_STEPS {
+                            dt = clamp_step(end - t_next);
+                        } else {
                             dt = dt.max(clamp_step(step));
+                            split = None;
                         }
                     }
                     // Step growth on a flat plateau says nothing about the
@@ -912,6 +921,7 @@ impl TransientAnalysis {
                         corner.saturating_sub(1)
                     };
                     if event == Some(t_next) {
+                        split = None;
                         previous_event = t_next;
                         dt = dt.min(clamp_step(self.time_step));
                     }

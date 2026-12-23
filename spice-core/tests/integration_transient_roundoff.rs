@@ -16,10 +16,11 @@ fn grid_aligned_corners_do_not_corrupt_trapezoidal_current_history() {
             "at {time:e} s: {voltage}"
         );
     }
-    assert_eq!(trace.time_points.len(), 1251);
+    // The step after each corner is split in two, which keeps the grid.
+    assert_eq!(trace.time_points.len(), 1253);
     assert_eq!(trace.time_points[625], 5e-9);
-    assert_eq!(trace.time_points[1000], 8e-9);
-    assert_eq!(trace.time_points[1250], 10e-9);
+    assert_eq!(trace.time_points[1001], 8e-9);
+    assert_eq!(trace.time_points[1252], 10e-9);
 }
 
 #[test]

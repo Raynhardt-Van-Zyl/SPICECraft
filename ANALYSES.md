@@ -1293,9 +1293,9 @@ Euler runs need none.
 
 The sample at a corner still shows the current of the ramp that ends there, so an
 integral over the samples loses half of the step that follows. After each corner the
-solver therefore inserts a step of a tenth of the usual length. The charge of a 100 ns
-edge into a capacitor, read with `.MEAS INTEG`, is then about 0.1% low. Fixed grids get
-no such step, nor do the points of a `PWL` source about one step apart. The error can be
+solver therefore splits the next step into a tenth and the rest. The charge of a 100 ns
+edge into a capacitor, read with `.MEAS INTEG`, is then about 0.1% low. It does not split
+fixed grids, or the steps between points of a `PWL` source about one step apart. The error can be
 ten times larger there.
 
 If the circuit has a time constant far below the step, the first sample after a
