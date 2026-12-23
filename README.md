@@ -53,6 +53,32 @@ temperature coefficients.
 cargo run --locked --quiet --bin spicecraft -- spice-core/examples/pt100.cir
 ```
 
+## Supported devices
+
+The first letter of a card selects the device.
+
+| Letter | Device | Models and limits |
+| --- | --- | --- |
+| `R` | Resistor | Value with optional `TC1` and `TC2`, or a value and an `R` model with `TC1`, `TC2` and `TNOM` |
+| `C`, `L` | Capacitor, inductor | Value and optional `IC=`. No models |
+| `K` | Coupled inductors | Two inductors per card |
+| `V`, `I` | Independent source | DC, AC, `SIN`, `PULSE` and `PWL`. No `EXP`, `SFFM` or `AM` |
+| `E`, `F`, `G`, `H` | Controlled source | Gain or linear `POLY(n)`. No `VALUE` or `TABLE` |
+| `B` | Behavioral source | `V=` or `I=`, linear in the circuit voltages and currents |
+| `D` | Diode | `D` with [charge](ANALYSES.md#diode-charge-and-reverse-recovery) and [breakdown](ANALYSES.md#reverse-diode-breakdown) |
+| `Q` | Bipolar transistor | `NPN` and `PNP`. No terminal resistances |
+| `J` | [JFET](ANALYSES.md#junction-field-effect-transistors) | `NJF` and `PJF`, level 1 only. No terminal resistances |
+| `M` | MOSFET with four terminals | `NMOS` and `PMOS`, level 1 only. No terminal resistances |
+| `S`, `W` | Switch controlled by a voltage or a current | `SW` and `CSW` with a [hold band](ANALYSES.md#switch-hysteresis) |
+| `X` | [Subcircuit](#subcircuits) call | Definition name after the nodes, then optional parameters |
+
+Transmission lines (`T` and `O`) are not usable. BSIM and other MOSFET levels
+above 1, `VDMOS` models and digital parts are not supported. Vendor models
+often need one of these or a model parameter that is not supported. Run a new
+deck with `--strict`. It names the line of an undeclared model or of an
+unsupported model parameter. The [dialect matrix](DIALECT.md) shows the
+tested forms.
+
 ## Check a deck before simulation
 
 The [strict dialect matrix](DIALECT.md) pairs supported and rejected forms
@@ -294,7 +320,7 @@ cargo run --locked --quiet --bin spicecraft -- spice-core/examples/jfet_amplifie
 In the [RC threshold example](spice-core/examples/rc_crossings.cir), a 100 µs
 input ramp drives a filter with a 100 µs time constant. The output first reaches
 0.5 V at about 123.45 µs. The input reaches that threshold at 50 µs, when
-the output reads about 107 mV. The measured propagation delay is 73.45 µs.
+the output reads about 107 mV. The measured propagation delay is 73.44 µs.
 
 ```sh
 cargo run --locked --quiet --bin spicecraft -- spice-core/examples/rc_crossings.cir
