@@ -158,6 +158,7 @@ pub(super) struct TransientRun {
     pub start: f64,
     pub max_step: Option<f64>,
     pub startup: TransientStartup,
+    pub max_steps: usize,
 }
 
 impl SimulationSession {
@@ -202,6 +203,7 @@ impl SimulationSession {
             start,
             max_step,
             startup,
+            max_steps: self.transient_max_steps(),
         })
     }
 }

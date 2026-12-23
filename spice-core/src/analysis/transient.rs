@@ -15,7 +15,13 @@ use nalgebra::DVector;
 use std::{collections::HashMap, f64::consts::TAU, ops::ControlFlow};
 
 // The initial state at t=0 does not count as an accepted step.
-const MAX_STEPS: usize = 100_000;
+/// Accepted steps after which a run stops with an error, unless a session
+/// sets another limit.
+pub(crate) const DEFAULT_MAX_STEPS: usize = 100_000;
+
+/// What a user can do about a run that needs too many steps.
+const LIMIT_ADVICE: &str = "Shorten the run, or raise the limit with --tran-max-steps \
+    (in Rust with SimulationSession::set_transient_max_steps)";
 const MAX_RETRIES: usize = 32;
 
 #[derive(Default)]
@@ -464,7 +470,9 @@ impl TransientAnalysis {
     }
 
     /// Return a trace through the exact stop time, or an error. A run is
-    /// limited to 100,000 accepted steps and 32 retries per integration step.
+    /// limited to 100,000 accepted steps and 32 retries per integration step. A
+    /// [session](crate::engine::SimulationSession::set_transient_max_steps) can
+    /// set another limit.
     pub fn run(&self, circuit: &Circuit) -> Result<TransientResult> {
         self.run_window(circuit, 0.0, None)
     }
@@ -490,7 +498,15 @@ impl TransientAnalysis {
         max_step: Option<f64>,
         startup: TransientStartup,
     ) -> Result<TransientResult> {
-        self.run_window_recording(circuit, start_time, max_step, startup, |_| Ok(()))
+        let max_steps = DEFAULT_MAX_STEPS;
+        self.run_window_recording(
+            circuit,
+            start_time,
+            max_step,
+            startup,
+            max_steps,
+            |_| Ok(()),
+        )
     }
 
     /// Visit the accepted state once per retained sample, in trace order.
@@ -503,6 +519,7 @@ impl TransientAnalysis {
         start_time: f64,
         max_step: Option<f64>,
         startup: TransientStartup,
+        max_steps: usize,
         mut record: impl FnMut(&ElementState) -> Result<()>,
     ) -> Result<TransientResult> {
         let mut time_points = Vec::new();
@@ -512,6 +529,7 @@ impl TransientAnalysis {
             start_time,
             max_step,
             startup,
+            max_steps,
             &mut TransientStepCounts::default(),
             |solution, state| {
                 record(state)?;
@@ -559,6 +577,23 @@ impl TransientAnalysis {
         max_step: Option<f64>,
         startup: TransientStartup,
         counts: &mut TransientStepCounts,
+        visit: impl FnMut(TransientSample<'_>) -> Result<ControlFlow<()>>,
+    ) -> Result<ControlFlow<()>> {
+        let max_steps = DEFAULT_MAX_STEPS;
+        self.visit_window_limited(
+            circuit, start_time, max_step, startup, max_steps, counts, visit,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn visit_window_limited(
+        &self,
+        circuit: &Circuit,
+        start_time: f64,
+        max_step: Option<f64>,
+        startup: TransientStartup,
+        max_steps: usize,
+        counts: &mut TransientStepCounts,
         mut visit: impl FnMut(TransientSample<'_>) -> Result<ControlFlow<()>>,
     ) -> Result<ControlFlow<()>> {
         self.integrate(
@@ -566,6 +601,7 @@ impl TransientAnalysis {
             start_time,
             max_step,
             startup,
+            max_steps,
             counts,
             |solution, state| {
                 visit(TransientSample {
@@ -577,12 +613,14 @@ impl TransientAnalysis {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn integrate(
         &self,
         circuit: &Circuit,
         start_time: f64,
         max_step: Option<f64>,
         startup: TransientStartup,
+        max_steps: usize,
         counts: &mut TransientStepCounts,
         mut visit: impl FnMut(&DVector<f64>, &ElementState) -> Result<ControlFlow<()>>,
     ) -> Result<ControlFlow<()>> {
@@ -645,7 +683,7 @@ impl TransientAnalysis {
             && step_ceiling > controller.min_timestep
             && controller.grow_factor > 1.0
             && reltol < 1.0;
-        let mut events = self.source_events(circuit, adaptive_start)?;
+        let mut events = self.source_events(circuit, adaptive_start, max_steps)?;
         if startup == TransientStartup::UseInitialConditions && adaptive_start {
             if let Some(tau) = startup::passive_decay(circuit, &state, reltol) {
                 // For exp(−t/τ), global error scales like (h/τ)^order.
@@ -678,9 +716,9 @@ impl TransientAnalysis {
         let mut workspace = TransientWorkspace::default();
         let latches = Latches::of(circuit);
         while t < self.stop_time {
-            if counts.accepted >= MAX_STEPS {
+            if counts.accepted >= max_steps {
                 return Err(SpicError::Analysis(format!(
-                    "transient reached the {MAX_STEPS} step limit at t={t:e} s before stop time {:e} s",
+                    "transient reached the {max_steps} step limit at t={t:e} s before stop time {:e} s. {LIMIT_ADVICE}",
                     self.stop_time
                 )));
             }
@@ -974,6 +1012,7 @@ impl TransientAnalysis {
         Ok(nodes)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn schedule_sine(
         &self,
         events: &mut SourceEvents<'_>,
@@ -982,6 +1021,7 @@ impl TransientAnalysis {
         reactive: bool,
         adaptive_start: bool,
         latching: bool,
+        max_steps: usize,
     ) -> Result<()> {
         let SourceWaveform::Sin {
             offset,
@@ -1058,9 +1098,9 @@ impl TransientAnalysis {
                 end = end.min(start + visible / damping);
             }
         }
-        if !(step > 0.0 && end > start && (end - start) / step <= MAX_STEPS as f64) {
+        if !(step > 0.0 && end > start && (end - start) / step <= max_steps as f64) {
             return Err(SpicError::Analysis(format!(
-                "transient sine {name} cannot be resolved within the {MAX_STEPS} step limit"
+                "transient sine {name} cannot be resolved within the {max_steps} step limit. {LIMIT_ADVICE}"
             )));
         }
         events.sines.add(start, end, step);
@@ -1076,6 +1116,7 @@ impl TransientAnalysis {
         &self,
         circuit: &'a Circuit,
         adaptive_start: bool,
+        max_steps: usize,
     ) -> Result<SourceEvents<'a>> {
         let latching = !Latches::of(circuit).is_empty();
         let mut events = SourceEvents {
@@ -1120,12 +1161,13 @@ impl TransientAnalysis {
                     reactive,
                     adaptive_start,
                     latching,
+                    max_steps,
                 )?;
                 // Each pulse cycle needs at least one step. Refuse excessive
                 // requests before expanding the periodic source into a vector.
-                if waveform.pulse_cycles_until(self.stop_time) > MAX_STEPS + 1 {
+                if waveform.pulse_cycles_until(self.stop_time) > max_steps.saturating_add(1) {
                     return Err(SpicError::Analysis(format!(
-                        "transient pulse {} exceeds the {MAX_STEPS} step limit",
+                        "transient pulse {} exceeds the {max_steps} step limit. {LIMIT_ADVICE}",
                         element.get_name()
                     )));
                 }
@@ -1168,12 +1210,12 @@ impl TransientAnalysis {
                 }
                 let bp = &mut events.breakpoints;
                 bp.add_breakpoints(&times);
-                if bp.len() > MAX_STEPS {
+                if bp.len() > max_steps {
                     bp.finalize();
                     events.jumps.finalize();
-                    if bp.len() > MAX_STEPS {
+                    if bp.len() > max_steps {
                         return Err(SpicError::Analysis(format!(
-                            "transient breakpoints exceed the {MAX_STEPS} step limit"
+                            "transient breakpoints exceed the {max_steps} step limit. {LIMIT_ADVICE}"
                         )));
                     }
                 }
@@ -1359,7 +1401,7 @@ mod tests {
             let out = circuit.get_node_index("out").unwrap();
             let mut currents = Vec::new();
             let trace = analysis
-                .run_window_recording(&circuit, 0., None, startup, |state| {
+                .run_window_recording(&circuit, 0., None, startup, DEFAULT_MAX_STEPS, |state| {
                     let current = state.branch_currents["lstore"];
                     assert!((current + state.branch_currents["vdrive"] + 1e-12).abs() < 1e-12);
                     currents.push((state.time, current));
@@ -1388,12 +1430,19 @@ mod tests {
             .unwrap();
         let mut times = Vec::new();
         let recorded = analysis
-            .run_window_recording(&circuit, start, Some(0.25), startup, |state| {
-                times.push(state.time);
-                let expected = -state.time * (0.1 + 1e-12);
-                assert!((state.branch_currents["v1"] - expected).abs() < 1e-12);
-                Ok(())
-            })
+            .run_window_recording(
+                &circuit,
+                start,
+                Some(0.25),
+                startup,
+                DEFAULT_MAX_STEPS,
+                |state| {
+                    times.push(state.time);
+                    let expected = -state.time * (0.1 + 1e-12);
+                    assert!((state.branch_currents["v1"] - expected).abs() < 1e-12);
+                    Ok(())
+                },
+            )
             .unwrap();
         assert_eq!(times.first(), Some(&start));
         assert_eq!(times.last(), Some(&1.));
@@ -1422,6 +1471,7 @@ mod tests {
                 0.,
                 None,
                 TransientStartup::OperatingPoint,
+                DEFAULT_MAX_STEPS,
                 |state| {
                     samples.push((state.time, state.branch_currents["v1"]));
                     Ok(())
@@ -1452,6 +1502,7 @@ mod tests {
                 0.,
                 None,
                 TransientStartup::OperatingPoint,
+                DEFAULT_MAX_STEPS,
                 |state| {
                     times.push(state.time);
                     if state.time == fail_at {
