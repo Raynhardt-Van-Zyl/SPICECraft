@@ -197,6 +197,9 @@ probes in a separate run. Check the exit status before using the full
 trace. See [transient CSV](ANALYSES.md#selected-transient-columns) and the
 [long ramp comparison](benchmarks/README.md#transient-memory-and-current-balance).
 
+A plain `.TRAN` run keeps all samples in memory until it ends. On a long run,
+use `--tran-stats` without probes to write the same columns as a stream.
+
 ### Inspect transient step counts
 
 Use `--tran-stats` with one `.TRAN` to check how much work the solver
