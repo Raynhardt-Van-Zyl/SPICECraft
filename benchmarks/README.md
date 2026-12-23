@@ -71,8 +71,9 @@ in microseconds, so `400000 100000` permits four CPUs on average. The local
 ## Optional solvers
 
 The default build is the reference for results. The first three experiments are
-Cargo features of `spice-core`. They are off by default because they can change
-the last bits of a result. The last one is not in any build of the program.
+Cargo features of `spice-core` and are off by default. The solvers can change the
+last bits of a result, and the threads cost more time than they save. The last one
+is not in any build of the program.
 
 | Experiment | Present role | Measured so far |
 | --- | --- | --- |

@@ -1,5 +1,9 @@
 # Mixed common-source AC sweeps
 
+> **Measured before the worker change.** These builds do not contain `42e1858`,
+> which keeps sparse LU on the [calling thread](sparse_workers.md). The times with
+> one worker are therefore too high for `main`.
+
 The [benchmark](fet_ac.py) compares ordinary per-frequency JFET and MOS1
 stamps with a compiled fixed-bias sweep. It runs two amplifier families on
 the same 10 V rail. Three voltage sources add six unknowns beyond the

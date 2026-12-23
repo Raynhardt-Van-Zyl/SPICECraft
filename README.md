@@ -72,7 +72,8 @@ The first letter of a card selects the device.
 | `S`, `W` | Switch controlled by a voltage or a current | `SW` and `CSW` with a [hold band](ANALYSES.md#switch-hysteresis) |
 | `X` | [Subcircuit](#subcircuits) call | Definition name after the nodes, then optional parameters |
 
-Transmission lines (`T` and `O`) are not usable. BSIM and other MOSFET levels
+Transmission lines (`T` and `O`) are not usable, although strict import still
+accepts them. BSIM and other MOSFET levels
 above 1, `VDMOS` models and digital parts are not supported. Vendor models
 often need one of these or a model parameter that is not supported. Run a new
 deck with `--strict`. It names the line of an undeclared model or of an
