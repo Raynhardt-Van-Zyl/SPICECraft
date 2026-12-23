@@ -361,8 +361,11 @@ fn strict_import_keeps_its_line_numbers_where_no_parameter_is_involved() {
     let error = strict("X1 a=1 o s\n.subckt s p n\nR1 p n 1k\n.ends");
     assert!(error.contains("'X1' has no subcircuit name"), "{error}");
     // Only a .SUBCKT card holds parameters that a call can set.
-    let error = strict("X1 a o s\n.subckt s p n\nPARAMS: r=3k\nR1 p n {r}\n.ends");
-    assert!(error.contains("unsupported component 'PARAMS:'"), "{error}");
+    let cards = "X1 a o s\n.subckt s p n\nPARAMS: r=3k\nR1 p n {r}\n.ends";
+    for session in sessions(&deck(cards)) {
+        let error = session.err().unwrap().to_string();
+        assert!(error.contains("PARAMS:'"), "{error}");
+    }
     // The path to a definition skips the assignments of the call.
     let error = strict(
         "X1 a o t r=1\n.subckt t p n r=2\nX2 p n s\n.ends\n.subckt s p n\nD1 p n absent\n.ends",
@@ -379,6 +382,40 @@ fn a_call_never_reads_the_names_of_the_called_definition() {
         let actual = output(&session.unwrap());
         assert!((actual - 0.4).abs() < 1e-6, "{actual}");
     }
+}
+
+#[test]
+fn a_caller_gets_its_names_back_after_a_nested_call() {
+    // X2 hides r=1k with 5k, but R1 follows it: 1k || 5k = 833.33 ohm.
+    let cards = "X1 a o t\n.subckt t p n r=1k\nX2 p n s r=5k\nR1 p n {r}\n.ends\n\
+                 .subckt s p n r=2k q=7k\nR1 p n {r}\n.ends";
+    for session in sessions(&deck(cards)) {
+        let actual = output(&session.unwrap());
+        assert!((actual - 2. / (1. + 5. / 6.)).abs() < 1e-6, "{actual}");
+    }
+    // The name q ends with X2.
+    let cards = cards.replace(
+        "R1 p n {r}\n.ends\n.subckt s",
+        "R1 p n {q}\n.ends\n.subckt s",
+    );
+    for session in sessions(&deck(&cards)) {
+        let error = session.err().unwrap().to_string();
+        assert!(error.contains("X1.R1") && error.contains('Q'), "{error}");
+    }
+}
+
+#[test]
+fn a_declared_name_in_a_cell_leaves_top_level_cards_alone() {
+    // The model at top level and R1 use the global r.
+    let cell = ".param r=3k\n.subckt s p r=1\nR1 p 0 {r}\n.ends";
+    let cards = format!("D1 a o dx\n.model dx d(is=1f rs={{r}})\n{cell}");
+    for session in sessions(&deck(&cards)) {
+        let actual = output(&session.unwrap());
+        assert!((actual - 0.3285291).abs() < 1e-6, "{actual}");
+    }
+    let [strict, _] = sessions(&deck(&format!("R1 a o {{r}} junk=3 zz\n{cell}")));
+    let error = strict.err().unwrap().to_string();
+    assert!(error.contains("cell.cir:4: "), "{error}");
 }
 
 #[test]
