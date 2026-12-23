@@ -87,6 +87,15 @@ impl RowResidual {
     fn unscaled(&self) -> Option<f64> {
         super::real_equilibration::shift_exactly(self.sum + self.correction, self.exponent)
     }
+
+    /// Like `unscaled`, but round a result below the normal range. Such a
+    /// residual cannot move any other unknown of the correction.
+    fn rounded(&self) -> Option<f64> {
+        let underflows = self.exponent < 0;
+        self.unscaled().or_else(|| {
+            underflows.then(|| (self.sum + self.correction) * power_of_two(self.exponent))
+        })
+    }
 }
 
 /// Apply the solver's row test to signed physical currents or voltages,
@@ -513,7 +522,7 @@ pub(super) fn ac_correction_rhs(
     let rows = ac_residual_rows(equations, solution, equations.correction_entries()).ok()?;
     let mut rhs = DVector::zeros(rows.len());
     for (value, [real, imag]) in rhs.iter_mut().zip(rows) {
-        *value = Complex64::new(real.unscaled()?, imag.unscaled()?);
+        *value = Complex64::new(real.rounded()?, imag.rounded()?);
     }
     Some(rhs)
 }
@@ -616,6 +625,18 @@ mod tests {
             assert_eq!(rows[0].unscaled(), Some(1e-40));
         }
         assert_eq!(correction_rhs(&equations, &x).unwrap()[0], 1e-40);
+    }
+
+    #[test]
+    fn an_ac_residual_below_the_normal_range_still_allows_a_correction() {
+        let mut equations = ComplexEquationSystem::new(2);
+        for (row, value) in [(0, 3e-200), (1, 1.)] {
+            equations.matrix_entries.insert((row, row), value.into());
+        }
+        let x = DVector::from_vec(vec![Complex64::new(1.1e-115, 0.), Complex64::new(1.1, 0.)]);
+        let rhs = ac_correction_rhs(&equations, &x).unwrap();
+        assert_eq!(rhs[0], Complex64::from(-3e-200 * 1.1e-115));
+        assert_eq!(rhs[1], Complex64::from(-1.1));
     }
 
     #[test]

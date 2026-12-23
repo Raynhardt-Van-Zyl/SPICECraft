@@ -162,6 +162,19 @@ fn reverse_biased_clamps_do_not_block_an_amplifier_sweep() {
 }
 
 #[test]
+fn a_starved_clamp_does_not_block_an_open_loop_amplifier() {
+    // At this frequency the residual of a clamp is a subnormal number.
+    let circuit = parse_netlist(include_str!("common/boyle.cir")).unwrap();
+    let out = circuit.get_node_index("out").unwrap() - 1;
+    let frequency = 10_f64.powf(7.8);
+    let points = ACAnalysis::new(frequency, frequency, 1).run(&circuit);
+    // ngspice 44.2.
+    let expected = Complex64::new(-4.31734e-4, -1.15533e-5);
+    let voltage = points.unwrap()[0].voltages[out];
+    assert!((voltage - expected).norm() < 1e-8, "{voltage}");
+}
+
+#[test]
 fn a_tiny_residual_in_front_of_a_large_gain_is_no_rounding() {
     // A current near 1e-18 A decides V(n3) = 1.11 V through a gain of 1e7.
     let gains = "V1 n1 0 AC 1\nC2 n2 n1 1e-15\nRL n2 0 1e4\nE3 n3 n1 n6 n2 1e6\n\
