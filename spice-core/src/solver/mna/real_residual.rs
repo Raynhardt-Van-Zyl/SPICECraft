@@ -567,7 +567,11 @@ pub(super) fn residual_is_rounding(
         equations.sparse_entries(),
         solution,
         correction,
-        1.0,
+        Allowance {
+            noise: 1.0,
+            least: 1e-30,
+            plausible: 1e12,
+        },
         failed,
     )
 }
@@ -596,9 +600,25 @@ pub(super) fn ac_residual_is_rounding(
         equations.sparse_entries(),
         solution,
         correction,
-        1e-6,
+        Allowance {
+            noise: 1e-6,
+            least: 0.0,
+            plausible: f64::INFINITY,
+        },
         failed,
     )
+}
+
+struct Allowance {
+    /// Error to allow in any unknown, in units of the rounding noise.
+    noise: f64,
+    /// Volts or amperes that never count. When every source falls to zero,
+    /// so does the noise, but not what capacitors keep of earlier noise.
+    least: f64,
+    /// Largest voltage or current of a solution to trust. An ideal diode
+    /// with 12 V across it carries 1e171 A, and rounding then hides
+    /// everything else.
+    plausible: f64,
 }
 
 /// Decide whether every residual that fails the relative test is rounding
@@ -619,23 +639,27 @@ fn all_rounding<T: ComplexField<RealField = f64>>(
     entries: impl Iterator<Item = (usize, usize, T)>,
     solution: &DVector<T>,
     correction: &DVector<T>,
-    // Error to allow in any unknown, in units of the rounding noise.
-    noise: f64,
+    allowance: Allowance,
     // The amount to explain in each row that failed.
     failed: impl Iterator<Item = Option<f64>>,
 ) -> bool {
     // Amperes for a node equation, volts for a branch equation.
     const ABSOLUTE_LIMIT: f64 = 1e-12;
     const CORRECTION_LIMIT: f64 = 1e-6;
+    let Allowance { noise, least, .. } = allowance;
     let size = |value: &T| value.clone().modulus();
     let largest = |values: &[T]| values.iter().map(size).fold(0.0, f64::max);
     let (voltages, currents) = solution.as_slice().split_at(nodes);
     let scales = [largest(voltages), largest(currents)];
+    if scales.iter().any(|scale| *scale > allowance.plausible) {
+        return false;
+    }
     let rounding = solution.len() as f64 * f64::EPSILON;
     let mut unknowns = solution.iter().zip(correction).enumerate();
     if !unknowns.all(|(index, (value, change))| {
         let floor = rounding * scales[usize::from(index >= nodes)];
-        size(change) <= (CORRECTION_LIMIT * size(value)).max((noise * floor).min(ABSOLUTE_LIMIT))
+        let absolute = (noise * floor).clamp(least, ABSOLUTE_LIMIT);
+        size(change) <= (CORRECTION_LIMIT * size(value)).max(absolute)
     }) {
         return false;
     }
@@ -645,7 +669,7 @@ fn all_rounding<T: ComplexField<RealField = f64>>(
     }
     let mut rows = failed.zip(terms);
     rows.all(|(excess, terms)| {
-        excess.is_none_or(|excess| excess <= (rounding * terms).min(ABSOLUTE_LIMIT))
+        excess.is_none_or(|excess| excess <= (rounding * terms).clamp(least, ABSOLUTE_LIMIT))
     })
 }
 
@@ -727,6 +751,9 @@ mod tests {
         assert!(accepts(8e-19, noisy, settled));
         assert!(!accepts(1e-18, noisy, settled));
         assert!(!accepts(2e-33, [1., 0., -1e-3, 1e-18], settled));
+        // A larger current of its own must balance to the usual 1e-8.
+        assert!(accepts(8e-19, [1., 0., -1e-3, 7.9e-19], settled));
+        assert!(!accepts(1e-18, [1., 0., -1e-3, 9.9e-19], settled));
         assert!(!accepts(2e-33, [1., 0., -1e-3, f64::NAN], settled));
         // The error of a voltage may reach 4 ε of the largest voltage.
         assert!(accepts(2e-33, noisy, [0., 8e-16, 0., 0.]));
