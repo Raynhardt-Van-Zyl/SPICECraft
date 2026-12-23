@@ -202,6 +202,7 @@ pub(in crate::parser) fn prepare(
             continue;
         }
         let keyword = name.to_ascii_uppercase();
+        card.check_directive_suffixes(&keyword)?;
         match keyword.as_str() {
             ".ENDS" | ".ENDE" => {
                 let Some(open) = scope else {
@@ -435,6 +436,51 @@ fn instance_path(scope: &str, devices: &[(usize, Card<'_>)]) -> Option<String> {
 }
 
 impl Card<'_> {
+    fn check_suffixes(&self, values: &str) -> Result<()> {
+        let Some(literal) = crate::decimal::atto_literal(values) else {
+            return Ok(());
+        };
+        let message = format!(
+            "unclear suffix in '{literal}', ngspice reads 'a' as 1e-18, \
+             remove it or write the exponent"
+        );
+        Err(self.field_error(literal, message))
+    }
+
+    /// Names on these cards may look like a number with a suffix.
+    fn check_directive_suffixes(&self, keyword: &str) -> Result<()> {
+        match keyword {
+            ".TITLE" | ".PRINT" | ".PZ" | ".END" | ".ENDS" | ".ENDE" | ".INC" | ".INCLUDE"
+            | ".LIB" => Ok(()),
+            ".SUBCKT" | ".MODEL" => {
+                let values = self.text.find(['=', '(']);
+                self.check_suffixes(values.map_or("", |start| &self.text[start..]))
+            }
+            _ => self.check_suffixes(self.text),
+        }
+    }
+
+    /// Look behind the nodes, sources and models that the card names.
+    fn check_device_suffixes(&self, component: &ComponentKind, fields: &[&str]) -> Result<()> {
+        use ComponentKind::*;
+        let names = match component {
+            CurrentControlledCurrentSource | CurrentControlledVoltageSource | Diode => 3,
+            VoltageControlledVoltageSource | VoltageControlledCurrentSource => 4,
+            Jfet | CurrentControlledSwitch => 4,
+            Mosfet | VoltageControlledSwitch | Bjt => 5,
+            SubcircuitInstance => NetlistParser::port_count(&fields[1..]),
+            _ => 2,
+        };
+        let controls = usize::from(names == 4) + 1;
+        let values = NetlistParser::polynomial_coefficients(self.text, controls)
+            .filter(|_| NetlistParser::is_polynomial(fields))
+            .or_else(|| {
+                let first = self.text.substr_range(fields.get(names + 1)?)?;
+                self.text.get(first.start..)
+            });
+        self.check_suffixes(values.unwrap_or_default())
+    }
+
     fn validate_device(
         &self,
         first_line: bool,
@@ -449,6 +495,7 @@ impl Card<'_> {
             .map_err(|(field, message)| self.field_error(field, message))?;
         let name = fields[0];
         let component = ComponentKind::from_designator(name);
+        self.check_device_suffixes(&component, &fields)?;
         // A value may need a parameter of the definition or of its caller.
         // Then leave the card to the assembly of each instance, which
         // reports the instance path.

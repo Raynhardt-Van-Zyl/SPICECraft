@@ -1927,6 +1927,13 @@ parentheses, `net(a,1)`, a device name such as `S1(a,o)` and a model joined to o
 are errors. So is such a card on the first line with text, which ngspice takes as the
 title. Start any other title with `*` or `.TITLE`, or it can read as a card.
 
+Numbers accept the suffixes `T`, `G`, `Meg`, `k`, `mil`, `m`, `u`, `n`, `p` and `f` in any
+case. [`mil`](spice-core/tests/integration_number_suffixes.rs) is 25.4 µm. ngspice 44.2
+reads it the same way on device cards, but takes `{2mil}` and `.param w=2mil` as 2e-3. Other
+letters after a number are a unit without effect, so `1kohm` is 1000. ngspice reads the
+suffix `a` as 1e-18, so `5A` is not five ampere there. Strict import refuses it.
+Compatibility import ignores it.
+
 Use braces or single quotes around expressions that contain spaces.
 The [analysis parser](spice-core/tests/parser_analysis_expressions.rs)
 keeps grouped expressions intact in `.DC`, `.AC`, `.NOISE`, `.DISTO` and
