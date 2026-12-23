@@ -7,6 +7,7 @@ import csv
 import math
 from pathlib import Path
 import subprocess
+import sys
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -157,4 +158,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # A redirected output on Windows cannot hold every character by default.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     main()
