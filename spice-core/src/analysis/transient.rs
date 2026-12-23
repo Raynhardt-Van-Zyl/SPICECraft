@@ -736,10 +736,7 @@ impl TransientAnalysis {
                 )));
             }
 
-            // The step length decides which history term a method uses.
-            if state.integration.initial_charge_overshoots(step_dt) {
-                state.integration.previous_step = None;
-            }
+            state.integration.follow_initial_discharge(step_dt);
 
             // Only the source evaluation time changes during a trial.
             // Failed solves leave the accepted device histories untouched.

@@ -5,7 +5,8 @@ use super::{bjt::DiffusionCharge, CapacitorKey, ElementState};
 use crate::stamping::EquationSystem;
 
 /// Forward voltage above which a junction can hold a relevant diffusion
-/// charge. Its current here is about 50 times its saturation current.
+/// charge. A junction with N = 1 carries about 50 times its saturation
+/// current there at room temperature.
 pub(super) const CONDUCTING: f64 = 0.1;
 
 // A composite junction stores the sum of both charges in one history.
