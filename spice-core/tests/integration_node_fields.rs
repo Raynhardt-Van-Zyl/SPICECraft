@@ -340,7 +340,7 @@ fn only_nodes_are_checked() {
     for card in ["X1 a o cell PARAMS: k={max(1, 2)}\n.subckt cell p n\nR1 p n 1k\n.ends"] {
         for error in import(card) {
             let error = error.unwrap_or_else(|| panic!("accepted {card}"));
-            assert!(!error.contains("invalid node"), "{card}: {error}");
+            assert!(!error.contains("invalid field"), "{card}: {error}");
         }
     }
 }
