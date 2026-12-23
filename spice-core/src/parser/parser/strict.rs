@@ -502,8 +502,11 @@ impl Card<'_> {
             }
             VoltageControlledSwitch => (5, &["SW"]),
             CurrentControlledSwitch => (4, &["CSW"]),
-            LossyTransmissionLine if deferred => return Ok(()),
-            LossyTransmissionLine => return self.validate_lossy_line(&fields, params),
+            LosslessTransmissionLine | LossyTransmissionLine => {
+                return Err(self.error(format!(
+                    "'{name}': transmission lines (T and O cards) are not supported"
+                )))
+            }
             SubcircuitInstance => {
                 let (operands, overrides) =
                     fields[1..].split_at(NetlistParser::port_count(&fields[1..]));
@@ -570,39 +573,6 @@ impl Card<'_> {
                 model,
                 format!("'{name}' cannot use model '{model}' of type '{kind}'"),
             ));
-        }
-        Ok(())
-    }
-
-    fn validate_lossy_line(&self, fields: &[&str], params: &HashMap<String, f64>) -> Result<()> {
-        let name = fields[0];
-        if fields.len() < 6 {
-            return Err(self.error(format!(
-                "'{name}' requires four nodes and inline lossy line parameters"
-            )));
-        }
-        for &operand in &fields[5..] {
-            // parse_lossy_line_params only consumes single-token assignments.
-            // It silently drops model names and can substitute zero when the
-            // legacy scalar reader cannot interpret an expression.
-            let upper = operand.to_uppercase();
-            let Some(("R" | "L" | "G" | "C" | "TD" | "LEN", value)) = upper.split_once('=') else {
-                return Err(self.field_error(
-                    operand,
-                    format!(
-                        "unsupported operand '{operand}' on '{name}', \
-                         expected an inline R, L, G, C, TD or LEN assignment"
-                    ),
-                ));
-            };
-            if !NetlistParser::scalar_value(value, params)
-                .is_ok_and(|v| v == NetlistParser::eval_param_value(value, params))
-            {
-                return Err(self.field_error(
-                    operand,
-                    format!("invalid or unsupported value in '{operand}' on '{name}'"),
-                ));
-            }
         }
         Ok(())
     }

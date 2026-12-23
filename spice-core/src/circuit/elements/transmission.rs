@@ -9,6 +9,8 @@ fn find_delayed_index(time_buffer: &[f64], target_time: f64) -> Option<usize> {
     time_buffer.iter().position(|&time| time >= target_time)
 }
 
+/// Incomplete: each port only loads its own nodes, so nothing reaches the far end.
+/// Netlist import refuses these lines. Do not add one to a circuit.
 pub struct LosslessTransmissionLine {
     pub name: String,
     pub node_p1: usize,
@@ -199,6 +201,8 @@ impl Element for LosslessTransmissionLine {
 }
 
 #[derive(Debug, Clone)]
+/// Incomplete: each port only loads its own nodes, so nothing reaches the far end.
+/// Netlist import refuses these lines. Do not add one to a circuit.
 pub struct LossyTransmissionLine {
     pub name: String,
     pub node_p1: usize,

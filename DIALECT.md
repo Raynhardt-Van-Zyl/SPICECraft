@@ -33,6 +33,7 @@ and the CLI must emit no CSV. Unlisted forms are unqualified.
 | External deck | Rejected | — | [include](spice-core/tests/dialect/v1/include.cir) | `.include missing.lib` fails at the file directive. |
 | Library section | Rejected | — | [library](spice-core/tests/dialect/v1/library.cir) | `.lib missing.lib tt` fails at the library directive. |
 | Command block | Rejected | — | [control](spice-core/tests/dialect/v1/control.cir) | `.control` fails before any command executes. |
+| Transmission line | Rejected | — | [transmission-line](spice-core/tests/dialect/v1/transmission-line.cir) | `T1 a 0 b 0 50 1n` fails at the card. The device model does not connect the two ends yet. |
 | Conditional cards | Rejected | — | [conditional](spice-core/tests/dialect/v1/conditional.cir) | `.if` fails before either branch can supply a load. |
 
 Earlier revisions of this unreleased profile rejected `BV`. The
