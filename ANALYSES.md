@@ -1046,7 +1046,12 @@ is never changed by this.
 DC and transient solves use the same check with two differences. An equation may have
 a source or a linearized device current if that also stays below the limit for the
 residual. The last correction may reach `n ε m`, but at most 1 pV or 1 pA, in voltages
-and currents too small for the 1e−6 test.
+and currents too small for the 1e−6 test. Residuals and corrections below 1e−30 A or V
+never count here, so smaller results may have no correct digits. AC has no such floor.
+DC and transient solves skip this last check if any voltage or current exceeds 1e6 V or
+A, because rounding could then hide errors elsewhere. `.TF` and `.SENS` use the DC
+rules. A voltage or current too small for a 64-bit number is returned as 0. One too
+large is an error.
 
 Nonlinear devices require a successful DC bias.
 The basic MOSFET model includes gate and body transconductance, drain output

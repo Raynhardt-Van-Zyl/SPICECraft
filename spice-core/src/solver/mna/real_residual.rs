@@ -570,7 +570,7 @@ pub(super) fn residual_is_rounding(
         Allowance {
             noise: 1.0,
             least: 1e-30,
-            plausible: 1e12,
+            plausible: 1e6,
         },
         failed,
     )
@@ -615,9 +615,8 @@ struct Allowance {
     /// Volts or amperes that never count. When every source falls to zero,
     /// so does the noise, but not what capacitors keep of earlier noise.
     least: f64,
-    /// Largest voltage or current of a solution to trust. An ideal diode
-    /// with 12 V across it carries 1e171 A, and rounding then hides
-    /// everything else.
+    /// Largest voltage or current of a solution to excuse. The conductance
+    /// of an ideal diode at 1e12 A hides loads above about 100 ohm.
     plausible: f64,
 }
 
@@ -755,6 +754,17 @@ mod tests {
         assert!(accepts(8e-19, [1., 0., -1e-3, 7.9e-19], settled));
         assert!(!accepts(1e-18, [1., 0., -1e-3, 9.9e-19], settled));
         assert!(!accepts(2e-33, [1., 0., -1e-3, f64::NAN], settled));
+        // Residuals and corrections below 1e-30 never count, but a small
+        // residual does not excuse a large correction.
+        let quiet = |residual: f64, change: f64| {
+            let mut equations = system(residual);
+            equations.rhs[2] = 1e-60;
+            let solution = DVector::from_row_slice(&[1e-60, 0., -1e-63, 0.]);
+            let correction = DVector::from_row_slice(&[0., change, 0., 0.]);
+            residual_is_rounding(&equations, &solution, &correction)
+        };
+        assert!(quiet(0.9e-30, 0.) && !quiet(1.1e-30, 0.));
+        assert!(quiet(1e-40, 0.9e-30) && !quiet(1e-40, 1.1e-30));
         // The error of a voltage may reach 4 ε of the largest voltage.
         assert!(accepts(2e-33, noisy, [0., 8e-16, 0., 0.]));
         assert!(!accepts(2e-33, noisy, [0., 9e-16, 0., 0.]));
@@ -768,6 +778,21 @@ mod tests {
             let correction = DVector::from_row_slice(&[0., change, 0., 0.]);
             let accepted = residual_is_rounding(&equations, &solution, &correction);
             assert_eq!(accepted, expected, "{change}");
+        }
+        // Rounding beside a megavolt or a megaampere can hide real errors.
+        for (volts, amperes, expected) in [
+            (0.9e6, 1., true),
+            (1.1e6, 1., false),
+            (1., 0.9e6, true),
+            (1., 1.1e6, false),
+        ] {
+            let mut equations = system(2e-33);
+            equations.rhs[2] = volts;
+            equations.matrix_entries.insert((0, 0), amperes / volts);
+            let solution = DVector::from_row_slice(&[volts, 0., -amperes, 1e-28]);
+            let accepted =
+                residual_is_rounding(&equations, &solution, &DVector::from_row_slice(&settled));
+            assert_eq!(accepted, expected, "{volts} V, {amperes} A");
         }
     }
 
