@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 149 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,408 scalar
+The 150 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,428 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -379,6 +379,15 @@ the exponential argument would change the result.
 Two [amplifier stages](spice-core/tests/ngspice_reference/subcircuit_parameters.rs)
 share one parameterized definition with a local transistor model and a nested bias cell.
 Six DC voltages must agree within 5 µV, and the output from 100 Hz to 100 kHz within 10 ppm.
+
+## Grouped nodes
+
+One [circuit](spice-core/tests/ngspice_reference/grouped_nodes.rs) writes the nodes of
+R, L, V, I, E, G, D, M, J, S and X cards and of a definition with parentheses or commas.
+Ten DC voltages must agree within 2 µV in both import modes. ngspice 44.2 does not find
+the model after parentheses on D, Q and M cards, so the D and M cards use only commas.
+It also connects `X1 (a,b c) cell` differently when a definition writes its ports as
+`(a,b,c)`. SPICECraft connects them in order.
 
 ## DC recovery
 
