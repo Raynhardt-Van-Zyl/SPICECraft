@@ -1,5 +1,11 @@
 # Multicore sweep baseline
 
+> **Historical result.** This page measures `3c9adf0`, an early version with
+> sweep workers. Later changes reuse the sparse layout and symbolic analysis
+> across frequencies, so the `ac-ladder` rows do not describe `main`. See
+> [AC layout](ac_layout.md) for the current AC path. Run
+> `python3 benchmarks/sweeps.py` before you choose a worker count.
+
 Measured on a shared Linux host with a four-CPU quota at
 [3c9adf0](https://github.com/Raynhardt-Van-Zyl/SPICECraft/commit/3c9adf0f3204915f83efec77cef973fa7f73889d).
 Use the [benchmark commands and deck definitions](README.md) to repeat the
@@ -11,9 +17,9 @@ They do not predict relative performance against other simulators.
 
 - The 2,049-point nonlinear parameter sweep fell from 364 ms to 131 ms
   with four workers. Each trial has its own circuit, bias and output row.
-- The 1,025-point AC ladder fell from 225 ms to 162 ms. Its matrices
-  can be solved in parallel while the caller continues stamping. Bias,
-  device calls and CSV output still have serial work.
+- The 1,025-point AC ladder fell from 225 ms to 162 ms. At
+  this commit the caller stamped every matrix and the workers solved them.
+  Bias, device calls and CSV output were serial.
 - Starting four workers for a nine-point filter cost more than it saved.
   One worker remains the default.
 

@@ -11,8 +11,8 @@ GitHub Actions is switched off for this repository to avoid cost. Run the checks
 machine before merging, and give the commit and the results in the pull request.
 
 Use stable Rust for the kernel and Python 3 for the examples. The
-[engine checkpoint](CHECKPOINT.md) covers the state of `main`, external
-reference checks and commands for reproducing the performance tests.
+[engine checkpoint](CHECKPOINT.md) has checks for a fresh checkout and the rules
+to keep when you change the engine.
 
 ```sh
 scripts/check.sh
