@@ -199,7 +199,7 @@ fn a_step_that_cannot_shrink_is_retried_with_backward_euler() {
         ("10.6p", "7.7n", "608"),
         ("13.24p", "11.56n", "433.6"),
         ("12.44p", "4.721n", "496.6"),
-        ("7.05p", "6.94n", "731.5"),
+        ("6.964p", "12.13n", "378.7"),
     ] {
         let deck = format!(
             "V1 a 0 1.8\nC1 a b {coupling}\nD1 b p D\nD2 0 b D\nC2 p 0 {storage} IC=0\n\
