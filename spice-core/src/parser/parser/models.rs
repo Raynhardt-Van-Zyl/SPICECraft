@@ -1,4 +1,5 @@
 use crate::{
+    circuit::is_ground,
     expression::{affine::uses_parameter, EvalContext, Expr},
     netlist::{ComponentPayload, ModelSpec},
     Result, SpicError,
@@ -83,7 +84,7 @@ impl<'a> super::NetlistParser<'a> {
         // The model follows the three J pins. Older decks can include an
         // extra ground placeholder before the model, e.g. J1 d g 0 0 NJFET.
         let operands = match operands {
-            ["0", model, ..] if !model.contains('=') => &operands[1..],
+            [ground, model, ..] if is_ground(ground) && !model.contains('=') => &operands[1..],
             _ => operands,
         };
         let Some((model, options)) = operands.split_first() else {

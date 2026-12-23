@@ -1,6 +1,6 @@
 use super::models::ModelRegistry;
 use crate::{
-    circuit::{elements::VoltageSource, Circuit},
+    circuit::{elements::VoltageSource, is_ground, Circuit},
     netlist::{SubcircuitBodyKind, SubcircuitSpec},
     parser::NetlistParser,
     Result,
@@ -121,6 +121,9 @@ fn get_or_create_subcircuit_node(
 ) -> usize {
     if let Some(&node_index) = node_map.get(name) {
         return node_index;
+    }
+    if is_ground(name) {
+        return 0;
     }
     let node_name = format!("{}.{}", instance_name, name);
     let node_index = circuit.get_or_create_node(&node_name);

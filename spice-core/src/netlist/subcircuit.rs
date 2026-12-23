@@ -2,6 +2,7 @@ pub(crate) mod parameters;
 
 use super::{ComponentSpec, ModelSpec, SubcircuitBodyKind, SubcircuitBodySpec, SubcircuitSpec};
 use crate::{
+    circuit::is_ground,
     parser::{parser::node_fields, NetlistParser},
     Result, SpicError,
 };
@@ -358,7 +359,20 @@ impl<'a> InstanceScope<'a> {
                 )));
             }
         }
+        // A pin called GND keeps the net of the caller.
+        scope
+            .nodes
+            .entry("GND".to_string())
+            .or_insert_with(|| ScopedNode::Bound("0".to_string()));
         Ok(scope)
+    }
+
+    /// The net of a pin called GND that the call does not tie to ground.
+    pub(crate) fn floating_ground(&self) -> Option<&str> {
+        match self.nodes.get("GND")? {
+            ScopedNode::Bound(name) if is_ground(name) => None,
+            ScopedNode::Bound(name) | ScopedNode::Private { name, .. } => Some(name),
+        }
     }
 
     pub(crate) fn element_name(&self, name: &str) -> String {

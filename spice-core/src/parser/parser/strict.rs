@@ -10,8 +10,9 @@ use super::{
     PreparedNetlist,
 };
 use crate::{
+    circuit::is_ground,
     netlist::subcircuit::{parameters::Scope, ScopeNames, SubcircuitLibrary},
-    netlist::NetlistDocument,
+    netlist::{NetlistDocument, SubcircuitSpec},
     Result, SpicError,
 };
 use include::SourceMap;
@@ -338,6 +339,7 @@ pub(in crate::parser) fn prepare(
             })?;
     }
     let prepared = parser.prepare_catalog(catalog)?;
+    review_ground_pins(prepared.document())?;
     if !declared.is_empty() {
         review_instance_models(prepared.document())?;
     }
@@ -379,6 +381,35 @@ fn review_instance_models(document: &NetlistDocument) -> Result<()> {
                 }
             }
             Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// A pin called GND means node 0 in ngspice. Accept it only if both readings
+/// agree, so every call has to tie it to ground.
+fn review_ground_pins(document: &NetlistDocument) -> Result<()> {
+    let is_pin = |node: &String| node.eq_ignore_ascii_case("GND");
+    let has_pin = |definition: &SubcircuitSpec| definition.external_nodes.iter().any(is_pin);
+    if !document.subcircuits.iter().any(has_pin) {
+        return Ok(());
+    }
+    let library = SubcircuitLibrary::from_specs(&document.subcircuits)?;
+    let mut parameters = Scope::new(document.parameters.scalars.clone());
+    let mut names = ScopeNames::default();
+    for component in &document.components {
+        if component.kind != ComponentKind::SubcircuitInstance {
+            continue;
+        }
+        library.expand_instance(component, &mut parameters, &mut names, |scope, _, _| {
+            let Some(net) = scope.floating_ground() else {
+                return Ok(());
+            };
+            Err(SpicError::Parse(format!(
+                "subcircuit instance '{}' connects its pin 'GND' to '{net}', use node 0 or \
+                 rename the pin",
+                scope.element_name("").trim_end_matches('.')
+            )))
         })?;
     }
     Ok(())
@@ -493,8 +524,8 @@ impl Card<'_> {
             Bjt => (if fields.len() == 6 { 5 } else { 4 }, &["NPN", "PNP"]),
             Mosfet => (5, &["NMOS", "PMOS"]),
             Jfet => {
-                let placeholder =
-                    fields.get(4) == Some(&"0") && fields.get(5).is_some_and(|s| !s.contains('='));
+                let placeholder = fields.get(4).is_some_and(|node| is_ground(node))
+                    && fields.get(5).is_some_and(|s| !s.contains('='));
                 (
                     if placeholder { 5 } else { 4 },
                     &["NJF", "NJFET", "JFET", "PJF", "PJFET"],

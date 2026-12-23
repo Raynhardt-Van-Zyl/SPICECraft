@@ -2,7 +2,7 @@ use super::nodes;
 use crate::{
     circuit::{
         elements::{BehavioralCurrentSource, BehavioralVoltageSource, VoltageSource},
-        Circuit,
+        is_ground, Circuit,
     },
     expression::{parse_behavioral_checked, EvalContext, Expr},
     parser::NetlistParser,
@@ -24,15 +24,18 @@ pub(super) fn assemble_behavioral_source(
     if let Some(signal) = BehavioralSignal::polynomial(parts, params) {
         let node_p = nodes::get_or_create_node(positive, node_map, circuit);
         let node_n = nodes::get_or_create_node(negative, node_map, circuit);
-        signal?.add_to_circuit(name, [node_p, node_n], params, circuit);
+        let mut signal = signal?;
+        signal.bind_references(str::to_string, str::to_string);
+        signal.add_to_circuit(name, [node_p, node_n], params, circuit);
         return Ok(());
     }
-    let signal = BehavioralSignal::parse(spec, params).map_err(|error| match error {
+    let mut signal = BehavioralSignal::parse(spec, params).map_err(|error| match error {
         SpicError::Parse(message) => {
             SpicError::Parse(format!("behavioral source '{name}': {message}"))
         }
         error => error,
     })?;
+    signal.bind_references(str::to_string, str::to_string);
     let node_p = nodes::get_or_create_node(positive, node_map, circuit);
     let node_n = nodes::get_or_create_node(negative, node_map, circuit);
     signal.add_to_circuit(name, [node_p, node_n], params, circuit);
@@ -128,6 +131,14 @@ impl BehavioralSignal {
     ) {
         match self {
             Self::Voltage(expression) | Self::Current(expression) => {
+                let mut node = |name: &str| {
+                    let bound = node(name);
+                    if is_ground(&bound) {
+                        "0".to_string()
+                    } else {
+                        bound
+                    }
+                };
                 expression.bind_circuit_references(&mut node, &mut branch);
             }
             Self::Dc(_) => {}
