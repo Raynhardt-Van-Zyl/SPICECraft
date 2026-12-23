@@ -75,6 +75,33 @@ print v(c)
     assert_eq!(warnings, expected);
 }
 
+/// The default mode also reads the models of a control block and drops a model
+/// without a name if the deck has parameters.
+#[test]
+fn every_model_keeps_its_line() {
+    let deck = "* t
+.param r=1k
+V1 a 0 1
+.control
+.model
+.model DA D(IS=1p EXTRA=1)
+.endc
+.model
+.model DB D(IS=1p OTHER=1)
+R1 a b {r}
+D1 b 0 DB
+D2 b 0 DA
+";
+    SimulationSession::from_netlist(deck).unwrap();
+    let expected = [
+        "a:4: unsupported directive '.control'",
+        "a:8: .MODEL needs a name and device type",
+        "a:6: .MODEL 'DA': unsupported D model parameter 'EXTRA'",
+        "a:9: .MODEL 'DB': unsupported D model parameter 'OTHER'",
+    ];
+    assert_eq!(netlist_warnings(deck, "a"), expected);
+}
+
 fn decks(directory: &str) -> Vec<(String, String)> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(directory);
     let files = fs::read_dir(path).unwrap().map(|file| file.unwrap().path());

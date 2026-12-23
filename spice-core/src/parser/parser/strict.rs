@@ -250,6 +250,10 @@ fn review(
         if in_control {
             // Report the block once, not each command in it.
             in_control = !keyword.starts_with(".ENDC");
+            if keyword == ".MODEL" && !card.is_bare() {
+                // The default mode reads this card.
+                models.push(card);
+            }
             continue;
         }
         if !name.starts_with('.') {
@@ -286,8 +290,9 @@ fn review(
                 scope = None;
             }
             ".MODEL" => {
-                if parts.next().is_none() {
-                    return Err(card.error(".MODEL needs a name and device type"));
+                if card.is_bare() {
+                    problems.add(card.error(".MODEL needs a name and device type"))?;
+                    continue;
                 }
                 models.push(card);
             }
@@ -371,18 +376,16 @@ fn review(
     // in parameter sweeps, so reject them above before indexing this table.
     let mut kinds = ModelKinds::new();
     let catalog = parser.collect_catalog_impl(true, |index, parsed| {
-        // The default mode also reads the models of a control block.
-        let is_other = |card: &&Card| match &parsed {
-            Ok(model) => !card.text.contains(&model.name),
-            Err(_) => problems.collect,
-        };
-        let Some(card) = models.get(index).filter(|card| !is_other(card)) else {
-            return super::models::unlocated(index, parsed);
-        };
-        let model = parsed.map_err(|(fragment, e)| match e {
-            SpicError::Parse(message) => card.field_error(fragment, message),
+        let model = parsed.map_err(|(fragment, error)| match error {
+            // The default mode stops here too, with its own message.
+            SpicError::Parse(message) if !problems.collect => {
+                models[index].field_error(fragment, message)
+            }
             other => other,
         })?;
+        let Some(card) = models.get(index) else {
+            return Ok(model);
+        };
         let key = model.name.to_uppercase();
         let scope = kinds.entry(card.scope).or_default();
         if scope.insert(key, model.kind.to_ascii_uppercase()).is_some() {
@@ -646,6 +649,11 @@ fn has_ground(fields: &[&str]) -> bool {
 }
 
 impl Card<'_> {
+    /// Whether nothing follows the first word.
+    fn is_bare(&self) -> bool {
+        NetlistParser::split_line_before_comment(self.text).len() < 2
+    }
+
     fn has_unclear_nodes(&self) -> bool {
         let fields = NetlistParser::split_line_before_comment(self.text);
         node_fields::device_fields(&fields, true, true).is_err()
