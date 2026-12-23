@@ -204,6 +204,7 @@ pub(in crate::parser) fn prepare(
             continue;
         }
         let keyword = name.to_ascii_uppercase();
+        card.check_suffixes(card.directive_values(&keyword))?;
         match keyword.as_str() {
             ".ENDS" | ".ENDE" => {
                 let Some(open) = scope else {
@@ -516,7 +517,76 @@ fn instance_path(scope: &str, devices: &[(usize, Card<'_>)]) -> Option<String> {
     None
 }
 
+/// `J1 d g s 0 JX` has a zero before the model.
+fn has_area_placeholder(fields: &[&str]) -> bool {
+    fields.get(4).is_some_and(|node| is_ground(node))
+        && fields.get(5).is_some_and(|field| !field.contains('='))
+}
+
 impl Card<'_> {
+    fn check_suffixes(&self, values: &str) -> Result<()> {
+        let Some(literal) = crate::decimal::atto_literal(values) else {
+            return Ok(());
+        };
+        let message = format!(
+            "unclear suffix in '{literal}', ngspice reads 'a' as 1e-18, \
+             remove it or write the exponent"
+        );
+        Err(self.field_error(literal, message))
+    }
+
+    /// The values of a directive. The names before them may look like values.
+    fn directive_values(&self, keyword: &str) -> &str {
+        match keyword {
+            ".TITLE" | ".PRINT" | ".PZ" | ".END" | ".ENDS" | ".ENDE" | ".INC" | ".INCLUDE"
+            | ".LIB" => "",
+            // The ports of a definition may be in parentheses.
+            ".SUBCKT" | ".MODEL" => {
+                let start = self.text.find('=');
+                start.map_or("", |start| &self.text[start..])
+            }
+            // The result has a name too.
+            ".MEAS" | ".MEASURE" => {
+                let fields = NetlistParser::split_line(self.text);
+                fields.get(3).map_or("", |field| self.text_from(field))
+            }
+            _ => self.text,
+        }
+    }
+
+    fn text_from(&self, field: &str) -> &str {
+        let start = self.text.substr_range(field).map(|range| range.start);
+        start.map_or("", |start| &self.text[start..])
+    }
+
+    /// The values of a device, behind the nodes, sources and models it names.
+    fn device_values(&self, component: &ComponentKind, fields: &[&str]) -> &str {
+        use ComponentKind::*;
+        let names = match component {
+            // An expression follows the output nodes of an unused definition.
+            _ if node_fields::expression_control(fields).is_some() => 2,
+            Jfet if has_area_placeholder(fields) => 5,
+            CurrentControlledCurrentSource | CurrentControlledVoltageSource | Diode => 3,
+            VoltageControlledVoltageSource
+            | VoltageControlledCurrentSource
+            | CurrentControlledSwitch
+            | Jfet => 4,
+            LosslessTransmissionLine | LossyTransmissionLine => 4,
+            Mosfet | VoltageControlledSwitch | Bjt => 5,
+            SubcircuitInstance => NetlistParser::port_count(&fields[1..]),
+            _ => 2,
+        };
+        if NetlistParser::is_polynomial(fields) {
+            // The word POLY follows two output nodes.
+            let controls = usize::from(names == 4) + 1;
+            let text = fields.get(3).map_or("", |field| self.text_from(field));
+            return NetlistParser::polynomial_coefficients(text, controls).unwrap_or_default();
+        }
+        fields
+            .get(names + 1)
+            .map_or("", |field| self.text_from(field))
+    }
+
     fn validate_device(
         &self,
         first_line: bool,
@@ -531,6 +601,7 @@ impl Card<'_> {
             .map_err(|(field, message)| self.field_error(field, message))?;
         let name = fields[0];
         let component = ComponentKind::from_designator(name);
+        self.check_suffixes(self.device_values(&component, &fields))?;
         // A value may need a parameter of the definition or of its caller.
         // Then leave the card to the assembly of each instance, which
         // reports the instance path.
@@ -579,12 +650,8 @@ impl Card<'_> {
             Bjt => (if fields.len() == 6 { 5 } else { 4 }, &["NPN", "PNP"]),
             Mosfet => (5, &["NMOS", "PMOS"]),
             Jfet => {
-                let placeholder = fields.get(4).is_some_and(|node| is_ground(node))
-                    && fields.get(5).is_some_and(|s| !s.contains('='));
-                (
-                    if placeholder { 5 } else { 4 },
-                    &["NJF", "NJFET", "JFET", "PJF", "PJFET"],
-                )
+                let names = if has_area_placeholder(&fields) { 5 } else { 4 };
+                (names, &["NJF", "NJFET", "JFET", "PJF", "PJFET"])
             }
             VoltageControlledSwitch => (5, &["SW"]),
             CurrentControlledSwitch => (4, &["CSW"]),
