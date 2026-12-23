@@ -43,7 +43,7 @@ and the CLI must emit no CSV. Unlisted forms are unqualified.
 | Command block | Rejected | — | [control](spice-core/tests/dialect/v1/control.cir) | `.control` fails before any command executes. |
 | Transmission line | Rejected | — | [transmission-line](spice-core/tests/dialect/v1/transmission-line.cir) | `T1 a 0 b 0 50 1n` fails at the card. The device model does not connect the two ends yet. |
 | Lossy transmission line | Rejected | — | [lossy-line](spice-core/tests/dialect/v1/lossy-line.cir) | `O1` with inline `R`, `L`, `C` and `LEN` fails at the card for the same reason. |
-| Table function | Rejected | — | [table-function](spice-core/tests/dialect/v1/table-function.cir) | `table(V(s),0,0,1,10)` in a `B` source fails at the card. |
+| Table function | Rejected | — | [table-function](spice-core/tests/dialect/v1/table-function.cir) | `table(V(s),0,0,1,10)` in a `B` source fails at the card, also in a definition that no call uses. |
 | Second analysis | Partial | [step-op](spice-core/tests/dialect/v1/step-op.cir) | [analysis-second](spice-core/tests/dialect/v1/analysis-second.cir) | `.STEP` with `.OP` divides 6 V to 3 V and 2 V. `.TRAN` beside `.OP` fails, because only the first would run. |
 | Global nodes | Rejected | — | [global-node](spice-core/tests/dialect/v1/global-node.cir) | `.global vdd` fails, since a definition would use its own `vdd`. |
 | Conditional cards | Rejected | — | [conditional](spice-core/tests/dialect/v1/conditional.cir) | `.if` fails before either branch can supply a load. |
