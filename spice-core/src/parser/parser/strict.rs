@@ -370,14 +370,20 @@ fn review_instance_models(document: &NetlistDocument) -> Result<()> {
         if component.kind != ComponentKind::SubcircuitInstance {
             continue;
         }
-        let mut reviewed = None;
+        // Keep the last models alive. A freed list can give its address to the
+        // models of the next call, which would then look reviewed.
+        let mut reviewed: Option<Rc<_>> = None;
         library.expand_instance(component, &mut parameters, &mut names, |scope, _, _| {
             let Some(models) = scope.models.clone() else {
                 return Ok(());
             };
-            if reviewed.replace(Rc::as_ptr(&models)) == Some(Rc::as_ptr(&models)) {
+            if reviewed
+                .as_ref()
+                .is_some_and(|last| Rc::ptr_eq(last, &models))
+            {
                 return Ok(());
             }
+            reviewed = Some(Rc::clone(&models));
             for model in models.iter() {
                 if let Err((_, reason)) = model_fields::validate(&model.kind, &model.parameters) {
                     return Err(SpicError::Parse(format!(

@@ -322,14 +322,19 @@ fn strict_import_checks_a_local_model_with_the_values_of_each_call() {
         )
     };
     assert!(SimulationSession::from_netlist_strict(&deck(&cards("0")), "cell.cir").is_ok());
-    let error = SimulationSession::from_netlist_strict(&deck(&cards("1")), "cell.cir")
-        .err()
-        .unwrap()
-        .to_string();
-    assert!(
-        error.contains("X1.X3.QX") && error.contains("C2=1"),
-        "{error}"
-    );
+    // The models of X3 may take the memory that held those of X2. Repeat the
+    // import, since that happened in one of twenty runs.
+    let deck = deck(&cards("1"));
+    for _ in 0..300 {
+        let error = SimulationSession::from_netlist_strict(&deck, "cell.cir")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("X1.X3.QX") && error.contains("C2=1"),
+            "{error}"
+        );
+    }
 }
 
 #[test]
