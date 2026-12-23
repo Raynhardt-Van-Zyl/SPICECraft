@@ -1940,8 +1940,8 @@ strict import asks for parentheses:
 
 - `2^3^2` gives 64 in ngspice. Compatibility import reads `2^(3^2)`, or 512.
 - `2*-3^2` gives 18 in ngspice parameters and −18 in its B sources. Compatibility import
-  gives the same results. With a name, as in `2*-x^2`, ngspice parameters give `2/x^2`
-  and compatibility import still squares `-x`.
+  gives the same results. With a name, brackets or a call, as in `2*-x^2`, ngspice
+  parameters give `2/x^2` and compatibility import still squares `-x`.
 - `--2^2` gives −4 in ngspice parameters and 4 in compatibility import.
 
 Strict import accepts the last two forms only on a B card.

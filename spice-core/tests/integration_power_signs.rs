@@ -1,6 +1,6 @@
-//! Signs and chains around `^`. Expected values come from ordinary algebra and
-//! agree with ngspice 44.2, except for the chain that only compatibility
-//! import accepts.
+//! Signs and chains around `^`. Expected values come from ordinary algebra.
+//! ngspice 44.2 agrees in behavioral sources. Its parameters lose the sign of
+//! `(-2)^3`, and refuse or misread some forms with a sign after an operator.
 use spice_core::{
     engine::{real_node_value, AnalysisRequest, RunOutput, SimulationSession},
     Result,
@@ -107,6 +107,7 @@ fn strict_import_finds_every_unclear_sign_in_a_constant() {
         ("2*-(x)^(1+y)", "-(x)^(1+y)"),
         ("2*-é^2", "-é^2"),
         ("(2*3)*-(x+1)^y", "-(x+1)^y"),
+        ("2*-{x}^2", "-{x}^2"),
     ] {
         let deck = parameter(&format!("{{{expression}}}")).replace("x=3", "x=3 é=3");
         let error = SimulationSession::from_netlist_strict(&deck, "t.cir").err();
@@ -127,8 +128,11 @@ fn strict_import_finds_every_unclear_sign_in_a_constant() {
         ("2*-(3^2)", -18.),
         ("2*-x+2^2", -2.),
         ("-x*2^2", -12.),
+        // Names that look like the start of `2^1e-1`.
+        ("2^e-1^2", 7.),
+        ("2^x1e-1^2", 7.),
     ] {
-        let deck = parameter(&format!("{{{expression}}}"));
+        let deck = parameter(&format!("{{{expression}}}")).replace("x=3", "x=3 e=3 x1e=3");
         let actual = value(SimulationSession::from_netlist_strict(&deck, "t"));
         assert!((actual - exact).abs() < 1e-7, "{expression}: {actual}");
     }
@@ -146,6 +150,7 @@ fn strict_import_asks_for_brackets_in_a_chain_of_powers() {
         "2^max (1,2)^2",
         "2^3^(1+1)",
         "2^3^max (1,2)",
+        "2^{1+2}^2",
     ] {
         for deck in [parameter(&format!("{{{expression}}}")), source(expression)] {
             let error = SimulationSession::from_netlist_strict(&deck, "t.cir")
@@ -169,6 +174,20 @@ fn strict_import_asks_for_brackets_in_a_chain_of_powers() {
     for (expression, exact) in [("{2^3^2}", 512.), ("{2^-1^2}", 2.)] {
         let actual = value(SimulationSession::from_netlist(&parameter(expression)));
         assert!((actual - exact).abs() < 1e-5, "{expression}: {actual}");
+    }
+}
+
+#[test]
+fn separate_values_and_behavioral_cards_are_told_apart() {
+    for deck in [
+        "* t\nV1 a 0 PWL(0 2^2 1 3^2)\nR1 a 0 1k\n.op\n",
+        "* t\nb1 a 0 V=1+-2^2+7\nR1 a 0 1k\n.op\n",
+        "* t\n  B1 a 0 V=1+-2^2+7\nR1 a 0 1k\n.op\n",
+        "* t\nB1 a 0 V=+-2^2+8\nR1 a 0 1k\n.op\n",
+        "* t\nB1 a 0 V=-1-+-2^2+1\nR1 a 0 1k\n.op\n",
+    ] {
+        let actual = value(SimulationSession::from_netlist_strict(deck, "t"));
+        assert!((actual - 4.).abs() < 1e-7, "{deck}: {actual}");
     }
 }
 
