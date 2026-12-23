@@ -1600,6 +1600,12 @@ Earlier versions ignored these fields in compatibility input and refused
 them in strict input. A compatibility deck that sets one of the four
 currents therefore gives different, corrected results.
 
+With `UIC`, a source of about 3 V or more connected to a base through a
+capacitor without series resistance can stop a transistor with a knee
+current with `transient solve failed`. Add series resistance, such as 10 Ω,
+or omit `UIC`. Earlier versions ignored the knee, so such a compatibility
+deck may have run before.
+
 ### Behavioral sources and measurements
 
 [Affine behavioral sources](spice-core/tests/integration_behavioral_transient.rs)

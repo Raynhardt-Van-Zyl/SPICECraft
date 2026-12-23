@@ -403,6 +403,44 @@ fn the_last_knee_spelling_wins_and_can_be_swept() {
 }
 
 #[test]
+fn a_base_forced_by_uic_settles_or_reports_an_error() {
+    // C1 puts the whole source voltage on the base at the start.
+    let run = |volts: f64, ikf: &str, series: &str, uic: &str| {
+        let deck = format!(
+            "* Forced base\nV1 a 0 {volts}\nVcc vcc 0 5\n{series}\nC1 s b 1n\nRb vcc b 47k\n\
+             Rc vcc c 1k\nQ1 c b 0 QX\n.MODEL QX NPN(IS=18f BF=400 NE=1.35 ISE=50f IKF={ikf} \
+             VAF=80 BR=35.5 ISC=172f NC=1.12 CJE=13p TF=640p CJC=4p TR=50.72n)\n.TRAN 10n 20u{uic}\n.END\n"
+        );
+        let mut session = SimulationSession::from_netlist(&deck).unwrap();
+        let bias = DCAnalysis::new().run(session.circuit()).unwrap();
+        let [b, c] = ["b", "c"].map(|n| session.circuit().get_node_index(n).unwrap() - 1);
+        let result = match session.run(AnalysisRequest::Infer) {
+            Ok(RunOutput::Transient { result, .. }) => result,
+            Ok(_) => panic!("expected a transient result"),
+            Err(error) => return Err(error.to_string()),
+        };
+        let last = result.voltages.last().unwrap();
+        for node in [b, c] {
+            assert!(
+                (last[node] - bias[node]).abs() < 1e-6,
+                "{volts} V, {ikf}, {series}"
+            );
+        }
+        Ok(())
+    };
+    for volts in [5., 12.] {
+        for ikf in ["0.14", "0.01"] {
+            // Rounding decides whether an ideal drive converges.
+            if let Err(error) = run(volts, ikf, "Vs a s 0", " UIC") {
+                assert!(error.contains("transient solve failed"), "{error}");
+            }
+            run(volts, ikf, "Rs a s 10", " UIC").unwrap();
+            run(volts, ikf, "Vs a s 0", "").unwrap();
+        }
+    }
+}
+
+#[test]
 fn emission_coefficients_without_leakage_have_no_effect() {
     let plain = clamped("NPN", 1., "", "", [0.8, -2.]);
     for params in ["NE=0 NC=0", "NE=-1", "ISC=0 NC=-1"] {
