@@ -2,7 +2,8 @@
 
 The [sparse worker study](sparse_workers.md) checks global and private
 thread starts and measures dense coupling alongside independent loads.
-The [first CPU measurements](baseline.md) include wins and regressions.
+The [first CPU measurements](baseline.md) are a historical record from
+before AC layout reuse.
 For the compiled path see [AC layout, solver phases and workspace](ac_layout.md).
 The [opt-in triangular AC solver](ac_scalar.md) includes full CLI measurements
 for independent and coupled stages and documents cross-build tolerances.
@@ -19,9 +20,10 @@ The [behavioral study](behavioral_ac.md) implements the same amplifiers
 with B expressions, DC offsets and signed current references.
 The [temperature study](temperature.md) checks divider and diode bank
 operating points at one, two and four workers.
-Use [dc_source.py](dc_source.py) to compare fixed-matrix sweeps against
-independent operating points. The [probe comparison](#selected-ac-probes)
-checks output fidelity and process memory on a long AC grid.
+The [probe comparison](#selected-ac-probes) checks output fidelity and
+process memory on a long AC grid. The [DC source comparison](#dc-source-sweeps)
+measures factor reuse. [Optional solvers](#optional-solvers) lists the
+experiments and their present role.
 
 Use Python 3.8 or later and a release build. From the repository root, run
 
@@ -65,6 +67,37 @@ For comparisons use the same binary on an idle host. Keep the environment
 lines with the table. Linux `cpu.max` gives the visible CPU quota and period
 in microseconds, so `400000 100000` permits four CPUs on average. The local
 `rustc` version describes the host and may differ from the build compiler.
+
+## Optional solvers
+
+The default build is the reference for results. The first three experiments are
+Cargo features of `spice-core` and are off by default. The solvers can change the
+last bits of a result, and the threads cost more time than they save. The last one
+is not in any build of the program.
+
+| Experiment | Present role | Measured so far |
+| --- | --- | --- |
+| [Triangular AC solve](ac_scalar.md), `experimental-ac-scalar` | For evaluation of circuits with many separate stages | Only the bank of 256 amplifiers gained clearly. The other cases ran at 0.88 to 1.27 times the speed of the ordinary solve. These data do not include a later change to the ordinary solve, so measure again before a decision. |
+| [DC block solve](dc_batch.md), `experimental-dc-batch` | For evaluation of long linear sweeps over one source | 1.07 to 1.12 times faster with 256 unknowns |
+| [Threads inside sparse LU](sparse_workers.md), `parallel-faer` | For comparison on large, densely coupled circuits. `--workers` does not limit these threads. | No gain in any measured circuit with 100 or more unknowns. The largest has 514. |
+| [Block triangular AC solve](ac_partitions.md) | A record. The code runs only in tests, and a general version is not pursued. | Blocks of several unknowns often cost more than the ordinary solve. |
+
+No decision has been made to add one of them to the default build or to remove
+one.
+
+## DC source sweeps
+
+Use [dc_source.py](dc_source.py) to measure factor reuse in linear `.DC` source
+sweeps. Every row must equal an independent operating point from the first
+binary. No timings are published yet.
+
+```sh
+git worktree add --detach ../dc-before 4c8ee3b
+git worktree add --detach ../dc-after 6174ce2
+(cd ../dc-before && cargo build --release --locked --bin spicecraft --target-dir target)
+(cd ../dc-after && cargo build --release --locked --bin spicecraft --target-dir target)
+python3 -B benchmarks/dc_source.py ../dc-before/target/release/spicecraft ../dc-after/target/release/spicecraft
+```
 
 ## Selected AC probes
 

@@ -17,8 +17,6 @@ jobs:
     name: Kernel checks
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -27,50 +25,4 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt, clippy
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo check --locked -p spice-core --features parallel-faer
-      - run: cargo test --locked --workspace --all-targets
-      - name: Check bundled decks with default and strict execution
-        run: python3 scripts/check_examples.py target/debug/spicecraft
-      - name: Compare serial and parallel sweep results
-        run: python3 benchmarks/sweeps.py --smoke target/debug/spicecraft
-      - name: Verify temperature worker ordering and nonlinear operating points
-        run: python3 -B benchmarks/temperature.py --smoke target/debug/spicecraft
-      - name: Check switched RC traces against the exact threshold time
-        run: python3 -B benchmarks/switch_events.py --binary target/debug/spicecraft
-      - name: Check settling and overshoot after switch transitions
-        run: python3 -B benchmarks/switch_poles.py --binary target/debug/spicecraft
-      - name: Check seeded trial replay against resistor ladders
-        run: cargo run --locked --quiet -p spice-core --example monte_carlo_bench -- --smoke
-      - name: Verify the Python divider study
-        run: |
-          python3 -B -m unittest discover -s workflows/divider_yield
-          for workers in 1 4; do
-            python3 -B workflows/divider_yield/divider_yield.py --binary target/debug/spicecraft \
-              --workers "$workers" > "target/yield-$workers.txt"
-          done
-          cmp target/yield-1.txt target/yield-4.txt
-      - name: Compare both winding polarities with the two-mode solution
-        run: |
-          python3 -B -m unittest discover -s workflows/winding_study
-          python3 -B workflows/winding_study/winding_study.py --binary target/debug/spicecraft
-          python3 -B workflows/winding_study/winding_study.py --binary target/debug/spicecraft --reverse
-          python3 -B workflows/winding_study/winding_study.py --binary target/debug/spicecraft --sweep-minimum
-      - name: Verify the Python filter workflow
-        run: |
-          python3 -B -m unittest discover -s workflows/rc_lowpass
-          for workers in 1 4; do
-            python3 -B workflows/rc_lowpass/rc_lowpass.py --binary target/debug/spicecraft \
-              --workers "$workers" --svg "target/rc-$workers.svg"
-          done
-          cmp target/rc-1.svg target/rc-4.svg
-      - run: cargo test --locked --workspace --doc
-      - name: Check the experimental triangular AC solve and phasor comparisons
-        run: |
-          cargo test --locked -p spice-core --features experimental-ac-scalar --lib \
-            --test compiled_ac --test compiled_fet_ac --test compiled_diode_ac \
-            --test compiled_bjt_ac --test compiled_controlled_ac --test compiled_behavioral_ac
-          python3 -B -m unittest discover -s benchmarks -p test_ac_compare.py
-      - name: Exercise the optional sparse DC block solve
-        run: cargo test --locked -p spice-core --features experimental-dc-batch --test integration_dc_source_reuse
+      - run: scripts/check.sh
