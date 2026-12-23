@@ -691,6 +691,60 @@ mod tests {
     }
 
     #[test]
+    fn a_companion_current_of_an_idle_diode_counts_as_rounding() {
+        // V1 drives node 1 and a 1 kOhm load. V2 holds the other end of an
+        // idle diode at 0 V. The diode adds a tiny current to its nodes.
+        let g = 1e-32;
+        let system = |companion: f64| {
+            let mut equations = EquationSystem::new(4);
+            equations.node_unknowns = 2;
+            for (row, column, value) in [
+                (0, 0, 1e-3),
+                (0, 1, -g),
+                (0, 2, 1.),
+                (1, 0, -g),
+                (1, 1, g),
+                (1, 3, 1.),
+                (2, 0, 1.),
+                (3, 1, 1.),
+            ] {
+                equations.matrix_entries.insert((row, column), value);
+            }
+            equations.rhs[1] = companion;
+            equations.rhs[2] = 1.;
+            equations
+        };
+        let settled = [0.; 4];
+        let accepts = |companion: f64, values: [f64; 4], correction: [f64; 4]| {
+            let equations = system(companion);
+            let solution = DVector::from_row_slice(&values);
+            assert!(verify(&equations, &solution).is_err());
+            residual_is_rounding(&equations, &solution, &DVector::from_row_slice(&correction))
+        };
+        // 4 ε of the largest current, 1e-3 A, is 8.9e-19 A.
+        let noisy = [1., 0., -1e-3, 1e-28];
+        assert!(accepts(2e-33, noisy, settled));
+        assert!(accepts(8e-19, noisy, settled));
+        assert!(!accepts(1e-18, noisy, settled));
+        assert!(!accepts(2e-33, [1., 0., -1e-3, 1e-18], settled));
+        assert!(!accepts(2e-33, [1., 0., -1e-3, f64::NAN], settled));
+        // The error of a voltage may reach 4 ε of the largest voltage.
+        assert!(accepts(2e-33, noisy, [0., 8e-16, 0., 0.]));
+        assert!(!accepts(2e-33, noisy, [0., 9e-16, 0., 0.]));
+        assert!(accepts(2e-33, noisy, [0.9e-6, 0., 0., 0.]));
+        assert!(!accepts(2e-33, noisy, [1.1e-6, 0., 0., 0.]));
+        // It never exceeds 1 pV, even beside 4 kV.
+        let mut equations = system(2e-33);
+        equations.rhs[2] = 4e3;
+        let solution = DVector::from_row_slice(&[4e3, 0., -4., 1e-28]);
+        for (change, expected) in [(0.9e-12, true), (1.1e-12, false)] {
+            let correction = DVector::from_row_slice(&[0., change, 0., 0.]);
+            let accepted = residual_is_rounding(&equations, &solution, &correction);
+            assert_eq!(accepted, expected, "{change}");
+        }
+    }
+
+    #[test]
     fn only_rounding_noise_passes_after_the_relative_ac_test() {
         // V1 drives node 1 and a 1 kOhm load. A clamp diode in deep reverse
         // bias connects it to node 2, which V2 holds at 0 V. The unknowns

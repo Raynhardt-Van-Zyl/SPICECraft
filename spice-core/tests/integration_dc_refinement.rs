@@ -1,5 +1,5 @@
 use spice_core::{
-    analysis::DCAnalysis,
+    analysis::{DCAnalysis, TransientAnalysis},
     engine::{AnalysisRequest, RunOutput, SimulationSession},
     parser::parse_netlist,
     solver::{MNAMatrix, SolverConfig},
@@ -8,6 +8,7 @@ use spice_core::{
 use std::fmt::Write;
 
 const GMIN: f64 = 1e-12;
+const POWER_MOSFET: &str = include_str!("common/power_mosfet.cir");
 
 fn close(actual: f64, expected: f64) {
     assert!(
@@ -100,5 +101,40 @@ fn fixing_one_reference_cannot_hide_an_unrepresentable_voltage_elsewhere() {
                 "{drive}: {result:?}"
             );
         }
+    }
+}
+
+#[test]
+fn an_idle_diode_does_not_block_the_bias_of_a_power_mosfet() {
+    // A clamp in the macromodel carries about 1e-32 A at every gate drive.
+    // The expected drain voltages come from ngspice 44.2.
+    for (gate, expected) in [
+        (0., 11.99998),
+        (4., 0.1275943),
+        (5., 0.06301732),
+        (10., 0.04203177),
+    ] {
+        let deck = POWER_MOSFET.replace("VG in 0 0", &format!("VG in 0 {gate}"));
+        let circuit = parse_netlist(&deck).unwrap();
+        let drain = circuit.get_node_index("d").unwrap() - 1;
+        let voltage = DCAnalysis::new().run(&circuit).unwrap()[drain];
+        assert!((voltage - expected).abs() < 1e-5, "{gate} V: {voltage}");
+    }
+}
+
+#[test]
+fn a_diode_can_decay_to_zero_volts() {
+    // The last voltages before zero are below the normal range.
+    let circuit = parse_netlist(
+        "V1 a 0 PULSE(0.7 0 0 1p 1p 1 2)\nR1 a d 1k\nD1 d 0 D\n\
+         .model D D(IS=1f TT=1n CJO=50p)\n",
+    )
+    .unwrap();
+    let node = circuit.get_node_index("d").unwrap() - 1;
+    let result = TransientAnalysis::new(1e-5, 1e-7).run(&circuit).unwrap();
+    assert!((result.time_points.last().unwrap() - 1e-5).abs() < 1e-12);
+    for (time, voltages) in result.time_points.iter().zip(&result.voltages) {
+        // Within 10 maximum steps the diode has discharged by 0.7 V.
+        assert!(*time < 1e-6 || voltages[node].abs() < 1e-3, "{time}");
     }
 }

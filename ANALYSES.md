@@ -1034,14 +1034,19 @@ accepting a corrected solution.
 A diode in deep reverse bias, as in
 [amplifier macromodels](spice-core/tests/integration_ac_refinement.rs), can leave a node with a current near 1e−200 A. No
 relative check of that equation alone can pass, because the solution carries rounding
-noise of other equations. For AC, the solver therefore makes one last check of the
+noise of other equations. The solver therefore makes one last check of the
 equations that still fail. Such a residual may not exceed `n ε Σ |a| m`, where n is the
 number of equations, ε is 2.2e−16 and m is the largest voltage or current of the
 solution, whichever the coefficient `a` multiplies. It may also never exceed 1 pA in a
 node equation or 1 pV in a branch equation. The last correction `δ` must be below 1e−6
-of each voltage and current, or of `n ε m` where that is larger. An equation with its
-own AC source gets no such allowance. A solution that passes the first checks
+of each voltage and current, or of `n ε m` where that is larger. An AC equation with its
+own source gets no such allowance. A solution that passes the first checks
 is never changed by this.
+
+DC and transient solves use the same check with two differences. An equation may have
+a source or a linearized device current if that also stays below the limit for the
+residual. The last correction may reach `n ε m`, but at most 1 pV or 1 pA, in voltages
+and currents too small for the 1e−6 test.
 
 Nonlinear devices require a successful DC bias.
 The basic MOSFET model includes gate and body transconductance, drain output
