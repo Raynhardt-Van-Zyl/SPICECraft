@@ -47,8 +47,7 @@ pub(crate) fn expression_control<'a>(fields: &[&'a str]) -> Option<&'a str> {
     if !matches!(
         kind,
         VoltageControlledVoltageSource | VoltageControlledCurrentSource | VoltageControlledSwitch
-    ) || NetlistParser::is_polynomial(fields)
-    {
+    ) {
         return None;
     }
     let controls = fields.get(3..)?;
