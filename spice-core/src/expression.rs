@@ -701,59 +701,142 @@ pub fn parse_parameter_value(s: &str) -> Option<f64> {
 }
 
 /// Find a power that ngspice 44.2 reads in another way. This is a chain such
-/// as `2^3^2`, and with `sign_first` also a sign between an operator and the
-/// base, as in `2*-3^2`.
+/// as `2^3^2`, and with `sign_first` also a minus between an operator and the
+/// base, as in `2*-3^2`, or a double sign before it.
 pub(crate) fn unclear_power(text: &str, sign_first: bool) -> Option<&str> {
-    let bytes = text.as_bytes();
-    let blank = |b: &u8| b.is_ascii_whitespace();
-    let sign = |b: &u8| matches!(b, b'-' | b'+');
-    let mut first = 0;
-    for (index, _) in text.match_indices('^') {
-        let base = operand_start(bytes, index);
-        let mut before = bytes[..base].iter().rev().filter(|b| !blank(b)).peekable();
-        let mut signs = 0;
-        while before.next_if(|b| sign(b)).is_some() {
-            signs += 1;
+    let mut levels = vec![Level::default()];
+    let mut index = 0;
+    while let Some(c) = text[index..].chars().next() {
+        let level = levels.last_mut()?;
+        let end = index + c.len_utf8();
+        match c {
+            '^' => {
+                let start = level.operand.take().unwrap_or(index);
+                let first = match level.before {
+                    Before::Power(first) => Some(first),
+                    before if sign_first && level.minus => {
+                        // One sign before an expression applies to its result.
+                        (level.signs > 1 || !matches!(before, Before::Nothing))
+                            .then_some(level.sign_start)
+                    }
+                    _ => None,
+                };
+                if let Some(first) = first {
+                    return Some(&text[first..exponent_end(text, end)]);
+                }
+                *level = Level::after(Before::Power(start));
+            }
+            '+' | '-' if level.operand.is_some() => *level = Level::after(Before::Operator),
+            '+' | '-' => {
+                if level.signs == 0 {
+                    level.sign_start = index;
+                }
+                level.signs += 1;
+                level.minus |= c == '-';
+            }
+            '*' | '/' => *level = Level::after(Before::Operator),
+            '(' | '{' => {
+                // A name just before the bracket belongs to the call.
+                level.group = level.operand.unwrap_or(index);
+                levels.push(Level::default());
+            }
+            ')' | '}' => {
+                levels.pop();
+                match levels.last_mut() {
+                    Some(level) => level.operand = Some(level.group),
+                    None => levels.push(Level::default()),
+                }
+            }
+            _ if c.is_whitespace() => {}
+            _ if in_word(c) => {
+                // A second word without an operator starts another field.
+                if level.operand.is_some() {
+                    *level = Level::default();
+                }
+                level.operand = Some(index);
+                index = word_end(text, index);
+                continue;
+            }
+            _ => *level = Level::default(),
         }
-        let chained = before.peek() == Some(&&b'^');
-        // One sign after an operand subtracts or adds.
-        let after_operator = match before.peek() {
-            Some(b'*' | b'/') => signs > 0,
-            Some(&&b) if in_word(b) || matches!(b, b')' | b'}') => signs > 1,
-            _ => false,
-        };
-        if !chained {
-            first = base;
-        }
-        if chained || (sign_first && after_operator) {
-            let exponent = &text[index + 1..];
-            let word = exponent.trim_start_matches(|c: char| c.is_whitespace() || "+-".contains(c));
-            let length = word.bytes().take_while(|&b| in_word(b)).count();
-            return Some(&text[first..text.len() - word.len() + length]);
-        }
+        index = end;
     }
     None
 }
 
-fn in_word(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.')
+#[derive(Clone, Copy, Default)]
+enum Before {
+    #[default]
+    Nothing,
+    Operator,
+    /// The first base of the chain starts here.
+    Power(usize),
 }
 
-/// Start of the name, number, call or group that ends before `end`.
-fn operand_start(bytes: &[u8], end: usize) -> usize {
-    let blanks = bytes[..end].iter().rev();
-    let mut start = end - blanks.take_while(|b| b.is_ascii_whitespace()).count();
-    let mut depth = 0;
-    while start > 0 {
-        match bytes[start - 1] {
-            b')' | b'}' => depth += 1,
-            b'(' | b'{' if depth > 0 => depth -= 1,
-            byte if depth > 0 || in_word(byte) => {}
-            _ => break,
+/// What precedes the next operand between two brackets.
+#[derive(Default)]
+struct Level {
+    before: Before,
+    signs: usize,
+    minus: bool,
+    sign_start: usize,
+    operand: Option<usize>,
+    group: usize,
+}
+
+impl Level {
+    fn after(before: Before) -> Self {
+        Self {
+            before,
+            ..Self::default()
         }
-        start -= 1;
     }
-    start
+}
+
+fn in_word(c: char) -> bool {
+    c.is_alphanumeric() || "_.$[]#".contains(c)
+}
+
+/// End of a name or number. The sign in `1e-3` belongs to the number.
+fn word_end(text: &str, start: usize) -> usize {
+    let rest = &text[start..];
+    let end = |from: usize| {
+        let length = rest[from..].find(|c| !in_word(c));
+        length.map_or(rest.len(), |length| from + length)
+    };
+    let word = end(0);
+    let mantissa = rest[..word].strip_suffix(['e', 'E']);
+    let exponent = mantissa.is_some_and(|mantissa| {
+        mantissa.contains(|c: char| c.is_ascii_digit())
+            && mantissa.chars().all(|c| c.is_ascii_digit() || c == '.')
+    }) && rest[word..].starts_with(['+', '-']);
+    start + if exponent { end(word + 1) } else { word }
+}
+
+/// End of the operand after `^`, to quote it in a message.
+fn exponent_end(text: &str, start: usize) -> usize {
+    let skip = |from: usize, signs: bool| {
+        let rest = text[from..]
+            .trim_start_matches(|c: char| c.is_whitespace() || signs && matches!(c, '+' | '-'));
+        text.len() - rest.len()
+    };
+    let end = word_end(text, skip(start, true));
+    let open = skip(end, false);
+    if !text[open..].starts_with(['(', '{']) {
+        return end;
+    }
+    let mut depth = 0;
+    for (index, c) in text[open..].char_indices() {
+        match c {
+            '(' | '{' => depth += 1,
+            ')' | '}' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return open + index + 1;
+        }
+    }
+    text.len()
 }
 
 pub fn evaluate_with_params(s: &str, params: &HashMap<String, f64>) -> Option<f64> {

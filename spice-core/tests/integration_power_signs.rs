@@ -78,7 +78,7 @@ fn a_sign_after_an_operator_follows_ngspice() {
             .unwrap();
         let error = error.to_string();
         assert!(
-            error.contains("t.cir:2") && error.contains("parentheses"),
+            error.contains("t.cir:2") && error.contains("unclear power '-"),
             "{error}"
         );
         for session in [
@@ -92,6 +92,49 @@ fn a_sign_after_an_operator_follows_ngspice() {
 }
 
 #[test]
+fn strict_import_finds_every_unclear_sign_in_a_constant() {
+    for (expression, power) in [
+        ("2*-3^2", "-3^2"),
+        ("2/-3^2", "-3^2"),
+        ("2*- 3 ^ 2", "- 3 ^ 2"),
+        ("(x)--2^2", "-2^2"),
+        ("x-+-2^2", "+-2^2"),
+        ("--2^2", "--2^2"),
+        ("max(1,--2^2)", "--2^2"),
+        ("2*-1e-1^2", "-1e-1^2"),
+        ("2*-1.5E+1^2", "-1.5E+1^2"),
+        ("2*-max (1,3)^2", "-max (1,3)^2"),
+        ("2*-(x)^(1+y)", "-(x)^(1+y)"),
+        ("2*-é^2", "-é^2"),
+        ("(2*3)*-(x+1)^y", "-(x+1)^y"),
+    ] {
+        let deck = parameter(&format!("{{{expression}}}")).replace("x=3", "x=3 é=3");
+        let error = SimulationSession::from_netlist_strict(&deck, "t.cir").err();
+        let error = error.expect(expression).to_string();
+        assert!(
+            error.contains(&format!("t.cir:2: unclear power '{power}'")),
+            "{expression}: {error}"
+        );
+    }
+    // These forms have one reading.
+    for (expression, exact) in [
+        ("2*+3^2", 18.),
+        ("2*3-x^2", -3.),
+        ("1e-1-2^2", -3.9),
+        ("2*(-3^2)", -18.),
+        ("max(2,-x^2)", 2.),
+        ("(x)-2^2", -1.),
+        ("2*-(3^2)", -18.),
+        ("2*-x+2^2", -2.),
+        ("-x*2^2", -12.),
+    ] {
+        let deck = parameter(&format!("{{{expression}}}"));
+        let actual = value(SimulationSession::from_netlist_strict(&deck, "t"));
+        assert!((actual - exact).abs() < 1e-7, "{expression}: {actual}");
+    }
+}
+
+#[test]
 fn strict_import_asks_for_brackets_in_a_chain_of_powers() {
     for expression in [
         "2^3^2",
@@ -99,6 +142,10 @@ fn strict_import_asks_for_brackets_in_a_chain_of_powers() {
         "2^-1^2",
         "(1+1)^sqrt(9)^2",
         "2^(1+2)^2",
+        "2^1e-1^2",
+        "2^max (1,2)^2",
+        "2^3^(1+1)",
+        "2^3^max (1,2)",
     ] {
         for deck in [parameter(&format!("{{{expression}}}")), source(expression)] {
             let error = SimulationSession::from_netlist_strict(&deck, "t.cir")
@@ -119,8 +166,10 @@ fn strict_import_asks_for_brackets_in_a_chain_of_powers() {
         }
     }
     // Compatibility import keeps the value of earlier versions.
-    let actual = value(SimulationSession::from_netlist(&parameter("{2^3^2}")));
-    assert!((actual - 512.).abs() < 1e-5, "{actual}");
+    for (expression, exact) in [("{2^3^2}", 512.), ("{2^-1^2}", 2.)] {
+        let actual = value(SimulationSession::from_netlist(&parameter(expression)));
+        assert!((actual - exact).abs() < 1e-5, "{expression}: {actual}");
+    }
 }
 
 #[test]
