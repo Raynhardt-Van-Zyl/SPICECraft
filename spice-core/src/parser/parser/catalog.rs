@@ -123,7 +123,7 @@ impl<'a> NetlistParser<'a> {
             }
 
             if keyword == Some(".PARAM") {
-                if in_subckt && !in_control {
+                if in_subckt {
                     subcircuit_lines.push(trimmed.to_string());
                     continue;
                 }

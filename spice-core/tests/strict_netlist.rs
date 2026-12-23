@@ -246,7 +246,7 @@ fn definitions_cannot_nest_and_calls_need_declared_parameters() {
         rejected(
             &format!("X1 x A\n+ {field}\n.subckt A p\n.ends"),
             2,
-            &["X1", "'A' has no parameter 'k'"],
+            &["'A' has no parameter 'k'"],
         );
     }
 }

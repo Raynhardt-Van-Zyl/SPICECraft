@@ -10,7 +10,7 @@ use super::{
     PreparedNetlist,
 };
 use crate::{
-    netlist::subcircuit::{parameters::Definition, ScopeNames, SubcircuitLibrary},
+    netlist::subcircuit::{ScopeNames, SubcircuitLibrary},
     netlist::NetlistDocument,
     Result, SpicError,
 };
@@ -26,12 +26,6 @@ struct Declared {
     line: usize,
     /// Parameters of the definition, true for those that a call can set.
     parameters: HashMap<String, bool>,
-}
-
-/// Names in scope for cards in definitions, from the default parameters.
-#[derive(Default)]
-struct Scopes {
-    nominal: HashMap<String, HashMap<String, f64>>,
 }
 
 // Lines of the expanded deck. SourceMap translates them for diagnostics.
@@ -300,14 +294,7 @@ pub(in crate::parser) fn prepare(
     // Resolve forward references only after all scopes have been collected.
     let (_, body) = parser.title_and_body(&catalog.params)?;
     let start = lines.len() - body.len();
-    let mut scopes = Scopes::default();
-    for spec in &catalog.subcircuit_defs {
-        let definition = Definition::new(spec)?;
-        if definition.has_parameters() {
-            let nominal = definition.nominal(&catalog.params);
-            scopes.nominal.insert(spec.name.to_uppercase(), nominal);
-        }
-    }
+    let parameterized = definitions.values().any(|d| !d.parameters.is_empty());
     for (index, card) in &devices {
         if *index < start {
             return Err(card.error(format!(
@@ -315,7 +302,7 @@ pub(in crate::parser) fn prepare(
                 card.text.trim()
             )));
         }
-        card.validate_device(&kinds, &definitions, &catalog.params, &scopes)
+        card.validate_device(&kinds, &definitions, &catalog.params, parameterized)
             .map_err(|mut error| {
                 if let (Some(scope), SpicError::Parse(message)) = (card.scope, &mut error) {
                     if let Some(path) = instance_path(scope, &devices) {
@@ -327,7 +314,7 @@ pub(in crate::parser) fn prepare(
             })?;
     }
     let prepared = parser.prepare_catalog(catalog)?;
-    if !scopes.nominal.is_empty() {
+    if parameterized {
         review_instance_models(prepared.document())?;
     }
     Ok(prepared)
@@ -421,8 +408,8 @@ impl Card<'_> {
         &self,
         models: &ModelKinds<'_>,
         definitions: &HashMap<String, Declared>,
-        globals: &HashMap<String, f64>,
-        scopes: &Scopes,
+        params: &HashMap<String, f64>,
+        parameterized: bool,
     ) -> Result<()> {
         use ComponentKind::*;
         let fields = NetlistParser::split_line(self.text);
@@ -434,13 +421,10 @@ impl Card<'_> {
             return Err(self.field_error(field, message));
         }
         let component = ComponentKind::from_designator(name);
-        let nominal = self
-            .scope
-            .and_then(|name| scopes.nominal.get(&name.to_uppercase()));
-        let params = nominal.unwrap_or(globals);
-        // A card may need a name of its caller. Then leave its values to the
-        // assembly of each instance, which reports the instance path.
-        let deferred = self.scope.is_some() && !scopes.nominal.is_empty();
+        // The values may need parameters of a definition or of its caller.
+        // Then leave them to the assembly of each instance, which reports
+        // the instance path. A definition without calls stays unchecked.
+        let deferred = parameterized && self.scope.is_some();
         // A separately defined child never inherits the caller's models.
         // A local declaration hides the global even if its kind is wrong.
         let lookup = |model: &str| {
@@ -494,6 +478,7 @@ impl Card<'_> {
             }
             VoltageControlledSwitch => (5, &["SW"]),
             CurrentControlledSwitch => (4, &["CSW"]),
+            LossyTransmissionLine if deferred => return Ok(()),
             LossyTransmissionLine => return self.validate_lossy_line(&fields, params),
             SubcircuitInstance => {
                 let (operands, overrides) =

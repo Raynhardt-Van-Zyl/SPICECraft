@@ -285,7 +285,7 @@ fn errors_name_the_card_the_parameter_and_the_instance() {
 fn strict_import_checks_a_local_model_with_the_values_of_each_call() {
     let cards = |value: &str| {
         format!(
-            "Ia 0 u 1m\nX1 u t\n.subckt t p\nX2 p s c2={value}\n.ends\n\
+            "Ia 0 u 1m\nX1 u t\n.subckt t p\nX2 p s\nX3 p s c2={value}\n.ends\n\
              .subckt s p c2=0\nQ1 p p 0 QX\n.model QX NPN(IS=1f BF=100 C2={{c2}})\n.ends"
         )
     };
@@ -295,9 +295,39 @@ fn strict_import_checks_a_local_model_with_the_values_of_each_call() {
         .unwrap()
         .to_string();
     assert!(
-        error.contains("X1.X2.QX") && error.contains("C2=1"),
+        error.contains("X1.X3.QX") && error.contains("C2=1"),
         "{error}"
     );
+}
+
+#[test]
+fn strict_import_keeps_its_line_numbers_where_no_parameter_is_involved() {
+    // These cards need a name that only their caller has.
+    for card in [
+        "R1 p n {q} TC1=0",
+        "E1 x 0 POLY(1) p 0 0 {q/3k}\nR1 x n 3k\nR2 p 0 1",
+    ] {
+        let cards = format!(
+            "X1 a o t q=3k\n.subckt t p n q=5\nX2 p n s\n.ends\n.subckt s p n\n{card}\n.ends"
+        );
+        for session in sessions(&deck(&cards)) {
+            let actual = output(&session.unwrap_or_else(|error| panic!("{error}\n{cards}")));
+            assert!((actual - 0.5).abs() < 1e-6, "{card}: {actual}");
+        }
+    }
+    let strict = |cards: &str| {
+        let [strict, _] = sessions(&deck(cards));
+        strict.err().map(|error| error.to_string()).unwrap()
+    };
+    for (card, line) in [("R1 p n {q} TC1=0", 6), ("E1 n 0 POLY(1) p 0 0 {q}", 6)] {
+        let error = strict(&format!("X1 a o s\n.subckt s p n\n{card}\n.ends"));
+        assert!(error.contains(&format!("cell.cir:{line}: ")), "{error}");
+    }
+    // The path to a definition skips the assignments of the call.
+    let error = strict(
+        "X1 a o t r=1\n.subckt t p n r=2\nX2 p n s\n.ends\n.subckt s p n\nD1 p n absent\n.ends",
+    );
+    assert!(error.contains("X1.X2.D1"), "{error}");
 }
 
 #[test]

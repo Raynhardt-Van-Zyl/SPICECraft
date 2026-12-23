@@ -199,4 +199,11 @@ fn source_fallback_preserves_hierarchy_or_reports_unsupported_legacy_cards() {
         panic!("unsupported legacy hierarchy was flattened")
     };
     assert!(error.to_string().contains("local models"), "{error}");
+
+    let body = "X1 a cell\n.SUBCKT cell x r=1k\nR1 x 0 {r}\n.ENDS";
+    let source = NetlistDocument::new(format!("{body}\nZunknown a 0 1"));
+    let Err(error) = assemble_document_with_source_fallback(&source) else {
+        panic!("the legacy assembler ignored a parameter")
+    };
+    assert!(error.to_string().contains("parameters of"), "{error}");
 }
