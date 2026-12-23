@@ -40,6 +40,20 @@ impl NetlistParser<'_> {
         Self::polynomial_operand(fields).is_some()
     }
 
+    /// The coefficients in the text of a card from `POLY(n)` on. Return `None`
+    /// if the number of controls is invalid, which is an error of its own.
+    pub(super) fn polynomial_coefficients(text: &str, controls: usize) -> Option<&str> {
+        let (_, operand) = text.split_once('(')?;
+        let (order, mut rest) = operand.split_once(')')?;
+        let words = order.trim().parse::<usize>().ok()?.checked_mul(controls)?;
+        let separator = |c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',');
+        for _ in 0..words.min(text.len()) {
+            rest = rest.trim_start_matches(separator);
+            rest = &rest[rest.find(separator).unwrap_or(rest.len())..];
+        }
+        Some(rest)
+    }
+
     /// Parse a polynomial source into the value of its output, which is a
     /// current for F and G. Return `None` for any other card.
     pub(crate) fn polynomial_source(

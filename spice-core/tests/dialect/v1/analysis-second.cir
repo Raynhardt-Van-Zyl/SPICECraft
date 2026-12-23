@@ -1,0 +1,8 @@
+* Only the first analysis would run
+V1 in 0 1
+R1 in out 1k
+C1 out 0 1u
+.op
+.tran 1u 1m
+.end
+* REJECT 6 .tran .op

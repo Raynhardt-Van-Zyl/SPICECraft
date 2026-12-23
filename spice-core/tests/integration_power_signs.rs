@@ -192,6 +192,29 @@ fn separate_values_and_behavioral_cards_are_told_apart() {
 }
 
 #[test]
+fn names_are_no_powers() {
+    let device = "V1 n^1^2 0 4\nR1 n^1^2 a^ 1\nR2 a^ 0 1meg\n";
+    let model = ".model D^2^3 D\nD1 0 n^1^2 D^2^3\n";
+    let nested = "Xd (n^1^2) cell^2^3\n.subckt cell^2^3 (p^1^2)\nR1 p^1^2 0 1k\n.ends\n";
+    let source = "E1 a 0 n^1^2 0 1\nR9 a 0 1k\n.ic V(n^1^2)=4\n";
+    let deck = format!("* t\n{device}{model}{nested}{source}.op\n");
+    let actual = value(SimulationSession::from_netlist_strict(&deck, "t"));
+    assert!((actual - 4.).abs() < 1e-7, "{actual}");
+    // The value behind such a name is checked.
+    for card in [
+        "R3 n^ 0 {2^3^2}",
+        "B2 b 0 V=V(n^1^2)^3^2",
+        ".ic V(n^1)={2^3^2}",
+    ] {
+        let deck = format!("* t\nV1 a 0 1\n{card}\n.op\n");
+        let error = SimulationSession::from_netlist_strict(&deck, "t.cir").err();
+        let error = error.expect(card).to_string();
+        assert!(error.contains("t.cir:3: unclear power"), "{error}");
+        assert!(error.contains("^3^2'"), "{error}");
+    }
+}
+
+#[test]
 fn titles_may_contain_any_text() {
     for deck in [
         "* 2^3^2\nV1 a 0 1\nR1 a 0 1k\n.op\n",
