@@ -28,14 +28,17 @@ printf 'V1 in 0 9\nR1 in out 1k\nR2 out 0 2k\n.OP\n' | cargo run --locked --quie
 
 The divider gives approximately 9 V at `in` and 6 V at `out`. The command writes a
 header and numeric rows to standard output. Errors go to standard error with a
-nonzero exit status. Run `cargo build --locked --release --bin spicecraft` to build
+nonzero exit status. Without `--strict`, the command also prints a line that starts with
+`spicecraft: warning:` for each card, field or option that it ignores or guesses, and
+still runs. [`netlist_warnings`](spice-core/tests/netlist_warnings.rs) returns the same
+list in Rust. Run `cargo build --locked --release --bin spicecraft` to build
 `target/release/spicecraft` for repeated use.
 
 The command runs the first analysis inferred by the engine. It supports `.OP`
 (the default), `.DC`, `.AC`, `.TRAN`, `.TF`, `.NOISE`, `.PZ`, `.SENS`, `.DISTO` and DC sweeps with `.STEP PARAM`
 or `.STEP TEMP`.
 Use one analysis per input file. Strict mode refuses a second one, such as `.TRAN` beside
-`.OP`, while the default mode runs the first one. A `.STEP`, `.MEAS` or `.FOUR` card may accompany
+`.OP`, while the default mode runs the first one and names the others. A `.STEP`, `.MEAS` or `.FOUR` card may accompany
 its analysis. Both modes refuse `.IF` and `.GLOBAL`. The command does not execute
 `.CONTROL` blocks.
 Add `.TEMP 85` to select an operating temperature of 85 °C for bias and thermal noise.
