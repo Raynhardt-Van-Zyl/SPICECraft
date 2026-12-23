@@ -2,7 +2,7 @@
 use spice_core::{
     analysis::DCAnalysis,
     engine::{AnalysisRequest, RunOutput, SimulationSession},
-    netlist::assemble_document,
+    netlist::{assemble_document, assemble_document_with_source_fallback},
     parser::parse_netlist_document,
 };
 
@@ -354,6 +354,7 @@ fn expressions_in_place_of_control_nodes_are_refused_where_used() {
     for (card, node) in [
         ("E1 o 0 TABLE (s,0) 5", "(s,0)"),
         ("E1 o 0 TABLE, (s,0) 5", "(s,0)"),
+        ("E1 o 0 LAPLACE (s) 5", "(s)"),
         ("E1 (o 0) FREQ (s 0) 5", "(s"),
         ("E1 o 0 VALUE V(s,0) 5", "V(s,0)"),
         ("G1 o 0 (s= 0 5", "(s="),
@@ -363,7 +364,12 @@ fn expressions_in_place_of_control_nodes_are_refused_where_used() {
         let deck = format!("* nodes\nVS s 0 1\n{card}\nRo o 0 1k\n{MODELS}.op\n.end\n");
         check(&deck, node, &card[..2], 3);
     }
-    for card in ["E1 o 0 POLY=1 (s,0) 0 5", "E1 o 0 POLY 1 (s,0) 0 5"] {
+    for card in [
+        "E1 o 0 POLY=1 (s,0) 0 5",
+        "E1 o 0 POLY 1 (s,0) 0 5",
+        "E1 (o,0) POLY 1 (s,0),0 5",
+        "E1 o,0,POLY{1} s 0 0 5",
+    ] {
         let deck = format!("* nodes\nVS s 0 1\n{card}\nRo o 0 1k\n.op\n.end\n");
         assert!(SimulationSession::from_netlist(&deck).is_err(), "{card}");
         assert!(
@@ -438,11 +444,43 @@ fn a_grouped_card_on_the_first_line_may_be_the_title() {
             );
         }
     }
+    // Only compatibility import recognizes a title without a marker.
+    let document = parse_netlist_document(&format!("Rload (a,o) 1k\n{body}")).unwrap();
+    assert_eq!(document.title, "Rload (a,o) 1k");
+    assert_eq!(document.components.len(), 3);
     // Without digits in its nodes, this used to be a title and vanished.
     let deck = "* t\nRload (a,o) 1k\nV1 a 0 2\nR3 o 0 1k\n.op\n.end\n";
     let document = parse_netlist_document(deck).unwrap();
     assert_eq!(document.components.len(), 3);
     assert_eq!(document.components[0].pins, ["a", "o"]);
+}
+
+#[test]
+fn a_diode_without_a_model_keeps_the_grouped_nodes_of_every_card() {
+    // Such a diode sends the whole deck through the assembly of source text.
+    let deck = "* t\nF1 (0,o) V1 2\nV1 (a 0) 1\nR1 (a b)1k\nD1 (b,0)\nR2 (o 0) 1k\n";
+    let spaced = "* t\nF1 0 o V1 2\nV1 a 0 1\nR1 a b 1k\nD1 b 0\nR2 o 0 1k\n";
+    let [grouped, plain] = [deck, spaced].map(|deck| {
+        let document = parse_netlist_document(deck).unwrap();
+        let circuit = assemble_document_with_source_fallback(&document)
+            .unwrap()
+            .circuit;
+        let bias = DCAnalysis::new().run(&circuit).unwrap();
+        // A sensed source before its card must not add nodes such as `(a`.
+        assert_eq!(circuit.node_count(), 4);
+        ["a", "b", "o"].map(|node| bias[circuit.get_node_index(node).unwrap() - 1])
+    });
+    assert_eq!(grouped, plain);
+    assert!(plain[1] > 0.4 && plain[2].abs() > 0.1, "{plain:?}");
+}
+
+#[test]
+fn an_error_names_the_instance_of_a_grouped_call() {
+    let deck = "* t\nV1 s 0 1\nX1 (s 0)cell\n.subckt cell p n\nD1 p n Missing\n.ends\n.op\n.end\n";
+    let error = SimulationSession::from_netlist_strict(deck, "t")
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("(instance X1.D1)"), "{error}");
 }
 
 #[test]

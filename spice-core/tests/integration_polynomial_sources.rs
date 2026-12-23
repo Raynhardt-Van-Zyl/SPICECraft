@@ -179,8 +179,6 @@ fn unsupported_polynomials_name_the_card_and_the_reason() {
             "unsupported expression 'POLY=1'",
         ),
         ("E1 o 0 (POLY=1 (a,0) 5", GROUPED),
-        ("E1 (o,0) POLY 1 (a,0),0 5", "invalid gain '(a,0),0 5'"),
-        ("E1 o,0,POLY{1} a 0 0 5", "invalid gain '0 0 5'"),
     ] {
         let deck = format!("* poly\n.param k=1\n{CONTROLS}{card}\nRL o 0 1k\n.op\n.end\n");
         let error = match SimulationSession::from_netlist_strict(&deck, "poly.cir") {
