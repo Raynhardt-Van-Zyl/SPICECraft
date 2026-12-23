@@ -756,6 +756,46 @@ mod tests {
     }
 
     #[test]
+    fn element_currents_come_from_voltage_differences_and_loads_to_ground() {
+        let largest = |entries: &[(usize, usize, f64)], voltages: &[f64]| {
+            largest_element_current(entries, voltages)
+        };
+        // 1 kS between the nodes and 1 S from node 1 to ground.
+        let entries = [(0, 0, 1e3), (0, 1, -1e3), (1, 0, -1e3), (1, 1, 1001.)];
+        assert_eq!(largest(&entries, &[5., 5.]), 5.);
+        assert_eq!(largest(&entries, &[-5., -5.]), 5.);
+        assert_eq!(largest(&entries, &[5., 4.]), 1e3);
+        assert_eq!(largest(&entries, &[4., 5.]), 1e3);
+        // Rows and columns of branch currents are no conductances.
+        assert_eq!(largest(&[(0, 2, 1.), (2, 0, 1.)], &[5., 5.]), 0.);
+    }
+
+    #[test]
+    fn a_loop_of_voltage_sources_can_exceed_the_current_limit() {
+        // V1 and V2 share node 0 and circulate a current that no other
+        // element carries. Node 1 holds the noise of an idle element.
+        for (loop_current, expected) in [(0.9e6, true), (1.1e6, false)] {
+            let mut equations = EquationSystem::new(4);
+            equations.node_unknowns = 2;
+            for (row, column, value) in [
+                (0, 2, 1.),
+                (0, 3, 1.),
+                (1, 1, 1e-20),
+                (2, 0, 1.),
+                (3, 0, 1.),
+            ] {
+                equations.matrix_entries.insert((row, column), value);
+            }
+            equations.rhs[2] = 1.;
+            equations.rhs[3] = 1.;
+            let solution = DVector::from_row_slice(&[1., 1e-16, loop_current, -loop_current]);
+            assert!(verify(&equations, &solution).is_err());
+            let accepted = residual_is_rounding(&equations, &solution, &DVector::zeros(4));
+            assert_eq!(accepted, expected, "{loop_current}");
+        }
+    }
+
+    #[test]
     fn a_companion_current_of_an_idle_diode_counts_as_rounding() {
         // V1 drives node 1 and a 1 kOhm load. V2 holds the other end of an
         // idle diode at 0 V. The diode adds a tiny current to its nodes.
