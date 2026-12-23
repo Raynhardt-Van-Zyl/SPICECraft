@@ -24,9 +24,7 @@ pub(super) fn assemble_behavioral_source(
     if let Some(signal) = BehavioralSignal::polynomial(parts, params) {
         let node_p = nodes::get_or_create_node(positive, node_map, circuit);
         let node_n = nodes::get_or_create_node(negative, node_map, circuit);
-        let mut signal = signal?;
-        signal.bind_references(str::to_string, str::to_string);
-        signal.add_to_circuit(name, [node_p, node_n], params, circuit);
+        signal?.add_to_circuit(name, [node_p, node_n], params, circuit);
         return Ok(());
     }
     let mut signal = BehavioralSignal::parse(spec, params).map_err(|error| match error {

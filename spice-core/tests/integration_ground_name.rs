@@ -58,11 +58,12 @@ fn every_card_and_probe_reads_gnd_as_node_0() {
     let devices = "V1 a @ DC 1 AC 1\nR1 a b 1k\nC1 b @ 1n IC=0\nL1 b l 1m\nR2 l @ 1k\n\
         I1 @ b 1m\nE1 e @ b @ 2\nRE e @ 1k\nG1 @ g b @ 1m\nRG g @ 1k\nVs s @ 0\nRS b s 10k\n\
         F1 @ f Vs 2\nRF f @ 1k\nH1 h @ Vs 1k\nRH h @ 1k\nB1 k @ V={V(b)+V(b,@)+V(@)}\nRK k @ 1k\n\
+        B2 k2 @ V=V(b)*V(@)+V(b)/(1+V(@))\nR9 k2 @ 1k\nL2 @ 0 1n\nL3 b b 1n\n\
         E2 p @ POLY(2) b @ @ e 0 1 1\nRP p @ 1k\nD1 b @ DX\nQ1 a b @ @ QX\nM1 a b @ @ MX\n\
         J1 a @ j JX\nRJ j @ 1k\nS1 a w b @ SX\nRW w @ 1k\nW1 a y Vs WX\nRY y @ 1k\n\
         X1 b @ cell\n.model DX D\n.model QX NPN\n.model MX NMOS(LEVEL=1 VTO=5)\n\
         .model JX NJF\n.model SX SW(VT=9)\n.model WX CSW(IT=9)\n\
-        .subckt cell p n\nR1 p m 1k\nR2 m @ 1k\nR3 n m 1k\nB1 q @ V={V(m,@)}\nR4 q @ 1k\n.ends\n";
+        .subckt cell p n\nR1 p m 1k\nR2 m @ 1k\nR3 n m 1k\nB1 q @ V={V(m,@)*exp(V(@))}\nR4 q @ 1k\n.ends\n";
     let cases = [
         format!("{devices}.op\n"),
         format!("{devices}.dc V1 0 1 .5\n.meas dc top max V(b,@)\n"),
@@ -117,11 +118,19 @@ fn source_text_assembly_agrees() {
 #[test]
 fn a_pin_named_gnd_is_a_pin() {
     let cell = ".subckt amp in out gnd\nR1 in out 1k\nR2 out GND 1k\n.ends\n\
-                .subckt outer in out vss\nX1 in out vss amp\n.ends\n";
+                .subckt outer in out vss\nX1 in out vss amp\n.ends\n\
+                .subckt shell in out gnd\nX1 in out gnd outer\n.ends\n\
+                .subckt box in out vss\nX.a in out vss shell\n.ends\n";
     let top = "* t\nV1 in 0 2\nVlift lift 0 1\nRl lift 0 1k\n";
     let run = |call: &str| both(&format!("{top}{call}\n{cell}.op\n"));
     // Both readings agree when the pin is tied to ground.
-    for call in ["X1 in out 0 amp", "X1 in out Gnd amp", "X1 in out 0 outer"] {
+    for call in [
+        "X1 in out 0 amp",
+        "X1 in out Gnd amp",
+        "X1 in out 0 outer",
+        "X1 in out gnd shell",
+        "X1 in out 0 box",
+    ] {
         for session in run(call) {
             let actual = voltage(&mut session.unwrap(), "out");
             assert!((actual - 1.).abs() < 1e-6, "{call}: {actual}");
@@ -132,6 +141,9 @@ fn a_pin_named_gnd_is_a_pin() {
         ("X1 in out lift amp", "X1", 5),
         ("X1 (in out lift) amp", "X1", 5),
         ("X1 in out lift outer", "X1.X1", 11),
+        // The bodies of these only contain calls.
+        ("X1 in out lift shell", "X1", 5),
+        ("X1 in out lift box", "X1.X.a", 17),
     ] {
         let [strict, compatible] = run(call);
         let actual = voltage(&mut compatible.unwrap(), "out");
@@ -153,6 +165,31 @@ fn ground_as_an_output_and_a_nonzero_initial_value_stay_errors() {
         for session in both(&format!("{deck}{card}\n")) {
             let result = session.and_then(|mut session| session.run(AnalysisRequest::Infer));
             assert!(result.is_err(), "{card}");
+        }
+    }
+}
+
+#[test]
+fn a_coil_between_two_names_of_ground_carries_no_current() {
+    let deck = "* t\nL1 GND 0 1n\nV1 a 0 2\nR1 a b 1k\nR2 b 0 1k\n";
+    for session in both(&format!("{deck}.op\n")) {
+        let actual = voltage(&mut session.unwrap(), "b");
+        assert!((actual - 1.).abs() < 1e-6, "{actual}");
+    }
+    for card in [".tran 1u 5u", ".tran 1u 5u UIC", ".ac dec 1 1 10"] {
+        for session in both(&format!("{deck}{card}\n")) {
+            session.unwrap().run(AnalysisRequest::Infer).unwrap();
+        }
+    }
+}
+
+#[test]
+fn only_gnd_is_a_second_name() {
+    for name in ["GND!", "gnd1", "ground", "00"] {
+        let deck = format!("* t\nV1 a 0 1\nR1 a {name} 1k\nR2 {name} 0 1k\n.op\n");
+        for session in both(&deck) {
+            let actual = voltage(&mut session.unwrap(), name);
+            assert!((actual - 0.5).abs() < 1e-6, "{name}: {actual}");
         }
     }
 }

@@ -125,6 +125,18 @@ impl<'a> SubcircuitLibrary<'a> {
         component: &ComponentSpec,
         parameters: &mut Scope,
         names: &mut ScopeNames,
+        emit: impl FnMut(&mut InstanceScope, &Scope, &SubcircuitBodySpec) -> Result<()>,
+    ) -> Result<()> {
+        self.walk_instance(component, parameters, names, |_| Ok(()), emit)
+    }
+
+    /// Like [`Self::expand_instance`], and also visit each call before its body.
+    pub(crate) fn walk_instance(
+        &self,
+        component: &ComponentSpec,
+        parameters: &mut Scope,
+        names: &mut ScopeNames,
+        mut enter: impl FnMut(&InstanceScope) -> Result<()>,
         mut emit: impl FnMut(&mut InstanceScope, &Scope, &SubcircuitBodySpec) -> Result<()>,
     ) -> Result<()> {
         names.claim_component(&component.name, ComponentOrigin::Expanded)?;
@@ -139,6 +151,7 @@ impl<'a> SubcircuitLibrary<'a> {
                 .or_insert_with(|| pin.to_owned())
                 .clone()
         })?;
+        enter(&scope)?;
         let mut frames = vec![ExpansionFrame::new(scope)];
         let mut active_definitions = HashSet::from([call.definition.spec.name.as_str()]);
 
@@ -188,6 +201,7 @@ impl<'a> SubcircuitLibrary<'a> {
             let scope = InstanceScope::new(element_name, &call, parameters, |pin| {
                 frame.scope.node_name(pin)
             })?;
+            enter(&scope)?;
             frames.push(ExpansionFrame::new(scope));
         }
         Ok(())

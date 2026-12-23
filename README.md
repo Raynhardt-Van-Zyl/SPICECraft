@@ -462,8 +462,9 @@ nodes. The first terminal spelling is retained for display. `GND`, in any case,
 is a second name of node 0. A subcircuit pin called `gnd` is an ordinary pin.
 Strict import refuses a call that does not tie it to ground, because ngspice
 connects it to node 0. These rules apply to circuits built from parsed
-documents as well as sessions loaded from text. Callers that construct a circuit with `Circuit::new` or a table with
-`NodeTable::new` keep exact, case-sensitive names.
+documents as well as sessions loaded from text. Callers that construct a circuit
+with `Circuit::new` or a table with `NodeTable::new` keep exact, case-sensitive
+names.
 
 ## Subcircuits
 

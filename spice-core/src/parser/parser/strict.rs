@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     circuit::is_ground,
-    netlist::subcircuit::{parameters::Scope, ScopeNames, SubcircuitLibrary},
+    netlist::subcircuit::{parameters::Scope, InstanceScope, ScopeNames, SubcircuitLibrary},
     netlist::{NetlistDocument, SubcircuitSpec},
     Result, SpicError,
 };
@@ -409,7 +409,7 @@ fn review_ground_pins(document: &NetlistDocument, devices: &[(usize, Card<'_>)])
         if component.kind != ComponentKind::SubcircuitInstance {
             continue;
         }
-        library.expand_instance(component, &mut parameters, &mut names, |scope, _, _| {
+        let review = |scope: &InstanceScope| {
             let Some(net) = scope.floating_ground() else {
                 return Ok(());
             };
@@ -423,30 +423,37 @@ fn review_ground_pins(document: &NetlistDocument, devices: &[(usize, Card<'_>)])
                 Some(card) => card.error(message),
                 None => SpicError::Parse(message),
             })
+        };
+        library.walk_instance(component, &mut parameters, &mut names, review, |_, _, _| {
+            Ok(())
         })?;
     }
     Ok(())
 }
 
-/// The call that creates the instance at `path`.
+/// The call that creates the instance at `path`. A name may contain a dot.
 fn instance_card<'c, 'a>(path: &str, devices: &'c [(usize, Card<'a>)]) -> Option<&'c Card<'a>> {
     let mut scope = None::<String>;
-    let mut found = None;
-    for name in path.split('.') {
-        let (_, card) = devices.iter().find(|(_, card)| {
-            card.scope.map(str::to_uppercase) == scope
-                && card
-                    .text
-                    .split_whitespace()
-                    .next()
-                    .is_some_and(|first| first.eq_ignore_ascii_case(name))
-        })?;
+    let mut rest = path;
+    loop {
+        let calls = devices.iter().filter_map(|(_, card)| {
+            let name = card.text.split_whitespace().next()?;
+            let start = rest.get(..name.len())?;
+            let tail = &rest[name.len()..];
+            (card.scope.map(str::to_uppercase) == scope
+                && start.eq_ignore_ascii_case(name)
+                && (tail.is_empty() || tail.starts_with('.')))
+            .then_some((card, tail))
+        });
+        let (card, tail) = calls.min_by_key(|(_, tail)| tail.len())?;
+        let Some(tail) = tail.strip_prefix('.') else {
+            return Some(card);
+        };
         let fields = NetlistParser::split_card_before_comment(card.text);
         let operands = &fields[1..][..NetlistParser::port_count(&fields[1..])];
         scope = operands.last().map(|target| target.to_uppercase());
-        found = Some(card);
+        rest = tail;
     }
-    found
 }
 
 // Report one concrete path to a failed definition. Only traverse on error,

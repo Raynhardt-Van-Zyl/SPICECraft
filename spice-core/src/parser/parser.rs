@@ -16,7 +16,7 @@ mod values;
 pub use control::{ControlBlock, ControlCommand};
 pub use types::{AcSweep, AnalysisDirective, ParsedNetlist};
 
-use crate::circuit::Circuit;
+use crate::circuit::{is_ground, Circuit};
 use crate::netlist::{
     analysis_specs_to_directives, assemble_document, AnalysisSpec, ComponentKind, ComponentPayload,
     ComponentSpec, ControlSpec, ModelSpec, NetlistDocument, ParameterSet, PreparedNetlist,
@@ -282,7 +282,8 @@ fn looks_like_title_line(line: &str, first: bool, params: &HashMap<String, f64>)
     // Explicit identifiers and numbered nodes are strong evidence of a card,
     // even with a malformed value. Leave the diagnostic to the assembler.
     let Some(value) = fields.get(operand) else {
-        return !name.contains(|c: char| c.is_ascii_digit()) && !fields.contains(&"0");
+        return !name.contains(|c: char| c.is_ascii_digit())
+            && !fields.iter().any(|field| is_ground(field));
     };
     if fields[..operand]
         .iter()
