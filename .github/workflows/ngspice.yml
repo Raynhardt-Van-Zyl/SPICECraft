@@ -2,10 +2,11 @@ name: Independent reference checks
 
 on:
   push:
-    branches: [main, integration/roadmap-preview]
+    branches: [main]
   pull_request:
     paths:
       - '.github/workflows/ngspice.yml'
+      - 'scripts/check.sh'
       - 'scripts/reference_counts.py'
       - 'Cargo.*'
       - 'NGSPICE.md'
@@ -24,8 +25,6 @@ jobs:
     name: ngspice 44.2
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    env:
-      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - name: Prepare a pinned independent simulator
         shell: bash
@@ -53,14 +52,5 @@ jobs:
       - name: Run every independent comparison and check coverage
         shell: bash
         run: |
-          set -euo pipefail
-          log="$RUNNER_TEMP/reference.log"
-          if ! cargo test --locked -p spice-core --test ngspice_reference -- \
-            --ignored --nocapture --test-threads=1 > "$log" 2>&1; then
-            # A failure can precede thousands of successful comparisons.
-            # Retain its assertion and the values leading up to it.
-            grep -E -B 5 -A 8 'panicked at|^error(\[|:)' "$log" || true
-            tail -n 30 "$log"
-            exit 1
-          fi
-          python3 scripts/reference_counts.py "$log" | tee -a "$GITHUB_STEP_SUMMARY"
+          set -o pipefail
+          scripts/check.sh --reference | tee -a "$GITHUB_STEP_SUMMARY"
