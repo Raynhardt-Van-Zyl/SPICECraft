@@ -3,6 +3,7 @@
 //! the last one. Only a solution of the original equations is returned.
 use super::{
     Bias, Circuit, DCAnalysis, DVector, ElementState, HashMap, Iteration, MNAMatrix, VoltageSource,
+    UNSETTLED,
 };
 use crate::circuit::Latches;
 use crate::stamping::EquationSystem;
@@ -39,8 +40,8 @@ pub(super) struct Progress {
     refused: Option<(usize, f64)>,
     /// The search was repeated for the switch states of a solved bias.
     switched: bool,
-    /// The switches did not settle at a solved bias of the last search.
-    unsettled: bool,
+    /// What the switches did after a solved bias of the last search.
+    unsettled: Option<&'static str>,
 }
 
 pub(super) fn can_recover(error: &SpicError) -> bool {
@@ -160,9 +161,14 @@ where
             });
         let bias = match settled {
             Ok(bias) => bias,
-            Err(_) => {
+            Err(error) => {
                 self.unsettled = Some(latches);
-                self.progress.unsettled = true;
+                let cycle = matches!(&error, SpicError::Solver(text) if text == UNSETTLED);
+                self.progress.unsettled = Some(if cycle {
+                    "do not settle at a solved bias"
+                } else {
+                    "moved from a solved bias to states in which the ordinary solve failed"
+                });
                 return None;
             }
         };
@@ -369,8 +375,8 @@ pub fn convergence_failure(circuit: &Circuit) -> Option<String> {
         None => write!(text, ", source stepping found none without drive"),
     }
     .ok()?;
-    if progress.unsettled {
-        text.push_str(". Switches with hysteresis do not settle at a solved bias");
+    if let Some(outcome) = progress.unsettled {
+        write!(text, ". Switches with hysteresis {outcome}").ok()?;
     }
     if let Some((node, voltage)) = progress.refused {
         write!(

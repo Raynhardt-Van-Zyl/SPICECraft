@@ -25,6 +25,8 @@ use continuation::Progress;
 use nalgebra::DVector;
 use std::collections::{HashMap, HashSet};
 
+const UNSETTLED: &str = "switches with hysteresis do not settle in a consistent state at this bias";
+
 fn dc_sample_matrix(circuit: &Circuit) -> Result<MNAMatrix> {
     let matrix = MNAMatrix::stamp_dc(circuit);
     if matrix.eq.rhs.iter().any(|value| !value.is_finite())
@@ -390,10 +392,7 @@ impl DCAnalysis {
             }
             visited.insert(held);
             if visited.contains(&next) {
-                return Err(SpicError::Solver(
-                    "switches with hysteresis do not settle in a consistent state at this bias"
-                        .into(),
-                ));
+                return Err(SpicError::Solver(UNSETTLED.into()));
             }
             latches.set(&mut state, &next);
             (solution, state) = self.solve_held(circuit, state, &mut stamp)?;

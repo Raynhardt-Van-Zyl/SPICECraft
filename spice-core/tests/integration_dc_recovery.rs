@@ -268,3 +268,23 @@ fn a_failure_reports_switches_that_oscillate_at_a_solved_bias() {
     let reason = "Switches with hysteresis do not settle at a solved bias";
     assert!(report.contains(reason), "{report}");
 }
+
+#[test]
+fn a_failure_does_not_blame_switches_that_would_settle() {
+    // The switch of X1 opens and releases its follower. The one of X2 then
+    // opens too. Each follower needs its own search, which is one too many.
+    let follower = FOLLOWER.replace("IB b 0 20u", "RB b 0 204k");
+    let deck = |state: &str| {
+        format!(
+            "* releases\nX1 o 0 cell\nX2 o2 z cell\nVz h 0 5\nEz z 0 h o 1\n.subckt cell o c\n\
+             {follower}\nS1 o 0 c 0 SS {state}\n.model SS SW(RON=1 ROFF=1T VT=3.5 VH=.5)\n.ends\n"
+        )
+    };
+    let settled = parse_netlist(&deck("")).unwrap();
+    let nodes = DCAnalysis::new().run(&settled).unwrap();
+    assert!((voltage(&settled, &nodes, "o2") - 2.5).abs() < 1e-5);
+    let report = convergence_failure(&parse_netlist(&deck("ON")).unwrap()).unwrap();
+    let reason = "moved from a solved bias to states in which the ordinary solve failed";
+    assert!(report.contains(reason), "{report}");
+    assert!(!report.contains("do not settle"), "{report}");
+}

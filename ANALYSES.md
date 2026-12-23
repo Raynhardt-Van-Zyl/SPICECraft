@@ -270,7 +270,7 @@ amplifier macromodel with a loop gain above 100,000. ngspice
 If both searches fail, the original error remains. For
 `SpicError::ConvergenceFailed` the CLI adds the node that still moved most in the
 last iteration of the failed ordinary solve, the elements connected to it, the
-reach of each search, any refused voltage and switches that do not settle. Rust
+reach of each search, any refused voltage and switches that leave a solved bias. Rust
 callers get this text from
 `spice_core::analysis::dc::convergence_failure(session.circuit())`. The call repeats
 the solve at the nominal DC values, which the text states. After a failed sweep point,
