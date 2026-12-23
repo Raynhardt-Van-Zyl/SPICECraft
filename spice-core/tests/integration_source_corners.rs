@@ -310,9 +310,44 @@ fn an_edge_shorter_than_the_smallest_step_keeps_its_charge() {
             // Without the plateau the loss after the first corner remains.
             samples.retain(|s| s.time < 1.0010001e-6);
             let ratio = charge(&samples) / -5e-9;
-            assert!((ratio - 1.).abs() < 0.06, "{method:?} {step}: {ratio}");
+            assert!((ratio - 1.).abs() < 0.006, "{method:?} {step}: {ratio}");
         }
     }
+}
+
+/// The solver holds its steps at a thousandth of TSTEP here, so the edges and
+/// the gaps between them are about one step long.
+#[test]
+fn close_edges_keep_their_charge_at_a_coarse_step() {
+    let pulse = "V1 a 0 PULSE(0 5 1u 1n 1n 10n 1)\nC1 a 0 1n\n";
+    // Another source has a corner right before and after each edge of V1.
+    let pair = "V1 a 0 PWL(0 0 1u 0 1.01u 5 1.03u 5 1.04u 0 1.05u 0)\nC1 a 0 1n\n\
+                V2 b 0 PWL(0 5 .98u 5 .99u 0 1.05u 0 1.06u 5)\nC2 b 0 1n\n";
+    for (deck, plateau) in [(pulse, 1.011e-6), (pair, 1.03e-6)] {
+        for step in [1e-6, 3e-6, 1e-5, 3e-5] {
+            let circuit = parse_netlist(deck).unwrap();
+            let (samples, _) = run(&circuit, "a", [step, 1e-4], None, METHODS[0]);
+            let up = samples.partition_point(|sample| sample.time < plateau * (1. - 1e-9));
+            let whole = charge(&samples);
+            assert!(whole.abs() < 5e-9 * 0.006, "{whole} C at TSTEP {step}");
+            let edge = charge(&samples[..=up]);
+            assert!(
+                (edge / -5e-9 - 1.).abs() < 0.006,
+                "{edge} C at TSTEP {step}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_edge_and_a_gap_of_one_time_spacing_still_advance() {
+    let circuit = parse_netlist(
+        "V1 a 0 PWL(0 0 1 0 1.0000000000000002 5 1.0000000000000004 5 2 0)\nC1 a 0 1n\n",
+    )
+    .unwrap();
+    let (samples, _) = run(&circuit, "a", [0.1, 2.], None, METHODS[0]);
+    assert!(samples.windows(2).all(|pair| pair[0].time < pair[1].time));
+    assert_eq!(samples.last().unwrap().time, 2.);
 }
 
 #[test]

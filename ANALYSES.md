@@ -1328,11 +1328,12 @@ Euler runs need none.
 The sample at a corner still shows the current of the ramp that ends there, so an
 integral over the samples has an error of half the step that follows. The solver
 therefore splits the first step after a corner into a tenth and the rest, and estimates
-the currents for both and for one more step. After an edge shorter than that step, the
-first part is a tenth of the edge. The charge of an edge into a capacitor, read with
-`.MEAS INTEG` up to the plateau, is then about 0.2% low or better. A window that ends
-with the edge can lose 5% if TSTEP is over 1000 times the edge. The solver does not split
-fixed grids, or the steps between points of a `PWL` source about one step apart.
+the currents for both and for one more step. The first part is at most a hundredth of the
+time to the corners on both sides. The charge of an edge into a capacitor, read with
+`.MEAS INTEG`, is then within about 0.5%, even if TSTEP is far longer than the edge. The
+solver does not split the steps of a fixed grid. It also keeps the steps between
+points of a `PWL` source about one step apart if no value changes by more than 3% of the
+range of the source from one point to the next.
 
 If the circuit has a time constant far below the step, the first sample after a
 corner can differ from the settled value by several percent of the change. The

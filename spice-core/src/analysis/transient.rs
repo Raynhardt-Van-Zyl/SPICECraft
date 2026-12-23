@@ -684,8 +684,10 @@ impl TransientAnalysis {
         // impulse in the rates of that step.
         const CORNER_STEPS: usize = 2;
         const CORNER_FRACTION: f64 = 0.1;
+        const EDGE_FRACTION: f64 = 0.01;
         let mut corner = 0;
-        // Length of the segment before a corner that the next step leaves.
+        // Length of the segment before a corner that the next step leaves, and
+        // whether the slope of a source limited the last step.
         let mut left_segment = None;
         // End and length of a step that is split after a corner.
         let mut split = None;
@@ -701,6 +703,7 @@ impl TransientAnalysis {
             // would grow retries and could send them straight back to a failed edge.
             dt = dt.min(events.sines.at(t));
             let mut step_limit = events.bounded.at(t);
+            let is_steep = step_limit.is_finite();
             if let Some(limit) = events.take_restart(t) {
                 // The accepted derivative at a jump belongs to its left
                 // limit. Restart with Euler on the right without resetting
@@ -715,20 +718,25 @@ impl TransientAnalysis {
             // it closely, so that an integral over the samples loses little of
             // the step. Keep fixed grids and the short steps after a switch or
             // a passive start. No step resolves the impulse of an ideal jump.
-            let segment = left_segment.take().filter(|_: &f64| {
+            let segment = left_segment.take().filter(|_: &(f64, bool)| {
                 controller.grow_factor > 1.0
                     && step_ceiling > controller.min_timestep
                     && state.integration.previous_step.is_some()
                     && restart.is_none()
             });
-            if let Some(segment) = segment {
+            if let Some((segment, was_steep)) = segment {
                 let end = event.map_or(t + dt, |event| event.min(t + dt));
-                // After a very short edge, a tenth of the next step would
-                // still count for more than the edge.
-                let short = (segment.min(end - t) * CORNER_FRACTION).max(t.next_up() - t);
-                // Points about one step apart describe a smooth waveform, where
-                // the changes are small and cancel.
-                let is_dense = segment <= 2.0 * dt && event.is_some_and(|e| e - t <= 2.0 * dt);
+                // Near a very short edge, a tenth of the step would still
+                // count for much of its charge.
+                let edge = segment.min(event.map_or(f64::INFINITY, |event| event - t));
+                let short = ((end - t) * CORNER_FRACTION)
+                    .min(edge * EDGE_FRACTION)
+                    .max(t.next_up() - t);
+                // Small changes between points about one step apart describe a
+                // smooth waveform, where the errors are small and cancel.
+                let is_dense = !(was_steep || is_steep)
+                    && segment <= 2.0 * dt
+                    && event.is_some_and(|event| event - t <= 2.0 * dt);
                 if !is_dense && 2.0 * short < end - t {
                     split = Some((end, end - t));
                     dt = short;
@@ -913,7 +921,7 @@ impl TransientAnalysis {
                     // Complete a split step, which keeps the grid, and go on
                     // with its length. Do not hide a failure or a request for
                     // shorter steps.
-                    let accurate = retries == 0 && suggested >= step_dt;
+                    let accurate = suggested >= step_dt;
                     if let Some(whole) = second_part.take() {
                         if accurate {
                             dt = dt.max(clamp_step(whole));
@@ -930,7 +938,7 @@ impl TransientAnalysis {
                     // slope on the other side of a source corner. Resume at
                     // most at the initial step without growing a shorter retry.
                     corner = if events.reactive && event == Some(t_next) {
-                        left_segment = Some(t_next - previous_event);
+                        left_segment = Some((t_next - previous_event, is_steep));
                         CORNER_STEPS
                     } else {
                         corner.saturating_sub(1)
