@@ -406,8 +406,9 @@ fn a_caller_gets_its_names_back_after_a_nested_call() {
 
 #[test]
 fn a_declared_name_in_a_cell_leaves_top_level_cards_alone() {
-    // The model at top level and R1 use the global r.
-    let cell = ".param r=3k\n.subckt s p r=1\nR1 p 0 {r}\n.ends";
+    // The model at top level and R1 use the global r, although the cell has a
+    // model that uses its own r.
+    let cell = ".param r=3k\n.subckt s p r=1\nD1 p 0 dy\n.model dy d(is=1f rs={r})\n.ends";
     let cards = format!("D1 a o dx\n.model dx d(is=1f rs={{r}})\n{cell}");
     for session in sessions(&deck(&cards)) {
         let actual = output(&session.unwrap());
