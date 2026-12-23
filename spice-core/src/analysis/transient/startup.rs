@@ -45,15 +45,15 @@ impl TransientStartup {
         let mut constraints = None;
         let mut dc = DCAnalysis::new();
         dc.newton.vntol = 1e-9;
-        let (voltages, state) = dc.solve_bias(circuit, ElementState::new(), |bias, previous| {
+        let stamp = |bias: &ElementState, previous: Option<&DVector<f64>>, drive: f64| {
             let mut matrix = MNAMatrix::stamp_real(circuit, Some(0.0), |id, element, eq| {
                 let device = element.as_any();
                 if let Some(v) = device.downcast_ref::<VoltageSource>() {
-                    v.stamp_value(eq, initial_drive(v.waveform.as_ref(), v.value));
+                    v.stamp_value(eq, drive * initial_drive(v.waveform.as_ref(), v.value));
                     return;
                 }
                 if let Some(i) = device.downcast_ref::<CurrentSource>() {
-                    i.stamp_value(eq, initial_drive(i.waveform.as_ref(), i.value));
+                    i.stamp_value(eq, drive * initial_drive(i.waveform.as_ref(), i.value));
                     return;
                 }
                 if uic {
@@ -84,7 +84,8 @@ impl TransientStartup {
             }
             active.charge.stamp(&mut matrix.eq, bias, previous)?;
             Ok(matrix)
-        })?;
+        };
+        let (voltages, state) = dc.solve_or_continue(circuit, &ElementState::new(), stamp)?;
         if let Some(active) = constraints {
             active.validate(&voltages, uic)?;
         }

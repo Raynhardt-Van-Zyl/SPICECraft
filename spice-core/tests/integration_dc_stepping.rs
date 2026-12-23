@@ -107,13 +107,33 @@ fn sweep_reports_only_full_drives_and_restores_the_source_on_failure() {
             sink + SHUNT * (v[source] + v[drain]),
         );
     }
-    // At 1 mA even the half-drive tangent is singular. Do not return
-    // the already solved 0.5 mA row or recurse into another retry.
-    assert!(matches!(
-        sweep.sweep_1d(&mut circuit, "I1", 0.0005, 0.001, 2),
-        Err(SpicError::SingularMatrix)
-    ));
+    // At 1 mA even the half-drive tangent is singular. Continuation finds
+    // the bias with both channel ends below ground.
+    let result = sweep
+        .sweep_1d(&mut circuit, "I1", 0.0005, 0.001, 2)
+        .unwrap();
+    let v = &result.node_voltages[1];
+    assert!(v[source] < v[drain] && v[drain] < -3.);
+    close(
+        (5. - v[drain]) / 8200.,
+        0.001 + SHUNT * (v[source] + v[drain]),
+    );
+    let drop = v[drain] - v[source];
+    let ids = 0.002 * drop * (1.8 - v[source] - drop * 0.5) * (1. + 0.02 * drop);
+    close(ids, 0.001 + SHUNT * v[source]);
     assert_eq!(circuit.elements()[3].get_value(), SINK_PER_CHANNEL);
+
+    // No device can carry the emitter current of an open transistor.
+    let mut open = parse_netlist(
+        "V1 in 0 5\nR1 in a 1T\nR2 a c 1k\nI1 e 0 0\nR3 c b 100k\nQ1 c b e Q\n\
+         .model Q NPN(IS=1e-15 BF=100)\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        sweep.sweep_1d(&mut open, "I1", 0., 0.001, 2),
+        Err(SpicError::ConvergenceFailed { .. })
+    ));
+    assert_eq!(open.elements()[3].get_value(), 0.);
 }
 
 #[test]
@@ -167,7 +187,10 @@ impl Element for Custom {
 }
 
 #[test]
-fn custom_device_stamps_are_never_replayed_at_lower_drive() {
+fn custom_device_stamps_keep_their_full_equations_during_recovery() {
+    let expected = DCAnalysis::new()
+        .run(&parse_netlist(FOLLOWER).unwrap())
+        .unwrap();
     let mut circuit = parse_netlist(FOLLOWER).unwrap();
     let calls = Rc::new(Cell::new(0));
     let r = Resistor::new(
@@ -177,9 +200,9 @@ fn custom_device_stamps_are_never_replayed_at_lower_drive() {
         8200.,
     );
     circuit.elements_mut()[2] = Box::new(Custom(r, calls.clone()));
-    assert!(matches!(
-        DCAnalysis::new().run(&circuit),
-        Err(SpicError::SingularMatrix)
-    ));
-    assert_eq!(calls.get(), 2);
+    let recovered = DCAnalysis::new().run(&circuit).unwrap();
+    for (actual, expected) in recovered.iter().zip(&expected) {
+        close(*actual, *expected);
+    }
+    assert!(calls.get() > 2);
 }

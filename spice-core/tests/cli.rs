@@ -8,7 +8,12 @@ fn command() -> Command {
 }
 
 fn pipe(netlist: &str) -> Output {
+    pipe_with(&[], netlist)
+}
+
+fn pipe_with(args: &[&str], netlist: &str) -> Output {
     let mut process = command()
+        .args(args)
         .arg("-")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -420,4 +425,32 @@ fn reverse_recovery_example_reports_voltage_and_added_delay() {
         assert!((value.parse::<f64>().unwrap() - expected).abs() < tolerance);
     }
     assert_eq!(rows.next(), None);
+}
+
+#[test]
+fn a_missing_bias_is_explained_after_the_recovery_attempts() {
+    for (args, analysis) in [
+        (&[][..], ".op"),
+        (&["--ac-probe", "V(e)"][..], ".ac dec 1 1k 1k"),
+        (&["--tran-probe", "V(e)"][..], ".tran 1u 1u"),
+        (&["--tran-stats"][..], ".tran 1u 1u"),
+    ] {
+        let deck = format!(
+            "* No supply for the follower\nVdd in 0 5 AC 1\nR1 in a 1T\nR2 a c 1k\n\
+             R3 c b 100k\nQ1 c b e Q\nIe e 0 1m\n.model Q NPN(IS=1e-15 BF=100)\n\
+             {analysis}\n.end\n"
+        );
+        let output = pipe_with(args, &deck);
+        assert!(!output.status.success() && output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        for part in [
+            "Convergence failed after 200 iterations. \
+             At the nominal DC values, V(",
+            "still changed by",
+            "Connected elements: ",
+            "Shunt stepping converged down to",
+        ] {
+            assert!(error.contains(part), "{args:?}: {error}");
+        }
+    }
 }

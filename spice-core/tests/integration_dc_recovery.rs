@@ -1,0 +1,303 @@
+//! Biases that ordinary Newton iteration misses from its default start.
+use spice_core::{
+    analysis::{
+        dc::convergence_failure, DCAnalysis, DCSweepAnalysis, TransientAnalysis, TransientStartup,
+    },
+    circuit::Circuit,
+    engine::{AnalysisRequest, RunOutput, SimulationSession},
+    parser::parse_netlist,
+    SpicError,
+};
+
+const FOLLOWER: &str = include_str!("common/cmos_follower.cir");
+const TL07X: &str = include_str!("common/tl07x.cir");
+const OPEN_BASE: &str = "Vdd in 0 5\nR1 in a 1T\nR2 a c 1k\nR3 c b 100k\nQ1 c b e Q\nIe e 0 1m\n\
+                         .model Q NPN(IS=1e-15 BF=100)\n";
+
+fn voltage(circuit: &Circuit, nodes: &nalgebra::DVector<f64>, name: &str) -> f64 {
+    nodes[circuit.get_node_index(name).unwrap() - 1]
+}
+
+/// Check KCL and the square law of each stage from the node voltages alone.
+fn check_follower(circuit: &Circuit, nodes: &nalgebra::DVector<f64>, input: f64) {
+    let v = |name| voltage(circuit, nodes, name);
+    let ids = |k: f64, over: f64, vds: f64| {
+        let lambda = 1. + 0.02 * vds;
+        if vds < over {
+            k * (over - vds / 2.) * vds * lambda
+        } else {
+            k / 2. * over * over * lambda
+        }
+    };
+    let p = |ratio: f64, s: f64, g: f64, d: f64| ids(40e-6 * ratio, s - g - 0.7, s - d);
+    let n = |ratio: f64, g: f64, d: f64| ids(100e-6 * ratio, g - 0.7, d);
+    let (b, t, x, y, o) = (v("b"), v("t"), v("x"), v("y"), v("o"));
+    assert!((v("ip") - input).abs() < 1e-12);
+    for (name, into, out) in [
+        ("b", p(20., 5., b, b), 20e-6),
+        ("t", p(20., 5., b, t), p(50., t, o, x) + p(50., t, input, y)),
+        ("x", p(50., t, o, x), n(10., x, x)),
+        ("y", p(50., t, input, y), n(10., x, y)),
+        ("o", p(100., 5., b, o), n(100., y, o)),
+    ] {
+        assert!(
+            (into - out).abs() < 2e-10,
+            "{name}: {into:e} {out:e} at {input}"
+        );
+    }
+}
+
+#[test]
+fn a_two_stage_amplifier_is_biased_across_its_input_range() {
+    let mut circuit = parse_netlist(FOLLOWER).unwrap();
+    let sweep = DCSweepAnalysis::new()
+        .sweep_1d(&mut circuit, "VP", 0.5, 3.5, 13)
+        .unwrap();
+    assert_eq!(sweep.node_voltages.len(), 13);
+    for (&input, nodes) in sweep.source_values.iter().zip(&sweep.node_voltages) {
+        check_follower(&circuit, nodes, input);
+        assert!((voltage(&circuit, nodes, "o") - input).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn recovery_does_not_depend_on_neighboring_trials_or_workers() {
+    let deck = FOLLOWER.replace("VP ip 0 2.5", "VP ip 0 {x}");
+    let run = |range: &str, workers: usize| {
+        let deck = format!("{deck}.param x=2.5\n.step PARAM x LIST {range}\n.op\n");
+        let mut session = SimulationSession::from_netlist(&deck).unwrap();
+        session.set_sweep_workers(workers).unwrap();
+        let RunOutput::ParameterSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap()
+        else {
+            panic!("expected a parameter sweep");
+        };
+        result
+            .node_voltages
+            .iter()
+            .map(|row| row.iter().map(|v| v.to_bits()).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    };
+    let forward = run("0.5 1.25 2 2.25 2.5", 1);
+    assert_eq!(forward, run("0.5 1.25 2 2.25 2.5", 4));
+    let mut backward = run("2.5 2.25 2 1.25 0.5", 1);
+    backward.reverse();
+    assert_eq!(forward, backward);
+}
+
+#[test]
+fn a_clamped_macromodel_with_high_loop_gain_is_biased() {
+    for (input, load) in [(1., "10k"), (-3., "10k"), (0.01, "2k")] {
+        let deck = TL07X
+            .replace("VI in 0 1", &format!("VI in 0 {input}"))
+            .replace("RL out 0 10k", &format!("RL out 0 {load}"));
+        let circuit = parse_netlist(&deck).unwrap();
+        let nodes = DCAnalysis::new().run(&circuit).unwrap();
+        let error = voltage(&circuit, &nodes, "out") - input;
+        assert!(error.abs() < 2e-4, "{input} {load}: {error:e}");
+    }
+}
+
+#[test]
+fn a_transient_starts_from_the_recovered_bias() {
+    let deck = FOLLOWER.replace("VP ip 0 2.5", "VP ip 0 PULSE(2 2.1 1u 10n 10n 5u 20u)");
+    let circuit = parse_netlist(&deck).unwrap();
+    let trace = TransientAnalysis::new(4e-6, 1e-8)
+        .run_window_with_startup(&circuit, 0., None, TransientStartup::OperatingPoint)
+        .unwrap();
+    check_follower(&circuit, &trace.voltages[0], 2.);
+    let last = trace.voltages.last().unwrap();
+    assert!((voltage(&circuit, last, "o") - 2.1).abs() < 1e-3);
+}
+
+#[test]
+fn a_reduced_iteration_budget_disables_recovery() {
+    let circuit = parse_netlist(FOLLOWER).unwrap();
+    let mut dc = DCAnalysis::new();
+    dc.newton.max_iterations -= 1;
+    assert!(matches!(
+        dc.run(&circuit),
+        Err(SpicError::ConvergenceFailed { iterations: 199 })
+    ));
+}
+
+#[test]
+fn a_failure_names_the_node_its_elements_and_the_reach_of_each_method() {
+    let circuit = parse_netlist(OPEN_BASE).unwrap();
+    assert!(matches!(
+        DCAnalysis::new().run(&circuit),
+        Err(SpicError::ConvergenceFailed { iterations: 200 })
+    ));
+    let report = convergence_failure(&circuit).unwrap();
+    // Rounding decides which node of the diverging solve moved most.
+    assert!(
+        [
+            ("a", "R1, R2"),
+            ("c", "R2, R3"),
+            ("b", "R3, Q1"),
+            ("e", "Q1, Ie")
+        ]
+        .iter()
+        .any(|(node, elements)| {
+            report.contains(&format!("V({node}) still changed by"))
+                && report.contains(&format!("Connected elements: {elements}."))
+        }),
+        "{report}"
+    );
+    for part in [
+        "Shunt stepping",
+        "source stepping",
+        "A solution with V(e) = -2.0e8 V was refused",
+    ] {
+        assert!(report.contains(part), "{report}");
+    }
+    assert_eq!(convergence_failure(&circuit), Some(report));
+
+    // Nothing to explain for a bias that exists or a topology error.
+    for deck in [FOLLOWER, "V1 a 0 1\nV2 a 0 2\nR1 a 0 1\n"] {
+        assert_eq!(convergence_failure(&parse_netlist(deck).unwrap()), None);
+    }
+}
+
+#[test]
+fn a_high_voltage_rail_does_not_block_recovery() {
+    let follower = FOLLOWER.replace("IB b 0 20u", "RB b 0 204k");
+    assert_ne!(follower, FOLLOWER);
+    for (rail, volts) in [
+        ("Vhv hv 0 2000\nRhv hv 0 1meg\n", 2000.),
+        // A controlled source beyond all supplies does not lean on the shunts.
+        ("E1 hv 0 ip 0 1000\nRhv hv 0 1meg\n", 2500.),
+        // The midpoint of an unloaded divider does, but stays within its supply.
+        ("Vhv hv 0 3300\nRU hv m 1T\nRM m 0 1T\n", 3300.),
+    ] {
+        let circuit = parse_netlist(&format!("{follower}{rail}")).unwrap();
+        let nodes = DCAnalysis::new().run(&circuit).unwrap();
+        assert!((voltage(&circuit, &nodes, "hv") - volts).abs() < 1e-6 * volts);
+        assert!(
+            (voltage(&circuit, &nodes, "o") - 2.5).abs() < 1e-5,
+            "{rail}"
+        );
+        if volts == 3300. {
+            // Two 1 pS branches and the 1 pS node shunt share the current.
+            assert!((voltage(&circuit, &nodes, "m") - 1100.).abs() < 1e-3);
+        }
+    }
+}
+
+#[test]
+fn a_bias_that_only_the_node_shunts_support_is_refused() {
+    let follower = FOLLOWER.replace("IB b 0 20u", "RB b 0 204k");
+    // The switch opens only after the search, when it settles.
+    let opened = "Iload 0 k 1m\nSk k 0 cc 0 MS ON\nVc cc 0 0\n.model MS SW(RON=1 VT=1 VH=.5)\n";
+    for (deck, node) in [
+        // An unrelated load must not hide the missing path.
+        (format!("{OPEN_BASE}IL 0 x 1\nRL x 0 1\n"), "V(e)"),
+        (format!("{follower}{opened}"), "V(k)"),
+        (format!("{follower}G1 0 k ip 0 1m\n"), "V(k)"),
+    ] {
+        let circuit = parse_netlist(&deck).unwrap();
+        assert!(matches!(
+            DCAnalysis::new().run(&circuit),
+            Err(SpicError::ConvergenceFailed { .. })
+        ));
+        let report = convergence_failure(&circuit).unwrap();
+        let refused = format!("A solution with {node} = ");
+        assert!(report.contains(&refused), "{report}");
+    }
+}
+
+#[test]
+fn a_failure_after_a_switch_opened_describes_the_open_circuit() {
+    // The closed switch grounds e. Its control then opens it.
+    let tail = "S1 e 0 s 0 SS ON\nVs s 0 0\n.model SS SW(RON=1 ROFF=1T VT=1 VH=.5)\n";
+    let report =
+        |deck: &str| convergence_failure(&parse_netlist(deck).unwrap()).unwrap_or_default();
+    let settled = report(&format!("{OPEN_BASE}{tail}"));
+    for part in [
+        "after switches with hysteresis changed state",
+        "A solution with V(e) = -1.7e8 V was refused",
+    ] {
+        assert!(settled.contains(part), "{settled}");
+    }
+    // With the switch closed the ordinary solve converges. Its last change
+    // is below the voltage tolerance.
+    let (_, change) = settled.split_once("still changed by ").unwrap();
+    let change: f64 = change.split_once(' ').unwrap().0.parse().unwrap();
+    assert!(change > 1e-3, "{settled}");
+}
+
+#[test]
+fn recovery_continues_in_the_states_that_switches_settle_in() {
+    // S1 bypasses the follower's output stage until its control opens it.
+    let follower = FOLLOWER.replace("IB b 0 20u", "RB b 0 204k");
+    let tail = "S1 o 0 s 0 SS ON\nVs s 0 0\n.model SS SW(RON=1 ROFF=1T VT=1 VH=.5)\n";
+    let circuit = parse_netlist(&format!("{follower}{tail}")).unwrap();
+    let nodes = DCAnalysis::new().run(&circuit).unwrap();
+    assert!((voltage(&circuit, &nodes, "o") - 2.5).abs() < 1e-5);
+}
+
+#[test]
+fn a_transient_start_recovers_from_a_singular_iteration() {
+    // The first matrix is solvable, a later linearization is singular.
+    let deck = "VCC vcc 0 5\nVIN vin 0 1\nJ2 vcc vin n2 jp\nJ6 0 n1 n2 jp\n\
+                .model jp PJF(VTO=-2 BETA=1m LAMBDA=.01 IS=1e-14)\n";
+    let circuit = parse_netlist(deck).unwrap();
+    let bias = DCAnalysis::new().run(&circuit).unwrap();
+    let trace = TransientAnalysis::new(1e-9, 1e-9)
+        .run_window_with_startup(&circuit, 0., None, TransientStartup::OperatingPoint)
+        .unwrap();
+    for name in ["n1", "n2"] {
+        let difference =
+            voltage(&circuit, &trace.voltages[0], name) - voltage(&circuit, &bias, name);
+        assert!(difference.abs() < 1e-6, "{name}: {difference:e}");
+    }
+}
+
+#[test]
+fn source_stepping_stays_within_the_full_drive() {
+    // The last switch closes just below full drive and leaves no solution there.
+    for threshold in [4.9, 4.999] {
+        let deck = format!(
+            "VCC vcc 0 5\nR1 vcc o 1k\nS1 o a o 0 S1\nS2 a b 0 vcc S2\nS3 b 0 vcc 0 S3\n\
+             .model S1 SW(RON=1 ROFF=1G VT=1)\n.model S2 SW(RON=1 ROFF=1G VT=-5.1)\n\
+             .model S3 SW(RON=1 ROFF=1G VT={threshold})\n"
+        );
+        let report = convergence_failure(&parse_netlist(&deck).unwrap()).unwrap();
+        let (_, reach) = report.split_once("source stepping up to ").unwrap();
+        let percent: f64 = reach.split_once('%').unwrap().0.parse().unwrap();
+        let expected = 20. * threshold - 1.0..20. * threshold;
+        assert!(expected.contains(&percent), "{report}");
+    }
+}
+
+#[test]
+fn a_failure_reports_switches_that_oscillate_at_a_solved_bias() {
+    // The switch closes above 3 V and opens below 1 V, but sees 5 V when
+    // open and 5 mV when closed.
+    let deck = format!(
+        "{FOLLOWER}\nVr r 0 5\nRr r q 1k\nS1 q 0 q 0 SS\n\
+         .model SS SW(RON=1 ROFF=1T VT=2 VH=1)\n"
+    );
+    let report = convergence_failure(&parse_netlist(&deck).unwrap()).unwrap();
+    let reason = "Switches with hysteresis do not settle at a solved bias";
+    assert!(report.contains(reason), "{report}");
+}
+
+#[test]
+fn a_failure_does_not_blame_switches_that_would_settle() {
+    // The switch of X1 opens and releases its follower. The one of X2 then
+    // opens too. Each follower needs its own search, which is one too many.
+    let follower = FOLLOWER.replace("IB b 0 20u", "RB b 0 204k");
+    let deck = |state: &str| {
+        format!(
+            "* releases\nX1 o 0 cell\nX2 o2 z cell\nVz h 0 5\nEz z 0 h o 1\n.subckt cell o c\n\
+             {follower}\nS1 o 0 c 0 SS {state}\n.model SS SW(RON=1 ROFF=1T VT=3.5 VH=.5)\n.ends\n"
+        )
+    };
+    let settled = parse_netlist(&deck("")).unwrap();
+    let nodes = DCAnalysis::new().run(&settled).unwrap();
+    assert!((voltage(&settled, &nodes, "o2") - 2.5).abs() < 1e-5);
+    let report = convergence_failure(&parse_netlist(&deck("ON")).unwrap()).unwrap();
+    let reason = "moved from a solved bias to states in which the ordinary solve failed";
+    assert!(report.contains(reason), "{report}");
+    assert!(!report.contains("do not settle"), "{report}");
+}
