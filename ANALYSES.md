@@ -1965,8 +1965,8 @@ title. Start any other title with `*` or `.TITLE`, or it can read as a card.
 Numbers accept the suffixes `T`, `G`, `Meg`, `k`, `mil`, `m`, `u`, `n`, `p` and `f` in any
 case. [`mil`](spice-core/tests/integration_number_suffixes.rs) is 25.4 µm. ngspice 44.2
 reads it the same way on device and `.MODEL` cards and in the expressions of B, E and G
-sources. In the braces or quotes of other cards, on `.PARAM` cards, and for the parameters of `.SUBCKT` and X cards it takes
-`2mil` as 2e-3. `10milliohm` is 254 µΩ in both.
+sources. In the braces or quotes of other cards, on `.PARAM` cards, and for the parameters
+of `.SUBCKT` and X cards it takes `2mil` as 2e-3. `10milliohm` is 254 µΩ in both.
 Other letters after a number are a unit without effect, so `1kohm` is 1000. ngspice reads the
 suffix `a` as 1e-18, so `5A` is not five ampere there. Strict import refuses it.
 Compatibility import ignores it.
@@ -1986,7 +1986,8 @@ strict import asks for parentheses:
 - `2*-3^2` gives 18 in ngspice parameters and −18 in its B sources. Compatibility import
   gives the same results. With a name, brackets or a call, as in `2*-x^2`, ngspice
   parameters give `2/x^2` and compatibility import still squares `-x`.
-- `--2^2` gives −4 in ngspice parameters and 4 in compatibility import.
+- `--2^2` gives −4 in ngspice parameters and 4 in compatibility import. `+-2^2` gives 4 in
+  ngspice parameters and −4 in compatibility import.
 
 Strict import accepts the last two forms only on a B card.
 A negative base with an odd whole exponent keeps its sign: `(-2)^3` is −8, but 8 in ngspice.

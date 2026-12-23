@@ -69,6 +69,8 @@ fn a_sign_after_an_operator_follows_ngspice() {
         ("2*-3^2", 18., -18.),
         ("1+-2^2", 5., -3.),
         ("1--2^2", -3., 5.),
+        ("18/-3^2", 2., -2.),
+        ("--2^2", 4., 4.),
     ] {
         let deck = parameter(&format!("{{{expression}}}"));
         let actual = value(SimulationSession::from_netlist(&deck));
@@ -88,6 +90,17 @@ fn a_sign_after_an_operator_follows_ngspice() {
             let actual = value(session);
             assert!((actual - behavioral).abs() < 1e-7, "{expression}: {actual}");
         }
+    }
+}
+
+#[test]
+fn strict_import_checks_the_signs_on_device_cards() {
+    // ngspice gives 5/9 V for the first card.
+    for card in ["V1 a 0 {5*-x^2}", "V1 a 0 DC '1+-x^2'", "I1 0 a {5*-x^2}"] {
+        let deck = format!("* t\n.param x=3\n{card}\nR1 a 0 1k\n.op\n");
+        let error = SimulationSession::from_netlist_strict(&deck, "t.cir").err();
+        let error = error.expect(card).to_string();
+        assert!(error.contains("t.cir:3: unclear power '-x^2'"), "{error}");
     }
 }
 
