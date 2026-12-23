@@ -118,9 +118,7 @@ fn a_dense_smooth_ramp_does_not_need_additional_substeps() {
     circuit.add_element(Box::new(drive));
     circuit.add_element(Box::new(Capacitor::new("C1", out, 0, 1.)));
     let result = TransientAnalysis::new(1., step).run(&circuit).unwrap();
-    // Only the first corners take a few short steps.
-    let steps = result.time_points.len();
-    assert!((1025..1050).contains(&steps), "{steps}");
+    assert_eq!(result.time_points.len(), 1025);
     let end = result.voltages.last().unwrap()[0];
     assert!((end / 5e-7 - 1.).abs() < 1e-6, "{end}");
 }

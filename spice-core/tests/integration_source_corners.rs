@@ -451,8 +451,9 @@ fn small_noise_on_a_supply_does_not_leave_a_ringing_current() {
                 sample.current
             );
         }
-        // The first ramp and the plateau after it take about 9400 steps.
-        assert!(counts.accepted < 10200, "{method:?}: {counts:?}");
+        // The first ramp and the plateau after it take about 9400 steps, each
+        // corner about nine more.
+        assert!(counts.accepted < 13200, "{method:?}: {counts:?}");
     }
 }
 
@@ -555,10 +556,10 @@ fn a_fixed_grid_gets_no_step_of_another_length() {
 #[test]
 fn each_corner_counts_its_private_solves() {
     for (points, solves) in [
-        // Two solves on the short step and on two more.
+        // Two solves on each of three short steps.
         ("0 0 1u 0 2u 1", 6),
         // The step after a jump is a whole Euler step without an estimate.
-        ("0 0 1u 0 1u 1 2u 1", 2),
+        ("0 0 1u 0 1u 1 2u 1", 4),
         ("0 0 2u 1", 0),
     ] {
         let circuit = parse_netlist(&format!("V1 a 0 PWL({points})\nC1 a 0 1n\n")).unwrap();

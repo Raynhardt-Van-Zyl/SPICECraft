@@ -681,28 +681,25 @@ impl TransientAnalysis {
         let latches = Latches::of(circuit);
         // Estimate the rates again on this many steps after a source corner.
         // A very fast mode settles during the first one, which leaves its
-        // impulse in the rates of that step.
-        const CORNER_STEPS: usize = 2;
+        // impulse in the rates of that step. Each one more divides the rest
+        // by the ratio of the step to the time constant.
+        const CORNER_STEPS: usize = 3;
         const CORNER_FRACTION: f64 = 0.1;
         const EDGE_FRACTION: f64 = 0.01;
-        // The estimates replace the currents of the last sample. A trapezoidal
-        // step from that sample keeps the exact charge, so estimate only for
-        // steps that are short compared with the edge.
-        const ESTIMATE_FRACTION: f64 = 0.05;
-        // Corners in a row at which a source counts as densely sampled.
-        const DENSE_CORNERS: usize = 8;
+        // The steps after them grow by this factor and need no estimate. The
+        // trapezoidal formula keeps the charge. One step is close to every time
+        // constant between the first step and the usual one, so that no mode is
+        // left to alternate.
+        const CORNER_GROWTH: f64 = 2.0;
+        // Runs with more corners keep their steps, which could exceed the step
+        // limit otherwise.
+        const MAX_CORNERS: usize = MAX_STEPS / 100;
+        let follows_corners = events.reactive && events.breakpoints.len() <= MAX_CORNERS;
         let mut corner = 0;
-        // Length of the segment before a corner that the next step leaves, and
-        // whether the slope of a source limited the last step.
-        let mut left_segment: Option<(f64, bool)> = None;
-        // Number of corners in a row that follow a segment of about one step.
-        let mut short_segments = 0;
-        // Longest step after the last corner that uses estimated currents.
-        let mut estimate_limit = f64::INFINITY;
-        // End and length of a step that is split after a corner, and how often
-        // to repeat its short first part.
-        let mut split = None;
-        let mut second_part = None;
+        // Length of the segment before a corner that the next step leaves.
+        let mut left_segment = None;
+        // Length to which the steps after a corner grow back.
+        let mut regrowth = None;
         while t < self.stop_time {
             if counts.accepted >= MAX_STEPS {
                 return Err(SpicError::Analysis(format!(
@@ -714,7 +711,6 @@ impl TransientAnalysis {
             // would grow retries and could send them straight back to a failed edge.
             dt = dt.min(events.sines.at(t));
             let mut step_limit = events.bounded.at(t);
-            let is_steep = step_limit.is_finite();
             if let Some(limit) = events.take_restart(t) {
                 // The accepted derivative at a jump belongs to its left
                 // limit. Restart with Euler on the right without resetting
@@ -729,38 +725,20 @@ impl TransientAnalysis {
             // it closely, so that an integral over the samples loses little of
             // the step. Keep fixed grids and the short steps after a switch or
             // a passive start. No step resolves the impulse of an ideal jump.
-            if let Some((segment, was_steep)) = left_segment.take() {
-                let gap = event.map_or(f64::INFINITY, |event| event - t);
-                let edge = segment.min(gap);
+            if let Some(segment) = left_segment.take() {
+                let edge = event.map_or(segment, |event| (event - t).min(segment));
                 let end = event.map_or(t + dt, |event| event.min(t + dt));
                 let short = ((end - t) * CORNER_FRACTION)
                     .min(edge * EDGE_FRACTION)
                     .max(t.next_up() - t);
-                // Small changes between many points about one step apart describe a
-                // smooth waveform. The errors of its samples cancel.
-                short_segments = if segment <= 2.0 * dt {
-                    short_segments + 1
-                } else {
-                    0
-                };
-                let is_dense =
-                    !(was_steep || is_steep) && short_segments >= DENSE_CORNERS && gap <= 2.0 * dt;
-                estimate_limit = f64::INFINITY;
                 if controller.grow_factor > 1.0
                     && step_ceiling > controller.min_timestep
                     && state.integration.previous_step.is_some()
                     && restart.is_none()
-                    && !is_dense
-                    && 4.0 * short < end - t
+                    && CORNER_GROWTH * short < end - t
                 {
-                    // The impulse of a very fast mode would stay in the last
-                    // short sample if the rest gets no estimate.
-                    estimate_limit = edge * ESTIMATE_FRACTION;
-                    let is_long = end - t > estimate_limit;
-                    let repeats = if is_long { 2 } else { 0 };
-                    split = Some((end, end - t, repeats));
+                    regrowth = Some(dt);
                     dt = short;
-                    corner += 1 + repeats;
                 }
             }
             let jump = events.jumps.next_breakpoint(t);
@@ -803,12 +781,10 @@ impl TransientAnalysis {
             }
 
             state.integration.damp_initial_discharge(step_dt);
-            let leaves_corner = corner > 0
+            if corner > 0
                 && state.integration.previous_step.is_some()
-                && self.method != IntegrationMethod::BackwardEuler;
-            if leaves_corner && step_dt > estimate_limit {
-                state.integration.leave_corner();
-            } else if leaves_corner {
+                && self.method != IntegrationMethod::BackwardEuler
+            {
                 let mut probe = |fraction: f64| {
                     counts.corner_solves += 1;
                     let step = step_dt * fraction;
@@ -940,30 +916,29 @@ impl TransientAnalysis {
                     } else {
                         clamp_step(suggested)
                     };
-                    // Complete a split step, which keeps the grid, and go on
-                    // with its length. Do not hide a failure or a request for
-                    // shorter steps.
-                    let accurate = suggested >= step_dt;
-                    if let Some(whole) = second_part.take() {
-                        if accurate {
-                            dt = dt.max(clamp_step(whole));
-                        }
-                    }
-                    if let Some((end, whole, repeats)) = split.take() {
-                        if repeats > 0 {
-                            dt = step_dt;
-                            split = Some((end, whole, repeats - 1));
-                        } else if accurate {
-                            dt = end - t_next;
-                            roundoff = 0.0;
-                            second_part = Some(whole);
+                    // Grow back to the step before the corner. From the smallest
+                    // step on, a request for shorter steps comes first.
+                    if let Some(whole) = regrowth.take() {
+                        let grown = if corner > 1 {
+                            step_dt
+                        } else {
+                            CORNER_GROWTH * step_dt
+                        };
+                        if step_dt < controller.min_timestep || suggested >= step_dt {
+                            if grown < whole {
+                                dt = grown;
+                                regrowth = Some(whole);
+                            } else {
+                                dt = dt.max(clamp_step(whole));
+                            }
                         }
                     }
                     // Step growth on a flat plateau says nothing about the
                     // slope on the other side of a source corner. Resume at
                     // most at the initial step without growing a shorter retry.
-                    corner = if events.reactive && event == Some(t_next) {
-                        left_segment = Some((t_next - previous_event, is_steep));
+                    corner = if follows_corners && event == Some(t_next) {
+                        left_segment = Some(t_next - previous_event);
+                        regrowth = None;
                         CORNER_STEPS
                     } else {
                         corner.saturating_sub(1)
@@ -975,6 +950,9 @@ impl TransientAnalysis {
                     retries = 0;
                     t = t_next;
                     let edge = events.switch_bracket.take_if(|edge| edge.end == t);
+                    if switched {
+                        regrowth = None;
+                    }
                     if switched && !events.reactive {
                         // Nothing decays after the edge without storage.
                         // Resume at the step that first crossed it.

@@ -126,11 +126,7 @@ impl IntegrationHistory {
                 sample.conjugate = at_corner(near, far);
             }
         }
-        self.leave_corner();
-    }
-
-    /// Use the trapezoidal formula for the next step, also in a Gear run.
-    pub fn leave_corner(&mut self) {
+        // Use the trapezoidal formula for the next step, also in a Gear run.
         self.corner = true;
     }
 
