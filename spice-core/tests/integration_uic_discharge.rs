@@ -189,3 +189,17 @@ fn only_a_forced_diffusion_charge_limits_the_step() {
         assert!(samples < 200, "{samples}\n{deck}");
     }
 }
+
+#[test]
+fn a_step_that_cannot_shrink_is_retried_with_backward_euler() {
+    // The trapezoidal rule finds no solution for some steps at the minimum
+    // timestep. The output settles at 0 V through Rl.
+    let deck = "V1 a 0 1.8\nC1 a b 10.6p\nD1 b p D\nD2 0 b D\nC2 p 0 7.7n IC=0\n\
+                Rl p 0 608\n.model D D(IS=1u N=1.8 TT=14.7n CJO=2p)\n";
+    let analysis = TransientAnalysis::new(100e-6, 1e-6);
+    let output = trace(deck, analysis, Some(200e-9), "p");
+    let peak = output.iter().fold(0_f64, |peak, v| peak.max(*v));
+    // C1 brings 1.8 V x 10.6 pF to C2, plus the charge stored in D1.
+    assert!((2.4e-3..0.1).contains(&peak), "{peak}");
+    assert!(output.last().unwrap().abs() < 1e-6);
+}

@@ -85,6 +85,16 @@ impl IntegrationHistory {
         self.damped = self.initial_discharge_rate() * dt > COARSE;
     }
 
+    /// Restart with backward Euler while a forced junction discharges.
+    /// Return false if there is nothing to restart.
+    pub fn restart_initial_discharge(&mut self) -> bool {
+        let discharges = self.initial_discharge_rate() > 0.0;
+        if discharges {
+            self.previous_step = None;
+        }
+        discharges
+    }
+
     /// Largest relative rate of change in 1/s.
     fn initial_discharge_rate(&self) -> f64 {
         let Some(h) = self.previous_step else {

@@ -890,8 +890,14 @@ impl TransientAnalysis {
                     state.time = t;
                     // Shrink the actual attempted interval, including steps
                     // clipped to a source breakpoint or the requested stop time.
-                    let reduced = clamp_step(step_dt * controller.shrink_factor);
-                    if retries >= MAX_RETRIES || t + reduced >= t_next || t + reduced <= t {
+                    let mut reduced = clamp_step(step_dt * controller.shrink_factor);
+                    let mut stuck = t + reduced >= t_next;
+                    if stuck && state.integration.restart_initial_discharge() {
+                        // The step cannot shrink, so change the method.
+                        reduced = step_dt;
+                        stuck = false;
+                    }
+                    if retries >= MAX_RETRIES || stuck || t + reduced <= t {
                         return Err(SpicError::Solver(format!(
                             "transient solve failed at t={t_next:e} s (step {step_dt:e} s, {retries} retries): {e}"
                         )));
