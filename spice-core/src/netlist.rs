@@ -288,6 +288,24 @@ impl DiodeBreakdown {
     }
 }
 
+/// The threshold of a depletion-mode MOSFET. The device only reads its
+/// magnitude, so the channel would be off where it must conduct.
+pub(crate) fn ignored_threshold_sign(
+    kind: &str,
+    parameters: &HashMap<String, f64>,
+) -> Option<(&'static str, f64)> {
+    let sign = match kind.to_ascii_uppercase().as_str() {
+        "NMOS" => 1.,
+        "PMOS" => -1.,
+        _ => return None,
+    };
+    // Same priority as the model registry.
+    ["VTO", "VT0"]
+        .iter()
+        .find_map(|&key| Some((key, *parameters.get(key)?)))
+        .filter(|(_, value)| sign * value < 0.)
+}
+
 /// Half-width of a switch's hold band, zero without `VH` or `IH`.
 /// Shared by strict ingestion and typed assembly, like the diode breakdown.
 pub(crate) fn switch_hysteresis(

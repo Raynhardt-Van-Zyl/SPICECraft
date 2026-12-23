@@ -4,7 +4,10 @@ use super::{
     finite_value, parameter_names, ComponentPayload, EvalContext, Expr, NetlistDocument,
     NetlistParser,
 };
-use crate::{netlist::ModelSpec, SpicError};
+use crate::{
+    netlist::{ignored_threshold_sign, ModelSpec},
+    SpicError,
+};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, Default)]
@@ -100,6 +103,19 @@ impl ModelBindings {
                 )));
             }
             model.parameters.insert(key.clone(), value);
+        }
+        // The nominal model shows that the author expects enhancement mode.
+        for (model, nominal) in models.iter().zip(nominal) {
+            if ignored_threshold_sign(&nominal.kind, &nominal.parameters).is_some() {
+                continue;
+            }
+            if let Some((key, value)) = ignored_threshold_sign(&model.kind, &model.parameters) {
+                return Err(SpicError::Analysis(format!(
+                    "parameter sweep .MODEL '{}' {key}={value} makes the {} a depletion device, \
+                     which is not supported",
+                    model.name, model.kind
+                )));
+            }
         }
         Ok(Some(models))
     }

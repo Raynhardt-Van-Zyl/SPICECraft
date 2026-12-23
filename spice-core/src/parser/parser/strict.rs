@@ -553,7 +553,35 @@ impl Card<'_> {
                 return Err(self.error(format!("unsupported option '{option}' on '{name}'")));
             }
         }
-        self.validate_model(name, model, lookup(model), allowed)
+        self.validate_model(name, model, lookup(model), allowed)?;
+        if component == Mosfet {
+            self.validate_mosfet_options(name, &fields[index + 1..])?;
+        }
+        Ok(())
+    }
+
+    fn validate_mosfet_options(&self, name: &str, operands: &[&str]) -> Result<()> {
+        let option = NetlistParser::unsupported_mosfet_option(name, operands);
+        let Some(option) = option.map_err(|error| match error {
+            SpicError::Parse(message) => self.error(message),
+            other => other,
+        })?
+        else {
+            return Ok(());
+        };
+        // Report the line of the option even if a node has the same name.
+        let start = self.text.substr_range(operands[0]).map_or(0, |r| r.start);
+        let text = self.text[start..].to_ascii_uppercase();
+        let part = |c: char| c.is_alphanumeric() || c == '_';
+        let offset = text
+            .match_indices(&option)
+            .find(|(i, _)| {
+                // Skip a parameter with the same name, as in W={t} T=1.
+                !text[..*i].ends_with(|c| part(c) || "{+-*/^".contains(c))
+                    && !text[i + option.len()..].starts_with(part)
+            })
+            .map_or(0, |(i, _)| start + i);
+        Err(self.at(offset, format!("unsupported option '{option}' on '{name}'")))
     }
 
     fn validate_model(

@@ -715,6 +715,19 @@ In the [parallel MOSFET sweep](spice-core/examples/mosfet_parallel.cir),
 overdrive each channel draws 400 µA. With a 500 Ω load tied to 5 V, the
 output falls from 4.8 V at `M=1` to 4.2 V at `M=4`.
 
+An instance accepts `W`, `L`, `M`, `AD`, `AS`, `PD` and `PS`. Strict import
+refuses every other word on the card, such as `TEMP`, `OFF` or `IC`.
+Compatibility import ignores them.
+
+## MOSFET threshold
+
+The Level 1 model covers enhancement devices. `VTO` is zero or positive for an
+NMOS and zero or negative for a PMOS. The device equations use its magnitude,
+so they cannot describe a depletion device, which conducts at zero gate
+voltage. Strict import refuses the other sign and names the model line.
+Compatibility import still reads the magnitude. A parameter sweep that moves a
+valid threshold through zero is an error in both modes.
+
 ## MOSFET gate overlap
 
 The Level 1 model accepts three fixed gate overlap coefficients in F/m. All

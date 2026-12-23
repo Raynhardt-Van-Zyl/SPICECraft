@@ -68,7 +68,7 @@ The first letter of a card selects the device.
 | `D` | Diode | `D` with [charge](ANALYSES.md#diode-charge-and-reverse-recovery) and [breakdown](ANALYSES.md#reverse-diode-breakdown) |
 | `Q` | Bipolar transistor | `NPN` and `PNP`. No terminal resistances |
 | `J` | [JFET](ANALYSES.md#junction-field-effect-transistors) | `NJF` and `PJF`, level 1 only. No terminal resistances |
-| `M` | MOSFET with four terminals | `NMOS` and `PMOS`, level 1 only. No terminal resistances |
+| `M` | MOSFET with four terminals | `NMOS` and `PMOS`, level 1 only. No terminal resistances or [depletion devices](ANALYSES.md#mosfet-threshold) |
 | `S`, `W` | Switch controlled by a voltage or a current | `SW` and `CSW` with a [hold band](ANALYSES.md#switch-hysteresis) |
 | `X` | [Subcircuit](#subcircuits) call | Definition name after the nodes, then optional parameters |
 

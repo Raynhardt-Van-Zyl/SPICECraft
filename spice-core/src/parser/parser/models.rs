@@ -57,6 +57,21 @@ impl<'a> super::NetlistParser<'a> {
         Ok(values)
     }
 
+    /// The first word on a MOSFET card that is not part of its geometry.
+    pub(super) fn unsupported_mosfet_option(
+        name: &str,
+        operands: &[&str],
+    ) -> Result<Option<String>> {
+        let mut unsupported = None;
+        mosfet_options(name, operands, |key, _| {
+            if !is_mosfet_geometry(key) {
+                unsupported.get_or_insert_with(|| key.to_owned());
+            }
+            Ok(())
+        })?;
+        Ok(unsupported)
+    }
+
     /// Sweeps require every instance operand to have a known binding.
     pub(crate) fn mosfet_geometry(
         name: &str,
