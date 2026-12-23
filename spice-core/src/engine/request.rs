@@ -1,6 +1,7 @@
 use super::{ac_sweep_mode, ParameterSweepKind, SimulationSession, TransientMeasurementRequest};
 use crate::{
     analysis::{ACSweepMode, TransientAnalysis, TransientStartup, WindowType},
+    circuit::is_ground,
     netlist::{AnalysisSpec, DcSweepRange, DistortionSweep, VoltageNoiseSweep},
     parser::{AcSweep, NetlistParser},
 };
@@ -345,10 +346,14 @@ pub(super) fn sensitivity_request(line: &str) -> crate::Result<AnalysisRequest> 
         });
     }
     match NetlistParser::voltage_probe(&text) {
-        Some(("0", None | Some("0"), "")) => Err(invalid()),
-        Some((node, None | Some("0"), "")) => Ok(AnalysisRequest::Sensitivity {
-            output_node: node.to_owned(),
-        }),
+        Some((node, reference, "")) if reference.is_none_or(is_ground) => {
+            if is_ground(node) {
+                return Err(invalid());
+            }
+            Ok(AnalysisRequest::Sensitivity {
+                output_node: node.to_owned(),
+            })
+        }
         Some((positive, Some(negative), "")) => Ok(AnalysisRequest::DifferentialSensitivity {
             output_positive: positive.to_owned(),
             output_negative: negative.to_owned(),
