@@ -258,6 +258,8 @@ fn default_import_refuses_a_grouped_device_on_the_first_line() {
         ("Sbank (in,out) (c,d) SX", ".model SX SW\n"),
         ("S1 (in,out) (c,0) SX", ".model SX SW\n"),
         ("S1 in,out c,d SX", ".model SX SW\n"),
+        ("S1(in,out) (c,0) SX", ".model SX SW\n"),
+        ("D1(in,0) DX", ".model DX D\n"),
         ("W1 (in,out) V1 WX", ".model WX CSW\n"),
     ] {
         let deck = format!("{first}\n{model}{DIVIDER}");

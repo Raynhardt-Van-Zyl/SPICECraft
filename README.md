@@ -453,9 +453,9 @@ reads as 5 Ω between `in` and `series`.
 - The default mode guesses. It takes an unknown word or a missing or impossible value as
   a title. A diode, transistor or switch is also a title if its name has no number, none
   of its nodes is ground and its model is neither declared nor a type name such as `NPN`.
-  A line that names one of these but has grouped or missing nodes is an error, for example
-  `S1 (in,out) (c,0) SX`.
-  `Resistor in series 5` adds a resistor.
+  `Resistor in series 5` adds a resistor. A line too short for a card is a title too, even
+  if it names a model or ground. Unclear nodes in a longer line that names one of these are
+  an error, and so are grouped nodes, as in `S1 (in,out) (c,0) SX`.
 
 Start a continuation line with `+` to split a long model, source or directive.
 For example, the [turn-off deck](spice-core/examples/bjt_turnoff.cir) uses
