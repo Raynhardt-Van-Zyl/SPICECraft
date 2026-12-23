@@ -351,6 +351,8 @@ fn model_parameters<T>(
             "VAF" if bjt => Some("VA"),
             "VB" if bjt => Some("VAR"),
             "VAR" if bjt => Some("VB"),
+            "IK" if bjt => Some("IKF"),
+            "IKF" if bjt => Some("IK"),
             "TC" if resistor => Some("TC1"),
             "TC1" if resistor => Some("TC"),
             _ => None,

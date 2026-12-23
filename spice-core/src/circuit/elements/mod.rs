@@ -12,7 +12,9 @@ pub use controlled_sources::{CCCS, CCVS, VCCS, VCVS};
 pub use core::{Element, ElementCapabilities, ElementType, IS, N, VT};
 pub use magnetic::{MagneticCoreModel, MutualInductor, NonlinearMagneticCore};
 pub use passive::{Capacitor, Inductor, Resistor};
-pub(crate) use semiconductor::{junction_capacitors, JunctionBranch};
+pub(crate) use semiconductor::{
+    junction_capacitors, BaseCharge, Bipolar, GummelPoon, JunctionBranch,
+};
 pub use semiconductor::{
     BJTModel, BJTPolarity, BSIM3Model, BSIM3Params, Diode, JFETModel, JFETPolarity, Mosfet,
     MosfetModel, MosfetPolarity, VDMOSModel, BJT, BSIM3, FNOM, JFET, VDMOS,
@@ -32,7 +34,7 @@ pub(crate) fn uses_nonlinear_bias(element: &dyn Element) -> bool {
     device.is::<Diode>()
         || device.is::<Mosfet>()
         || device.is::<JFET>()
-        || device.is::<BJT>()
+        || Bipolar::of(element).is_some()
         || device.is::<super::CurrentControlledSwitch>()
         || device.is::<super::VoltageControlledSwitch>()
         || device.is::<super::HystereticSwitch>()

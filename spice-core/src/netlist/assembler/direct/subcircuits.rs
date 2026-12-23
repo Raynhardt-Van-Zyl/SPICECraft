@@ -1,7 +1,7 @@
 use super::super::{behavioral::BehavioralSignal, models::ModelRegistry};
 use crate::{
     circuit::{
-        elements::{Mosfet, BJT, CCCS, CCVS, VCCS, VCVS},
+        elements::{Mosfet, CCCS, CCVS, VCCS, VCVS},
         Circuit,
     },
     netlist::{
@@ -256,11 +256,9 @@ impl SubcircuitAssembler<'_, '_> {
         } else {
             ("0", fields[4])
         };
-        let [collector, base, emitter, substrate] =
-            self.bind_nodes(scope, [fields[1], fields[2], fields[3], substrate]);
-        let mut bjt = BJT::new(name, collector, base, emitter, substrate);
-        bjt.model = self.model_registry.bjt_model(model_name)?;
-        self.circuit.add_element(Box::new(bjt));
+        let nodes = self.bind_nodes(scope, [fields[1], fields[2], fields[3], substrate]);
+        let bjt = self.model_registry.bipolar(name, nodes, Some(model_name))?;
+        self.circuit.add_element(bjt);
         Ok(())
     }
 

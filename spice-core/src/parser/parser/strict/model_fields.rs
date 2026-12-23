@@ -37,7 +37,7 @@ pub(super) fn validate_fields(
             &[
                 "IS", "JS", "BF", "BETA", "BR", "VJE", "PE", "VJC", "PC", "MJE", "ME", "MJC", "MC",
                 "FC", "CJE", "CJC", "TF", "TR", "VAF", "VA", "VAR", "VB", "TNOM", "EG", "XTI",
-                "XTB",
+                "XTB", "IKF", "IK", "IKR", "ISE", "NE", "ISC", "NC",
             ],
             &[("C2", 0.), ("C4", 0.)],
         ),
@@ -113,7 +113,7 @@ mod tests {
             ("d", "IS N RS cjo VJ M FC TT TNOM EG XTI BV"),
             ("Diode", "JS CJ0 PB MJ VT bv IBV nBv"),
             ("NPN", "BF BR CJE CJC VJE VJC MJE MJC TF TR VAF VAR XTB"),
-            ("pnp", "BETA PE PC ME MC VA VB"),
+            ("pnp", "BETA PE PC ME MC VA VB IKF ik IKR ISE Ne ISC NC"),
             ("nmos", "level Vt0 KP LD L W CGSO CGDO CGBO"),
             ("PmOs", "VTO IS JS CJ CJSW CBD CBS MJ MJSW PB"),
             ("njf", "level vto beta lambda cgs cgd"),
@@ -135,7 +135,7 @@ mod tests {
         for (kind, key) in [
             ("D", "TCV"),
             ("diode", "ibvl"),
-            ("NPN", "IKF"),
+            ("NPN", "ITF"),
             ("PNP", "RB"),
             ("PMOS", "TOX"),
             ("NMOS", "AD"),

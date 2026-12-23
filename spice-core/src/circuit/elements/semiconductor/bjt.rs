@@ -1,8 +1,12 @@
+mod base_charge;
 mod early;
+pub(crate) use base_charge::{BaseCharge, GummelPoon};
+use base_charge::{Knee, Modulation};
 use early::EarlyEffect;
 
 use super::depletion::JunctionCapacitance;
 use super::*;
+use crate::stamping::{ComplexEquationSystem, EquationSystem};
 use num_complex::Complex64;
 use std::any::Any;
 
@@ -90,6 +94,9 @@ struct JunctionParameters {
     is: f64,
     bf: f64,
     br: f64,
+    // Logarithm of the IS scale and the ratio applied to both betas.
+    is_exponent: f64,
+    beta_scale: f64,
 }
 
 /// Transport charge in one physical junction of the Ebers–Moll model.
@@ -100,6 +107,7 @@ pub(super) struct DiffusionCharge {
     is: f64,
     vt: f64,
     early: EarlyEffect,
+    knee: Knee,
     pub(super) collector: usize,
 }
 
@@ -108,13 +116,20 @@ impl DiffusionCharge {
     // displacement current flows from base to emitter, never to collector.
     pub(super) fn linearize(self, voltage: f64, vbc: f64, polarity: f64) -> (f64, f64, f64) {
         let normalized = polarity * voltage;
-        let (current, g) = BJT::junction_terms(normalized, self.is, self.vt);
+        let forward = BJT::junction_terms(normalized, self.is, self.vt);
+        let (current, g) = forward;
         let q = polarity * self.time * current;
-        let d = self.early.forward(normalized);
-        let factor = d.factor(voltage, vbc);
+        // Reverse bias leaves the charge unmodulated.
+        let d = if normalized > 0.0 {
+            let reverse = || BJT::junction_terms(polarity * vbc, self.is, self.vt);
+            self.knee
+                .modulation(self.early, [voltage, vbc], polarity, forward, reverse)
+        } else {
+            Modulation::default()
+        };
         (
-            q * factor,
-            (self.time * g).mul_add(factor, q * d.be),
+            q * d.factor,
+            (self.time * g).mul_add(d.factor, q * d.be),
             q * d.bc,
         )
     }
@@ -133,17 +148,22 @@ impl BJTModel {
                 is: self.is,
                 bf: self.bf,
                 br: self.br,
+                is_exponent: 0.0,
+                beta_scale: 1.0,
             };
         }
         let vt_nom = VT * (nominal / 300.15);
         let ratio = kelvin / nominal;
-        let is_scale = (self.xti * ratio.ln() + self.eg * (vt_nom.recip() - vt.recip())).exp();
+        let is_exponent = self.xti * ratio.ln() + self.eg * (vt_nom.recip() - vt.recip());
+        let is_scale = is_exponent.exp();
         let beta_scale = ratio.powf(self.xtb);
         JunctionParameters {
             vt,
             is: self.is * is_scale,
             bf: self.bf * beta_scale,
             br: self.br * beta_scale,
+            is_exponent,
+            beta_scale,
         }
     }
 
@@ -165,7 +185,7 @@ impl BJTModel {
     }
 
     pub(crate) fn valid_temperature_model(&self) -> bool {
-        let JunctionParameters { vt, is, bf, br } = self.junction_parameters();
+        let JunctionParameters { vt, is, bf, br, .. } = self.junction_parameters();
         self.tnom.is_finite()
             && self.tnom > -273.15
             && self.eg.is_finite()
@@ -191,107 +211,111 @@ impl BJTModel {
     }
 }
 
-impl BJT {
+/// Either bipolar element with its optional base charge parameters.
+#[derive(Clone, Copy)]
+pub(crate) struct Bipolar<'a> {
+    pub device: &'a BJT,
+    base: Option<&'a BaseCharge>,
+}
+
+impl<'a> From<&'a BJT> for Bipolar<'a> {
+    fn from(device: &'a BJT) -> Self {
+        Self { device, base: None }
+    }
+}
+
+impl<'a> Bipolar<'a> {
+    pub fn of(element: &'a dyn Element) -> Option<Self> {
+        let element = element.as_any();
+        element
+            .downcast_ref::<BJT>()
+            .map(Self::from)
+            .or_else(|| element.downcast_ref::<GummelPoon>().map(Self::from))
+    }
+
+    /// Knee currents and leakage have no distortion model.
+    pub fn plain(self) -> Option<&'a BJT> {
+        self.base.is_none().then_some(self.device)
+    }
+
+    pub fn valid_temperature_model(self) -> bool {
+        let model = &self.device.model;
+        model.valid_temperature_model()
+            && self
+                .base
+                .is_none_or(|base| base.valid(&model.junction_parameters()))
+    }
+
+    fn knee(self) -> Knee {
+        self.base.map_or_else(Knee::default, BaseCharge::knee)
+    }
+
     /// Signed terminal voltages Vb - Ve and Vb - Vc apply to both polarities.
-    pub(crate) fn junction_capacitors(&self, id: usize) -> [JunctionBranch; 2] {
-        let [be, bc] = self.model.depletion_capacitances(self.polarity_factor());
+    pub fn junction_capacitors(self, id: usize) -> [JunctionBranch; 2] {
+        let BJT {
+            model,
+            node_c,
+            node_b,
+            node_e,
+            ..
+        } = self.device;
+        let [be, bc] = model.depletion_capacitances(self.device.polarity_factor());
         let mut branches = [
-            JunctionBranch::new(CapacitorKey::BaseEmitter(id), self.node_b, self.node_e, be),
-            JunctionBranch::new(
-                CapacitorKey::BaseCollector(id),
-                self.node_b,
-                self.node_c,
-                bc,
-            ),
+            JunctionBranch::new(CapacitorKey::BaseEmitter(id), *node_b, *node_e, be),
+            JunctionBranch::new(CapacitorKey::BaseCollector(id), *node_b, *node_c, bc),
         ];
-        if self.model.tf != 0.0 || self.model.tr != 0.0 {
-            let JunctionParameters { is, vt, .. } = self.model.junction_parameters();
-            let diffusion = |time, early| {
+        if model.tf != 0.0 || model.tr != 0.0 {
+            let JunctionParameters { is, vt, .. } = model.junction_parameters();
+            let diffusion = |time, early, knee| {
                 (time != 0.0).then_some(DiffusionCharge {
                     time,
                     is,
                     vt,
                     early,
-                    collector: self.node_c,
+                    knee,
+                    collector: *node_c,
                 })
             };
-            branches[0].set_diffusion(diffusion(self.model.tf, self.early()));
-            branches[1].set_diffusion(diffusion(self.model.tr, EarlyEffect::default()));
+            branches[0].set_diffusion(diffusion(model.tf, self.device.early(), self.knee()));
+            branches[1].set_diffusion(diffusion(model.tr, EarlyEffect::default(), Knee::default()));
         }
         branches
     }
 
-    pub fn new(
-        name: impl Into<String>,
-        node_c: usize,
-        node_b: usize,
-        node_e: usize,
-        node_sub: usize,
-    ) -> Self {
-        Self {
-            name: name.into(),
-            node_c,
-            node_b,
-            node_e,
-            node_sub,
-            model: BJTModel::default(),
-        }
-    }
-
-    /// Collector, base and emitter currents flowing into the device, followed
-    /// by dIc/dVbe at fixed Vbc and dIc/dVc at fixed Vb and Ve, in siemens.
-    /// Voltages use physical terminal signs for both NPN and PNP devices.
-    pub fn ebers_moll(&self, vbe: f64, vbc: f64) -> (f64, f64, f64, f64, f64) {
-        let ([ic, ib, ie], jacobian) = self.linearize(vbe, vbc);
-        (ic, ib, ie, -jacobian[0][2], jacobian[0][0])
-    }
-
-    fn junction_terms(voltage: f64, scale: f64, vt: f64) -> (f64, f64) {
-        junction::current_and_slope(voltage, scale, vt)
-    }
-
-    pub(crate) fn limit_bias(&self, be: f64, bc: f64, old: Option<&BJTState>) -> (f64, f64) {
-        let sign = self.polarity_factor();
-        let JunctionParameters { is, vt, .. } = self.model.junction_parameters();
-        let limit =
-            |raw, previous| sign * junction::limit_forward(sign * raw, sign * previous, is, vt);
-        (
-            limit(be, old.map_or_else(|| self.default_vbe(), |q| q.vbe)),
-            limit(bc, old.map_or(0.0, |q| q.vbc)),
-        )
-    }
-
-    fn polarity_factor(&self) -> f64 {
-        match self.model.polarity {
-            BJTPolarity::Npn => 1.0,
-            BJTPolarity::Pnp => -1.0,
-        }
-    }
-
-    fn default_vbe(&self) -> f64 {
-        let JunctionParameters { is, vt, .. } = self.model.junction_parameters();
-        junction::initial_bias(is, vt) * self.polarity_factor()
-    }
-
     /// Evaluate currents and the DC Jacobian at the same bias. The Newton
     /// stamp needs both and can reuse the two junction exponentials.
-    fn linearize(&self, vbe: f64, vbc: f64) -> ([f64; 3], [[f64; 3]; 3]) {
-        let polarity = self.polarity_factor();
-        let early = self.early();
-        let factor = early.factor(vbe, vbc);
-        let JunctionParameters { vt, is, bf, br } = self.model.junction_parameters();
-        let (forward, gf) = Self::junction_terms(polarity * vbe, is, vt);
-        let (reverse, gr) = Self::junction_terms(polarity * vbc, is, vt);
+    fn linearize(self, vbe: f64, vbc: f64) -> ([f64; 3], [[f64; 3]; 3]) {
+        let polarity = self.device.polarity_factor();
+        let parameters = self.device.model.junction_parameters();
+        let JunctionParameters { vt, is, bf, br, .. } = parameters;
+        let (forward, gf) = BJT::junction_terms(polarity * vbe, is, vt);
+        let (reverse, gr) = BJT::junction_terms(polarity * vbc, is, vt);
+        let d = self.knee().modulation(
+            self.device.early(),
+            [vbe, vbc],
+            polarity,
+            (forward, gf),
+            || (reverse, gr),
+        );
         let transport = polarity * (forward - reverse);
-        let ibe = polarity * forward / bf;
-        let ibc = polarity * reverse / br;
-        let current = transport * factor;
+        let mut ibe = polarity * forward / bf;
+        let mut ibc = polarity * reverse / br;
+        let current = transport * d.factor;
+        let mut gbe = gf / bf;
+        let mut gbc = gr / br;
+        if let Some(base) = self.base {
+            let [be, bc] = base.leakage(&parameters);
+            let (current, slope) = BJT::junction_terms(polarity * vbe, be.0, be.1);
+            ibe += polarity * current;
+            gbe += slope;
+            let (current, slope) = BJT::junction_terms(polarity * vbc, bc.0, bc.1);
+            ibc += polarity * current;
+            gbc += slope;
+        }
         let currents = [current - ibc, ibe + ibc, -current - ibe];
 
-        let gbe = gf / bf;
-        let gbc = gr / br;
-        let gm_f = gf.mul_add(factor, transport * early.be);
-        let gm_r = gr.mul_add(factor, -transport * early.bc);
+        let gm_f = gf.mul_add(d.factor, transport * d.be);
+        let gm_r = gr.mul_add(d.factor, -transport * d.bc);
         let jacobian = [
             [gm_r + gbc, gm_f - gm_r - gbc, -gm_f],
             [-gbc, gbe + gbc, -gbe],
@@ -301,15 +325,14 @@ impl BJT {
     }
 
     /// Currents flowing into the collector, base and emitter, in amperes.
-    pub fn terminal_currents(&self, vbe: f64, vbc: f64) -> (f64, f64, f64) {
-        let ([ic, ib, ie], _) = self.linearize(vbe, vbc);
-        (ic, ib, ie)
+    pub fn terminal_currents(self, vbe: f64, vbc: f64) -> [f64; 3] {
+        self.linearize(vbe, vbc).0
     }
 
-    fn stamp_linearized(&self, eq: &mut crate::stamping::EquationSystem, vbe: f64, vbc: f64) {
+    fn stamp_linearized(self, eq: &mut EquationSystem, vbe: f64, vbc: f64) {
         let n = eq.num_nodes;
         let (currents, jacobian) = self.linearize(vbe, vbc);
-        let nodes = [self.node_c, self.node_b, self.node_e];
+        let nodes = self.nodes();
 
         let vb0 = vbe;
         let vc0 = vbe - vbc;
@@ -340,11 +363,142 @@ impl BJT {
 
     /// Physical BE, BC and signed BE-vs-BC charge derivatives at the
     /// accepted junction voltages, shared by ordinary and compiled AC.
-    pub(crate) fn ac_charge_slopes(&self, vbe: f64, vbc: f64) -> [f64; 3] {
+    pub(crate) fn ac_charge_slopes(self, vbe: f64, vbc: f64) -> [f64; 3] {
         let [be, bc] = self.junction_capacitors(0);
         let (_, cbe, cross) = be.linearize(vbe, vbc);
         let (_, cbc, _) = bc.linearize(vbc, 0.0);
         [cbe, cbc, cross]
+    }
+
+    fn stamp_small_signal(self, eq: &mut ComplexEquationSystem, vbe: f64, vbc: f64, omega: f64) {
+        let n = eq.num_nodes;
+        let (_, jacobian) = self.linearize(vbe, vbc);
+        let susceptances = BJT::ac_susceptances(self.ac_charge_slopes(vbe, vbc), omega);
+        let nodes = self.nodes();
+        for (row_pos, &row_node) in nodes.iter().enumerate() {
+            if row_node == 0 || row_node > n {
+                continue;
+            }
+
+            let row = row_node - 1;
+            for (col_pos, &col_node) in nodes.iter().enumerate() {
+                if col_node > 0 && col_node <= n {
+                    let y =
+                        Complex64::new(jacobian[row_pos][col_pos], susceptances[row_pos][col_pos]);
+                    eq.add_matrix(row, col_node - 1, y);
+                }
+            }
+        }
+    }
+
+    /// Collector, base and emitter nodes.
+    pub fn nodes(self) -> [usize; 3] {
+        [self.device.node_c, self.device.node_b, self.device.node_e]
+    }
+
+    fn bias(self, state: &ElementState, id: usize) -> (f64, f64) {
+        state
+            .bjt_state(id)
+            .map_or_else(|| (self.device.default_vbe(), 0.0), |q| (q.vbe, q.vbc))
+    }
+
+    fn stamp_step(
+        self,
+        eq: &mut EquationSystem,
+        dt: f64,
+        accepted: &ElementState,
+        bias: &ElementState,
+        id: usize,
+    ) {
+        let (vbe, vbc) = self.bias(bias, id);
+        self.stamp_linearized(eq, vbe, vbc);
+        for branch in self
+            .junction_capacitors(id)
+            .into_iter()
+            .filter(JunctionBranch::active)
+        {
+            let voltage = if branch.n == self.device.node_e {
+                vbe
+            } else {
+                vbc
+            };
+            branch.stamp(eq, dt, accepted, voltage, vbc);
+        }
+    }
+
+    fn stamp_euler(self, eq: &mut EquationSystem, dt: f64, state: &ElementState) {
+        let voltage = |node, default| state.node_voltages.get(&node).copied().unwrap_or(default);
+        let vc = voltage(self.device.node_c, 0.0);
+        let vb = voltage(self.device.node_b, self.device.default_vbe());
+        let ve = voltage(self.device.node_e, 0.0);
+        self.stamp_linearized(eq, vb - ve, vb - vc);
+        for branch in self
+            .junction_capacitors(0)
+            .into_iter()
+            .filter(JunctionBranch::active)
+        {
+            branch.stamp_euler(eq, dt, state);
+        }
+    }
+}
+
+impl BJT {
+    pub fn new(
+        name: impl Into<String>,
+        node_c: usize,
+        node_b: usize,
+        node_e: usize,
+        node_sub: usize,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            node_c,
+            node_b,
+            node_e,
+            node_sub,
+            model: BJTModel::default(),
+        }
+    }
+
+    /// Collector, base and emitter currents flowing into the device, followed
+    /// by dIc/dVbe at fixed Vbc and dIc/dVc at fixed Vb and Ve, in siemens.
+    /// Voltages use physical terminal signs for both NPN and PNP devices.
+    pub fn ebers_moll(&self, vbe: f64, vbc: f64) -> (f64, f64, f64, f64, f64) {
+        let ([ic, ib, ie], jacobian) = Bipolar::from(self).linearize(vbe, vbc);
+        (ic, ib, ie, -jacobian[0][2], jacobian[0][0])
+    }
+
+    fn junction_terms(voltage: f64, scale: f64, vt: f64) -> (f64, f64) {
+        junction::current_and_slope(voltage, scale, vt)
+    }
+
+    pub(crate) fn limit_bias(&self, be: f64, bc: f64, old: Option<&BJTState>) -> (f64, f64) {
+        let sign = self.polarity_factor();
+        let JunctionParameters { is, vt, .. } = self.model.junction_parameters();
+        let limit =
+            |raw, previous| sign * junction::limit_forward(sign * raw, sign * previous, is, vt);
+        (
+            limit(be, old.map_or_else(|| self.default_vbe(), |q| q.vbe)),
+            limit(bc, old.map_or(0.0, |q| q.vbc)),
+        )
+    }
+
+    fn polarity_factor(&self) -> f64 {
+        match self.model.polarity {
+            BJTPolarity::Npn => 1.0,
+            BJTPolarity::Pnp => -1.0,
+        }
+    }
+
+    fn default_vbe(&self) -> f64 {
+        let JunctionParameters { is, vt, .. } = self.model.junction_parameters();
+        junction::initial_bias(is, vt) * self.polarity_factor()
+    }
+
+    /// Currents flowing into the collector, base and emitter, in amperes.
+    pub fn terminal_currents(&self, vbe: f64, vbc: f64) -> (f64, f64, f64) {
+        let [ic, ib, ie] = Bipolar::from(self).terminal_currents(vbe, vbc);
+        (ic, ib, ie)
     }
 
     /// Scale the three slopes individually before forming the C/B/E
@@ -365,147 +519,91 @@ impl BJT {
         jacobian[0][0] += ybc;
         jacobian
     }
-
-    fn stamp_small_signal(
-        &self,
-        eq: &mut crate::stamping::ComplexEquationSystem,
-        vbe: f64,
-        vbc: f64,
-        omega: f64,
-    ) {
-        let n = eq.num_nodes;
-        let (_, jacobian) = self.linearize(vbe, vbc);
-        let susceptances = Self::ac_susceptances(self.ac_charge_slopes(vbe, vbc), omega);
-        let nodes = [self.node_c, self.node_b, self.node_e];
-        for (row_pos, &row_node) in nodes.iter().enumerate() {
-            if row_node == 0 || row_node > n {
-                continue;
-            }
-
-            let row = row_node - 1;
-            for (col_pos, &col_node) in nodes.iter().enumerate() {
-                if col_node > 0 && col_node <= n {
-                    let y =
-                        Complex64::new(jacobian[row_pos][col_pos], susceptances[row_pos][col_pos]);
-                    eq.add_matrix(row, col_node - 1, y);
-                }
-            }
-        }
-    }
 }
 
-impl Element for BJT {
-    fn element_type(&self) -> ElementType {
-        ElementType::BJT
-    }
+macro_rules! bipolar_element {
+    ($device:ty, $base:ident => $bjt:expr) => {
+        impl Element for $device {
+            fn element_type(&self) -> ElementType {
+                ElementType::BJT
+            }
 
-    fn get_nodes(&self) -> Vec<usize> {
-        vec![self.node_c, self.node_b, self.node_e, self.node_sub]
-    }
+            fn get_nodes(&self) -> Vec<usize> {
+                let $base = self;
+                let q = &$bjt;
+                vec![q.node_c, q.node_b, q.node_e, q.node_sub]
+            }
 
-    fn get_name(&self) -> &str {
-        &self.name
-    }
+            fn get_name(&self) -> &str {
+                let $base = self;
+                &$bjt.name
+            }
 
-    fn get_temperature(&self) -> f64 {
-        self.model.temperature_c
-    }
+            fn get_temperature(&self) -> f64 {
+                let $base = self;
+                $bjt.model.temperature_c
+            }
 
-    fn set_temperature(&mut self, temperature_c: f64) {
-        self.model.temperature_c = temperature_c;
-    }
+            fn set_temperature(&mut self, temperature_c: f64) {
+                let $base = self;
+                $bjt.model.temperature_c = temperature_c;
+            }
 
-    fn stamp_dc(&self, eq: &mut crate::stamping::EquationSystem) {
-        self.stamp_linearized(eq, self.default_vbe(), 0.0);
-    }
+            fn stamp_dc(&self, eq: &mut EquationSystem) {
+                let q = Bipolar::from(self);
+                q.stamp_linearized(eq, q.device.default_vbe(), 0.0);
+            }
 
-    fn stamp_operating_point(
-        &self,
-        eq: &mut crate::stamping::EquationSystem,
-        state: &ElementState,
-        element_id: usize,
-    ) {
-        let bjt_state = state
-            .bjt_state(element_id)
-            .cloned()
-            .unwrap_or_else(|| BJTState::default_with_vbe(self.default_vbe()));
-        self.stamp_linearized(eq, bjt_state.vbe, bjt_state.vbc);
-    }
+            fn stamp_operating_point(
+                &self,
+                eq: &mut EquationSystem,
+                state: &ElementState,
+                element_id: usize,
+            ) {
+                let q = Bipolar::from(self);
+                let (vbe, vbc) = q.bias(state, element_id);
+                q.stamp_linearized(eq, vbe, vbc);
+            }
 
-    fn stamp_ac(&self, eq: &mut crate::stamping::ComplexEquationSystem, omega: f64) {
-        self.stamp_small_signal(eq, self.default_vbe(), 0.0, omega);
-    }
+            fn stamp_ac(&self, eq: &mut ComplexEquationSystem, omega: f64) {
+                let q = Bipolar::from(self);
+                q.stamp_small_signal(eq, q.device.default_vbe(), 0.0, omega);
+            }
 
-    fn stamp_ac_operating_point(
-        &self,
-        eq: &mut crate::stamping::ComplexEquationSystem,
-        omega: f64,
-        state: &ElementState,
-        element_id: usize,
-    ) {
-        let bjt_state = state
-            .bjt_state(element_id)
-            .cloned()
-            .unwrap_or_else(|| BJTState::default_with_vbe(self.default_vbe()));
-        self.stamp_small_signal(eq, bjt_state.vbe, bjt_state.vbc, omega);
-    }
+            fn stamp_ac_operating_point(
+                &self,
+                eq: &mut ComplexEquationSystem,
+                omega: f64,
+                state: &ElementState,
+                element_id: usize,
+            ) {
+                let q = Bipolar::from(self);
+                let (vbe, vbc) = q.bias(state, element_id);
+                q.stamp_small_signal(eq, vbe, vbc, omega);
+            }
 
-    fn stamp_transient_operating_point(
-        &self,
-        eq: &mut crate::stamping::EquationSystem,
-        dt: f64,
-        accepted: &ElementState,
-        bias: &ElementState,
-        element_id: usize,
-    ) -> crate::Result<()> {
-        let (vbe, vbc) = bias
-            .bjt_state(element_id)
-            .map(|trial| (trial.vbe, trial.vbc))
-            .unwrap_or_else(|| (self.default_vbe(), 0.0));
-        self.stamp_linearized(eq, vbe, vbc);
-        for branch in self
-            .junction_capacitors(element_id)
-            .into_iter()
-            .filter(JunctionBranch::active)
-        {
-            let voltage = if branch.n == self.node_e { vbe } else { vbc };
-            branch.stamp(eq, dt, accepted, voltage, vbc);
+            fn stamp_transient_operating_point(
+                &self,
+                eq: &mut EquationSystem,
+                dt: f64,
+                accepted: &ElementState,
+                bias: &ElementState,
+                element_id: usize,
+            ) -> crate::Result<()> {
+                Bipolar::from(self).stamp_step(eq, dt, accepted, bias, element_id);
+                Ok(())
+            }
+
+            fn stamp_transient(&self, eq: &mut EquationSystem, dt: f64, state: &ElementState) {
+                Bipolar::from(self).stamp_euler(eq, dt, state);
+            }
+
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
         }
-        Ok(())
-    }
-
-    fn stamp_transient(
-        &self,
-        eq: &mut crate::stamping::EquationSystem,
-        dt: f64,
-        state: &ElementState,
-    ) {
-        let vc = state
-            .node_voltages
-            .get(&self.node_c)
-            .copied()
-            .unwrap_or(0.0);
-        let vb = state
-            .node_voltages
-            .get(&self.node_b)
-            .copied()
-            .unwrap_or(self.default_vbe());
-        let ve = state
-            .node_voltages
-            .get(&self.node_e)
-            .copied()
-            .unwrap_or(0.0);
-        self.stamp_linearized(eq, vb - ve, vb - vc);
-        for branch in self
-            .junction_capacitors(0)
-            .into_iter()
-            .filter(JunctionBranch::active)
-        {
-            branch.stamp_euler(eq, dt, state);
-        }
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
+    };
 }
+
+bipolar_element!(BJT, q => q);
+bipolar_element!(GummelPoon, q => q.bjt);

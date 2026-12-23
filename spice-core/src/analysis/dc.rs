@@ -10,8 +10,8 @@ pub use transfer::{TFResult, TransferFunctionAnalysis};
 pub use voltage_loop::voltage_source_loop;
 
 use crate::circuit::elements::{
-    uses_nonlinear_bias, BJTState, Capacitor, CurrentSource, Diode, DiodeState, ElementType,
-    Inductor, Mosfet, MosfetState, Resistor, VoltageSource, BJT, JFET,
+    uses_nonlinear_bias, BJTState, Bipolar, Capacitor, CurrentSource, Diode, DiodeState,
+    ElementType, Inductor, Mosfet, MosfetState, Resistor, VoltageSource, JFET,
 };
 use crate::circuit::{
     validate_temperature, Circuit, CurrentControlledSwitch, Element, ElementState,
@@ -653,7 +653,8 @@ impl DCAnalysis {
                     }
                 }
                 ElementType::BJT => {
-                    if let Some(bjt) = element.as_any().downcast_ref::<BJT>() {
+                    if let Some(q) = Bipolar::of(element.as_ref()) {
+                        let bjt = q.device;
                         let vc = Self::node_voltage(solution, bjt.node_c);
                         let vb = Self::node_voltage(solution, bjt.node_b);
                         let ve = Self::node_voltage(solution, bjt.node_e);
@@ -669,7 +670,7 @@ impl DCAnalysis {
                                 .max((vbe - previous.vbe).abs())
                                 .max((vbc - previous.vbc).abs());
                         }
-                        let (ic, ib, ie) = bjt.terminal_currents(vbe, vbc);
+                        let [ic, ib, ie] = q.terminal_currents(vbe, vbc);
                         state.set_bjt_state(
                             element_id,
                             BJTState {

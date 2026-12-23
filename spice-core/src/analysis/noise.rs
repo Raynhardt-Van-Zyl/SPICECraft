@@ -1,7 +1,7 @@
 use super::ac::{ac_bias, ACAnalysis, ACSweepMode};
 use super::dc::DCSweepAnalysis;
 use crate::circuit::elements::{
-    CurrentSource, Diode, ElementType, Mosfet, Resistor, VoltageSource, BJT, JFET,
+    Bipolar, CurrentSource, Diode, ElementType, Mosfet, Resistor, VoltageSource, JFET,
 };
 use crate::circuit::{Circuit, ElementState};
 use crate::solver::MNAMatrixComplex;
@@ -430,7 +430,9 @@ fn noise_sources<'a>(
                 }
             }
             ElementType::BJT => {
-                let bjt = device.downcast_ref::<BJT>().ok_or_else(unavailable)?;
+                let bjt = Bipolar::of(element.as_ref())
+                    .ok_or_else(unavailable)?
+                    .device;
                 let state = bias.and_then(|b| b.bjt_state(id)).ok_or_else(unavailable)?;
                 add(
                     bjt.node_c,

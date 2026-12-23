@@ -25,7 +25,7 @@ pub use switches::{
 pub use urc::{URCLine, URCParameters};
 
 use crate::{Result, SpicError};
-use elements::{Diode, Mosfet, Resistor, BJT, JFET};
+use elements::{Bipolar, Diode, Mosfet, Resistor, JFET};
 use std::collections::{BTreeMap, HashMap};
 
 pub struct Circuit {
@@ -271,9 +271,7 @@ impl TemperatureChange<'_> {
             let invalid = device
                 .downcast_ref::<Diode>()
                 .is_some_and(|d| !d.valid_temperature_model())
-                || device
-                    .downcast_ref::<BJT>()
-                    .is_some_and(|q| !q.model.valid_temperature_model())
+                || Bipolar::of(element.as_ref()).is_some_and(|q| !q.valid_temperature_model())
                 || device
                     .downcast_ref::<Mosfet>()
                     .is_some_and(|m| !m.model.valid_temperature_model())

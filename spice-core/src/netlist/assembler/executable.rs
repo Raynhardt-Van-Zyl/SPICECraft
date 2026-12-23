@@ -2,7 +2,7 @@ use super::{
     behavioral, models::ModelRegistry, mutual::Couplings, nodes, subcircuits, transmission,
 };
 use crate::circuit::elements::{
-    LosslessTransmissionLine, Mosfet, Resistor, BJT, CCCS, CCVS, VCCS, VCVS,
+    LosslessTransmissionLine, Mosfet, Resistor, CCCS, CCVS, VCCS, VCVS,
 };
 use crate::circuit::{Circuit, CurrentControlledSwitch, VoltageControlledSwitch};
 use crate::netlist::{
@@ -331,11 +331,9 @@ impl<'a> NetlistParser<'a> {
                         let node_s =
                             nodes::get_or_create_node(node_s_name, &mut node_map, &mut flattened);
 
-                        let mut bjt = BJT::new(name, node_c, node_b, node_e, node_s);
-                        if let Some(model_name) = model_name {
-                            bjt.model = model_registry.bjt_model(&model_name)?;
-                        }
-                        flattened.add_element(Box::new(bjt));
+                        let nodes = [node_c, node_b, node_e, node_s];
+                        let bjt = model_registry.bipolar(name, nodes, model_name.as_deref())?;
+                        flattened.add_element(bjt);
                     }
                 }
                 'J' => {

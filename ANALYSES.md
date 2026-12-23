@@ -1527,7 +1527,8 @@ where `s` is +1 for NPN and −1 for PNP. `IS` and `VT` use the operating
 temperature. The corresponding capacitance is `τ × IS × exp(sV/VT) / VT`.
 The transport current uses the full saturation current before division by
 `BF` or `BR`. The formula above applies when the Early effect is disabled.
-The model omits high-current rolloff.
+[Knee currents](#bipolar-knee-currents-and-base-leakage) reduce both the
+transport current and the forward charge.
 
 [AC and pole-zero tests](spice-core/tests/integration_bjt_transit_ac.rs)
 check both bias directions and the contribution of graded depletion.
@@ -1560,6 +1561,54 @@ includes mixed second- and third-order terms. With active Early modulation
 and nonzero `TF`, bias within 1 µV of the forward-charge transition at
 zero Vbe is rejected for distortion because the derivative depends on
 which side is selected.
+
+### Bipolar knee currents and base leakage
+
+`IKF` (alias `IK`) and `IKR` are the forward and reverse knee currents.
+`ISE` with emission coefficient `NE` and `ISC` with `NC` add leakage at the
+base-emitter and base-collector junctions. The four currents are in amperes,
+nonnegative and default to zero, which disables each effect. `NE` defaults
+to 1.5 and `NC` to 2. If a card sets both `IKF` and `IK`, the last one wins.
+
+With `IF = IS × expm1(u/VT)`, `IR = IS × expm1(v/VT)` and D from the Early
+effect, the static equations for forward-positive voltages are
+
+```text
+q2 = IF/IKF + IR/IKR
+qb = (1 + √(1 + 4 q2)) / (2 D)
+Ic = (IF − IR)/qb − IR/BR − ISC × expm1(v/(NC × VT))
+Ib = IF/BF + ISE × expm1(u/(NE × VT)) + IR/BR + ISC × expm1(v/(NC × VT))
+```
+
+For `u > 0` the forward diffusion charge is `TF × IF/qb`. Reverse charge
+does not depend on qb. `ISE` scales with temperature by the IS factor to the
+power 1/NE divided by the beta factor, and `ISC` likewise with NC. The knee
+currents are independent of temperature. The solver refuses models with
+`IS × (1/IKF + 1/IKR)` of 0.25 or more, because qb loses its real value
+under reverse bias.
+
+- [Tests against these equations](spice-core/tests/integration_bjt_base_charge.rs)
+  cover both polarities, saturation, reverse operation, the injection limits,
+  temperature, AC charge, noise and transient charge delivery.
+- [Comparisons with ngspice](NGSPICE.md#bjt-knee-currents-and-base-leakage)
+  include Gummel and output curves of a 2N3904 card.
+- `.DISTO` returns an error for a transistor with any of the four currents.
+- Terminal resistances `RB`, `RC` and `RE` and the bias dependence of `TF`
+  through `XTF`, `VTF` and `ITF` are not modeled. Strict input refuses them.
+
+Earlier versions ignored these fields in compatibility input and refused
+them in strict input. A compatibility deck that sets one of the four
+currents therefore gives different, corrected results.
+
+With `UIC`, a source of about 3 V or more connected to a base through a
+capacitor without series resistance can stop a transistor with a knee
+current with `transient solve failed`. Add series resistance, such as 10 Ω,
+or omit `UIC`. An ideal voltage source of 2 V straight across the junction can
+do the same without `UIC`. Earlier versions ignored the knee, so such a
+compatibility deck may have run before.
+
+In a circuit from a netlist, a transistor with one of the four currents is not a
+`BJT` element, so `downcast_ref::<BJT>()` returns `None` for it.
 
 ### Behavioral sources and measurements
 

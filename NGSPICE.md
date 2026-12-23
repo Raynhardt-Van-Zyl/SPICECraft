@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 142 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,064 scalar
+The 147 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,380 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -80,6 +80,11 @@ control commands or output conventions.
 | NPN and PNP Early effect, 24 loaded operating points | 25 µV absolute |
 | BJT Early effect with transit times at 10 MHz, 144 terminal current components | Larger of 5 pA and 15 ppm relative |
 | BJT collector ramps, 44 changes in filtered base current readout | 2 µV absolute |
+| NPN and PNP Gummel points from 0.3 V to 0.9 V in both directions, two cards | Larger of 5 pA and 20 ppm relative |
+| 2N3904 output curves at −40, 27 and 125 °C, base and collector voltages with a 10 Ω load | 2 µV absolute |
+| BJT terminal admittances at 10 MHz with knee currents in both directions | Larger of 5 pA and 20 ppm relative |
+| BJT amplifier output and input noise with base leakage | 2 ppm relative |
+| BJT base current pulse beyond the knee, 40 base and collector voltages | 2 µV absolute |
 | NJF and PJF amplifier output and signed AC supply current in saturation and the linear region | 1 µV absolute on DC bias and 1 ppm per AC component at 1 kHz |
 | NJF and PJF gate-source and gate-drain capacitances at −40, 27 and 85 °C | 1e−7 relative at 1 MHz |
 | NJF and PJF common-source amplifiers with gate-drain feedback at 27 and 85 °C | 1 ppm per gate and drain voltage component at 1 MHz |
@@ -576,6 +581,23 @@ biased. The resulting change in base current is
 A controlled source copies the current into a 1 kΩ resistor in parallel with
 2 pF. Both simulators must match the analytic 2 ns response to the two
 current pulses. Changing `VAF` from 35 V to −35 V reverses the response.
+
+## BJT knee currents and base leakage
+
+The [base charge tests](spice-core/tests/ngspice_reference/bjt_base_charge.rs)
+use a common 2N3904 card without its terminal resistances and bias-dependent
+transit time, and a second card with low knee currents in both directions.
+ngspice places `GMIN` across each junction, while SPICECraft connects 1 pS
+from each node to ground. The decks for ngspice therefore set
+`gmin=1e-18`, and the current tolerances have a 5 pA floor.
+
+At 27 °C and 5 V behind a 10 Ω load, 300 µA of base current gives a collector
+current of 43.2 mA in both simulators. Without the knee and the leakage it
+would be 130 mA. The relative tolerance on current allows for the difference
+in thermal voltage, which appears inside each exponential.
+
+The transient test drives the base from 10 µA to 400 µA and back with
+`TF=2n` and a 3 mA knee, using 0.1 ns steps in both simulators.
 
 ## Level 1 JFETs
 

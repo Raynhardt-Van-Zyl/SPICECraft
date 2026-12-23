@@ -1,9 +1,6 @@
 use super::nodes::{get_or_create_node, two_terminal_nodes};
 use crate::{
-    circuit::{
-        elements::{Mosfet, BJT},
-        Circuit,
-    },
+    circuit::{elements::Mosfet, Circuit},
     netlist::{assembler::models::ModelRegistry, ComponentPayload},
     Result,
 };
@@ -65,11 +62,8 @@ pub(super) fn add_bjt(
     let node_b = get_or_create_node(circuit, node_map, &pins[1]);
     let node_e = get_or_create_node(circuit, node_map, &pins[2]);
     let node_substrate = get_or_create_node(circuit, node_map, substrate);
-    let mut bjt = BJT::new(name, node_c, node_b, node_e, node_substrate);
-    if let Some(model_name) = model_name {
-        bjt.model = model_registry.bjt_model(model_name)?;
-    }
-    circuit.add_element(Box::new(bjt));
+    let nodes = [node_c, node_b, node_e, node_substrate];
+    circuit.add_element(model_registry.bipolar(name, nodes, model_name)?);
     Ok(())
 }
 

@@ -8,6 +8,7 @@ mod mosfet;
 mod vdmos;
 
 pub use bjt::{BJTModel, BJTPolarity, BJT};
+pub(crate) use bjt::{BaseCharge, Bipolar, GummelPoon};
 pub use bsim3::{BSIM3Model, BSIM3Params, BSIM3, FNOM};
 pub(crate) use depletion::JunctionBranch;
 pub use diode::Diode;
@@ -24,7 +25,7 @@ pub(crate) fn junction_capacitors(
     id: usize,
 ) -> impl Iterator<Item = JunctionBranch> {
     let device = element.as_any();
-    let branches = if let Some(q) = device.downcast_ref::<BJT>() {
+    let branches = if let Some(q) = Bipolar::of(element) {
         Some(q.junction_capacitors(id))
     } else {
         device
