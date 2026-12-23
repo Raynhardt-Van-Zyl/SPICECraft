@@ -275,6 +275,11 @@ impl Element for Inductor {
     fn stamp_dc(&self, eq: &mut crate::stamping::EquationSystem) {
         let branch_idx = eq.register_branch_current(&self.name);
 
+        // Nothing drives a current around a coil between GND and 0.
+        if self.node_p == self.node_n {
+            eq.add_matrix(branch_idx, branch_idx, 1.0);
+            return;
+        }
         if self.node_p > 0 && self.node_p <= eq.node_unknowns {
             let idx_p = self.node_p - 1;
             eq.add_matrix(idx_p, branch_idx, 1.0);

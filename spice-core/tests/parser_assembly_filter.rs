@@ -69,6 +69,11 @@ fn a_title_that_starts_with_t_or_o_is_not_a_line() {
         "OP27 low noise preamplifier with gain 100",
         "Transistor amplifier with Vcc = 12 V supply",
         "Output 0 the load of stage",
+        "OP27 low noise amp with 100 ohm input",
+        "TL431 regulator with a divider 10k load",
+        "T1 transformer model for the 50 Hz mains",
+        "Output filter with R = 10 and C = 1u",
+        "Output stage and driver and load",
     ] {
         let deck = format!("{title}\n{rest}");
         let session = SimulationSession::from_netlist(&deck).unwrap();
@@ -87,15 +92,16 @@ fn a_title_that_starts_with_t_or_o_is_not_a_line() {
         "OLINE a c b d LEN=1",
         "TLINE a c b d TD = 1n",
         "O1 a 0 b 0 LINE",
-        "O1 a c b c LINE",
+        "O1 a gnd b gnd LINE",
         "T1 a c b d {z}",
+        "T1 a c b d 50",
     ] {
         let error = SimulationSession::from_netlist(&format!("{card}\n{rest}")).err();
         let error = error.expect(card).to_string();
         assert!(error.contains("transmission lines"), "{error}");
     }
     // Only the first line of the deck can be a title without a mark.
-    for card in ["Oline in gnd out gnd LOSSY", "Tline in ref out ref 50 1n"] {
+    for card in ["Oline in ref out com LOSSY", "Tline in ref out com 50 ohm"] {
         for start in ["* t\n", ".title t\n", "* t\n\n* x\n"] {
             let error = SimulationSession::from_netlist(&format!("{start}{card}\n{rest}")).err();
             let error = error.expect(card).to_string();
@@ -140,6 +146,20 @@ fn import_refuses_table_functions_in_both_modes() {
         let deck = format!("* t\nV1 a 0 1\n{card}\nR1 a 0 1k\n.ac dec 1 1 10\n.end\n");
         let error = SimulationSession::from_netlist(&deck).err().expect(card);
         assert!(error.to_string().contains("on 'AC'"), "{error}");
+    }
+    // On the first line such words belong to a title.
+    for title in [
+        "AC gain(dB) plot",
+        "AC V(out) and V(in)",
+        "AC 'small signal' test",
+    ] {
+        let deck = format!("{title}\nV1 a 0 1\nR1 a 0 1k\n.op\n.end\n");
+        SimulationSession::from_netlist(&deck).unwrap();
+        let error = SimulationSession::from_netlist_strict(&deck, "t.cir").err();
+        let error = error.expect(title).to_string();
+        assert!(error.contains("t.cir:1: ambiguous"), "{error}");
+        let deck = format!("* t\n{deck}");
+        assert!(SimulationSession::from_netlist(&deck).is_err(), "{title}");
     }
     // A word that is not a function call stays valid.
     let deck = "* the table (of loads)\nV1 table 0 1\nR1 table 0 1k ; table(1)\n\

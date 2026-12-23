@@ -16,7 +16,7 @@ mod values;
 pub use control::{ControlBlock, ControlCommand};
 pub use types::{AcSweep, AnalysisDirective, ParsedNetlist};
 
-use crate::circuit::Circuit;
+use crate::circuit::{is_ground, Circuit};
 use crate::netlist::{
     analysis_specs_to_directives, assemble_document, AnalysisSpec, ComponentKind, ComponentPayload,
     ComponentSpec, ControlSpec, ModelSpec, NetlistDocument, ParameterSet, PreparedNetlist,
@@ -353,13 +353,15 @@ fn looks_like_title_line(line: &str, first: bool, params: &HashMap<String, f64>)
 }
 
 /// Whether the first line of a deck describes a transmission line.
+///
+/// Titles can contain any word, so ask for a grounded port or for values.
 fn is_line_card(kind: &ComponentKind, fields: &[&str]) -> bool {
     let Some(operands) = fields.get(5..) else {
         return false;
     };
     let keys: &[&str] = match kind {
-        ComponentKind::LosslessTransmissionLine => &["Z0", "TD", "F", "NL"],
-        _ => &["R", "L", "G", "C", "TD", "LEN"],
+        ComponentKind::LosslessTransmissionLine => &["Z0", "TD"],
+        _ => &["LEN"],
     };
     // The key and its sign may be one field or two.
     let has_key = (0..operands.len()).any(|index| {
@@ -370,13 +372,13 @@ fn is_line_card(kind: &ComponentKind, fields: &[&str]) -> bool {
         rest.is_some_and(|rest| rest.starts_with('='))
             && keys.iter().any(|name| name.eq_ignore_ascii_case(key))
     });
-    let is_numbered = fields[0].contains(|c: char| c.is_ascii_digit());
     let starts_a_value = |c: char| c.is_ascii_digit() || ".{'".contains(c);
-    let has_value = operands
-        .first()
-        .is_some_and(|field| field.starts_with(starts_a_value));
-    // Both ports usually share their second node.
-    has_key || fields[2] == fields[4] || is_numbered && has_value
+    let has_values = !operands.is_empty()
+        && operands
+            .iter()
+            .all(|field| field.starts_with(starts_a_value));
+    let is_grounded = fields[2] == fields[4] && is_ground(fields[2]);
+    has_key || is_grounded || has_values
 }
 
 fn component_pins(kind: &ComponentKind, fields: &[&str]) -> Vec<String> {

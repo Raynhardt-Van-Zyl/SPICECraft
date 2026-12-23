@@ -57,7 +57,7 @@ has been migrated yet.
 A full review on 23 December 2026 found these limits on `main`:
 
 - Strict import still accepts a few inputs that give wrong voltages, for example
-  a net named `GND` and unknown words on a MOSFET card. See [v0.0.2](#v002--strict-import-and-multicore-baseline).
+  `-x^2` and some titles. See [v0.0.2](#v002--strict-import-and-multicore-baseline).
 - The transient step control has no local error estimate for each storage
   element. Small signals need an explicit maximum step.
 - After a source ramp, a capacitor current or an inductor voltage can alternate
@@ -176,8 +176,6 @@ named "Before v0.0.2" hold most of the issues behind it.
 
 **Still open.** Strict import must refuse these inputs or read them correctly:
 
-- a net named `GND`, which is not ground yet
-- unknown MOSFET instance options, and thresholds of the opposite sign
 - `-x^2`, which is read as `(-x)^2`, and chains such as `2^3^2`
 - a first line that is a title but reads as a component
 
