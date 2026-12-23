@@ -273,14 +273,28 @@ fn looks_like_title_line(
     }
     let kind = ComponentKind::from_designator(name);
     // On the first line `Diode clamp test circuit` is a title, not a diode
-    // with a default model.
+    // with a default model. Read `( in out ) DX` like `in out DX`. If the
+    // nodes are unclear, any declared model marks a card, whose check then
+    // names them.
+    let ungrouped = node_fields::split_card(&fields);
     let undeclared = |model: usize| {
+        let is_known = |field: &&str| {
+            is_model(field)
+                || ["NPN", "PNP", "NJF", "PJF", "NMOS", "PMOS"]
+                    .iter()
+                    .any(|kind| field.eq_ignore_ascii_case(kind))
+        };
+        let bare = || {
+            let words = fields.iter().skip(1);
+            words.map(|field| field.trim_matches(['(', ')', ',']))
+        };
         first
             && !name.contains(|c: char| c.is_ascii_digit())
-            && !fields
-                .iter()
-                .any(|field| *field == "0" || field.eq_ignore_ascii_case("GND"))
-            && !fields.get(model).is_some_and(|model| is_model(model))
+            && !bare().any(|field| field == "0" || field.eq_ignore_ascii_case("GND"))
+            && !match &ungrouped {
+                Ok(fields) => fields.get(model).is_some_and(is_known),
+                Err(_) => bare().any(|field| is_known(&field)),
+            }
     };
     // A subcircuit name may be any word. Prefer a possible device there.
     // Three-terminal BJTs omit the substrate pin.

@@ -74,18 +74,61 @@ fn strict_import_accepts_a_first_line_that_is_clearly_a_card() {
         "Vin 0 in -9\nR1 in series 1k\nR2 series 0 2k\n.op\n".into(),
         "R1 in series 1k\nV1 in 0 9\nR2 series 0 2k\n.op\n".into(),
         "R1 in\n+ series 1k\nV1 in 0 9\nR2 series 0 2k\n.op\n".into(),
+        "R1 IN Series 1k\nV1 in 0 9\nR2 series 0 2k\n.op\n".into(),
+        "R1 in series 1k\nV1 (in 0) 9\nR2 (series 0) 2k\n.op\n".into(),
         // A card after a comment is no title.
         "* t\nRup in series 1k\nV1 in 0 9\nR2 series 0 2k\n.op\n".into(),
     ] {
         assert_divider(&deck);
     }
-    let coupled = "K1 L1 L2 .5\nL1 a 0 1m\nL2 b 0 1m\nR1 b 0 1\nI1 0 a 1\n.op\n";
-    strict(coupled).unwrap();
+    for coils in ["L1 L2", "l1 l2"] {
+        let rest = "L1 a 0 1m\nL2 b 0 1m\nR1 b 0 1\nI1 0 a 1\n.op\n";
+        strict(&format!("K1 {coils} .5\n{rest}")).unwrap();
+    }
+    strict("Rload in GND 1k\nV1 in 0 9\nR1 GND 0 1k\n.op\n").unwrap();
     for deck in [
         "Xload a cell\n.subckt cell p\nR1 p 0 1k\n.ends\n.op\n",
         "Dclamp a b DX\n.model DX D\nV1 a 0 1\nR1 b 0 1k\n.op\n",
     ] {
         strict(deck).unwrap();
+    }
+}
+
+#[test]
+fn a_node_inside_a_subcircuit_does_not_make_the_title_a_card() {
+    let cell = "X1 in cell\n.subckt cell board\nR1 board 0 1k\n.ends\n";
+    let error = strict(&format!("R2 board rev 5\nV1 in 0 9\n{cell}.op\n"));
+    assert!(error.err().unwrap().contains("ambiguous first card"));
+}
+
+#[test]
+fn a_card_from_an_include_is_no_title() {
+    let mut includes = IncludeSources::new();
+    includes.insert("b", "Rload in out 1k\n").unwrap();
+    let load = |deck: &str| {
+        SimulationSession::from_netlist_strict_with_includes(deck, FILE, &includes)
+            .map_err(|error| error.to_string())
+    };
+    for card in [".inc b", ".inc 'b' $ x", ".inc b // x", ".inc b $ x"] {
+        let (count, volts) = solve(load(&format!("{card}\nV1 in 0 9\nR2 out 0 2k\n.op\n")));
+        assert_eq!(count, 3, "{card}");
+        assert!((volts - 6.).abs() < 1e-6, "{card}: {volts}");
+    }
+}
+
+#[test]
+fn an_included_comment_does_not_open_a_continuation() {
+    for comment in ["$ parts", "// parts", "* parts"] {
+        let mut includes = IncludeSources::new();
+        let text = format!("{comment}\n+ tc1=0.5\n.temp 100\n");
+        includes.insert("b", text).unwrap();
+        let deck = "* t\nV1 in 0 9\nR2 out 0 2k\nR1 in out 1k\n.inc b\n.op\n";
+        let session = SimulationSession::from_netlist_strict_with_includes(deck, FILE, &includes);
+        let error = session.err().unwrap().to_string();
+        assert!(
+            error.contains("b:2: continuation '+' cannot cross"),
+            "{error}"
+        );
     }
 }
 
@@ -97,6 +140,9 @@ fn default_import_takes_a_device_without_a_model_as_the_title() {
         "Quad amplifier in a loop",
         "JFET buffer with bias",
         "MOSFET inverter with a load",
+        "Motor drive with a resistive load",
+        "Wien bridge oscillator with load",
+        "Diode clamp (rev 2) test",
         "Switch bank in the output stage",
         "Wien bridge oscillator test",
     ] {
@@ -122,10 +168,32 @@ fn default_import_takes_a_device_without_a_model_as_the_title() {
         ("Sbank in out c d SX", ".model sx SW\n"),
         ("Wbank in out V1 WX", ".model wx CSW\n"),
         ("* t\nDclamp in out DX", ""),
+        ("Dclamp in GND DX", ""),
+        ("Jbuf in out s NJF", ""),
+        ("Qamp in out e npn", ""),
+        ("Mload in out s b PMOS", ""),
     ] {
         let deck = format!("{first}\n{model}{DIVIDER}");
         let document = parse_netlist_document(&deck).unwrap();
         assert_eq!(document.components.len(), 4, "{first}");
+    }
+}
+
+#[test]
+fn default_import_refuses_a_grouped_device_on_the_first_line() {
+    for (first, model) in [
+        ("Dclamp ( in out ) DX", ".model DX D\n"),
+        ("Dclamp in , out DX", ".model DX D\n"),
+        ("Dclamp (in 0) DX", ""),
+        ("Dclamp (in out DX", ".model DX D\n"),
+        ("Qamp ( in out e ) QX", ".model QX NPN\n"),
+        ("Mload ( in out s b ) MX", ".model MX NMOS\n"),
+        ("Sbank ( in out ) ( c d ) SX", ".model SX SW\n"),
+    ] {
+        let deck = format!("{first}\n{model}{DIVIDER}");
+        let error = SimulationSession::from_netlist(&deck).err();
+        let error = error.unwrap_or_else(|| panic!("{first}")).to_string();
+        assert!(error.contains("start a title with .TITLE"), "{error}");
     }
 }
 
@@ -136,7 +204,10 @@ fn a_byte_order_mark_is_no_part_of_the_first_line() {
         assert_divider(&format!("{mark}{first}{DIVIDER}"));
     }
     // Only one mark. A second one is text.
-    assert!(strict(&format!("{mark}{mark}{DIVIDER}")).is_err());
+    let twice = format!("{mark}{mark}{DIVIDER}");
+    assert!(strict(&twice).is_err());
+    let none = IncludeSources::new();
+    assert!(SimulationSession::from_netlist_strict_with_includes(&twice, FILE, &none).is_err());
 
     let deck = format!("{mark}* t\nV1 in 0 9\n.inc a\n.inc b\n.op\n");
     let mut includes = IncludeSources::new();
@@ -159,6 +230,7 @@ fn a_dollar_or_two_slashes_after_a_space_start_a_comment() {
         "* t\n$ R9 in 0 1\nV1 in 0 9\n// R9 in 0 1\n  $ x\nR1 in series 1k\nR2 series 0 2k\n.op\n",
         "* t\nV1 in 0 9\nR1 in $ a\n$ b\n+ series // c\n+ 1k $ d ; e\nR2 series 0 2k ; $ f\n.op\n",
         "* t\n.param r=1k $ r=5\nV1 in 0 9\nR1 in series {r}\nR2 series 0 {2*r} $ x\n.op\n",
+        "* t\nV1 in 0 9,$ x\nR1 in series 1k,// x\nR2 series 0 2k , $ x\n.op\n",
         "$ t\nV1 in 0 9\nR1 in series 1k\nR2 series 0 2k\n.op\n.end $ x\n",
     ] {
         assert_divider(deck);

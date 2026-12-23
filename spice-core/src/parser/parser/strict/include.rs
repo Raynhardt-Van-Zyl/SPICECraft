@@ -156,6 +156,11 @@ impl<'a> SourceMap<'a> {
         self.locate(a).0 == self.locate(b).0
     }
 
+    /// Whether a line comes from the deck itself, not from an include.
+    pub(super) fn is_in_deck(&self, line: usize) -> bool {
+        self.locate(line).0 == 0
+    }
+
     /// Refer to an earlier line in a message reported at `line`.
     pub(super) fn reference(&self, earlier: usize, line: usize) -> String {
         let (frame, authored) = self.locate(earlier);
@@ -230,8 +235,12 @@ impl<'a> Expansion<'a> {
     }
 
     fn splice(&mut self, source: &'a str, frame: usize) -> Result<()> {
-        let source = without_byte_order_mark(source);
         let included = frame != 0;
+        // The deck has lost its mark before.
+        let source = match included {
+            true => without_byte_order_mark(source),
+            false => source,
+        };
         self.begin_segment(frame, 1);
         // Joining '+' lines only after the splice would let a source modify
         // a card it does not own. The deck's own start is checked later.

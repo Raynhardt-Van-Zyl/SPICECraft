@@ -8,13 +8,15 @@ pub(super) fn without_byte_order_mark(text: &str) -> &str {
 
 /// Remove a comment that starts with `$` or `//`. As in ngspice 44.2, `$`
 /// needs a space or a comma before it, since `net$1` is a name. Ask for the
-/// same before `//`, so that a file name keeps it.
+/// same before `//`, so that a file name keeps it. The comma goes too.
 pub(super) fn before_dollar(line: &str) -> &str {
     let comment = line.match_indices(['$', '/']).find(|&(at, mark)| {
         (mark == "$" || line[at..].starts_with("//"))
             && line[..at].ends_with(|c: char| c.is_whitespace() || c == ',')
     });
-    comment.map_or(line, |(at, _)| line[..at].trim_end())
+    comment.map_or(line, |(at, _)| {
+        line[..at].trim_end_matches(|c: char| c.is_whitespace() || c == ',')
+    })
 }
 
 /// Whether a whole physical line is a comment.

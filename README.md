@@ -443,11 +443,13 @@ reads as 5 Ω between `in` and `series`.
 
 - Start a title with `.TITLE` or `*`. Then it is never a card.
 - Strict mode refuses a first line that could be either. It accepts a card with a
-  ground node. It also accepts a card with a number in its name, if another card uses
-  one of its nodes. A title that is no possible card is an error too.
-- The default mode guesses. It takes an unknown word, a missing or impossible value, or
-  a diode or transistor without a number in its name and with an undeclared model as a
-  title. `Resistor in series 5` adds a resistor.
+  ground node, or with a declared model, subcircuit or pair of coils. It also accepts a
+  card with a number in its name, if another card uses one of its nodes. A title that is
+  no possible card is an error too.
+- The default mode guesses. It takes an unknown word or a missing or impossible value as
+  a title. A diode, transistor or switch is also a title if its name has no number, its
+  model is not declared and none of its nodes is ground. `Resistor in series 5` adds a
+  resistor.
 
 Start a continuation line with `+` to split a long model, source or directive.
 For example, the [turn-off deck](spice-core/examples/bjt_turnoff.cir) uses

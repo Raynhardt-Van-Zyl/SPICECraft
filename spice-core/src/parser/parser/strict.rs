@@ -327,9 +327,11 @@ pub(in crate::parser) fn prepare(
     let first = super::first_line(lines);
     for (index, card) in &devices {
         let is_first = first == Some(*index);
+        // An included card is not on the first line of the deck.
+        let in_deck = sources.is_in_deck(card.location.first);
         // Grouped nodes have a message of their own on the first line.
         let is_grouped = is_first && card.has_unclear_nodes();
-        if !is_grouped && (*index < start || is_first && card.may_be_a_title(&devices)) {
+        if !is_grouped && (*index < start || is_first && in_deck && card.may_be_a_title(&devices)) {
             return Err(card.error(format!(
                 "ambiguous first card '{}', use .TITLE for a title",
                 card.text.trim()
