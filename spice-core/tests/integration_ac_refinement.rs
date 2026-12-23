@@ -1,6 +1,6 @@
 use num_complex::Complex64;
 use spice_core::{
-    analysis::ACAnalysis,
+    analysis::{ACAnalysis, SweepExecutor},
     parser::parse_netlist,
     solver::{MNAMatrixComplex, SolverConfig},
     SpicError,
@@ -136,5 +136,27 @@ fn incompatible_ac_constraints_remain_singular() {
             matches!(result, Err(SpicError::SingularMatrix)),
             "{result:?}"
         );
+    }
+}
+
+#[test]
+fn reverse_biased_clamps_do_not_block_an_amplifier_sweep() {
+    // Two clamp diodes of the macromodel carry less than 1e-200 A.
+    let deck = include_str!("common/tl07x.cir").replace("VI in 0 1", "VI in 0 1 AC 1");
+    let circuit = parse_netlist(&deck).unwrap();
+    let out = circuit.get_node_index("out").unwrap() - 1;
+    let analysis = ACAnalysis::new(1., 1e8, 81);
+    let serial = analysis.run(&circuit).unwrap();
+    assert_eq!(serial.len(), 81);
+    // The follower has unity gain far below its 3 MHz bandwidth.
+    for point in serial.iter().take_while(|point| point.frequency < 1e3) {
+        assert!((point.voltages[out] - 1.).norm() < 1e-3, "{point:?}");
+    }
+    assert!(serial[80].voltages[out].norm() < 0.01);
+    let workers = SweepExecutor::new(4).unwrap();
+    let parallel = analysis.run_with_executor(&circuit, &workers).unwrap();
+    for (a, b) in serial.iter().zip(&parallel) {
+        assert_eq!(a.voltages, b.voltages);
+        assert_eq!(a.branch_currents, b.branch_currents);
     }
 }

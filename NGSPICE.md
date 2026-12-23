@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 140 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,032 scalar
+The 141 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,050 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -63,6 +63,7 @@ control commands or output conventions.
 | Off switch with the default `ROFF`, both control types | 1 nV absolute, with the 1 pS node shunt accounted for |
 | CMOS follower at 13 inputs from 0.5 to 3.5 V, 52 node voltages | 0.1 µV absolute |
 | Operational amplifier macromodel as a follower, nine node voltages | 1 µV absolute |
+| Operational amplifier macromodel as a follower, complex AC output voltage at nine frequencies from 1 Hz to 100 MHz | 1 ppm of the magnitude per component |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
 | Local, sibling and global models with a nested call, four diode and four resistor operating points | 0.5 µV for diodes and 20 nV for resistors |
 | Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |

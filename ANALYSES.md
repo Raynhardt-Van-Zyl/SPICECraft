@@ -989,7 +989,8 @@ Each solves `A δ = b − Ax` and adds the correction `δ` to the candidate.
 The solver repeats the same checks on all original equations before
 accepting a corrected solution.
 
-A diode in deep reverse bias can leave a node with a current near 1e−200 A. No
+A diode in deep reverse bias, as in
+[amplifier macromodels](spice-core/tests/integration_ac_refinement.rs), can leave a node with a current near 1e−200 A. No
 relative check of that equation alone can pass, because the solution carries rounding
 noise of other equations. For AC, the solver therefore makes one last check of the
 equations that still fail. Such a residual may not exceed `n ε Σ |a| m`, where n is the
