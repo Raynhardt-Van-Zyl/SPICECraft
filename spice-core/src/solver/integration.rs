@@ -19,6 +19,11 @@ pub(crate) struct IntegrationHistory {
     pub method: IntegrationMethod,
     pub previous_step: Option<f64>,
     capacitors: std::collections::HashMap<CapacitorKey, Sample>,
+    // Junctions that conducted at time zero and have not turned off or
+    // gained charge since.
+    flooded: std::collections::HashSet<CapacitorKey>,
+    /// Use backward Euler for one step while such a junction discharges.
+    damped: bool,
     inductors: std::collections::HashMap<String, Sample>,
 }
 
@@ -59,12 +64,63 @@ impl IntegrationHistory {
             && self.inductors.values().all(idle)
     }
 
+    /// A bias found by an operating-point solve is in equilibrium.
+    pub fn forget_initial_charge(&mut self) {
+        self.flooded.clear();
+    }
+
+    /// Initial conditions can force a junction to any voltage. Until its
+    /// excess charge has decayed, limit each step to a 10% change of that
+    /// charge at the last mean rate.
+    pub fn initial_discharge_step(&self) -> f64 {
+        const RESOLVED: f64 = 0.1;
+        RESOLVED / self.initial_discharge_rate()
+    }
+
+    /// The first step can remove most of the charge, and the minimum timestep
+    /// can still be longer than the limit above. A second-order method would
+    /// extrapolate such a rate and reverse the charge.
+    pub fn damp_initial_discharge(&mut self, dt: f64) {
+        const COARSE: f64 = 0.2;
+        self.damped = self.initial_discharge_rate() * dt > COARSE;
+    }
+
+    /// Restart with backward Euler while a forced junction discharges.
+    /// Return false if there is nothing to restart.
+    pub fn restart_initial_discharge(&mut self) -> bool {
+        let discharges = self.initial_discharge_rate() > 0.0;
+        if discharges {
+            self.previous_step = None;
+        }
+        discharges
+    }
+
+    /// Largest relative rate of change in 1/s.
+    fn initial_discharge_rate(&self) -> f64 {
+        let Some(h) = self.previous_step else {
+            return 0.0;
+        };
+        self.flooded
+            .iter()
+            .filter_map(|key| self.capacitors.get(key))
+            .map(|s| ((s.previous - s.older) / s.previous).abs() / h)
+            .fold(0.0, f64::max)
+    }
+
+    fn step_method(&self) -> IntegrationMethod {
+        if self.damped {
+            IntegrationMethod::BackwardEuler
+        } else {
+            self.method
+        }
+    }
+
     fn companion(&self, value: f64, dt: f64, old: Sample) -> Companion {
         let base = value / dt;
         // Begin with backward Euler because neither a derivative nor a second
         // sample exists at t = 0. Restart Gear on excessive step growth to
         // keep its parasitic root r²/(1+2r) strictly inside the unit circle.
-        let (slope, offset) = match (self.method, self.previous_step) {
+        let (slope, offset) = match (self.step_method(), self.previous_step) {
             (IntegrationMethod::Trapezoidal, Some(_)) => (2.0 * base, old.conjugate),
             (IntegrationMethod::Gear, Some(h)) if dt / h <= 2.0 => {
                 let ratio = dt / h;
@@ -112,7 +168,15 @@ impl IntegrationHistory {
         )
     }
 
-    pub fn accept_charge(&mut self, id: CapacitorKey, dt: f64, charge: f64) {
+    /// `conducting` marks a junction with a diffusion charge in forward bias.
+    /// Its initial discharge ends when it turns off or gains charge.
+    pub fn accept_charge(&mut self, id: CapacitorKey, dt: f64, charge: f64, conducting: bool) {
+        let grows = |old: &Sample| charge.abs() >= old.previous.abs();
+        if !conducting || self.capacitors.get(&id).is_some_and(grows) {
+            self.flooded.remove(&id);
+        } else if !self.capacitors.contains_key(&id) {
+            self.flooded.insert(id);
+        }
         self.accept_capacitor(id, 1.0, dt, charge);
     }
 
@@ -390,5 +454,65 @@ impl TimestepController {
             }
         }
         dt_no_breakpoint
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const JUNCTION: CapacitorKey = CapacitorKey::Diode(0);
+
+    /// A trapezoidal history after unit steps with these charges.
+    fn history(samples: &[(f64, bool)]) -> IntegrationHistory {
+        let mut history = IntegrationHistory::default();
+        for &(charge, conducting) in samples {
+            history.accept_charge(JUNCTION, 1., charge, conducting);
+            history.previous_step = Some(1.);
+        }
+        history
+    }
+
+    #[test]
+    fn only_the_initial_discharge_of_a_conducting_junction_is_damped() {
+        use IntegrationMethod::{BackwardEuler, Trapezoidal};
+        let limits = |samples: &[(f64, bool)], dt| {
+            let mut history = history(samples);
+            history.damp_initial_discharge(dt);
+            (history.initial_discharge_step(), history.step_method())
+        };
+        for sign in [1., -1.] {
+            let falling = |charge: f64| [(sign * 100., true), (sign * charge, true)];
+            for (charge, dt, limit, expected) in [
+                (1., 1., 0.1 / 99., BackwardEuler),
+                (80., 1., 0.4, BackwardEuler),
+                (80., 0.4, 0.4, Trapezoidal),
+                (99., 1., 9.9, Trapezoidal),
+                (99., 19., 9.9, Trapezoidal),
+                (99., 20., 9.9, BackwardEuler),
+            ] {
+                let (step, method) = limits(&falling(charge), dt);
+                assert!((step / limit - 1.).abs() < 1e-12, "{charge}: {step}");
+                assert_eq!(method, expected, "{charge} {dt}");
+            }
+        }
+        let free = (f64::INFINITY, Trapezoidal);
+        assert_eq!(limits(&[(100., true)], 1.), free);
+        // It started in reverse bias, or turned off or gained charge since.
+        assert_eq!(limits(&[(-1., false), (100., true), (3., true)], 1.), free);
+        assert_eq!(limits(&[(100., true), (3., false), (1., true)], 1.), free);
+        assert_eq!(limits(&[(3., true), (100., true), (3., true)], 1.), free);
+
+        // The rate counts from the last step, whatever its length.
+        let mut slow = history(&[(100., true), (50., true)]);
+        slow.previous_step = Some(10.);
+        assert_eq!(slow.initial_discharge_step(), 1.);
+
+        let mut equilibrium = history(&[(100., true)]);
+        equilibrium.forget_initial_charge();
+        equilibrium.accept_charge(JUNCTION, 1., 3., true);
+        equilibrium.damp_initial_discharge(1.);
+        assert_eq!(equilibrium.initial_discharge_step(), f64::INFINITY);
+        assert_eq!(equilibrium.step_method(), Trapezoidal);
     }
 }

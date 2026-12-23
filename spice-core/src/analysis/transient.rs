@@ -634,6 +634,10 @@ impl TransientAnalysis {
             startup == TransientStartup::UseInitialConditions,
         )?;
 
+        if startup != TransientStartup::UseInitialConditions {
+            state.integration.forget_initial_charge();
+        }
+
         let reltol = controller.reltol;
         let mut passive = None;
         // Preserve explicit TMAX startup intervals and fixed-grid runs.
@@ -691,6 +695,7 @@ impl TransientAnalysis {
                 state.integration.previous_step = None;
                 step_limit = step_limit.min(limit);
             }
+            step_limit = step_limit.min(state.integration.initial_discharge_step());
             dt = dt.min(clamp_step(step_limit.max(t.next_up() - t)));
             let event = events.breakpoints.next_breakpoint(t);
             let jump = events.jumps.next_breakpoint(t);
@@ -731,6 +736,8 @@ impl TransientAnalysis {
                     "transient step {dt:e} s cannot advance time at t={t:e} s"
                 )));
             }
+
+            state.integration.damp_initial_discharge(step_dt);
 
             // Only the source evaluation time changes during a trial.
             // Failed solves leave the accepted device histories untouched.
@@ -883,8 +890,16 @@ impl TransientAnalysis {
                     state.time = t;
                     // Shrink the actual attempted interval, including steps
                     // clipped to a source breakpoint or the requested stop time.
-                    let reduced = clamp_step(step_dt * controller.shrink_factor);
-                    if retries >= MAX_RETRIES || t + reduced >= t_next || t + reduced <= t {
+                    let mut reduced = clamp_step(step_dt * controller.shrink_factor);
+                    let mut stuck = t + reduced >= t_next;
+                    // A rounded minimum step can be some ulps too long.
+                    let minimal = stuck || reduced >= step_dt * (1.0 - f64::EPSILON.sqrt());
+                    if minimal && state.integration.restart_initial_discharge() {
+                        // The step cannot shrink, so change the method.
+                        reduced = step_dt;
+                        stuck = false;
+                    }
+                    if retries >= MAX_RETRIES || stuck || t + reduced <= t {
                         return Err(SpicError::Solver(format!(
                             "transient solve failed at t={t_next:e} s (step {step_dt:e} s, {retries} retries): {e}"
                         )));

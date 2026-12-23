@@ -4,6 +4,11 @@
 use super::{bjt::DiffusionCharge, CapacitorKey, ElementState};
 use crate::stamping::EquationSystem;
 
+/// Forward voltage above which a junction can hold a relevant diffusion
+/// charge. A junction with N = 1 carries about 50 times its saturation
+/// current there at room temperature.
+pub(super) const CONDUCTING: f64 = 0.1;
+
 // A composite junction stores the sum of both charges in one history.
 // Only the BJT diffusion term may depend on a second voltage.
 #[derive(Clone, Copy)]
@@ -163,8 +168,13 @@ impl JunctionBranch {
     }
 
     pub fn accept(&self, state: &mut ElementState, dt: f64) {
-        let (charge, _, _) = self.linearize(self.voltage(state), self.control_voltage(state));
-        state.integration.accept_charge(self.key, dt, charge);
+        let voltage = self.voltage(state);
+        let (charge, _, _) = self.linearize(voltage, self.control_voltage(state));
+        let conducting = matches!(self.extra, Some(AdditionalCharge::Diffusion(_)))
+            && self.model.polarity * voltage > CONDUCTING;
+        state
+            .integration
+            .accept_charge(self.key, dt, charge, conducting);
     }
 }
 
