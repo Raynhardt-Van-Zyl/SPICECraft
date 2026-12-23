@@ -372,6 +372,12 @@ the exponential argument would change the result.
   Their sum must equal the supply voltage within 10 nV, and the diode
   current must match the current in the lower resistor within 10 nA.
 
+## Subcircuit parameters
+
+Two [amplifier stages](spice-core/tests/ngspice_reference/subcircuit_parameters.rs)
+share one parameterized definition with a local transistor model and a nested bias cell.
+Six DC voltages must agree within 5 µV, and the output from 100 Hz to 100 kHz within 10 ppm.
+
 ## DC recovery
 
 SPICECraft needs its [recovery searches](ANALYSES.md#dc-operating-point-and-sweeps)
@@ -935,9 +941,3 @@ Each circuit also has a check independent of ngspice.
 
 These thresholds apply to the specified fixtures. A passing run only checks the
 quantities and operating points in the table.
-
-## Subcircuit parameters
-
-Two [amplifier stages](spice-core/tests/ngspice_reference/subcircuit_parameters.rs)
-share one parameterized definition with a local transistor model and a nested bias cell.
-Six DC voltages must agree within 5 µV, and the output from 100 Hz to 100 kHz within 10 ppm.
