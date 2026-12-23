@@ -1,0 +1,8 @@
+* A minus sign before a power
+.param x=3 drop={-x^2}
+V1 a 0 {25 + drop}
+R1 a 0 1k
+.op
+.end
+* CSV a
+* CSV 16

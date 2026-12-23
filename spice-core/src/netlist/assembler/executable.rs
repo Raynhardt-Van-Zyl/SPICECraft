@@ -1,9 +1,5 @@
-use super::{
-    behavioral, models::ModelRegistry, mutual::Couplings, nodes, subcircuits, transmission,
-};
-use crate::circuit::elements::{
-    LosslessTransmissionLine, Mosfet, Resistor, CCCS, CCVS, VCCS, VCVS,
-};
+use super::{behavioral, models::ModelRegistry, mutual::Couplings, nodes, subcircuits};
+use crate::circuit::elements::{Mosfet, Resistor, CCCS, CCVS, VCCS, VCVS};
 use crate::circuit::{Circuit, CurrentControlledSwitch, VoltageControlledSwitch};
 use crate::netlist::{
     subcircuit::parameters::is_declaration, NetlistDocument, SubcircuitPassiveKind as PassiveKind,
@@ -55,7 +51,11 @@ impl<'a> NetlistParser<'a> {
         flattened.get_or_create_node("0");
         let mut default_ac_applied = false;
         let mut voltage_sources: HashMap<String, SenseSourceSpec> = HashMap::new();
-        let (_, body) = self.title_and_body(&params)?;
+        let is_model = |name: &str| {
+            let mut models = models.iter();
+            models.any(|model| model.name.eq_ignore_ascii_case(name))
+        };
+        let (_, body) = self.title_and_body(&params, &is_model)?;
         let voltage_source_defs = Self::collect_voltage_source_defs(body, &params)?;
         let mut couplings = Couplings::new(
             source
@@ -445,62 +445,7 @@ impl<'a> NetlistParser<'a> {
                         flattened.add_element(model.current_switch(switch, initially_on)?);
                     }
                 }
-                'T' => {
-                    if parts.len() >= 6 {
-                        let name = parts[0];
-                        let node_p1_name = parts[1];
-                        let node_n1_name = parts[2];
-                        let node_p2_name = parts[3];
-                        let node_n2_name = parts[4];
-                        let z0 = Self::eval_param_value(parts[5], &params);
-                        let td = if parts.len() > 6 {
-                            Self::eval_param_value(parts[6], &params)
-                        } else {
-                            1e-9
-                        };
-
-                        let node_p1 =
-                            nodes::get_or_create_node(node_p1_name, &mut node_map, &mut flattened);
-                        let node_n1 =
-                            nodes::get_or_create_node(node_n1_name, &mut node_map, &mut flattened);
-                        let node_p2 =
-                            nodes::get_or_create_node(node_p2_name, &mut node_map, &mut flattened);
-                        let node_n2 =
-                            nodes::get_or_create_node(node_n2_name, &mut node_map, &mut flattened);
-
-                        let tline = LosslessTransmissionLine::new(
-                            name, node_p1, node_n1, node_p2, node_n2, z0, td,
-                        );
-                        flattened.add_element(Box::new(tline));
-                    }
-                }
-                'O' => {
-                    if parts.len() >= 6 {
-                        let name = parts[0];
-                        let node_p1_name = parts[1];
-                        let node_n1_name = parts[2];
-                        let node_p2_name = parts[3];
-                        let node_n2_name = parts[4];
-
-                        let line_params = Self::parse_lossy_line_params(&parts[5..], &params);
-
-                        let node_p1 =
-                            nodes::get_or_create_node(node_p1_name, &mut node_map, &mut flattened);
-                        let node_n1 =
-                            nodes::get_or_create_node(node_n1_name, &mut node_map, &mut flattened);
-                        let node_p2 =
-                            nodes::get_or_create_node(node_p2_name, &mut node_map, &mut flattened);
-                        let node_n2 =
-                            nodes::get_or_create_node(node_n2_name, &mut node_map, &mut flattened);
-
-                        let ltra = transmission::build_lossy_transmission_line(
-                            name,
-                            [node_p1, node_n1, node_p2, node_n2],
-                            line_params,
-                        );
-                        flattened.add_element(Box::new(ltra));
-                    }
-                }
+                'T' | 'O' => return Err(super::unsupported_transmission_line(parts[0])),
                 'K' => {
                     let coupling = Self::parse_coupling(&parts, &params)?;
                     couplings.add(&mut flattened, parts[0], parts[1], parts[2], coupling)?;

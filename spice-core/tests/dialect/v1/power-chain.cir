@@ -1,0 +1,6 @@
+* Two powers without parentheses
+V1 a 0 1
+R1 a 0 {2^3^2}
+.op
+.end
+* REJECT 3 '2^3^2' parentheses

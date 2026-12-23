@@ -96,6 +96,30 @@ pub(crate) fn atto_literal(text: &str) -> Option<&str> {
     None
 }
 
+/// Replace the names in probes such as `V(1a,b)` with spaces. All other text
+/// keeps its position.
+pub(crate) fn hide_probes(text: &str) -> String {
+    let mut hidden = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('(') {
+        let before = rest[..open].trim_end();
+        let word = before
+            .rfind(|c: char| !c.is_alphanumeric() && c != '_')
+            .map_or(before, |end| {
+                before[end..].trim_start_matches(|c: char| !c.is_alphanumeric())
+            });
+        let (head, tail) = rest.split_at(open + 1);
+        hidden.push_str(head);
+        rest = tail;
+        if is_probe(word) {
+            let close = rest.find(')').unwrap_or(rest.len());
+            hidden.push_str(&" ".repeat(close));
+            rest = &rest[close..];
+        }
+    }
+    hidden + rest
+}
+
 fn is_probe(name: &str) -> bool {
     const PARTS: [&str; 7] = ["", "R", "I", "M", "P", "DB", "D"];
     let part = name.strip_prefix(['V', 'v', 'I', 'i']);

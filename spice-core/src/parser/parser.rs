@@ -16,7 +16,7 @@ mod values;
 pub use control::{ControlBlock, ControlCommand};
 pub use types::{AcSweep, AnalysisDirective, ParsedNetlist};
 
-use crate::circuit::Circuit;
+use crate::circuit::{is_ground, Circuit};
 use crate::netlist::{
     analysis_specs_to_directives, assemble_document, AnalysisSpec, ComponentKind, ComponentPayload,
     ComponentSpec, ControlSpec, ModelSpec, NetlistDocument, ParameterSet, PreparedNetlist,
@@ -33,6 +33,7 @@ pub struct NetlistParser<'a> {
 
 impl<'a> NetlistParser<'a> {
     pub fn new(input: &'a str) -> Self {
+        let input = lines::without_byte_order_mark(input);
         Self {
             input,
             lines: lines::logical_lines(input),
@@ -61,9 +62,16 @@ impl<'a> NetlistParser<'a> {
     pub(crate) fn title_and_body(
         &self,
         params: &HashMap<String, f64>,
+        is_model: &dyn Fn(&str) -> bool,
     ) -> Result<(&str, &[Cow<'a, str>])> {
         let lines = self.logical_lines()?;
         let first = first_line(lines);
+        // Every line before the first card stands alone, so the index is also
+        // that of the physical line. A title may contain `$` or `//`.
+        let authored = |index: usize| match &lines[index] {
+            Cow::Borrowed(_) => self.input.lines().nth(index).unwrap_or_default().trim(),
+            Cow::Owned(joined) => joined.trim(),
+        };
         for (index, line) in lines.iter().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with(['*', ';']) {
@@ -73,14 +81,14 @@ impl<'a> NetlistParser<'a> {
                 .get(..6)
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case(".TITLE"))
             {
-                let title = line[6..].trim();
+                let title = authored(index)[6..].trim();
                 return Ok((
                     if title.is_empty() { "untitled" } else { title },
                     &lines[index + 1..],
                 ));
             }
-            if looks_like_title_line(line, first == Some(index), params) {
-                return Ok((line, &lines[index + 1..]));
+            if looks_like_title_line(line, first == Some(index), params, is_model) {
+                return Ok((authored(index), &lines[index + 1..]));
             }
             break;
         }
@@ -140,7 +148,11 @@ impl<'a> NetlistParser<'a> {
         if source_text.ends_with('\n') {
             source_text.pop();
         }
-        let (title, body) = self.title_and_body(&catalog.params)?;
+        let is_model = |name: &str| {
+            let mut models = catalog.models.iter();
+            models.any(|model| model.name.eq_ignore_ascii_case(name))
+        };
+        let (title, body) = self.title_and_body(&catalog.params, &is_model)?;
         for definition in &catalog.subcircuit_defs {
             node_fields::check_definition(definition)?;
         }
@@ -252,7 +264,24 @@ fn first_line(lines: &[Cow<'_, str>]) -> Option<usize> {
     lines.iter().position(|line| !line.trim().is_empty())
 }
 
-fn looks_like_title_line(line: &str, first: bool, params: &HashMap<String, f64>) -> bool {
+/// Whether the default import takes this name for a model of its own.
+fn is_built_in(kind: &ComponentKind, name: &str) -> bool {
+    let names: &[&str] = match kind {
+        ComponentKind::Diode => &["D", "DIODE"],
+        ComponentKind::Bjt => &["NPN", "PNP"],
+        ComponentKind::Jfet => &["NJF", "NJFET", "JFET", "PJF", "PJFET"],
+        ComponentKind::Mosfet => &["NMOS", "PMOS"],
+        _ => &[],
+    };
+    names.iter().any(|known| name.eq_ignore_ascii_case(known))
+}
+
+fn looks_like_title_line(
+    line: &str,
+    first: bool,
+    params: &HashMap<String, f64>,
+    is_model: &dyn Fn(&str) -> bool,
+) -> bool {
     use ComponentKind::*;
 
     let fields = if first {
@@ -267,13 +296,60 @@ fn looks_like_title_line(line: &str, first: bool, params: &HashMap<String, f64>)
         return false;
     }
     let kind = ComponentKind::from_designator(name);
-    // A model or subcircuit name may be any word. Prefer a possible device in
-    // those ambiguous cases. Three-terminal BJTs omit the substrate pin.
+    // On the first line `Diode clamp test circuit` is a title, not a diode
+    // with a default model. Read `( in out ) DX` like `in out DX`. If the
+    // nodes are unclear, any declared model marks a card, whose check then
+    // names them.
+    let ungrouped = node_fields::split_card(&fields);
+    let is_known = |field: &str| is_model(field) || is_built_in(&kind, field);
+    let names_a_node_or_model = || {
+        let words = fields.iter().skip(1);
+        words
+            .map(|field| field.trim_matches(['(', ')', ',']))
+            .any(|field| is_ground(field) || is_known(field))
+    };
+    // `Mixer, 0 dB gain` and `Q1,Q2 pair` are titles, while `S1(in,out)` is a card.
+    let is_word_list = |refused: &str| refused == *name && !name.contains('(');
+    let undeclared = |model: usize| {
+        first
+            && !name.contains(|c: char| c.is_ascii_digit())
+            && match &ungrouped {
+                Ok(fields) => {
+                    !fields.iter().take(model).any(|field| is_ground(field))
+                        && !fields.get(model).is_some_and(|field| is_known(field))
+                }
+                Err(_) => !names_a_node_or_model(),
+            }
+    };
+    // `(in,out)` counts as two nodes.
+    let is_shorter = |count: usize| match &ungrouped {
+        Ok(fields) if first => fields.len() < count,
+        Err(refused) if first => {
+            fields.len() < count && (is_word_list(refused) || !names_a_node_or_model())
+        }
+        _ => fields.len() < count,
+    };
+    // An incomplete switch is a title only on the first line, like
+    // `S1 bank test circuit`. Otherwise its own check reports it.
+    let is_switch_title =
+        |count: usize| is_shorter(4) || first && is_shorter(count) && !names_a_node_or_model();
+    // A subcircuit name may be any word. Prefer a possible device there.
+    // Three-terminal BJTs omit the substrate pin.
     let operand = match kind {
         Unknown(_) => return true,
         SubcircuitInstance => return false,
-        Bjt => return fields.len() < 5,
-        Jfet => return fields.len() < 4,
+        Bjt => return is_shorter(5) || undeclared(4) && undeclared(5),
+        Jfet => return is_shorter(4) || undeclared(4) && undeclared(5),
+        Diode => return is_shorter(4) || undeclared(3),
+        Mosfet => return is_shorter(6) || undeclared(5),
+        // `SW in out SWITCH` without controls stays closed.
+        VoltageControlledSwitch => return is_switch_title(6) || undeclared(3) && undeclared(5),
+        CurrentControlledSwitch => return is_switch_title(5) || undeclared(4),
+        // Import refuses both lines. On the first line a card needs clear
+        // evidence, so that `Two stage amplifier with feedback` is a title.
+        LosslessTransmissionLine | LossyTransmissionLine if first => {
+            return !is_line_card(&kind, ungrouped.as_ref().unwrap_or(&fields));
+        }
         LossyTransmissionLine => return fields.len() < 5,
         // Two winding names identify a K card even if its coefficient is
         // missing or misspelled and none of the names contains a digit.
@@ -345,6 +421,37 @@ fn looks_like_title_line(line: &str, first: bool, params: &HashMap<String, f64>)
     !is_value(value)
         && !(matches!(kind, Resistor | Capacitor | Inductor)
             && fields.last().is_some_and(|last| is_value(last)))
+}
+
+/// Whether the first line of a deck describes a transmission line.
+///
+/// Titles can contain any word, so ask for a grounded port or for values.
+fn is_line_card(kind: &ComponentKind, fields: &[&str]) -> bool {
+    let Some(operands) = fields.get(5..) else {
+        return false;
+    };
+    let keys: &[&str] = match kind {
+        ComponentKind::LosslessTransmissionLine => &["Z0", "TD"],
+        _ => &["LEN"],
+    };
+    // The key and its sign may be one field or two.
+    let has_key = (0..operands.len()).any(|index| {
+        let (key, rest) = operands[index].split_once('=').map_or_else(
+            || (operands[index], operands.get(index + 1).copied()),
+            |(key, _)| (key, Some("=")),
+        );
+        rest.is_some_and(|rest| rest.starts_with('='))
+            && keys.iter().any(|name| name.eq_ignore_ascii_case(key))
+    });
+    let starts_a_value = |c: char| c.is_ascii_digit() || ".{'".contains(c);
+    // One number can end a title, like `TL072 inverting amplifier with gain 10`.
+    // Both kinds of line need two values.
+    let has_values = operands.len() > 1
+        && operands
+            .iter()
+            .all(|field| field.starts_with(starts_a_value));
+    let is_grounded = is_ground(fields[2]) && is_ground(fields[4]);
+    has_key || is_grounded || has_values
 }
 
 fn component_pins(kind: &ComponentKind, fields: &[&str]) -> Vec<String> {

@@ -1,0 +1,7 @@
+* The model does not connect the two ends
+V1 a 0 1
+O1 a 0 b 0 R=1 L=250n C=100p LEN=1
+R1 b 0 50
+.op
+.end
+* REJECT 3 O1 transmission
