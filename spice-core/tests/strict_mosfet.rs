@@ -148,3 +148,18 @@ fn a_sweep_cannot_turn_the_channel_into_a_depletion_device() {
         "{error}"
     );
 }
+
+#[test]
+fn a_jfet_keeps_its_area_and_both_thresholds() {
+    // The checks above are for MOSFETs. ID = AREA BETA VTO^2 = 2 mA.
+    let deck = |fields: &str| {
+        format!(
+            "* t\nV1 v 0 5\nR1 v d 1k\nJ1 d 0 0 NJ AREA=.5\n\
+             .model NJ NJF({fields} BETA=1m)\n.op\n"
+        )
+    };
+    let session = SimulationSession::from_netlist_strict(&deck("VTO=-2"), "jfet.cir");
+    let actual = drain(session);
+    assert!((actual - 3.).abs() < 1e-6, "{actual}");
+    SimulationSession::from_netlist_strict(&deck("VTO=-2 VT0=-2"), "jfet.cir").unwrap();
+}

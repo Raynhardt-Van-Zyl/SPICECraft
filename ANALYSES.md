@@ -717,7 +717,7 @@ output falls from 4.8 V at `M=1` to 4.2 V at `M=4`.
 
 An instance accepts `W`, `L`, `M`, `AD`, `AS`, `PD` and `PS`. Strict import
 refuses every other word on the card, such as `TEMP`, `OFF` or `IC`.
-Compatibility import ignores them.
+Compatibility import ignores most of them.
 
 ## MOSFET threshold
 
