@@ -58,9 +58,11 @@ pub(crate) fn expression_control<'a>(fields: &[&'a str]) -> Option<&'a str> {
     if is_grouped(first) {
         return None;
     }
+    // `TABLE V(a, b) = (0,0)`, but not the comparison in `{if(k == 1, 5, 2)}`.
+    let is_equals = |field: &str| field.starts_with('=') && !field.starts_with("==");
     let mut rest = controls.iter().skip(1).copied();
     let second = rest.clone().next().filter(|field| is_expression(field));
-    second.or_else(|| rest.any(|field| field.starts_with('=')).then_some(first))
+    second.or_else(|| rest.any(is_equals).then_some(first))
 }
 
 pub(crate) fn expression_message(owner: &str, control: &str) -> String {

@@ -199,6 +199,9 @@ fn expressions_in_place_of_control_nodes_are_refused_where_used() {
         // A deck may include a library without calling this definition.
         assert_eq!(sessions(&definition), [None, None], "{card}");
     }
+    // The gain is wrong here, not a node.
+    let error = message("* t\nE1 o 0 s 0 {k == 1}\nRo o 0 1k\n.op\n");
+    assert!(!error.contains("unsupported expression"), "{error}");
     // These read as grouped nodes, not as an expression.
     for (card, node) in [
         ("E1 o 0 TABLE (s,0) 5", "(s,0)"),
