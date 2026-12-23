@@ -183,13 +183,28 @@ fn transient_source_currents_recover_junction_charge_on_both_ramp_directions() {
                 let mut prev_i = 0.;
                 let mut prev_mean = 0.;
                 let mut prev_dt = 0.;
-                for (t, v) in trace.time_points.windows(2).zip(&trace.voltages[1..]) {
+                for (t, rows) in trace.time_points.windows(2).zip(trace.voltages.windows(2)) {
                     let dt = t[1] - t[0];
+                    let v = &rows[1];
                     let i = sign * v[col(meter)] / 1e3;
                     // Recover each interval's mean current. In BDF2 the
                     // endpoint derivative extrapolates two secant slopes.
                     // Startup and excessive step growth use backward Euler.
+                    // Two steps after a source corner estimate the current on
+                    // its right side from the charge of a half and a whole step.
+                    let after_corner = [0.73e-6, 1.27e-6, 2.1e-6, 2.85e-6]
+                        .iter()
+                        .any(|corner| (-1e-12..1.5e-7).contains(&(t[0] - corner)));
+                    let [u0, u1] = [0, 1].map(|n: usize| -sign * rows[n][col(node)]);
                     let mean = match method {
+                        IntegrationMethod::BackwardEuler => i,
+                        _ if after_corner => {
+                            let [start, middle, end] =
+                                [u0, 0.5 * (u0 + u1), u1].map(|u| junction.charge(u));
+                            let near = (middle - start) / (0.5 * dt);
+                            let far = (end - start) / dt;
+                            (i + 2. * near - far) / 2.
+                        }
                         IntegrationMethod::Trapezoidal if prev_dt > 0. => (i + prev_i) / 2.,
                         IntegrationMethod::Gear if dt <= 2. * prev_dt => {
                             let w = dt / (dt + prev_dt);

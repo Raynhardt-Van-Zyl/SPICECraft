@@ -8,7 +8,7 @@ use crate::circuit::elements::{
     VoltageSource, BSIM3, VDMOS,
 };
 use crate::circuit::{Circuit, CurrentControlledSwitch, Latches, VoltageControlledSwitch};
-use crate::solver::integration::BreakpointTable;
+use crate::solver::integration::{BreakpointTable, IntegrationHistory};
 use crate::solver::{mna::TransientWorkspace, IntegrationMethod, MNAMatrix, TimestepController};
 use crate::{Result, SpicError};
 use nalgebra::DVector;
@@ -415,6 +415,8 @@ pub struct TransientStepCounts {
     pub startup_rejections: usize,
     /// Private half-step solves attempted during startup, separate from full intervals.
     pub estimate_solves: usize,
+    /// Private solves that estimate the rates just after a source corner.
+    pub corner_solves: usize,
     /// Optional estimates that could not be evaluated for an otherwise valid step.
     pub unavailable_estimates: usize,
     /// Adaptive UIC for a passive network with multiple storage elements
@@ -677,6 +679,11 @@ impl TransientAnalysis {
         // A numeric LU survives only for bit-identical coefficient tables.
         let mut workspace = TransientWorkspace::default();
         let latches = Latches::of(circuit);
+        // Estimate the rates again on this many steps after a source corner.
+        // A very fast mode settles during the first one, which leaves its
+        // impulse in the rates of that step.
+        const CORNER_STEPS: usize = 2;
+        let mut corner = 0;
         while t < self.stop_time {
             if counts.accepted >= MAX_STEPS {
                 return Err(SpicError::Analysis(format!(
@@ -738,6 +745,25 @@ impl TransientAnalysis {
             }
 
             state.integration.damp_initial_discharge(step_dt);
+            if corner > 0
+                && state.integration.previous_step.is_some()
+                && self.method != IntegrationMethod::BackwardEuler
+            {
+                counts.corner_solves += 2;
+                let mut probe = |fraction: f64| {
+                    let step = step_dt * fraction;
+                    Self::rates_after_corner(circuit, step, &state, nonlinear, &mut workspace)
+                };
+                // A mode that is fast compared with the next step has to decay
+                // in these steps already, so they must not be much shorter.
+                match probe(0.5).and_then(|near| Ok((near, probe(1.0)?))) {
+                    Ok((near, far)) => state.integration.take_rates(&near, &far),
+                    Err(error) => {
+                        log::debug!("Leaving a source corner with an Euler step: {error}");
+                        state.integration.previous_step = None;
+                    }
+                }
+            }
 
             // Only the source evaluation time changes during a trial.
             // Failed solves leave the accepted device histories untouched.
@@ -857,6 +883,11 @@ impl TransientAnalysis {
                     // Step growth on a flat plateau says nothing about the
                     // slope on the other side of a source corner. Resume at
                     // most at the initial step without growing a shorter retry.
+                    corner = if events.reactive && event == Some(t_next) {
+                        CORNER_STEPS
+                    } else {
+                        corner.saturating_sub(1)
+                    };
                     if event == Some(t_next) {
                         previous_event = t_next;
                         dt = dt.min(clamp_step(self.time_step));
@@ -960,6 +991,31 @@ impl TransientAnalysis {
         let mut dc = DCAnalysis::new();
         dc.newton.vntol = 1e-9;
         dc
+    }
+
+    /// Capacitor currents and inductor voltages jump where a source changes
+    /// its slope, and the accepted sample holds those of the left side. Take
+    /// a private Euler step to find them on the right side.
+    fn rates_after_corner(
+        circuit: &Circuit,
+        step: f64,
+        accepted: &ElementState,
+        nonlinear: bool,
+        workspace: &mut TransientWorkspace,
+    ) -> Result<IntegrationHistory> {
+        let mut probe = accepted.clone();
+        probe.time = accepted.time + step;
+        let step = probe.time - accepted.time;
+        probe.integration.previous_step = None;
+        let solution = if nonlinear {
+            let (solution, bias) = Self::solve_nonlinear_step(circuit, step, &probe)?;
+            probe = bias;
+            solution
+        } else {
+            Self::solve_linear_step(circuit, step, &mut probe, workspace)?
+        };
+        Self::update_device_state(circuit, &solution, step, &mut probe, false)?;
+        Ok(probe.integration)
     }
 
     fn solve_linear_step(
@@ -1291,7 +1347,7 @@ impl TransientAnalysis {
             }
         }
         if state.time > 0.0 {
-            state.integration.previous_step = Some(dt);
+            state.integration.accept_step(dt);
         }
         Ok(())
     }

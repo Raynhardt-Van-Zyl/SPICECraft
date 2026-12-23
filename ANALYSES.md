@@ -1198,6 +1198,7 @@ status. A request that fails validation before integration has no counts.
 | `estimate_solves` | Additional private half steps attempted during startup |
 | `unavailable_estimates` | Optional estimates that could not be evaluated |
 | `startup_at_minimum` | The multi-storage adaptive startup accepted its first interval at or below the minimum step without a half-step check on that interval |
+| `corner_solves` | Private solves for the rates just after a [source corner](#source-corners) |
 
 The time-zero point adds no steps. Private estimates produce no rows and
 do not advance the accepted clock. A minimum-step flag indicates that
@@ -1273,6 +1274,24 @@ subject to the minimum step. The cap applies from the first trial on that
 edge, even when the ramp starts at zero or ends beyond the stop time.
 Flat parts of the waveform have no ramp cap. Long trains of fast pulses
 can require many steps and remain subject to the run's step budget.
+
+### Source corners
+
+At a corner of a `PULSE` or `PWL` source the slope changes at once. So do the
+currents of capacitors and the voltages of inductors that follow the source.
+A trapezoidal step that starts from the old current would alternate around the
+new one from step to step. For the [first two steps after a
+corner](spice-core/tests/integration_source_corners.rs) the solver therefore
+estimates the new currents and voltages. It takes two private Euler steps, over
+half of the next step and over all of it, and extrapolates them back to the
+corner. The step itself still uses the chosen method. If an estimate fails, the
+step uses backward Euler. `corner_solves` in the [step
+statistics](#transient-step-statistics) counts the private solves. Backward
+Euler runs need none.
+
+The sample at a corner still shows the current of the ramp that ends there. If
+the circuit has a time constant far below the step, the first sample after a
+corner can differ from the settled value by several percent of the change.
 
 At an [ideal pulse edge](spice-core/tests/integration_transient_jumps.rs),
 the sample at the edge carries the new drive. Circuits with energy storage
@@ -1448,7 +1467,8 @@ and `rejected()` gives the difference. A callback that cancels or fails still
 sees a committed sample. A failed solve before commitment counts as rejected.
 `startup_rejections` identifies the subset caused by the passive error check.
 `estimate_solves` counts every private half-step solve attempted separately.
-An unavailable estimate increments `unavailable_estimates`. The counts
+An unavailable estimate increments `unavailable_estimates`. `corner_solves`
+counts the private solves after [source corners](#source-corners). The counts
 remain readable after cancellation and errors.
 
 For [several storage elements](spice-core/tests/coupled_startup.rs), the

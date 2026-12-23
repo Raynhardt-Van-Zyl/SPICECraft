@@ -1,0 +1,240 @@
+//! Capacitor currents and inductor voltages jump where a source changes its
+//! slope. Compare them with hand-derived values after every kind of corner.
+use spice_core::{
+    analysis::{TransientAnalysis, TransientStartup, TransientStepCounts},
+    circuit::Circuit,
+    parser::parse_netlist,
+    solver::IntegrationMethod,
+};
+use std::{f64::consts::TAU, ops::ControlFlow};
+
+const METHODS: [IntegrationMethod; 3] = [
+    IntegrationMethod::Trapezoidal,
+    IntegrationMethod::Gear,
+    IntegrationMethod::BackwardEuler,
+];
+
+struct Sample {
+    time: f64,
+    /// Selected node voltage and the current of V1.
+    voltage: f64,
+    current: f64,
+}
+
+fn run(
+    circuit: &Circuit,
+    node: &str,
+    [step, stop]: [f64; 2],
+    max_step: Option<f64>,
+    method: IntegrationMethod,
+) -> (Vec<Sample>, TransientStepCounts) {
+    let node = circuit.get_node_index(node).unwrap() - 1;
+    let mut counts = TransientStepCounts::default();
+    let mut samples = Vec::new();
+    let flow = TransientAnalysis::new(stop, step)
+        .with_method(method)
+        .visit_window_with_counts(
+            circuit,
+            0.,
+            max_step,
+            TransientStartup::OperatingPoint,
+            &mut counts,
+            |sample| {
+                samples.push(Sample {
+                    time: sample.time,
+                    voltage: sample.voltages[node],
+                    current: sample.branch_currents.get("v1").copied().unwrap_or(0.),
+                });
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .unwrap();
+    assert!(flow.is_continue());
+    (samples, counts)
+}
+
+/// The slope on the left of `time` for straight segments through `points`.
+fn slope(points: &[(f64, f64)], time: f64) -> f64 {
+    // Corner times of the source and of the table can differ by rounding.
+    let time = time * (1. - 1e-12);
+    points
+        .windows(2)
+        .find(|w| w[0].0 < time && time <= w[1].0)
+        .map_or(0., |w| (w[1].1 - w[0].1) / (w[1].0 - w[0].0))
+}
+
+#[test]
+fn a_capacitor_across_a_ramped_source_carries_c_times_the_slope() {
+    // Two cycles of PULSE(0 5 0 100n 100n 5u 10u).
+    let cycle = [(0., 0.), (0.1, 5.), (5.1, 5.), (5.2, 0.)];
+    let pulse: Vec<(f64, f64)> = [0., 10.]
+        .iter()
+        .flat_map(|start| cycle.map(|(t, v)| ((start + t) * 1e-6, v)))
+        .collect();
+    let staircase = [(0., 0.), (1e-6, 1.), (3e-6, 1.5), (6e-6, 1.5), (8e-6, -1.)];
+    let pwl = "PWL(0 0 1u 1 3u 1.5 6u 1.5 8u -1)";
+    for (source, points, stop) in [
+        ("PULSE(0 5 0 100n 100n 5u 10u)", &pulse[..], 20e-6),
+        (pwl, &staircase[..], 10e-6),
+    ] {
+        let circuit = parse_netlist(&format!("V1 a 0 {source}\nC1 a 0 1n\nR1 a 0 1k\n")).unwrap();
+        for method in METHODS {
+            for max_step in [None, Some(stop / 40.)] {
+                let (samples, counts) = run(&circuit, "a", [0.1e-6, stop], max_step, method);
+                assert!(samples.len() > 40);
+                for s in &samples[1..] {
+                    let exact = -1e-9 * slope(points, s.time) - s.voltage / 1e3;
+                    assert!(
+                        (s.current - exact).abs() < 1e-8,
+                        "{method:?} {source}: {} A at {} s, expected {exact}",
+                        s.current,
+                        s.time
+                    );
+                }
+                let private = method != IntegrationMethod::BackwardEuler;
+                assert_eq!(counts.corner_solves > 0, private, "{counts:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_inductor_fed_by_a_ramped_current_settles_at_once() {
+    let circuit = parse_netlist("I1 0 a PULSE(0 1 1u 1n 1n 1 2)\nL1 a b 1m\nR1 b 0 1\n").unwrap();
+    for method in METHODS {
+        let (samples, counts) = run(&circuit, "a", [1e-6, 100e-6], None, method);
+        // The ramp induces 1 MV, so rounding alone leaves about 20 µV. The
+        // plateau has the 1 V drop over R1.
+        let last = samples.last().unwrap();
+        assert!(
+            (last.voltage - 1.).abs() < 1e-4,
+            "{method:?}: {} V",
+            last.voltage
+        );
+        // The first step after the ramp may keep a few millionths of it.
+        for (n, s) in samples.iter().filter(|s| s.time > 1.0011e-6).enumerate() {
+            let limit = if n == 0 { 3. } else { 1e-3 };
+            assert!(
+                (s.voltage - 1.).abs() < limit,
+                "{method:?}: {} V",
+                s.voltage
+            );
+        }
+        // Alternation used to hold the step at its minimum for 99,001 steps.
+        assert!(counts.accepted < 1000, "{method:?}: {counts:?}");
+    }
+}
+
+/// A series resistance of 1 mOhm leaves a time constant of 1 ns, far below
+/// the step. The charging current must still follow the slope.
+#[test]
+fn a_fast_time_constant_settles_after_a_corner() {
+    let circuit =
+        parse_netlist("V1 a 0 PWL(0 0 20u 0 60u 1 100u 1 140u .5)\nR1 a b 1m\nC1 b 0 1u\n")
+            .unwrap();
+    let points = [
+        (0., 0.),
+        (20e-6, 0.),
+        (60e-6, 1.),
+        (100e-6, 1.),
+        (140e-6, 0.5),
+    ];
+    for method in METHODS {
+        for max_step in [None, Some(2e-6)] {
+            let (samples, _) = run(&circuit, "b", [1e-6, 200e-6], max_step, method);
+            for corner in [20e-6, 60e-6, 100e-6, 140e-6] {
+                let after: Vec<_> = samples.iter().filter(|s| s.time > corner).collect();
+                for (n, s) in after.iter().take(8).enumerate() {
+                    let exact = -1e-6 * slope(&points, s.time);
+                    let error = (s.current - exact).abs();
+                    // The current changes by 25 mA at the largest corner.
+                    let limit = if n == 0 { 2.5e-3 } else { 1e-4 };
+                    assert!(
+                        error < 10. * limit,
+                        "{method:?} {max_step:?}: {error} A, step {n} after {corner} s"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Two points at the same time are a jump. Its impulse belongs to the first
+/// step only. The ramp that follows must not inherit it.
+#[test]
+fn a_ramp_right_after_a_jump_starts_without_the_impulse() {
+    let circuit = parse_netlist("V1 a 0 PWL(0 0 1u 0 1u 1 3u 2 3u 0 5u -1)\nC1 a 0 1n\n").unwrap();
+    for method in METHODS {
+        let (samples, _) = run(&circuit, "a", [50e-9, 5e-6], None, method);
+        for (from, to, slope) in [(1e-6, 3e-6, 0.5e6), (3e-6, 5e-6, -0.5e6)] {
+            // The sample at a jump keeps the value before it.
+            let ramp = samples.iter().filter(|s| s.time > from && s.time <= to);
+            let after: Vec<_> = ramp.skip(1).collect();
+            assert!(after.len() > 10);
+            for s in after {
+                let error = (s.current + 1e-9 * slope).abs();
+                assert!(error < 1e-8, "{method:?}: {error} A at {} s", s.time);
+            }
+        }
+    }
+}
+
+/// Every knot of a sampled sine is a corner. An Euler step at each of them
+/// would shift the phase by half a sample.
+#[test]
+fn a_densely_sampled_sine_keeps_second_order_accuracy() {
+    const CYCLES: usize = 4;
+    for (knots, limit) in [(40, 2e-3), (160, 1.5e-4)] {
+        let points: String = (0..=knots * CYCLES)
+            .map(|i| {
+                let t = i as f64 / knots as f64;
+                format!("{:e} {:e} ", t * 1e-3, 0.01 * (TAU * t).sin())
+            })
+            .collect();
+        let circuit = parse_netlist(&format!(
+            "V1 a 0 PWL({points})\nR1 a b 1k\nC1 b 0 159.154943n\n"
+        ))
+        .unwrap();
+        let step = 1e-3 / knots as f64;
+        let stop = CYCLES as f64 * 1e-3;
+        for method in [IntegrationMethod::Trapezoidal, IntegrationMethod::Gear] {
+            let (samples, _) = run(&circuit, "b", [step, stop], Some(step), method);
+            // At the cutoff frequency the output is sin(wt - 45 deg) / sqrt 2.
+            let worst = samples
+                .iter()
+                .filter(|s| s.time > 0.75 * stop)
+                .map(|s| {
+                    (100. * s.voltage - (TAU * (s.time * 1e3 - 0.125)).sin() * 0.5_f64.sqrt()).abs()
+                })
+                .fold(0., f64::max);
+            println!("{method:?} {knots}: {worst}");
+            assert!(worst < limit, "{method:?} with {knots} knots: {worst} V");
+        }
+    }
+}
+
+/// The junction charge q = CJO VJ (1 - (1 - V/VJ)^(1-M)) / (1-M) gives the
+/// current C(V) dV/dt in reverse bias.
+#[test]
+fn a_junction_capacitance_follows_the_slope_on_both_sides_of_a_corner() {
+    let circuit = parse_netlist(
+        "V1 a 0 PWL(0 -1 1u -1 2u -5 4u -5 5u -2)\nD1 a 0 DX\n.model DX D(IS=1e-18 CJO=1n VJ=1 M=.5)\n",
+    )
+    .unwrap();
+    let points = [
+        (0., -1.),
+        (1e-6, -1.),
+        (2e-6, -5.),
+        (4e-6, -5.),
+        (5e-6, -2.),
+    ];
+    for method in METHODS {
+        let (samples, _) = run(&circuit, "a", [10e-9, 6e-6], Some(10e-9), method);
+        for s in &samples[1..] {
+            let middle = s.voltage - 0.5 * 10e-9 * slope(&points, s.time);
+            let exact = -1e-9 / (1. - middle).sqrt() * slope(&points, s.time);
+            let error = (s.current - exact).abs();
+            assert!(error < 4e-5, "{method:?}: {error} A at {} s", s.time);
+        }
+    }
+}

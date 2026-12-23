@@ -448,7 +448,8 @@ fn write_step_counts(writer: &mut impl Write, counts: &TransientStepCounts) -> i
     writeln!(
         writer,
         "transient attempted={} accepted={} rejected={} startup_rejections={} \
-         estimate_solves={} unavailable_estimates={} startup_at_minimum={}",
+         estimate_solves={} unavailable_estimates={} startup_at_minimum={} \
+         corner_solves={}",
         counts.attempted,
         counts.accepted,
         counts.rejected(),
@@ -456,5 +457,6 @@ fn write_step_counts(writer: &mut impl Write, counts: &TransientStepCounts) -> i
         counts.estimate_solves,
         counts.unavailable_estimates,
         counts.startup_at_minimum,
+        counts.corner_solves,
     )
 }
