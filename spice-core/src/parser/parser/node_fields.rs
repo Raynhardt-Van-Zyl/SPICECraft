@@ -12,11 +12,18 @@ fn node_count(fields: &[&str]) -> usize {
     use ComponentKind::*;
     match ComponentKind::from_designator(fields[0]) {
         MutualInductor | Unknown(_) => 0,
-        VoltageControlledVoltageSource | VoltageControlledCurrentSource
-            if NetlistParser::is_polynomial(fields)
-                || fields.get(3).is_some_and(|field| is_function(field)) =>
+        VoltageControlledVoltageSource
+        | VoltageControlledCurrentSource
+        | VoltageControlledSwitch
+            if NetlistParser::is_polynomial(fields) || has_expression(fields) =>
         {
             2
+        }
+        // Without this, `(POLY(1) VS)` names an unknown sense source.
+        CurrentControlledCurrentSource | CurrentControlledVoltageSource
+            if fields.get(3).is_some_and(|field| field.starts_with('(')) =>
+        {
+            3
         }
         VoltageControlledSwitch => 4,
         // The substrate is optional. The last field is the model.
@@ -27,12 +34,17 @@ fn node_count(fields: &[&str]) -> usize {
     }
 }
 
-/// `VALUE` and `TABLE` forms have an expression in place of control nodes.
-fn is_function(field: &str) -> bool {
-    let word = field.split(['=', '{', '(']).next().unwrap_or_default();
-    ["VALUE", "TABLE"]
-        .iter()
-        .any(|form| word.eq_ignore_ascii_case(form))
+/// Some forms have an expression in place of control nodes, for example
+/// `VALUE={V(a,b)}`, `vol='V(a,b)'` or `LAPLACE {V(a,b)} {1/(1+s)}`.
+/// [`NetlistParser::parse_controlled_gain`] refuses them where they are used.
+fn has_expression(fields: &[&str]) -> bool {
+    let mut controls = fields.iter().skip(3).take(2).peekable();
+    controls.peek().is_some_and(|field| !field.starts_with('('))
+        && controls.any(|field| is_expression(field))
+}
+
+pub(super) fn is_expression(field: &str) -> bool {
+    field.contains(['=', '{', '\''])
 }
 
 fn port_count(fields: &[&str]) -> usize {

@@ -90,6 +90,8 @@ fn grouped_nodes_are_found_in_subcircuits_and_on_continuation_lines() {
     check(&deck("p n", "R1\n+ p\n+ n) 1k"), "n)", "R1", 8);
     let top = "* nodes\nVS s 0 1\nR1 s\n+ (o) 1k\nRo o 0 1k\n.op\n.end\n";
     check(top, "(o)", "R1", 4);
+    let top = "* nodes\nVS s 0 1\nF1 0 o (POLY(1) VS) 0 5\nRo o 0 1k\n.op\n.end\n";
+    check(top, "(POLY(1)", "F1", 3);
     // The name takes the opening parenthesis.
     let top = "* nodes\nVS s 0 1\nR1(s o) 1k\nRo o 0 1k\n.op\n.end\n";
     check(top, "o)", "R1(s", 3);
@@ -143,6 +145,14 @@ fn only_nodes_are_checked() {
         "E1 o 0 VALUE={V(a, 0)}",
         "G1 o 0 value = {V(a,0)}",
         "E1 o 0 TABLE {V(a)} = (0,0) (1,1)",
+        "E1 o 0 vol='V(a,0)*2'",
+        "E1 o 0 VOL = 'V(a,0)*2'",
+        "G1 o 0 cur='max(V(a),1)'",
+        "E1 o 0 LAPLACE {V(a,0)} {1/(1+s)}",
+        "G1 o 0 LAPLACE={V(a,0)} {1/(1+s)}",
+        "E1 o 0 FREQ {V(a,0)} = (0,0,0) (1k,0,0)",
+        "E1 o 0 SUM {V(a,0)} {V(o,0)}",
+        "S1 o 0 VOL={V(a,0)} SX\n.model SX SW",
         "X1 a o cell PARAMS: k={max(1, 2)}\n.subckt cell p n\nR1 p n 1k\n.ends",
         "X1 a o cell\n.subckt cell p n k={max(1, 2)}\nR1 p n 1k\n.ends",
     ] {
@@ -150,6 +160,29 @@ fn only_nodes_are_checked() {
             let error = error.unwrap_or_else(|| panic!("accepted {card}"));
             assert!(!error.contains("invalid node"), "{card}: {error}");
         }
+    }
+    // These would otherwise read as two unknown nodes and a gain.
+    for card in ["E1 o 0 LAPLACE {V(a,0)} {5}", "G1 o 0 VALUE={V(a,0)} 0 5"] {
+        let nested = format!("X1 a o cell\n.subckt cell a o\n{card}\n.ends");
+        for error in import(card).into_iter().chain(import(&nested)) {
+            let error = error.unwrap_or_else(|| panic!("accepted {card}"));
+            assert!(error.contains("unsupported expression"), "{error}");
+        }
+    }
+    for card in ["E1 o 0 VALUE V(a,0) 5", "E1 o 0 TABLE (a,0) 5"] {
+        for error in import(card) {
+            assert!(error.unwrap().contains("invalid node"), "{card}");
+        }
+    }
+    // Compatibility import loads a definition that no instance uses.
+    for card in [
+        "E1 p n vol='V(p,n)*2'",
+        "E1 p n 'V(p,n)*2'",
+        "E1 p n vol=V(p,n)",
+        "G1 p n LAPLACE {V(p,n)} {1/(1+s)}",
+    ] {
+        let [_, permissive] = import(&format!("R1 a o 1k\n.subckt cell p n\n{card}\n.ends"));
+        assert_eq!(permissive, None, "{card}");
     }
 }
 
