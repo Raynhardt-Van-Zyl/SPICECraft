@@ -14,6 +14,8 @@ and the CLI must emit no CSV. Unlisted forms are unqualified.
 | --- | --- | --- | --- | --- |
 | Operating point and `.END` | Supported | [divider](spice-core/tests/dialect/v1/divider.cir) | — | `Tap` and `tap` share a node. The 6 V divider gives 4 V and ignores a resistor after `.END`. |
 | Global scalar expressions | Supported | [expressions](spice-core/tests/dialect/v1/expressions.cir) | — | A derived `.PARAM` and braced arithmetic give 1.5 mA through 3 kΩ, or 4.5 V. |
+| First line and byte order mark | Partial | [byte-order-mark](spice-core/tests/dialect/v1/byte-order-mark.cir) | [title-line](spice-core/tests/dialect/v1/title-line.cir) | A mark before `V1 in 0 9` does not hide the source, so the divider gives 6 V. `Resistor in series 5` could be a title or a part, and fails. |
+| Comments with `$` and `//` | Supported | [comment-dollar](spice-core/tests/dialect/v1/comment-dollar.cir) | — | Both start a comment after a space. In `net$1` the sign belongs to the name, and 3 V divide to 2 V there. |
 | Number suffixes | Partial | [suffix-mil](spice-core/tests/dialect/v1/suffix-mil.cir) | [suffix-atto](spice-core/tests/dialect/v1/suffix-atto.cir) | `W={2mil} L=25.4u` gives a ratio of two and 1 mA at 1 V overdrive. The suffix `a` fails, because `5A` is 5 aA in ngspice. |
 | Ground name | Partial | [ground-name](spice-core/tests/dialect/v1/ground-name.cir) | [ground-pin](spice-core/tests/dialect/v1/ground-pin.cir) | `GND` in any case is node 0, also inside a definition, so 12 V across 10 kΩ and 10 kΩ gives 6 V. A pin named `gnd` must be tied to ground in every call. |
 | Hierarchy | Supported | [hierarchy](spice-core/tests/dialect/v1/hierarchy.cir) | — | A global resistor model gives 4 V at `Xload.Xcell.Tap` through two calls. |

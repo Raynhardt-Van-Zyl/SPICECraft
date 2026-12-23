@@ -98,7 +98,8 @@ printf 'I1 0 x 1m\nD1 x 0 Unknown\n.op\n' | cargo run --locked --quiet --bin spi
 
 Strict mode checks directives, requires declared device models, rejects
 unsupported model parameters such as diode `TCV`, and
-stops at the first `.END`. Put a title on a `.TITLE` or comment line.
+stops at the first `.END`. Put a title on a `.TITLE` or comment line, see
+[the first line](#the-first-line).
 The CLI reads only the requested input and any file you bind to an include
 name. For example, the [split clamp](spice-core/examples/includes/clamp.cir)
 takes its subcircuit and diode model from two shared files.
@@ -437,9 +438,24 @@ A current-controlled voltage source converts each milliampere to one volt.
 cargo run --locked --quiet --bin spicecraft -- spice-core/examples/bjt_curves.cir > curves.csv
 ```
 
-Use `.TITLE` when a title could also be a valid component, such as `Fgain out ref Vsense 2`.
-The parser accepts titleless decks and uses the first line's syntax to recognize a component.
-A numbered identifier or a braced value can help disambiguate an all-word first line.
+### The first line
+
+ngspice always takes the first line of a deck as the title. SPICECraft also accepts a
+card there, such as `V1 in 0 9`. A title can look like a card: `Resistor in series 5`
+reads as 5 Ω between `in` and `series`.
+
+- Start a title with `.TITLE` or `*`. Then it is never a card.
+- Strict mode refuses a first line that could be either. It accepts a source or passive
+  part with a value if one node is ground, or if its name has a number and another card
+  uses one of its nodes. It also accepts a diode, transistor or switch with a declared
+  model, a call of a defined subcircuit, and a `K` card for two coils of the deck. A
+  title that is no possible card is an error too.
+- The default mode guesses. It takes an unknown word or a missing or impossible value as
+  a title. A diode, transistor or switch is also a title if its name has no number, none
+  of its nodes is ground and its model is neither declared nor a type name such as `NPN`.
+  `Resistor in series 5` adds a resistor. A line too short for a card is a title too, even
+  if it names a model or ground. Unclear nodes in a longer line that names one of these are
+  an error, and so are grouped nodes, as in `S1 (in,out) (c,0) SX`.
 
 Start a continuation line with `+` to split a long model, source or directive.
 For example, the [turn-off deck](spice-core/examples/bjt_turnoff.cir) uses
