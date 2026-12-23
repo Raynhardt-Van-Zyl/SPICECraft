@@ -74,6 +74,10 @@ fn a_title_that_starts_with_t_or_o_is_not_a_line() {
         "T1 transformer model for the 50 Hz mains",
         "Output filter with R = 10 and C = 1u",
         "Output stage and driver and load",
+        "Output to GND short circuit test",
+        "Tank at 0 and resonance frequency",
+        "Operational amplifier with gain of 10",
+        "Test circuit for homework problem 3",
     ] {
         let deck = format!("{title}\n{rest}");
         let session = SimulationSession::from_netlist(&deck).unwrap();
@@ -88,6 +92,9 @@ fn a_title_that_starts_with_t_or_o_is_not_a_line() {
     for card in [
         "T1 a c d e 50 1n",
         "TLINE a 0 b 0 50 1n",
+        "TLINE a c b d 50 1n",
+        "tline a c b d z0=50 td=1n",
+        "T1 a c b d .5k",
         "TLINE a c b d Z0=50",
         "OLINE a c b d LEN=1",
         "TLINE a c b d TD = 1n",
@@ -138,6 +145,7 @@ fn import_refuses_table_functions_in_both_modes() {
         "AC {table(2,1,10)}",
         "AC 1 'table(2,30,60)'",
         "AC {nosuch(1)}",
+        "AC {missing}",
         "AC table(2,1,10)",
         "AC (table(2,1,10))",
         "AC 1+table(2,1,10)",
@@ -145,7 +153,7 @@ fn import_refuses_table_functions_in_both_modes() {
     ] {
         let deck = format!("* t\nV1 a 0 1\n{card}\nR1 a 0 1k\n.ac dec 1 1 10\n.end\n");
         let error = SimulationSession::from_netlist(&deck).err().expect(card);
-        assert!(error.to_string().contains("on 'AC'"), "{error}");
+        assert!(error.to_string().contains("on 'AC', line 3: "), "{error}");
     }
     // On the first line such words belong to a title.
     for title in [
@@ -161,6 +169,9 @@ fn import_refuses_table_functions_in_both_modes() {
         let deck = format!("* t\n{deck}");
         assert!(SimulationSession::from_netlist(&deck).is_err(), "{title}");
     }
+    // A parameter may have a similar name.
+    let deck = "* t\n.param table=2 table_gain=3\nV1 a 0 {2*table_gain+table}\nR1 a 0 1k\n.op\n";
+    SimulationSession::from_netlist_strict(deck, "t").unwrap();
     // A word that is not a function call stays valid.
     let deck = "* the table (of loads)\nV1 table 0 1\nR1 table 0 1k ; table(1)\n\
                 B1 b 0 V=V(table)\nR2 b table(1) 1k\n.op\n.end\n";

@@ -373,7 +373,9 @@ fn is_line_card(kind: &ComponentKind, fields: &[&str]) -> bool {
             && keys.iter().any(|name| name.eq_ignore_ascii_case(key))
     });
     let starts_a_value = |c: char| c.is_ascii_digit() || ".{'".contains(c);
-    let has_values = !operands.is_empty()
+    // One number can end a title, like `Operational amplifier with gain of 10`.
+    let is_numbered = fields[0].contains(|c: char| c.is_ascii_digit());
+    let has_values = operands.len() > usize::from(!is_numbered)
         && operands
             .iter()
             .all(|field| field.starts_with(starts_a_value));

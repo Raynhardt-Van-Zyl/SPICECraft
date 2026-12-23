@@ -214,7 +214,10 @@ impl<'a> NetlistParser<'a> {
                 {
                     if value.starts_with(['{', '\'']) || is_call(value) {
                         Self::scalar_value(value, &params).map_err(|error| {
-                            SpicError::Parse(format!("invalid value '{value}' on 'AC': {error}"))
+                            SpicError::Parse(format!(
+                                "invalid value '{value}' on 'AC', line {}: {error}",
+                                self.physical_line(index)
+                            ))
                         })?;
                     }
                 }
