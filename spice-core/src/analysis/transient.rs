@@ -685,8 +685,11 @@ impl TransientAnalysis {
         const CORNER_STEPS: usize = 2;
         const CORNER_FRACTION: f64 = 0.1;
         let mut corner = 0;
+        // Length of the segment before a corner that the next step leaves.
+        let mut left_segment = None;
         // End and length of a step that is split after a corner.
         let mut split = None;
+        let mut second_part = None;
         while t < self.stop_time {
             if counts.accepted >= MAX_STEPS {
                 return Err(SpicError::Analysis(format!(
@@ -710,15 +713,26 @@ impl TransientAnalysis {
             let event = events.breakpoints.next_breakpoint(t);
             // The sample at a corner has the currents of its left side. Follow
             // it closely, so that an integral over the samples loses little of
-            // the jump. Keep fixed grids. Points about one step apart describe
-            // a smooth waveform, where the jumps are small and cancel.
-            if corner > CORNER_STEPS && retries == 0 {
-                let segment = event.unwrap_or(self.stop_time) - t;
-                if controller.grow_factor > 1.0 && segment > 2.0 * dt {
-                    split = Some((t + dt, dt));
-                    dt = clamp_step((dt * CORNER_FRACTION).max(t.next_up() - t));
-                } else {
-                    corner = CORNER_STEPS;
+            // the step. Keep fixed grids and the short steps after a switch or
+            // a passive start. No step resolves the impulse of an ideal jump.
+            let segment = left_segment.take().filter(|_: &f64| {
+                controller.grow_factor > 1.0
+                    && step_ceiling > controller.min_timestep
+                    && state.integration.previous_step.is_some()
+                    && restart.is_none()
+            });
+            if let Some(segment) = segment {
+                let end = event.map_or(t + dt, |event| event.min(t + dt));
+                // After a very short edge, a tenth of the next step would
+                // still count for more than the edge.
+                let short = (segment.min(end - t) * CORNER_FRACTION).max(t.next_up() - t);
+                // Points about one step apart describe a smooth waveform, where
+                // the changes are small and cancel.
+                let is_dense = segment <= 2.0 * dt && event.is_some_and(|e| e - t <= 2.0 * dt);
+                if !is_dense && 2.0 * short < end - t {
+                    split = Some((end, end - t));
+                    dt = short;
+                    corner += 1;
                 }
             }
             let jump = events.jumps.next_breakpoint(t);
@@ -896,32 +910,32 @@ impl TransientAnalysis {
                     } else {
                         clamp_step(suggested)
                     };
-                    // The short step after a corner is no reason to grow back
-                    // slowly. Complete the split step, which keeps the grid,
-                    // and go on with its length. This must not hide a failed
-                    // or a passive step.
-                    if retries > 0 || restart.is_some() || passive.is_some() {
-                        split = None;
+                    // Complete a split step, which keeps the grid, and go on
+                    // with its length. Do not hide a failure or a request for
+                    // shorter steps.
+                    let accurate = retries == 0 && suggested >= step_dt;
+                    if let Some(whole) = second_part.take() {
+                        if accurate {
+                            dt = dt.max(clamp_step(whole));
+                        }
                     }
-                    if let Some((end, step)) = split {
-                        if corner > CORNER_STEPS {
-                            dt = clamp_step(end - t_next);
-                        } else {
-                            dt = dt.max(clamp_step(step));
-                            split = None;
+                    if let Some((end, whole)) = split.take() {
+                        if accurate {
+                            dt = end - t_next;
+                            roundoff = 0.0;
+                            second_part = Some(whole);
                         }
                     }
                     // Step growth on a flat plateau says nothing about the
                     // slope on the other side of a source corner. Resume at
                     // most at the initial step without growing a shorter retry.
                     corner = if events.reactive && event == Some(t_next) {
-                        // One more for the short step.
-                        CORNER_STEPS + 1
+                        left_segment = Some(t_next - previous_event);
+                        CORNER_STEPS
                     } else {
                         corner.saturating_sub(1)
                     };
                     if event == Some(t_next) {
-                        split = None;
                         previous_event = t_next;
                         dt = dt.min(clamp_step(self.time_step));
                     }

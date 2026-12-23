@@ -111,9 +111,10 @@ fn an_inductor_fed_by_a_ramped_current_settles_at_once() {
             "{method:?}: {} V",
             last.voltage
         );
-        // The first step after the ramp may keep a few millionths of it.
+        // The node shunt gives up 1 uA at the end of the ramp. The first step
+        // may show this as a few millionths of the ramp.
         for (n, s) in samples.iter().filter(|s| s.time > 1.0011e-6).enumerate() {
-            let limit = if n == 0 { 3. } else { 1e-3 };
+            let limit = if n == 0 { 12. } else { 1e-3 };
             assert!(
                 (s.voltage - 1.).abs() < limit,
                 "{method:?}: {} V",
@@ -287,20 +288,114 @@ fn the_samples_of_one_edge_hold_its_charge() {
     }
 }
 
+/// Charge of the current of V1 by the trapezoidal rule.
+fn charge(samples: &[Sample]) -> f64 {
+    let parts = samples.windows(2);
+    parts
+        .map(|w| 0.5 * (w[0].current + w[1].current) * (w[1].time - w[0].time))
+        .sum()
+}
+
+#[test]
+fn an_edge_shorter_than_the_smallest_step_keeps_its_charge() {
+    let deck = "V1 a 0 PULSE(0 5 1u 1n 1n 1u 1)\nC1 a 0 1n\n";
+    let circuit = parse_netlist(deck).unwrap();
+    for method in METHODS {
+        // The smallest step is TSTEP/1000, so up to 100 times the edge.
+        for step in [1e-6, 10e-6, 100e-6] {
+            let (mut samples, _) = run(&circuit, "a", [step, 2. * step], None, method);
+            samples.retain(|s| s.time < 1.9e-6);
+            let ratio = charge(&samples) / -5e-9;
+            assert!((ratio - 1.).abs() < 5e-3, "{method:?} {step}: {ratio}");
+            // Without the plateau the loss after the first corner remains.
+            samples.retain(|s| s.time < 1.0010001e-6);
+            let ratio = charge(&samples) / -5e-9;
+            assert!((ratio - 1.).abs() < 0.06, "{method:?} {step}: {ratio}");
+        }
+    }
+}
+
+#[test]
+fn a_jump_spreads_its_impulse_over_a_whole_step() {
+    let circuit = parse_netlist("V1 a 0 PWL(0 0 1u 0 1u 5 3u 5)\nC1 a 0 1n\n").unwrap();
+    for method in METHODS {
+        let (samples, _) = run(&circuit, "a", [0.1e-6, 3e-6], None, method);
+        let ratio = charge(&samples) / -5e-9;
+        assert!((0.49..1.001).contains(&ratio), "{method:?}: {ratio}");
+    }
+}
+
+/// The step after a corner must not exceed the limits that are in force.
+#[test]
+fn a_corner_does_not_lengthen_the_steps_of_a_switch_or_a_sine() {
+    // The gate stops rising just after it closes the switch. The capacitor
+    // then charges through 1010 ohm beside 5 kohm.
+    for (step, threshold) in [(1e-6, 2.5), (10e-6, 2.5), (1e-6, 4.9), (10e-6, 4.9)] {
+        let circuit = parse_netlist(&format!(
+            "V1 g 0 PULSE(0 5 5u 1n 1n 2u 200u)\nV2 v 0 5\nR1 v d 1k\nS1 d b g 0 SX\n\
+             C1 b 0 1p\nR2 b 0 5k\n.model SX SW(VT={threshold} RON=10 ROFF=1g)\n"
+        ))
+        .unwrap();
+        let (samples, _) = run(&circuit, "b", [step, 7e-6], None, METHODS[0]);
+        for s in &samples {
+            let time = (s.time - 5e-6 - 0.2e-9 * threshold).max(0.);
+            let exact =
+                5. * 5000. / 6010. * (1. - (-time * (1. / 1010. + 1. / 5000.) / 1e-12).exp());
+            let error = (s.voltage - exact).abs();
+            assert!(error < 1e-3, "{error} V at {} s", s.time);
+        }
+    }
+    // The source starts at 100 us. V = I (1 - cos wt) / wC reaches 0.6366 V.
+    let circuit = parse_netlist("I1 0 a SIN(0 1m 500k 100u)\nC1 a 0 1n\nR1 a 0 100meg\n").unwrap();
+    let (samples, _) = run(&circuit, "a", [1e-3, 1e-3], None, METHODS[0]);
+    let highest = samples.iter().map(|s| s.voltage).fold(0., f64::max);
+    assert!((0.62..0.65).contains(&highest), "{highest} V");
+}
+
+#[test]
+fn a_split_step_does_not_override_the_error_control() {
+    // The transistor turns on during the second ramp.
+    let circuit = parse_netlist(
+        "V1 a 0 PWL(0 0 1m 0 3m 10)\nV2 v 0 5\nR1 a c 10k\nQ1 b c 0 QX\nR2 v b 1k\nC1 b 0 100n\n\
+         .model QX NPN(BF=100 CJE=5p CJC=3p TF=.3n)\n",
+    )
+    .unwrap();
+    let window = [200e-6, 3e-3];
+    let (samples, _) = run(&circuit, "b", window, None, METHODS[0]);
+    let (fine, _) = run(&circuit, "b", window, Some(0.5e-6), METHODS[0]);
+    let mut worst = 0_f64;
+    for s in samples.iter().filter(|s| s.time > 0.) {
+        let at = fine
+            .partition_point(|f| f.time < s.time)
+            .min(fine.len() - 1);
+        let (a, b) = (&fine[at - 1], &fine[at]);
+        let part = (s.time - a.time) / (b.time - a.time);
+        let error = (s.voltage - a.voltage - part * (b.voltage - a.voltage)).abs();
+        worst = error.max(worst);
+    }
+    println!("{worst}");
+    assert!(worst < 1e-3, "{worst} V");
+}
+
 #[test]
 fn a_fixed_grid_gets_no_step_of_another_length() {
     let circuit = parse_netlist("V1 a 0 PWL(0 0 1 0 3 1)\nC1 a 0 1\n").unwrap();
     let mut analysis = TransientAnalysis::new(4., 0.125);
-    analysis.timestep_controller.grow_factor = 1.;
     analysis.timestep_controller.min_timestep = 0.125;
+    analysis.timestep_controller.max_timestep = 0.125;
     let trace = analysis.run(&circuit).unwrap();
     assert_eq!(trace.time_points.len(), 33);
+    analysis.timestep_controller.grow_factor = 1.;
     analysis.timestep_controller.min_timestep = 1e-6;
     let trace = analysis.run(&circuit).unwrap();
     let steps: Vec<_> = trace.time_points.windows(2).map(|w| w[1] - w[0]).collect();
     // The step at the start of the ramp comes from its limit per step.
     let at = trace.time_points.iter().position(|t| *t == 1.).unwrap();
-    assert!(steps[at] >= steps[at + 1], "{:?}", &steps[at..at + 5]);
+    assert!(
+        (steps[at] - 0.004_f64.sqrt()).abs() < 1e-12,
+        "{:?}",
+        &steps[at..at + 5]
+    );
 }
 
 #[test]
@@ -308,8 +403,8 @@ fn each_corner_counts_its_private_solves() {
     for (points, solves) in [
         // Two solves on the short step and on two more.
         ("0 0 1u 0 2u 1", 6),
-        // The step after a jump is an Euler step without an estimate.
-        ("0 0 1u 0 1u 1 2u 1", 4),
+        // The step after a jump is a whole Euler step without an estimate.
+        ("0 0 1u 0 1u 1 2u 1", 2),
         ("0 0 2u 1", 0),
     ] {
         let circuit = parse_netlist(&format!("V1 a 0 PWL({points})\nC1 a 0 1n\n")).unwrap();

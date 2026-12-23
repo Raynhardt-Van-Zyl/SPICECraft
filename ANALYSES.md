@@ -1281,22 +1281,24 @@ At a corner of a `PULSE` or `PWL` source, or where a delayed `SIN` source
 starts, the slope changes at once. So do the
 currents of capacitors and the voltages of inductors that follow the source.
 A trapezoidal step that starts from the old current would alternate around the
-new one from step to step. For the [first two steps after a
+new one from step to step. For the [first steps after a
 corner](spice-core/tests/integration_source_corners.rs) the solver therefore
 estimates the new currents and voltages. It takes two private Euler steps, over
 half of the next step and over all of it, and extrapolates them back to the
-corner. These two steps use the trapezoidal formula, also in a Gear run, because
+corner. These first steps use the trapezoidal formula, also in a Gear run, because
 BDF2 would mix the slopes on both sides. If an estimate fails, or right after a
 jump, the step uses backward Euler. `corner_solves` in the [step
 statistics](#transient-step-statistics) counts the private solves. Backward
 Euler runs need none.
 
 The sample at a corner still shows the current of the ramp that ends there, so an
-integral over the samples loses half of the step that follows. After each corner the
-solver therefore splits the next step into a tenth and the rest. The charge of a 100 ns
-edge into a capacitor, read with `.MEAS INTEG`, is then about 0.1% low. It does not split
-fixed grids, or the steps between points of a `PWL` source about one step apart. The error can be
-ten times larger there.
+integral over the samples has an error of half the step that follows. The solver
+therefore splits the first step after a corner into a tenth and the rest, and estimates
+the currents for both and for one more step. After an edge shorter than that step, the
+first part is a tenth of the edge. The charge of an edge into a capacitor, read with
+`.MEAS INTEG` up to the plateau, is then about 0.2% low or better. A window that ends
+with the edge can lose 5% if TSTEP is over 1000 times the edge. The solver does not split
+fixed grids, or the steps between points of a `PWL` source about one step apart.
 
 If the circuit has a time constant far below the step, the first sample after a
 corner can differ from the settled value by several percent of the change. The
@@ -1440,7 +1442,7 @@ including zero node voltages in the first sample.
 including mutual inductance. The first step uses backward Euler. Subsequent steps
 use trapezoidal integration by default, or the chosen backward Euler or Gear
 method. Gear uses variable-step BDF2 and restarts with backward Euler after step
-growth above 2×. The first two steps after a [source corner](#source-corners) use the
+growth above 2×. The first steps after a [source corner](#source-corners) use the
 trapezoidal formula instead. The [integration tests](spice-core/tests/integration_methods.rs)
 check step-size changes, coupled windings, rejected steps and convergence order.
 
