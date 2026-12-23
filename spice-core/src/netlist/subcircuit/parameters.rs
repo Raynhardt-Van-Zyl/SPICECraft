@@ -1,24 +1,20 @@
 //! Parameters of one definition and their values in each instance.
 //!
-//! Names follow ngspice. A call evaluates its values in the caller's scope.
-//! Defaults, local `.PARAM` cards and devices see the caller's names unless
-//! the definition declares them. A reference to a name that is declared
-//! later is an error, never the caller's value of the same name.
+//! A call evaluates its values in the caller's scope. Defaults, local
+//! `.PARAM` cards, models and devices see the caller's names unless the
+//! definition declares them. A reference to a name that is declared later is
+//! an error, never the caller's value of the same name.
 use crate::{
     expression::{affine::uses_parameter, EvalContext, Expr},
     netlist::{ModelSpec, SubcircuitBodySpec, SubcircuitSpec},
     parser::{parser::catalog::strip_params_keyword, NetlistParser},
     Result, SpicError,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    rc::Rc,
-};
+use std::collections::{HashMap, HashSet};
 
-pub(crate) type Parameters = Rc<HashMap<String, f64>>;
-
-/// Name of the body card that holds the defaults of a `.SUBCKT` card.
-pub(crate) const HEADER: &str = "PARAMS:";
+/// Name of the body card that holds the defaults of a `.SUBCKT` card. No
+/// authored card can have this name, since definitions cannot nest.
+pub(crate) const HEADER: &str = ".SUBCKT";
 
 /// These body cards declare parameters and add no device.
 pub(crate) fn is_declaration(card: &SubcircuitBodySpec) -> bool {
@@ -48,7 +44,7 @@ impl<'a> Definition<'a> {
         let mut declarations = Vec::new();
         let mut names = HashSet::new();
         for card in spec.body.iter().filter(|card| is_declaration(card)) {
-            let text = card.fields[1..].join(" ");
+            let text = card.fields.get(1..).unwrap_or_default().join(" ");
             for assignment in NetlistParser::assignments(&text, "parameter") {
                 let (name, operand) = assignment.map_err(invalid)?;
                 let name = name.to_uppercase();
@@ -65,8 +61,11 @@ impl<'a> Definition<'a> {
         let mut models = Vec::new();
         for (index, model) in spec.models.iter().enumerate() {
             // Only a document edited by a caller can hold an unreadable card.
-            let expressions =
+            let mut expressions =
                 NetlistParser::parameterized_model(&model.source_line).unwrap_or_default();
+            // A value in the document comes from the globals or from a
+            // caller of this library, and stays.
+            expressions.retain(|(key, _)| !model.parameters.contains_key(key));
             if !expressions.is_empty() {
                 models.push((index, expressions));
             }
@@ -82,8 +81,8 @@ impl<'a> Definition<'a> {
         self.declarations.iter().map(|d| d.name.clone())
     }
 
-    /// Other expressions depend on globals only. Their values are already in
-    /// the document, where a caller may have edited them.
+    /// Other expressions depend on globals only. If the document lacks their
+    /// value, a caller of this library has removed it.
     pub fn keep_models_using(&mut self, declared: &HashSet<String>) {
         for (_, expressions) in &mut self.models {
             expressions.retain(|(_, expression)| uses_parameter(expression, declared));
@@ -92,86 +91,29 @@ impl<'a> Definition<'a> {
             .retain(|(_, expressions)| !expressions.is_empty());
     }
 
-    pub fn has_parameters(&self) -> bool {
-        !self.declarations.is_empty()
-    }
-
     pub fn accepts(&self, name: &str) -> bool {
         self.declarations
             .iter()
             .any(|d| d.formal && d.name.eq_ignore_ascii_case(name))
     }
 
-    /// Bind the assignments of a call, given as the fields after its name.
-    pub fn bind(&self, fields: &[String], caller: &Parameters) -> Result<Parameters> {
-        let mut values = HashMap::new();
-        let text = fields.join(" ");
-        for assignment in NetlistParser::assignments(strip_params_keyword(&text), "parameter") {
-            let (name, operand) = assignment.map_err(SpicError::Circuit)?;
-            if !self.accepts(name) {
-                return Err(SpicError::Circuit(format!(
-                    "subcircuit '{}' has no parameter '{name}'",
-                    self.spec.name
-                )));
-            }
-            let value = evaluate(name, operand, caller)?;
-            if values.insert(name.to_uppercase(), value).is_some() {
-                return Err(SpicError::Circuit(format!(
-                    "parameter '{name}' is set twice"
-                )));
-            }
-        }
-        if !self.has_parameters() {
-            return Ok(caller.clone());
-        }
-        let mut scope = self.outer_scope(caller);
-        for declaration in &self.declarations {
-            let name = &declaration.name;
-            let value = match values.get(name) {
-                Some(&value) => value,
-                None => evaluate(name, &declaration.operand, &scope)?,
-            };
-            scope.insert(name.clone(), value);
-        }
-        Ok(Rc::new(scope))
-    }
-
-    /// Default values for checks that run before any call is known. Leave
-    /// out those that need a name of the caller.
-    pub fn nominal(&self, globals: &HashMap<String, f64>) -> HashMap<String, f64> {
-        let mut scope = self.outer_scope(globals);
-        for declaration in &self.declarations {
-            if let Ok(value) = evaluate(&declaration.name, &declaration.operand, &scope) {
-                scope.insert(declaration.name.clone(), value);
-            }
-        }
-        scope
-    }
-
-    fn outer_scope(&self, outer: &HashMap<String, f64>) -> HashMap<String, f64> {
-        let mut scope = outer.clone();
-        for declaration in &self.declarations {
-            scope.remove(&declaration.name);
-        }
-        scope
-    }
-
     /// Local models of one instance, or none if they need no parameters.
-    pub fn bind_models(&self, scope: &Parameters) -> Result<Option<Vec<ModelSpec>>> {
+    pub fn bind_models(&self, scope: &Scope) -> Result<Option<Vec<ModelSpec>>> {
         if self.models.is_empty() {
             return Ok(None);
         }
-        let context = EvalContext {
-            params: HashMap::clone(scope),
-            ..EvalContext::default()
-        };
         let mut models = self.spec.models.clone();
         for (index, expressions) in &self.models {
             let model = &mut models[*index];
             for (key, expression) in expressions {
-                let value = expression.evaluate_constant(&context).map_err(|error| {
-                    SpicError::Circuit(format!(".MODEL '{}' parameter {key}: {error}", model.name))
-                })?;
+                let value = expression
+                    .evaluate_constant(&scope.context)
+                    .map_err(|error| {
+                        SpicError::Circuit(format!(
+                            ".MODEL '{}' parameter {key}: {error}",
+                            model.name
+                        ))
+                    })?;
                 model.parameters.insert(key.clone(), value);
             }
         }
@@ -179,8 +121,89 @@ impl<'a> Definition<'a> {
     }
 }
 
-fn evaluate(name: &str, operand: &str, scope: &HashMap<String, f64>) -> Result<f64> {
-    NetlistParser::scalar_value(operand, scope).map_err(|error| {
-        SpicError::Circuit(format!("invalid parameter {name}='{operand}': {error}"))
-    })
+/// All names that any definition declares.
+pub(crate) fn declared_names(specs: &[SubcircuitSpec]) -> Result<HashSet<String>> {
+    let mut names = HashSet::new();
+    for spec in specs {
+        names.extend(Definition::new(spec)?.names());
+    }
+    Ok(names)
+}
+
+/// The names that the current card sees. Only one path of nested calls is
+/// open at a time, so change a single table and restore it after each call.
+#[derive(Default)]
+pub(crate) struct Scope {
+    context: EvalContext,
+}
+
+/// Values that a call has hidden.
+pub(crate) type Hidden = Vec<(String, Option<f64>)>;
+
+impl Scope {
+    pub fn new(globals: HashMap<String, f64>) -> Self {
+        Self {
+            context: EvalContext {
+                params: globals,
+                ..EvalContext::default()
+            },
+        }
+    }
+
+    pub fn values(&self) -> &HashMap<String, f64> {
+        &self.context.params
+    }
+
+    /// Enter a definition with the fields of a call after its name.
+    pub fn enter(&mut self, definition: &Definition<'_>, fields: &[String]) -> Result<Hidden> {
+        let mut values = HashMap::new();
+        let text = fields.join(" ");
+        for assignment in NetlistParser::assignments(strip_params_keyword(&text), "parameter") {
+            let (name, operand) = assignment.map_err(SpicError::Circuit)?;
+            if !definition.accepts(name) {
+                return Err(SpicError::Circuit(format!(
+                    "subcircuit '{}' has no parameter '{name}'",
+                    definition.spec.name
+                )));
+            }
+            let value = self.evaluate(name, operand)?;
+            if values.insert(name.to_uppercase(), value).is_some() {
+                return Err(SpicError::Circuit(format!(
+                    "parameter '{name}' is set twice"
+                )));
+            }
+        }
+        let params = &mut self.context.params;
+        let hidden = definition
+            .declarations
+            .iter()
+            .map(|d| (d.name.clone(), params.remove(&d.name)))
+            .collect();
+        for declaration in &definition.declarations {
+            let name = &declaration.name;
+            let value = match values.get(name) {
+                Some(&value) => value,
+                None => self.evaluate(name, &declaration.operand)?,
+            };
+            self.context.params.insert(name.clone(), value);
+        }
+        Ok(hidden)
+    }
+
+    pub fn leave(&mut self, hidden: Hidden) {
+        for (name, value) in hidden {
+            match value {
+                Some(value) => self.context.params.insert(name, value),
+                None => self.context.params.remove(&name),
+            };
+        }
+    }
+
+    fn evaluate(&self, name: &str, operand: &str) -> Result<f64> {
+        NetlistParser::constant_expression(operand)
+            .and_then(|expression| expression.evaluate_constant(&self.context))
+            .map_err(|error| {
+                SpicError::Circuit(format!("invalid parameter {name}='{operand}': {error}"))
+            })
+    }
 }

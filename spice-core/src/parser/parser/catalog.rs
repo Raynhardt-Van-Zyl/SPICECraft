@@ -2,11 +2,11 @@ use super::types::*;
 use super::{ControlBlock, NetlistParser};
 use crate::expression::EvalContext;
 use crate::netlist::{
-    subcircuit::parameters::{Definition, HEADER},
+    subcircuit::parameters::{declared_names, HEADER},
     ModelSpec, SubcircuitSpec,
 };
 use crate::{Result, SpicError};
-use std::collections::{hash_map::Entry, HashMap};
+use std::collections::{HashMap, HashSet};
 
 pub(crate) struct NetlistCatalog {
     pub(crate) params: HashMap<String, f64>,
@@ -290,25 +290,22 @@ impl<'a> NetlistParser<'a> {
         // Resolve once for both the typed and source assembly paths.
         // Keep source order through review so strict diagnostics can recover
         // the original card, including continuation lines, in any scope.
-        // Give a local model the default values of its own definition.
-        let context = |params| EvalContext {
-            params,
+        let locals = model_lines.iter().any(|(_, scope)| scope.is_some());
+        let declared = if locals {
+            declared_names(&subcircuit_defs)?
+        } else {
+            HashSet::new()
+        };
+        let context = EvalContext {
+            params: params.clone(),
             ..EvalContext::default()
         };
-        let globals = context(params.clone());
-        let mut locals = HashMap::new();
-        for index in model_lines.iter().filter_map(|&(_, scope)| scope) {
-            if let (Some(spec), Entry::Vacant(entry)) =
-                (subcircuit_defs.get(index), locals.entry(index))
-            {
-                entry.insert(context(Definition::new(spec)?.nominal(&params)));
-            }
-        }
         let parsed = Self::parse_models(
-            model_lines.iter().map(|&(line, scope)| {
-                let local = scope.and_then(|index| locals.get(&index));
-                (line, local.unwrap_or(&globals))
-            }),
+            model_lines
+                .iter()
+                .map(|&(line, scope)| (line, scope.is_some())),
+            &context,
+            &declared,
             review_model,
         )?;
         let models = if model_lines.iter().all(|(_, scope)| scope.is_none()) {

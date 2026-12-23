@@ -325,10 +325,12 @@ pub struct SubcircuitSpec {
     pub name: String,
     pub external_nodes: Vec<String>,
     /// Models declared here shadow globals within this definition only.
-    /// An instance calling another definition passes only its pins.
+    /// An instance calling another definition passes its pins and the names
+    /// of its parameters, but no models. A value that needs a parameter is
+    /// missing here, and an inserted value replaces it in every instance.
     pub models: Vec<ModelSpec>,
-    /// Devices, calls and parameter declarations. A `PARAMS:` card holds
-    /// the defaults of the `.SUBCKT` card, which calls can replace.
+    /// Devices, calls and parameter declarations. A `.SUBCKT` card holds
+    /// the defaults from the header, which calls can replace.
     pub body: Vec<SubcircuitBodySpec>,
 }
 

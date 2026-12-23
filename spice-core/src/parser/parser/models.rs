@@ -1,9 +1,9 @@
 use crate::{
-    expression::{EvalContext, Expr},
+    expression::{affine::uses_parameter, EvalContext, Expr},
     netlist::{ComponentPayload, ModelSpec},
     Result, SpicError,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 // Preserve the failing fragment as a slice of the joined card. Strict input
 // can map it back to the physical source even for repeated model assignments.
@@ -152,18 +152,30 @@ impl<'a> super::NetlistParser<'a> {
     }
 
     pub(super) fn parse_models<'line>(
-        lines: impl ExactSizeIterator<Item = (&'line str, &'line EvalContext)>,
+        // Each card, true for one in a definition.
+        lines: impl ExactSizeIterator<Item = (&'line str, bool)>,
+        context: &EvalContext,
+        // Names that a definition declares. Each instance binds the values
+        // of its local models that use them, so leave those out here.
+        declared: &HashSet<String>,
         mut review: impl FnMut(usize, ModelResult<'_>) -> Result<ModelSpec>,
     ) -> Result<Vec<ModelSpec>> {
         if lines.len() == 0 {
             return Ok(Vec::new());
         }
         lines
-            .map(|(line, context)| {
+            .map(|(line, local)| {
                 let (name, kind, mut rest) = model_fields(line).map_err(|e| (line, e))?;
-                let parameters =
-                    model_parameters(name, kind, &mut rest, |e| e.evaluate_constant(context))
-                        .map_err(|e| (rest, e))?;
+                let parameters = model_parameters(name, kind, &mut rest, |e| {
+                    if local && uses_parameter(&e, declared) {
+                        return Ok(None);
+                    }
+                    e.evaluate_constant(context).map(Some)
+                })
+                .map_err(|e| (rest, e))?
+                .into_iter()
+                .filter_map(|(key, value)| Some((key, value?)))
+                .collect();
                 Ok(ModelSpec {
                     name: name.to_string(),
                     kind: kind.to_string(),

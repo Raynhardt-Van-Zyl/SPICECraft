@@ -116,7 +116,7 @@ R2 n 0 {bottom}
 .ends
 ```
 
-`PARAMS:` is optional on both cards. The scope rules match ngspice 44.2:
+`PARAMS:` is optional on both cards. The scope rules are:
 
 - A call evaluates its values with the names of the caller. Here `top` is
   2 kΩ and `bottom` 6 kΩ.
@@ -126,14 +126,22 @@ R2 n 0 {bottom}
   calls it.
 - Local `.PARAM` cards may follow the devices that use them.
 
+ngspice 44.2 follows the same rules with one exception. If the called definition
+declares a name that a call value uses, ngspice takes the value of the called
+definition. With `X2 p n cell r={2*w}` in a cell with `w=1k` and `.subckt cell p n r=5k w=6k`,
+SPICECraft passes 2 kΩ and ngspice 12 kΩ. Use different names to get the same result.
+
 Stricter than ngspice, a call can set only parameters of the `.SUBCKT` card.
 Without a parameter `M`, a call with `M=2` therefore fails and does not
 multiply the cell. A definition can declare a name only once. A default or
 `.PARAM` that refers to a name declared later, or to itself, fails even if a
-caller has that name. Every parameter needs a default. Strict import checks
-the fields of a local model again with the values of each call. The
+caller has that name. Every parameter needs a default.
+
+Cards and local models that use a parameter are checked with the values of each call,
+so their errors name the instance instead of the line, and a definition without calls
+is not checked. In `SubcircuitSpec.models`, values that use a parameter are missing. The
 [parameter tests](spice-core/tests/integration_subcircuit_parameters.rs)
-cover these rules. Nested calls can expand to at most 200,000 devices.
+cover these rules. Calls inside definitions can expand to at most 1,000,000 components.
 
 ### Subcircuit model scope
 

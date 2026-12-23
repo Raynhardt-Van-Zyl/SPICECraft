@@ -5,18 +5,19 @@ use crate::{
     parser::{parser::node_fields, NetlistParser},
     Result, SpicError,
 };
-use parameters::{is_declaration, Definition, Parameters};
+use parameters::{is_declaration, Definition, Hidden, Scope};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::slice;
 
 /// Nested calls can multiply a short deck into any number of devices.
-const MAX_COMPONENTS: usize = 200_000;
+const MAX_NESTED_COMPONENTS: usize = 1_000_000;
 
 /// The flattened names used by the circuit and behavioral references.
 #[derive(Default)]
 pub(crate) struct ScopeNames {
     components: HashMap<String, ComponentOrigin>,
+    nested_components: usize,
     private_nodes: HashSet<String>,
     top_level_pins: HashMap<String, String>,
 }
@@ -31,15 +32,21 @@ impl ScopeNames {
     pub(crate) fn claim_component(&mut self, name: &str, origin: ComponentOrigin) -> Result<()> {
         // Preserve the native assembler's existing policy for pairs of native devices.
         let expanded = origin == ComponentOrigin::Expanded;
-        if expanded && self.components.len() >= MAX_COMPONENTS {
-            return Err(SpicError::Circuit(format!(
-                "subcircuits expand to more than {MAX_COMPONENTS} components at '{name}'"
-            )));
-        }
         let previous = self.components.insert(name.to_uppercase(), origin);
         if previous.is_some_and(|previous| expanded || previous == ComponentOrigin::Expanded) {
             return Err(SpicError::Circuit(format!(
                 "duplicate or colliding subcircuit component name '{name}'"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Count the components below the first level of calls.
+    fn count_nested(&mut self, name: &str) -> Result<()> {
+        self.nested_components += 1;
+        if self.nested_components > MAX_NESTED_COMPONENTS {
+            return Err(SpicError::Circuit(format!(
+                "nested subcircuit calls expand to more than {MAX_NESTED_COMPONENTS} components at '{name}'"
             )));
         }
         Ok(())
@@ -115,16 +122,16 @@ impl<'a> SubcircuitLibrary<'a> {
     pub(crate) fn expand_instance(
         &self,
         component: &ComponentSpec,
-        globals: &Parameters,
+        parameters: &mut Scope,
         names: &mut ScopeNames,
-        mut emit: impl FnMut(&mut InstanceScope, &SubcircuitBodySpec) -> Result<()>,
+        mut emit: impl FnMut(&mut InstanceScope, &Scope, &SubcircuitBodySpec) -> Result<()>,
     ) -> Result<()> {
         names.claim_component(&component.name, ComponentOrigin::Expanded)?;
         let fields = component.raw_fields.get(1..).unwrap_or_default();
         let call = self.resolve_call(&component.name, fields, Some(&component.pins))?;
         // A body may use its pins in reverse order. Keep the first spelling
         // from the instance call when multiple pins connect to the same net.
-        let scope = InstanceScope::new(component.name.clone(), &call, globals, |pin| {
+        let scope = InstanceScope::new(component.name.clone(), &call, parameters, |pin| {
             names
                 .top_level_pins
                 .entry(pin.to_ascii_uppercase())
@@ -136,11 +143,17 @@ impl<'a> SubcircuitLibrary<'a> {
 
         // The frame stack limits the active call path to one instance per definition
         // while allowing repeated instances in sibling branches.
-        while let Some(frame) = frames.last_mut() {
+        while !frames.is_empty() {
+            let nested = frames.len() > 1;
+            let Some(frame) = frames.last_mut() else {
+                break;
+            };
             let Some(body_element) = frame.body.next() else {
                 names.claim_private_nodes(&frame.scope)?;
                 active_definitions.remove(frame.scope.definition.name.as_str());
-                frames.pop();
+                if let Some(frame) = frames.pop() {
+                    parameters.leave(frame.scope.hidden);
+                }
                 continue;
             };
 
@@ -149,9 +162,12 @@ impl<'a> SubcircuitLibrary<'a> {
             }
             let element_name = frame.scope.element_name(&body_element.name);
             validate_fields(body_element, &element_name)?;
+            if nested {
+                names.count_nested(&element_name)?;
+            }
             names.claim_component(&element_name, ComponentOrigin::Expanded)?;
             if body_element.kind != SubcircuitBodyKind::SubcircuitInstance {
-                emit(&mut frame.scope, body_element)?;
+                emit(&mut frame.scope, parameters, body_element)?;
                 continue;
             }
 
@@ -168,8 +184,7 @@ impl<'a> SubcircuitLibrary<'a> {
                 )));
             }
 
-            let caller = frame.scope.parameters.clone();
-            let scope = InstanceScope::new(element_name, &call, &caller, |pin| {
+            let scope = InstanceScope::new(element_name, &call, parameters, |pin| {
                 frame.scope.node_name(pin)
             })?;
             frames.push(ExpansionFrame::new(scope));
@@ -267,9 +282,10 @@ impl<'a> ExpansionFrame<'a> {
 
 pub(crate) struct InstanceScope<'a> {
     pub(crate) definition: &'a SubcircuitSpec,
-    pub(crate) parameters: Parameters,
     /// Local models, if they depend on the parameters of this instance.
     pub(crate) models: Option<Rc<Vec<ModelSpec>>>,
+    /// Parameters of the caller to restore at the end.
+    hidden: Hidden,
     control_branches: HashMap<String, &'a SubcircuitBodySpec>,
     path: String,
     nodes: HashMap<String, ScopedNode>,
@@ -284,7 +300,7 @@ impl<'a> InstanceScope<'a> {
     fn new(
         path: String,
         call: &SubcircuitCall<'_, 'a>,
-        caller: &Parameters,
+        parameters: &mut Scope,
         mut parent_node_name: impl FnMut(&str) -> String,
     ) -> Result<Self> {
         // F and H may precede their controlling voltage source. Resolve only
@@ -311,14 +327,13 @@ impl<'a> InstanceScope<'a> {
             }
             other => other,
         };
-        let parameters = call
-            .definition
-            .bind(call.parameters, caller)
+        let hidden = parameters
+            .enter(call.definition, call.parameters)
             .map_err(located)?;
-        let models = call.definition.bind_models(&parameters).map_err(located)?;
+        let models = call.definition.bind_models(parameters).map_err(located)?;
         let mut scope = Self {
             definition,
-            parameters,
+            hidden,
             models: models.map(Rc::new),
             path,
             control_branches,
@@ -427,9 +442,9 @@ mod tests {
         library
             .expand_instance(
                 &component,
-                &Parameters::default(),
+                &mut Scope::default(),
                 &mut ScopeNames::default(),
-                |scope, body| {
+                |scope, _, body| {
                     expanded.push((
                         scope.element_name(&body.name),
                         scope.node_name(&body.fields[1]),
@@ -477,9 +492,9 @@ mod tests {
         library
             .expand_instance(
                 &component,
-                &Parameters::default(),
+                &mut Scope::default(),
                 &mut ScopeNames::default(),
-                |scope, element| {
+                |scope, _, element| {
                     leaf_count += 1;
                     let element_path = scope.element_name(&element.name);
                     assert_eq!(element_path.split('.').count(), depth + 2);
@@ -491,6 +506,42 @@ mod tests {
             .expect("acyclic calls should expand without recursive stack use");
 
         assert_eq!(leaf_count, 1);
+    }
+
+    #[test]
+    fn only_components_below_the_first_level_count_towards_the_limit() {
+        let definitions = [
+            ("outer", vec!["R1 p 0 1k", "X1 p inner"]),
+            ("inner", vec!["R1 p 0 1k", "R2 p 0 1k"]),
+        ]
+        .map(|(name, body)| {
+            let body = body.into_iter().map(str::to_owned).collect();
+            SubcircuitSpec::from_body_lines(name, vec!["p".into()], body)
+        });
+        let library = SubcircuitLibrary::from_specs(&definitions).unwrap();
+        let component = ComponentSpec {
+            name: "X1".into(),
+            kind: ComponentKind::SubcircuitInstance,
+            pins: vec!["a".into()],
+            payload: ComponentPayload::Raw,
+            raw_fields: ["X1", "a", "outer"].map(str::to_owned).to_vec(),
+            source_line: String::new(),
+        };
+        let expand = |used: usize| {
+            let mut names = ScopeNames {
+                nested_components: used,
+                ..ScopeNames::default()
+            };
+            library.expand_instance(&component, &mut Scope::default(), &mut names, |_, _, _| {
+                Ok(())
+            })
+        };
+        expand(MAX_NESTED_COMPONENTS - 2).unwrap();
+        let error = expand(MAX_NESTED_COMPONENTS - 1).unwrap_err().to_string();
+        assert!(
+            error.contains("1000000 components at 'X1.X1.R2'"),
+            "{error}"
+        );
     }
 
     #[test]

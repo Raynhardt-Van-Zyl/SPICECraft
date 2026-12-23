@@ -10,7 +10,7 @@ use super::{
     PreparedNetlist,
 };
 use crate::{
-    netlist::subcircuit::{ScopeNames, SubcircuitLibrary},
+    netlist::subcircuit::{parameters::Scope, ScopeNames, SubcircuitLibrary},
     netlist::NetlistDocument,
     Result, SpicError,
 };
@@ -72,6 +72,17 @@ impl Card<'_> {
             self.location.line_at(offset),
             format_args!("{scope}{message}"),
         )
+    }
+
+    /// Look for a name outside its possible use as a parameter too. That
+    /// only delays a report until an instance is built.
+    fn mentions(&self, names: &HashSet<String>) -> bool {
+        let separator = |c: char| c.is_whitespace() || "{}()'\"=+-*/^,<>!&|?:%~".contains(c);
+        !names.is_empty()
+            && self
+                .text
+                .split(separator)
+                .any(|word| names.contains(&word.to_uppercase()))
     }
 
     /// Check the assignments from a field to the end of the card. A value
@@ -294,7 +305,10 @@ pub(in crate::parser) fn prepare(
     // Resolve forward references only after all scopes have been collected.
     let (_, body) = parser.title_and_body(&catalog.params)?;
     let start = lines.len() - body.len();
-    let parameterized = definitions.values().any(|d| !d.parameters.is_empty());
+    let declared: HashSet<_> = definitions
+        .values()
+        .flat_map(|definition| definition.parameters.keys().cloned())
+        .collect();
     for (index, card) in &devices {
         if *index < start {
             return Err(card.error(format!(
@@ -302,7 +316,7 @@ pub(in crate::parser) fn prepare(
                 card.text.trim()
             )));
         }
-        card.validate_device(&kinds, &definitions, &catalog.params, parameterized)
+        card.validate_device(&kinds, &definitions, &catalog.params, &declared)
             .map_err(|mut error| {
                 if let (Some(scope), SpicError::Parse(message)) = (card.scope, &mut error) {
                     if let Some(path) = instance_path(scope, &devices) {
@@ -314,7 +328,7 @@ pub(in crate::parser) fn prepare(
             })?;
     }
     let prepared = parser.prepare_catalog(catalog)?;
-    if parameterized {
+    if !declared.is_empty() {
         review_instance_models(prepared.document())?;
     }
     Ok(prepared)
@@ -332,14 +346,14 @@ impl Declared {
 /// A call can give a local model values that its defaults do not have.
 fn review_instance_models(document: &NetlistDocument) -> Result<()> {
     let library = SubcircuitLibrary::from_specs(&document.subcircuits)?;
-    let globals = Rc::new(document.parameters.scalars.clone());
+    let mut parameters = Scope::new(document.parameters.scalars.clone());
     let mut names = ScopeNames::default();
     for component in &document.components {
         if component.kind != ComponentKind::SubcircuitInstance {
             continue;
         }
         let mut reviewed = None;
-        library.expand_instance(component, &globals, &mut names, |scope, _| {
+        library.expand_instance(component, &mut parameters, &mut names, |scope, _, _| {
             let Some(models) = scope.models.clone() else {
                 return Ok(());
             };
@@ -409,7 +423,7 @@ impl Card<'_> {
         models: &ModelKinds<'_>,
         definitions: &HashMap<String, Declared>,
         params: &HashMap<String, f64>,
-        parameterized: bool,
+        declared: &HashSet<String>,
     ) -> Result<()> {
         use ComponentKind::*;
         let fields = NetlistParser::split_line(self.text);
@@ -421,10 +435,10 @@ impl Card<'_> {
             return Err(self.field_error(field, message));
         }
         let component = ComponentKind::from_designator(name);
-        // The values may need parameters of a definition or of its caller.
-        // Then leave them to the assembly of each instance, which reports
-        // the instance path. A definition without calls stays unchecked.
-        let deferred = parameterized && self.scope.is_some();
+        // A value may need a parameter of the definition or of its caller.
+        // Then leave the card to the assembly of each instance, which
+        // reports the instance path.
+        let deferred = self.scope.is_some() && self.mentions(declared);
         // A separately defined child never inherits the caller's models.
         // A local declaration hides the global even if its kind is wrong.
         let lookup = |model: &str| {
@@ -483,7 +497,9 @@ impl Card<'_> {
             SubcircuitInstance => {
                 let (operands, overrides) =
                     fields[1..].split_at(NetlistParser::port_count(&fields[1..]));
-                let sub = operands.last().copied().unwrap_or(name);
+                let Some(&sub) = operands.last() else {
+                    return Err(self.error(format!("'{name}' has no subcircuit name")));
+                };
                 let Some(definition) = definitions.get(&sub.to_uppercase()) else {
                     return Err(
                         self.error(format!("'{name}' references undefined subcircuit '{sub}'"))

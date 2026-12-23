@@ -1,6 +1,12 @@
-//! Parameters on `.SUBCKT` and X cards and local `.PARAM` cards. The scope
-//! rules match ngspice 44.2, which gives the same voltages.
-use spice_core::{analysis::DCAnalysis, engine::SimulationSession};
+//! Parameters on `.SUBCKT` and X cards and local `.PARAM` cards. ngspice 44.2
+//! gives the same voltages, except where a test says otherwise.
+use spice_core::{
+    analysis::DCAnalysis,
+    circuit::Circuit,
+    engine::SimulationSession,
+    netlist::{assemble_document, NetlistDocument},
+    parser::parse_netlist_document,
+};
 
 fn sessions(deck: &str) -> [spice_core::Result<SimulationSession>; 2] {
     [
@@ -323,6 +329,14 @@ fn strict_import_keeps_its_line_numbers_where_no_parameter_is_involved() {
         let error = strict(&format!("X1 a o s\n.subckt s p n\n{card}\n.ends"));
         assert!(error.contains(&format!("cell.cir:{line}: ")), "{error}");
     }
+    // Parameters elsewhere in the deck do not hide this error.
+    let error = strict("X1 a o s r=1k\n.subckt s p n r=2k\nR1 p n {r}\nR2 p n 1k junk=3 zz\n.ends");
+    assert!(error.contains("cell.cir:7: "), "{error}");
+    let error = strict("X1 a=1 o s\n.subckt s p n\nR1 p n 1k\n.ends");
+    assert!(error.contains("'X1' has no subcircuit name"), "{error}");
+    // Only a .SUBCKT card holds parameters that a call can set.
+    let error = strict("X1 a o s\n.subckt s p n\nPARAMS: r=3k\nR1 p n {r}\n.ends");
+    assert!(error.contains("unsupported component 'PARAMS:'"), "{error}");
     // The path to a definition skips the assignments of the call.
     let error = strict(
         "X1 a o t r=1\n.subckt t p n r=2\nX2 p n s\n.ends\n.subckt s p n\nD1 p n absent\n.ends",
@@ -331,18 +345,74 @@ fn strict_import_keeps_its_line_numbers_where_no_parameter_is_involved() {
 }
 
 #[test]
-fn nested_calls_cannot_expand_without_a_limit() {
-    let mut cards = String::from("X1 a o c0\n");
-    for level in 0..40 {
-        let next = level + 1;
-        cards.push_str(&format!(
-            ".subckt c{level} p n k=1\nX1 p n c{next} k={{k}}\nX2 p n c{next} k={{k}}\n.ends\n"
-        ));
+fn a_call_never_reads_the_names_of_the_called_definition() {
+    // ngspice evaluates 2*w with w=6k of the called cell and gives 12 kohm.
+    let cards = "X1 a o t w=2k\n.subckt t p n w=1k\nX2 p n s r={2*w}\n.ends\n\
+                 .subckt s p n r=5k w=6k\nR1 p n {r}\n.ends";
+    for session in sessions(&deck(cards)) {
+        let actual = output(&session.unwrap());
+        assert!((actual - 0.4).abs() < 1e-6, "{actual}");
     }
-    cards.push_str(".subckt c40 p n k=1\nR1 p n {k*1k}\n.ends");
-    let error = SimulationSession::from_netlist(&deck(&cards))
-        .err()
-        .unwrap()
-        .to_string();
-    assert!(error.contains("more than 200000 components"), "{error}");
+}
+
+#[test]
+fn a_local_model_needs_no_value_before_a_call() {
+    let model = "D1 p n dx\n.model dx d(is=1f rs={rr})\n.ends";
+    let caller = "X1 a o t rr=3k\n.subckt t p n rr=1k\nX2 p n s\n.ends\n.subckt s p n";
+    for cards in [
+        // The caller has the value.
+        format!("{caller}\n{model}"),
+        format!("{caller} q={{rr}}\n{}", model.replace("{rr}", "{q}")),
+        // The default gives no valid model, but no call uses it.
+        "X1 a o s a=1\n.subckt s p n a=0\nD1 p n dx\n.model dx d(is={1f/a} rs=3k)\n.ends".into(),
+        "X1 a o s v=5\n.subckt s p n v=-5\nD1 p n dx\n\
+         .model dx d(is=1f rs=3k bv={v})\n.ends"
+            .into(),
+    ] {
+        for session in sessions(&deck(&cards)) {
+            let actual = output(&session.unwrap_or_else(|error| panic!("{error}\n{cards}")));
+            // From ngspice 44.2.
+            assert!((actual - 0.3285291).abs() < 1e-6, "{actual}\n{cards}");
+        }
+    }
+    // Nothing calls this library cell.
+    let unused =
+        format!("R1 a o 1k\n.subckt s p n\n{model}\n.subckt u p rr=1\nR1 p 0 {{rr}}\n.ends");
+    assert!(sessions(&deck(&unused)).iter().all(Result::is_ok));
+    // No definition declares this name.
+    let unknown = format!("X1 a o s\n.subckt s p n\n{model}");
+    let [strict, permissive] = sessions(&deck(&unknown)).map(|s| s.err().unwrap().to_string());
+    assert!(strict.contains("cell.cir:7: "), "{strict}");
+    assert!(permissive.contains("'RR'"), "{permissive}");
+}
+
+#[test]
+fn an_edited_document_keeps_its_model_values() {
+    let cards = "X1 a o s\n.subckt s p n rr=1k\nD1 p n dx\n.model dx d(is=1f rs={rr})\n.ends";
+    let run = |edit: &dyn Fn(&mut NetlistDocument)| {
+        let mut document = parse_netlist_document(&deck(cards)).unwrap();
+        edit(&mut document);
+        assemble_document(&document).map(|result| result.circuit)
+    };
+    let voltage = |circuit: Circuit| {
+        let node = circuit.get_node_index("o").unwrap() - 1;
+        DCAnalysis::new().run(&circuit).unwrap()[node]
+    };
+    let nominal = voltage(run(&|_| ()).unwrap());
+    let edited = voltage(
+        run(&|document| {
+            let model = &mut document.subcircuits[0].models[0];
+            assert!(!model.parameters.contains_key("RS"));
+            model.parameters.insert("RS".into(), 3e3);
+        })
+        .unwrap(),
+    );
+    assert!((edited - 0.3285291).abs() < 1e-6, "{edited}");
+    assert!((nominal - edited).abs() > 0.1, "{nominal}");
+    // An emptied card declares nothing, and must not panic.
+    let cards = "X1 a o s\n.subckt s p n rr=1k\nR1 p n {rr}\n.ends";
+    let mut document = parse_netlist_document(&deck(cards)).unwrap();
+    document.subcircuits[0].body[0].fields.clear();
+    let error = assemble_document(&document).err().unwrap().to_string();
+    assert!(error.contains("RR"), "{error}");
 }

@@ -24,14 +24,14 @@ use crate::{
     circuit::{elements::Resistor, Circuit},
     netlist::{
         parameter_sweep::TrialValues,
-        subcircuit::{ComponentOrigin, ScopeNames, SubcircuitLibrary},
+        subcircuit::{parameters::Scope, ComponentOrigin, ScopeNames, SubcircuitLibrary},
         ComponentKind, ComponentPayload, ComponentSpec, ControlSpec, LossyLineParams,
         NetlistDocument, SubcircuitPassiveKind as PassiveKind, SwitchControlSpec,
     },
     parser::NetlistParser,
     Result, SpicError,
 };
-use std::{collections::HashMap, rc::Rc};
+use std::collections::HashMap;
 
 pub(super) fn assemble_typed_document(
     document: &NetlistDocument,
@@ -91,7 +91,7 @@ pub(super) fn assemble_typed_document(
         .any(|component| component.kind == ComponentKind::SubcircuitInstance);
     let mut scope_names = ScopeNames::default();
     let params = trial.map_or(&document.parameters.scalars, |values| &values.params);
-    let shared_params = Rc::new(if has_instances {
+    let mut shared_params = Scope::new(if has_instances {
         params.clone()
     } else {
         HashMap::new()
@@ -377,7 +377,7 @@ pub(super) fn assemble_typed_document(
                     &subcircuit_library,
                     &model_registry,
                     &local_models,
-                    &shared_params,
+                    &mut shared_params,
                     &mut circuit,
                     &mut scope_names,
                 )
