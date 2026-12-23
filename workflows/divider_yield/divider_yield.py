@@ -7,6 +7,7 @@ import io
 import math
 from pathlib import Path
 import subprocess
+import sys
 
 DECK = Path(__file__).resolve().with_name("divider.cir")
 BINARY = DECK.parents[2] / "target/release/spicecraft"
@@ -63,6 +64,9 @@ def check_csv(text, runs, seed, tolerance, upper_limit):
 
 
 def main(argv=None):
+    # Redirected output on Windows uses a legacy encoding that lacks some characters.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=BINARY)
     parser.add_argument("--workers", type=int, default=1)

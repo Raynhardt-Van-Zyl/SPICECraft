@@ -7,6 +7,7 @@ import csv
 import math
 from pathlib import Path
 import subprocess
+import sys
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -134,6 +135,9 @@ circle {{fill:#098176; stroke:white; stroke-width:1.3}}
 
 
 def main(argv=None):
+    # Redirected output on Windows uses a legacy encoding that lacks some characters.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/spicecraft")
     parser.add_argument("--workers", type=int, default=1)

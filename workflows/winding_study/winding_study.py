@@ -130,6 +130,9 @@ def study(binary, reverse, sweep_minimum=False):
 
 
 def main(argv=None):
+    # Redirected output on Windows uses a legacy encoding that lacks some characters.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=BINARY, help="path to spicecraft")
     parser.add_argument("--reverse", action="store_true", help="reverse coupling polarity")

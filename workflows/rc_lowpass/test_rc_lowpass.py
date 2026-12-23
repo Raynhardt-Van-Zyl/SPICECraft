@@ -2,7 +2,9 @@
 
 import io
 import math
+import os
 import subprocess
+import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -27,7 +29,32 @@ def response(rows, status=0, stderr=""):
     return patch("rc_lowpass.subprocess.run", return_value=process)
 
 
+# Runs the script as a program, with its CSV from stdin instead of the simulator.
+SCRIPT_RUNNER = """
+import runpy, subprocess, sys
+from unittest.mock import patch
+
+process = subprocess.CompletedProcess([], 0, sys.stdin.read(), "")
+del sys.argv[0]
+with patch("subprocess.run", return_value=process):
+    runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
 class LowPassClient(unittest.TestCase):
+    def test_redirected_output_in_a_legacy_encoding(self):
+        # Windows gives a redirected stdout an encoding such as cp1252, which has no U+2212.
+        # Only a real stream shows this, because StringIO accepts every character.
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", SCRIPT_RUNNER, rc.__file__],
+            input="\n".join(exact_rows()).encode(), capture_output=True,
+            env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+        lines = result.stdout.decode("utf-8").splitlines()
+        self.assertEqual(len(lines), 5)
+        self.assertTrue(lines[2].endswith("(ideal −45°)"), lines[2])
+
     def test_log_interpolation_and_plot(self):
         with response(exact_rows()):
             samples = rc.simulate("spicecraft", 1)
