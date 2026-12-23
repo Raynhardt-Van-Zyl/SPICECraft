@@ -188,8 +188,12 @@ impl<'a> NetlistParser<'a> {
 
             if let Some((magnitude, phase)) = Self::parse_legacy_ac_source(trimmed, &params) {
                 // Unlike a word of a title, an expression cannot mean zero.
+                let is_call = |value: &str| {
+                    let mut names = value.match_indices('(');
+                    names.any(|(at, _)| value[..at].ends_with(|c: char| c.is_alphanumeric()))
+                };
                 for value in Self::split_line(trimmed).iter().skip(1).take(2) {
-                    if value.starts_with(['{', '\'']) {
+                    if value.starts_with(['{', '\'']) || is_call(value) {
                         Self::scalar_value(value, &params).map_err(|error| {
                             SpicError::Parse(format!("invalid value '{value}' on 'AC': {error}"))
                         })?;

@@ -57,8 +57,8 @@ fn import_refuses_transmission_lines_in_both_modes() {
     }
 }
 
-/// Many titles start with T or O. A line card on the first line has a
-/// numbered name, a ground node or an assignment.
+/// Many titles start with T or O. A line card on the first line has a key
+/// such as Z0, a common node or a number in its name and its fifth operand.
 #[test]
 fn a_title_that_starts_with_t_or_o_is_not_a_line() {
     let rest = "V1 a 0 2\nR1 a b 1k\nR2 b 0 1k\n.op\n.end\n";
@@ -67,6 +67,10 @@ fn a_title_that_starts_with_t_or_o_is_not_a_line() {
         "Tank circuit driven from a 50 ohm source",
         "Operational amplifier with unity gain feedback",
         "Output stage of a class AB amplifier",
+        "TL431 shunt regulator test circuit",
+        "OP27 low noise preamplifier with gain 100",
+        "Transistor amplifier with Vcc = 12 V supply",
+        "Output 0 the load of stage",
     ] {
         let deck = format!("{title}\n{rest}");
         let session = SimulationSession::from_netlist(&deck).unwrap();
@@ -83,10 +87,22 @@ fn a_title_that_starts_with_t_or_o_is_not_a_line() {
         "TLINE a 0 b 0 50 1n",
         "TLINE a c b d Z0=50",
         "OLINE a c b d LEN=1",
+        "TLINE a c b d TD = 1n",
+        "O1 a 0 b 0 LINE",
+        "O1 a c b c LINE",
+        "T1 a c b d {z}",
     ] {
         let error = SimulationSession::from_netlist(&format!("{card}\n{rest}")).err();
         let error = error.expect(card).to_string();
         assert!(error.contains("transmission lines"), "{error}");
+    }
+    // Only the first line of the deck can be a title without a mark.
+    for card in ["Oline in gnd out gnd LOSSY", "Tline in ref out ref 50 1n"] {
+        for start in ["* t\n", ".title t\n", "* t\n\n* x\n"] {
+            let error = SimulationSession::from_netlist(&format!("{start}{card}\n{rest}")).err();
+            let error = error.expect(card).to_string();
+            assert!(error.contains("transmission lines"), "{error}");
+        }
     }
 }
 
@@ -118,6 +134,10 @@ fn import_refuses_table_functions_in_both_modes() {
         "AC {table(2,1,10)}",
         "AC 1 'table(2,30,60)'",
         "AC {nosuch(1)}",
+        "AC table(2,1,10)",
+        "AC (table(2,1,10))",
+        "AC 1+table(2,1,10)",
+        "AC 1 -table(2,1,10)",
     ] {
         let deck = format!("* t\nV1 a 0 1\n{card}\nR1 a 0 1k\n.ac dec 1 1 10\n.end\n");
         let error = SimulationSession::from_netlist(&deck).err().expect(card);

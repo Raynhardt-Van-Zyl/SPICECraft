@@ -262,14 +262,12 @@ fn looks_like_title_line(line: &str, first: bool, params: &HashMap<String, f64>)
         SubcircuitInstance => return false,
         Bjt => return fields.len() < 5,
         Jfet => return fields.len() < 4,
-        // Import refuses both lines, so a card needs clear evidence. Without
-        // it `Two stage amplifier with feedback` keeps working as a title.
-        LosslessTransmissionLine | LossyTransmissionLine => {
-            return fields.len() < 5
-                || !name.contains(|c: char| c.is_ascii_digit())
-                    && !fields.contains(&"0")
-                    && !line.contains('=');
+        // Import refuses both lines. On the first line a card needs clear
+        // evidence, so that `Two stage amplifier with feedback` is a title.
+        LosslessTransmissionLine | LossyTransmissionLine if first => {
+            return !is_line_card(&kind, &fields);
         }
+        LossyTransmissionLine => return fields.len() < 5,
         // Two winding names identify a K card even if its coefficient is
         // missing or misspelled and none of the names contains a digit.
         MutualInductor
@@ -340,6 +338,33 @@ fn looks_like_title_line(line: &str, first: bool, params: &HashMap<String, f64>)
     !is_value(value)
         && !(matches!(kind, Resistor | Capacitor | Inductor)
             && fields.last().is_some_and(|last| is_value(last)))
+}
+
+/// Whether the first line of a deck describes a transmission line.
+fn is_line_card(kind: &ComponentKind, fields: &[&str]) -> bool {
+    let Some(operands) = fields.get(5..) else {
+        return false;
+    };
+    let keys: &[&str] = match kind {
+        ComponentKind::LosslessTransmissionLine => &["Z0", "TD", "F", "NL"],
+        _ => &["R", "L", "G", "C", "TD", "LEN"],
+    };
+    // The key and its sign may be one field or two.
+    let has_key = (0..operands.len()).any(|index| {
+        let (key, rest) = operands[index].split_once('=').map_or_else(
+            || (operands[index], operands.get(index + 1).copied()),
+            |(key, _)| (key, Some("=")),
+        );
+        rest.is_some_and(|rest| rest.starts_with('='))
+            && keys.iter().any(|name| name.eq_ignore_ascii_case(key))
+    });
+    let is_numbered = fields[0].contains(|c: char| c.is_ascii_digit());
+    let starts_a_value = |c: char| c.is_ascii_digit() || ".{'".contains(c);
+    let has_value = operands
+        .first()
+        .is_some_and(|field| field.starts_with(starts_a_value));
+    // Both ports usually share their second node.
+    has_key || fields[2] == fields[4] || is_numbered && has_value
 }
 
 fn component_pins(kind: &ComponentKind, fields: &[&str]) -> Vec<String> {
