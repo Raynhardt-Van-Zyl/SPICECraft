@@ -273,6 +273,7 @@ fn a_model_joined_to_other_text_is_an_error() {
         // ngspice 44.2 does not find such a model even when it is declared.
         ("Q1 s b o Q,1\n.model Q,1 NPN", "Q,1"),
         ("Q1 (s b o) (QX)", "(QX)"),
+        ("Q1 (s b o 0) (QX)", "(QX)"),
         ("D1 (s o) (DX)", "(DX)"),
         ("D1 (s o) DX,", "DX,"),
         ("D1 s,o,DX,OFF", "DX,OFF"),
@@ -284,6 +285,16 @@ fn a_model_joined_to_other_text_is_an_error() {
         let owner = card.split(' ').next().unwrap();
         check(&deck_with(card), model, owner, 3);
     }
+    let deck = |call: &str| {
+        format!(
+            "* t\nV1 s 0 1\n{call}\nR1 s 0 1k\n.subckt cell s b\nQ1 s b 0 0,QX\n.ends\n.op\n.end\n"
+        )
+    };
+    let call = SimulationSession::from_netlist(&deck("X1 s b cell"));
+    let error = call.err().unwrap().to_string();
+    assert!(error.contains("invalid field '0,QX' on 'X1.Q1'"), "{error}");
+    // Compatibility import does not check the cards of an unused definition.
+    assert!(SimulationSession::from_netlist(&deck("")).is_ok());
 }
 
 #[test]
@@ -444,6 +455,15 @@ fn a_title_that_reads_as_a_device_gets_a_hint() {
         assert!(message(&deck).ends_with("or '*')"), "{}", message(&deck));
         let strict = SimulationSession::from_netlist_strict(&deck, "nodes.cir").err();
         assert!(strict.unwrap().to_string().ends_with("or '*')"));
+    }
+    // These have two plain nodes and add an unconnected device at most.
+    for title in [
+        "Diode clamp test (5V)",
+        "Differential pair with NPN, 5V",
+        "Quad op amp stage (LM324)",
+    ] {
+        let session = SimulationSession::from_netlist(&format!("{title}\n{body}"));
+        assert!(session.is_ok(), "{}", session.err().unwrap());
     }
     // Later cards are no titles.
     assert!(!message(&format!("* clamp\n{deck}")).contains(".TITLE"));

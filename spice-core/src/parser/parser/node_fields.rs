@@ -83,17 +83,7 @@ pub(super) fn split_card<'a>(fields: &[&'a str]) -> std::result::Result<Vec<&'a 
         }
         _ => reader.read(kind.pin_count_hint(), &mut nodes)?,
     }
-    let operands = nodes.len();
     nodes.extend(reader.remaining());
-    // Compatibility import gives an unknown model default values, so `0,QX`
-    // or `(DX)` must not pass for a model name.
-    if matches!(kind, Diode | Bjt | Jfet | Mosfet) {
-        if let Some(model) = nodes.get(operands) {
-            if model.starts_with('(') || model.contains(',') || !is_balanced(model) {
-                return Err(model);
-            }
-        }
-    }
     // Without this, `(POLY(1) VS)` names an unknown sense source.
     if matches!(
         ComponentKind::from_designator(name),
@@ -231,6 +221,22 @@ fn name_length(text: &str) -> Option<usize> {
     (depth == 0).then_some(text.len())
 }
 
+/// Return the model of a D, Q, J or M card if it is joined to other text.
+/// Compatibility import gives an unknown model default values, so `0,QX` or
+/// `(DX)` must not pass for a name. Refuse it only where the card is used.
+pub(crate) fn joined_model<'a>(card: &[&'a str]) -> Option<&'a str> {
+    use ComponentKind::*;
+    let kind = ComponentKind::from_designator(card.first()?);
+    let index = match kind {
+        Diode | Jfet | Mosfet => 1 + kind.pin_count_hint(),
+        // The last field names the model after an optional substrate.
+        Bjt => card.len().clamp(5, 6) - 1,
+        _ => return None,
+    };
+    let model = card.get(index)?;
+    (model.starts_with('(') || model.contains(',') || !is_balanced(model)).then_some(model)
+}
+
 fn is_balanced(field: &str) -> bool {
     let mut depth = 0;
     let closed = field.chars().all(|c| {
@@ -320,6 +326,10 @@ pub(super) fn device_fields<'a>(
         let grouped = fields.iter().zip(&card).find(|(field, node)| field != node);
         return Err(refuse(grouped.map_or(fields[0], |(field, _)| *field)));
     }
+    // A title such as `Diode clamp test (5 V)` is common on the first line.
+    if let Some(model) = joined_model(&card).filter(|_| !first_line) {
+        return Err(refuse(model));
+    }
     match expression_control(&card).filter(|_| used) {
         Some(control) => Err((control, expression_message(fields[0], control) + hint)),
         None => Ok(card),
@@ -329,7 +339,7 @@ pub(super) fn device_fields<'a>(
 /// Titles such as `Diode clamp (5 V, 1 A)` also read as device cards.
 const TITLE_HINT: &str = " (start a title with .TITLE or '*')";
 
-pub(super) fn grouping_message(owner: &str, field: &str) -> String {
+pub(crate) fn grouping_message(owner: &str, field: &str) -> String {
     if name_length(owner) != Some(owner.len()) {
         let end = owner.find(['(', ',', ')']).unwrap_or(owner.len());
         let name = &owner[..end];
