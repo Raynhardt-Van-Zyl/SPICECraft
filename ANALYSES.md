@@ -1603,8 +1603,12 @@ currents therefore gives different, corrected results.
 With `UIC`, a source of about 3 V or more connected to a base through a
 capacitor without series resistance can stop a transistor with a knee
 current with `transient solve failed`. Add series resistance, such as 10 Ω,
-or omit `UIC`. Earlier versions ignored the knee, so such a compatibility
-deck may have run before.
+or omit `UIC`. An ideal voltage source of 2 V straight across the junction can
+do the same without `UIC`. Earlier versions ignored the knee, so such a
+compatibility deck may have run before.
+
+In a circuit from a netlist, a transistor with one of the four currents is not a
+`BJT` element, so `downcast_ref::<BJT>()` returns `None` for it.
 
 ### Behavioral sources and measurements
 

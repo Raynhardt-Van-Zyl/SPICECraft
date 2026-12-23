@@ -365,28 +365,65 @@ fn transient_base_current_delivers_the_modulated_charge() {
     }
 }
 
+/// Drop across a 1 ohm collector resistor at 0.8 V Vbe, from a strict import.
+/// `.STEP` over x gives one value for each point.
+fn collector_drops(params: &str, analysis: &str) -> spice_core::Result<Vec<f64>> {
+    let deck = format!(
+        "* Knee\nVb b 0 .8\nVc rail 0 2.8\nR1 rail c 1\nQ1 c b 0 QX\n.PARAM x=5m\n\
+         .MODEL QX NPN({MODEL} {params})\n{analysis}\n.OP\n.END\n"
+    );
+    let mut session = SimulationSession::from_netlist_strict(&deck, "deck")?;
+    let [rail, c] = ["rail", "c"].map(|n| session.circuit().get_node_index(n).unwrap() - 1);
+    let rows = match session.run(AnalysisRequest::Infer)? {
+        RunOutput::ParameterSweep { result, .. } => result.node_voltages,
+        RunOutput::OperatingPoint { voltages, .. } => vec![voltages],
+        _ => panic!("expected bias points"),
+    };
+    Ok(rows.iter().map(|row| row[rail] - row[c]).collect())
+}
+
+fn check_knee_steps(params: &str) {
+    let stepped = collector_drops(params, ".STEP PARAM x LIST 1m 10m").unwrap();
+    assert_eq!(stepped.len(), 2);
+    for (actual, knee) in stepped.iter().zip(["1m", "10m"]) {
+        let fixed = collector_drops(&format!("IKF={knee}"), "").unwrap()[0];
+        close(params, *actual, fixed, 1e-11, 1e-9);
+    }
+    // The knee must reach the solver at each point: 8.6 mA and 24 mA.
+    assert!(stepped[1] > 2. * stepped[0], "{stepped:?}");
+}
+
 #[test]
 fn nested_calls_and_parameter_steps_use_the_same_model() {
     let flat = clamped("NPN", 1., "IKF=1m ISE=1e-14", "", [0.8, -2.]);
-    let deck = "Vb b 0 .8\nVc c 0 2.8\nX1 c b 0 outer\n.SUBCKT outer c b e\nX2 c b e inner\n.ENDS\n\
-                .SUBCKT inner c b e\nQ1 c b e QX\n.MODEL QX NPN(IS=3e-15 BF=200 BR=4 IKF=1m ISE=1e-14)\n.ENDS\n";
-    let circuit = parse_netlist(deck).unwrap();
-    let (_, state) = DCAnalysis::new().operating_point_state(&circuit).unwrap();
-    close("nested", -state.branch_currents["vb"], flat[1], 1e-11, 1e-9);
-
-    let run = |params: &str| {
+    // The knee is fixed in the model, or passed through both calls.
+    for (outer, call, inner, knee) in [
+        ("", "", "", "1m"),
+        ("i=2m", "k={i/2}", "k=1", "{k}"),
+        ("", "", "k=1m", "{k}"),
+    ] {
         let deck = format!(
-            "* Knee sweep\nVb b 0 .8\nVc rail 0 2.8\nR1 rail c 1\nQ1 c b 0 QX\n.PARAM x=1m\n\
-             .MODEL QX NPN(IS=3e-15 BF=200 BR=4 {params})\n.STEP PARAM x LIST 1m 10m\n.OP\n.END\n"
+            "* Nested knee\nVb b 0 .8\nVc c 0 2.8\nX1 c b 0 outer\n.SUBCKT outer c b e {outer}\n\
+             X2 c b e inner {call}\n.ENDS\n.SUBCKT inner c b e {inner}\nQ1 c b e QX\n\
+             .MODEL QX NPN({MODEL} IKF={knee} ISE=1e-14)\n.ENDS\n.OP\n.END\n"
         );
-        SimulationSession::from_netlist_strict(&deck, "deck")
-            .and_then(|mut session| session.run(AnalysisRequest::Infer))
-    };
-    let RunOutput::ParameterSweep { .. } = run("IKF={x}").unwrap() else {
-        panic!("expected a parameter sweep");
-    };
-    let error = run("NE={x}").unwrap_err().to_string();
-    assert!(error.contains("not used"), "{error}");
+        for session in [
+            SimulationSession::from_netlist_strict(&deck, "deck"),
+            SimulationSession::from_netlist(&deck),
+        ] {
+            let session = session.unwrap();
+            let (_, state) = DCAnalysis::new()
+                .operating_point_state(session.circuit())
+                .unwrap();
+            for (source, expected) in ["vc", "vb"].into_iter().zip(flat) {
+                close(knee, -state.branch_currents[source], expected, 1e-11, 1e-9);
+            }
+        }
+    }
+
+    check_knee_steps("IKF={x}");
+    let error = collector_drops("NE={x}", ".STEP PARAM x LIST 1m 10m").unwrap_err();
+    assert!(error.to_string().contains("not used"), "{error}");
 }
 
 #[test]
@@ -396,10 +433,7 @@ fn the_last_knee_spelling_wins_and_can_be_swept() {
     assert_eq!(bias("IK=100m IKF=1m"), bias("IKF=1m"));
     assert_eq!(bias("IKF=1m IK=0"), bias(""));
 
-    let deck = "* Knee alias\nVb b 0 .8\nVc rail 0 2.8\nR1 rail c 1\nQ1 c b 0 QX\n.PARAM x=1m\n\
-                .MODEL QX NPN(IS=3e-15 IKF=2m IK={x})\n.STEP PARAM x LIST 1m 10m\n.OP\n.END\n";
-    let mut session = SimulationSession::from_netlist_strict(deck, "deck").unwrap();
-    assert!(session.run(AnalysisRequest::Infer).is_ok());
+    check_knee_steps("IKF=2m IK={x}");
 }
 
 #[test]
