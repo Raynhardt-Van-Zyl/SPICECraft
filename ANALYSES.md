@@ -1923,8 +1923,9 @@ the original physical lines with normalized line endings.
 commas, so `R1 (a o) 1k`, `R1 a,o 1k` and `R1 a o 1k` are the same card. This includes
 control nodes and `.SUBCKT` ports, but not sense sources or the coils on a K card.
 Balanced parentheses inside a name belong to it, as in `net(1)`. Unbalanced or nested
-parentheses and `net(a,1)` are errors. So is such a card on the first line with text,
-which ngspice takes as the title.
+parentheses, `net(a,1)`, a device name such as `S1(a,o)` and a model joined to other text
+are errors. So is such a card on the first line with text, which ngspice takes as the
+title. Start any other title with `*` or `.TITLE`, or it can read as a card.
 
 Use braces or single quotes around expressions that contain spaces.
 The [analysis parser](spice-core/tests/parser_analysis_expressions.rs)

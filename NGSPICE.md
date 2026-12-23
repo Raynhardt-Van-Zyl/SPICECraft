@@ -389,6 +389,8 @@ One [circuit](spice-core/tests/ngspice_reference/grouped_nodes.rs) writes the no
 R, L, V, I, E, G, D, M, J, S and X cards and of a definition with parentheses or commas.
 Ten DC voltages must agree within 2 µV in both import modes. ngspice 44.2 does not find
 the model after parentheses on D, Q and M cards, so the D and M cards use only commas.
+It also connects `X1 (a,b c) cell` differently when a definition writes its ports as
+`(a,b,c)`. SPICECraft connects them in order.
 
 ## DC recovery
 

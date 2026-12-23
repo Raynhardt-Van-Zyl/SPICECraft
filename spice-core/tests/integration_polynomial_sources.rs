@@ -143,7 +143,7 @@ fn coefficients_follow_a_parameter_step() {
 }
 
 const OUTPUTS: &str = "write two output nodes before POLY";
-const GROUPED: &str = "invalid node";
+const GROUPED: &str = "invalid field";
 
 #[test]
 fn unsupported_polynomials_name_the_card_and_the_reason() {

@@ -14,10 +14,17 @@ pub(super) fn split_card<'a>(fields: &[&'a str]) -> std::result::Result<Vec<&'a 
         return Ok(Vec::new());
     };
     let kind = ComponentKind::from_designator(name);
+    if matches!(kind, Unknown(_)) {
+        return Ok(fields.to_vec());
+    }
+    // In `S1(s,o) (s,0) SX` the name has taken the first nodes.
+    if name_length(name) != Some(name.len()) {
+        return Err(name);
+    }
     let mut reader = Nodes::new(&fields[1..]);
     let mut nodes = vec![name];
     match kind {
-        MutualInductor | Unknown(_) => return Ok(fields.to_vec()),
+        MutualInductor => return Ok(fields.to_vec()),
         SubcircuitInstance => {
             // The last field before any parameters names the definition. Its
             // name may contain a comma, or follow a parenthesis directly.
@@ -25,12 +32,13 @@ pub(super) fn split_card<'a>(fields: &[&'a str]) -> std::result::Result<Vec<&'a 
             let Some(&last) = fields[1..=count].last() else {
                 return Ok(fields.to_vec());
             };
-            let split = if is_balanced(last) {
+            let split = if is_balanced(last) && !last.starts_with('(') {
                 0
             } else {
                 last.rfind(')').map_or(0, |index| index + 1)
             };
             let (ports, definition) = last.split_at(split);
+            let definition = definition.strip_prefix(',').unwrap_or(definition);
             if definition.is_empty() {
                 return Err(last);
             }
@@ -73,9 +81,19 @@ pub(super) fn split_card<'a>(fields: &[&'a str]) -> std::result::Result<Vec<&'a 
                 }
             }
         }
-        kind => reader.read(kind.pin_count_hint(), &mut nodes)?,
+        _ => reader.read(kind.pin_count_hint(), &mut nodes)?,
     }
+    let operands = nodes.len();
     nodes.extend(reader.remaining());
+    // Compatibility import gives an unknown model default values, so `0,QX`
+    // or `(DX)` must not pass for a model name.
+    if matches!(kind, Diode | Bjt | Jfet | Mosfet) {
+        if let Some(model) = nodes.get(operands) {
+            if model.starts_with('(') || model.contains(',') || !is_balanced(model) {
+                return Err(model);
+            }
+        }
+    }
     // Without this, `(POLY(1) VS)` names an unknown sense source.
     if matches!(
         ComponentKind::from_designator(name),
@@ -312,10 +330,12 @@ pub(super) fn device_fields<'a>(
 const TITLE_HINT: &str = " (start a title with .TITLE or '*')";
 
 pub(super) fn grouping_message(owner: &str, field: &str) -> String {
-    if let Some((name, _)) = owner.split_once('(').filter(|_| !is_balanced(owner)) {
-        return format!("invalid node '{field}' on '{owner}', write a space after '{name}'");
+    if name_length(owner) != Some(owner.len()) {
+        let end = owner.find(['(', ',', ')']).unwrap_or(owner.len());
+        let name = &owner[..end];
+        return format!("invalid name '{owner}', write a space after '{name}'");
     }
-    format!("invalid node '{field}' on '{owner}', write nodes as 'a b', '(a b)' or 'a,b'")
+    format!("invalid field '{field}' on '{owner}', write nodes as 'a b', '(a b)' or 'a,b' and then a space")
 }
 
 pub(super) fn check_definition(definition: &SubcircuitSpec) -> Result<()> {

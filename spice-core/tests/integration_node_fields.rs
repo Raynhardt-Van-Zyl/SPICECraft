@@ -10,7 +10,11 @@ const MODELS: &str = ".model DX D\n.model QX NPN\n.model MX NMOS\n.model JX NJF\
                       .model SX SW(RON=1 ROFF=1MEG VT=1)\n.model WX CSW(RON=1 ROFF=1MEG IT=1m)\n";
 
 fn check(deck: &str, node: &str, owner: &str, line: usize) {
-    let message = format!("invalid node '{node}' on '{owner}'");
+    let message = if node == owner {
+        format!("invalid name '{owner}'")
+    } else {
+        format!("invalid field '{node}' on '{owner}'")
+    };
     let strict = SimulationSession::from_netlist_strict(deck, "nodes.cir")
         .err()
         .unwrap_or_else(|| panic!("strict import accepted\n{deck}"))
@@ -121,6 +125,9 @@ fn a_grouped_card_equals_its_spaced_form() {
         ("V1 (a o)1", "V1 a o 1"),
         ("V1 a,o,1", "V1 a o 1"),
         ("X1 (a o)cell", "X1 a o cell"),
+        ("X1 (a,o)cell", "X1 a o cell"),
+        ("X1 (a) (o)cell", "X1 a o cell"),
+        ("X1 (a,o),cell", "X1 a o cell"),
         ("Q1 (s a o 0) QX", "Q1 s a o 0 QX"),
         ("Q1 (s a o) 0 QX", "Q1 s a o 0 QX"),
         ("Q1 (s a o) QX", "Q1 s a o QX"),
@@ -235,13 +242,48 @@ fn groups_work_in_subcircuits_on_continuation_lines_and_in_steps() {
 
 #[test]
 fn a_missing_space_after_the_name_is_named() {
-    let deck = "* nodes\nVS s 0 1\nR1(s o) 1k\nRo o 0 1k\n.op\n.end\n";
-    check(deck, "o)", "R1(s", 3);
-    let error = SimulationSession::from_netlist(deck)
-        .err()
-        .unwrap()
-        .to_string();
-    assert!(error.ends_with("write a space after 'R1'"), "{error}");
+    // The last three cards still have enough fields to load with wrong nodes.
+    for card in [
+        "R1(s o) 1k",
+        "R1(s,o) 1k",
+        "R1,s,o 1k",
+        "D1(s,o) DX",
+        "K1(L1,L2) .9",
+        "S1(s,o) (s,0) SX",
+        "V1(b,0) DC 2 AC 1",
+        "B1(o,0) V = 2",
+    ] {
+        let name = card.split(' ').next().unwrap();
+        check(&deck_with(card), name, name, 3);
+        let error = SimulationSession::from_netlist(&deck_with(card));
+        let error = error.err().unwrap().to_string();
+        let end = format!(
+            "invalid name '{name}', write a space after '{}'",
+            &name[..2]
+        );
+        assert!(error.ends_with(&end), "{error}");
+    }
+}
+
+#[test]
+fn a_model_joined_to_other_text_is_an_error() {
+    for (card, model) in [
+        ("Q1 s,b,o,0,QX", "0,QX"),
+        ("Q1 s b o 0,QX", "0,QX"),
+        // ngspice 44.2 does not find such a model even when it is declared.
+        ("Q1 s b o Q,1\n.model Q,1 NPN", "Q,1"),
+        ("Q1 (s b o) (QX)", "(QX)"),
+        ("D1 (s o) (DX)", "(DX)"),
+        ("D1 (s o) DX,", "DX,"),
+        ("D1 s,o,DX,OFF", "DX,OFF"),
+        ("D1 s o DX)", "DX)"),
+        ("M1 (s b o 0) (MX) W=10u L=1u", "(MX)"),
+        ("M1 (s b o 0),MX, W=10u L=1u", "MX,"),
+        ("J1 (s b o) (JX)", "(JX)"),
+    ] {
+        let owner = card.split(' ').next().unwrap();
+        check(&deck_with(card), model, owner, 3);
+    }
 }
 
 #[test]
@@ -294,7 +336,6 @@ fn only_nodes_are_checked() {
         import("X1 a o cell\n.subckt cell p n k={max(1, 2)}\nR1 p n 1k\n.ends"),
         [None, None]
     );
-    assert_eq!(import("Q1 a o 0 Q,1\n.model Q,1 NPN"), [None, None]);
     // The definition has no parameter k. The comma is not the reason.
     for card in ["X1 a o cell PARAMS: k={max(1, 2)}\n.subckt cell p n\nR1 p n 1k\n.ends"] {
         for error in import(card) {
