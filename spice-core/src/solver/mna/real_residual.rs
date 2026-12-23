@@ -2,7 +2,7 @@ use crate::{
     stamping::{ComplexEquationSystem, EquationSystem},
     Result, SpicError,
 };
-use nalgebra::DVector;
+use nalgebra::{ComplexField, DVector};
 use num_complex::Complex64;
 
 const RELATIVE_TOLERANCE: f64 = 1e-8;
@@ -349,7 +349,7 @@ pub(super) fn correction_rhs(
     let rows = residual_rows(equations, solution, terms).ok()?;
     let mut rhs = DVector::zeros(rows.len());
     for (value, row) in rhs.iter_mut().zip(rows) {
-        *value = row.unscaled()?;
+        *value = row.rounded()?;
     }
     Some(rhs)
 }
@@ -547,6 +547,80 @@ fn ac_row_is_small(row: &[RowResidual; 2]) -> bool {
     ac_row_residual(row) <= RELATIVE_TOLERANCE * (row[0].magnitude + row[1].magnitude)
 }
 
+/// Apply [`all_rounding`] to a real system. Every linearized device adds to
+/// the RHS, so a row may have one. It must be as small as the noise. A bias
+/// needs no digits below that, unlike an AC output that falls by decades.
+pub(super) fn residual_is_rounding(
+    equations: &EquationSystem,
+    solution: &DVector<f64>,
+    correction: &DVector<f64>,
+) -> bool {
+    let Ok(rows) = verification_rows(equations, solution) else {
+        return false;
+    };
+    let failed = rows.iter().zip(&equations.rhs).map(|(row, drive)| {
+        let residual = (row.sum + row.correction).abs() * 2f64.powi(row.exponent);
+        (!row.is_small()).then(|| residual.max(drive.abs()))
+    });
+    all_rounding(
+        equations.node_unknowns,
+        equations.sparse_entries(),
+        solution,
+        correction,
+        Allowance {
+            noise: 1.0,
+            least: 1e-30,
+            largest_current: 1e6,
+        },
+        failed,
+    )
+}
+
+/// Apply [`all_rounding`] to an AC system. An equation with its own
+/// excitation must still balance that.
+pub(super) fn ac_residual_is_rounding(
+    equations: &impl AcSystem,
+    solution: &DVector<Complex64>,
+    correction: &DVector<Complex64>,
+) -> bool {
+    let Ok(rows) = ac_residual_rows(equations, solution, equations.sparse_entries()) else {
+        return false;
+    };
+    let failed = rows.iter().zip(equations.rhs()).map(|(row, &drive)| {
+        let scale = 2f64.powi(row[0].exponent.max(row[1].exponent));
+        let excess = if drive == Complex64::ZERO {
+            ac_row_residual(row) * scale
+        } else {
+            f64::INFINITY
+        };
+        (!ac_row_is_small(row)).then_some(excess)
+    });
+    all_rounding(
+        equations.node_unknowns(),
+        equations.sparse_entries(),
+        solution,
+        correction,
+        Allowance {
+            noise: 1e-6,
+            least: 0.0,
+            largest_current: f64::INFINITY,
+        },
+        failed,
+    )
+}
+
+struct Allowance {
+    /// Error to allow in any unknown, in units of the rounding noise.
+    noise: f64,
+    /// Volts or amperes that never count. When every source falls to zero,
+    /// so does the noise, but not what capacitors keep of earlier noise.
+    least: f64,
+    /// Refuse a solution with a branch current above this. An ideal diode at
+    /// 1e12 A hides loads above about 100 ohm. Voltages have no limit, since
+    /// `.TF` drives 1 A into the output impedance.
+    largest_current: f64,
+}
+
 /// Decide whether every residual that fails the relative test is rounding
 /// noise of the solve. A diode in deep reverse bias can leave a node with a
 /// true current of 1e-200 A. The solve then returns a value near 1e-36 A,
@@ -555,46 +629,47 @@ fn ac_row_is_small(row: &[RowResidual; 2]) -> bool {
 /// Elimination loses about n ε of the largest terms that a row can have, so
 /// weigh its coefficients with the largest voltage or current of the whole
 /// solution. The absolute limit keeps a wild solution from raising its own
-/// allowance. An equation with its own excitation must still balance that.
+/// allowance.
 ///
 /// A tiny current can matter where a large gain senses it. The last
 /// refinement step estimates the remaining error of each unknown, so it must
-/// be small too. Unknowns that are noise themselves count from n ε.
-pub(super) fn ac_residual_is_rounding(
-    equations: &impl AcSystem,
-    solution: &DVector<Complex64>,
-    correction: &DVector<Complex64>,
+/// be small too, relative to the unknown or to the noise of the solve.
+fn all_rounding<T: ComplexField<RealField = f64>>(
+    nodes: usize,
+    entries: impl Iterator<Item = (usize, usize, T)>,
+    solution: &DVector<T>,
+    correction: &DVector<T>,
+    allowance: Allowance,
+    // The amount to explain in each row that failed.
+    failed: impl Iterator<Item = Option<f64>>,
 ) -> bool {
     // Amperes for a node equation, volts for a branch equation.
     const ABSOLUTE_LIMIT: f64 = 1e-12;
     const CORRECTION_LIMIT: f64 = 1e-6;
-    let Ok(rows) = ac_residual_rows(equations, solution, equations.sparse_entries()) else {
-        return false;
-    };
-    let nodes = equations.node_unknowns();
-    let largest = |values: &[Complex64]| values.iter().map(|v| v.norm()).fold(0.0, f64::max);
+    let Allowance { noise, least, .. } = allowance;
+    let size = |value: &T| value.clone().modulus();
+    let largest = |values: &[T]| values.iter().map(size).fold(0.0, f64::max);
     let (voltages, currents) = solution.as_slice().split_at(nodes);
     let scales = [largest(voltages), largest(currents)];
-    let rounding = rows.len() as f64 * f64::EPSILON;
+    if scales[1] > allowance.largest_current {
+        return false;
+    }
+    let rounding = solution.len() as f64 * f64::EPSILON;
     let mut unknowns = solution.iter().zip(correction).enumerate();
     if !unknowns.all(|(index, (value, change))| {
         let floor = rounding * scales[usize::from(index >= nodes)];
-        change.norm() <= CORRECTION_LIMIT * value.norm().max(floor)
+        let absolute = (noise * floor).clamp(least, ABSOLUTE_LIMIT);
+        size(change) <= (CORRECTION_LIMIT * size(value)).max(absolute)
     }) {
         return false;
     }
-    let mut terms = vec![0.0; rows.len()];
-    for (row, column, a) in equations.sparse_entries() {
-        terms[row] += a.norm() * scales[usize::from(column >= nodes)];
+    let mut terms = vec![0.0; solution.len()];
+    for (row, column, a) in entries {
+        terms[row] += size(&a) * scales[usize::from(column >= nodes)];
     }
-    let mut rows = rows.iter().zip(terms).zip(equations.rhs());
-    rows.all(|((row, terms), &drive)| {
-        ac_row_is_small(row)
-            || drive == Complex64::ZERO && {
-                let [real, imag] = row;
-                let residual = ac_row_residual(row) * 2f64.powi(real.exponent.max(imag.exponent));
-                residual <= (rounding * terms).min(ABSOLUTE_LIMIT)
-            }
+    let mut rows = failed.zip(terms);
+    rows.all(|(excess, terms)| {
+        excess.is_none_or(|excess| excess <= (rounding * terms).clamp(least, ABSOLUTE_LIMIT))
     })
 }
 
@@ -640,6 +715,119 @@ mod tests {
     }
 
     #[test]
+    fn a_real_residual_below_the_normal_range_still_allows_a_correction() {
+        let mut equations = EquationSystem::new(2);
+        for (row, value) in [(0, 3e-200), (1, 1.)] {
+            equations.matrix_entries.insert((row, row), value);
+        }
+        let x = DVector::from_row_slice(&[1.1e-115, 1.1]);
+        let rhs = correction_rhs(&equations, &x).unwrap();
+        assert_eq!(rhs.as_slice(), [-3e-200 * 1.1e-115, -1.1]);
+    }
+
+    #[test]
+    fn a_loop_of_voltage_sources_can_exceed_the_current_limit() {
+        // V1 and V2 share node 0 and circulate a current. Node 1 holds the noise of an idle element.
+        for (loop_current, expected) in [(0.9e6, true), (1.1e6, false)] {
+            let mut equations = EquationSystem::new(4);
+            equations.node_unknowns = 2;
+            for (row, column, value) in [
+                (0, 2, 1.),
+                (0, 3, 1.),
+                (1, 1, 1e-20),
+                (2, 0, 1.),
+                (3, 0, 1.),
+            ] {
+                equations.matrix_entries.insert((row, column), value);
+            }
+            equations.rhs[2] = 1.;
+            equations.rhs[3] = 1.;
+            let solution = DVector::from_row_slice(&[1., 1e-16, loop_current, -loop_current]);
+            assert!(verify(&equations, &solution).is_err());
+            let accepted = residual_is_rounding(&equations, &solution, &DVector::zeros(4));
+            assert_eq!(accepted, expected, "{loop_current}");
+        }
+    }
+
+    #[test]
+    fn a_companion_current_of_an_idle_diode_counts_as_rounding() {
+        // V1 drives node 1 and a 1 kOhm load. V2 holds the other end of an
+        // idle diode at 0 V. The diode adds a tiny current to its nodes.
+        let g = 1e-32;
+        let system = |companion: f64| {
+            let mut equations = EquationSystem::new(4);
+            equations.node_unknowns = 2;
+            for (row, column, value) in [
+                (0, 0, 1e-3),
+                (0, 1, -g),
+                (0, 2, 1.),
+                (1, 0, -g),
+                (1, 1, g),
+                (1, 3, 1.),
+                (2, 0, 1.),
+                (3, 1, 1.),
+            ] {
+                equations.matrix_entries.insert((row, column), value);
+            }
+            equations.rhs[1] = companion;
+            equations.rhs[2] = 1.;
+            equations
+        };
+        let settled = [0.; 4];
+        let accepts = |companion: f64, values: [f64; 4], correction: [f64; 4]| {
+            let equations = system(companion);
+            let solution = DVector::from_row_slice(&values);
+            assert!(verify(&equations, &solution).is_err());
+            residual_is_rounding(&equations, &solution, &DVector::from_row_slice(&correction))
+        };
+        // 4 ε of the largest current, 1e-3 A, is 8.9e-19 A.
+        let noisy = [1., 0., -1e-3, 1e-28];
+        assert!(accepts(2e-33, noisy, settled));
+        assert!(accepts(8e-19, noisy, settled));
+        assert!(!accepts(1e-18, noisy, settled));
+        assert!(!accepts(2e-33, [1., 0., -1e-3, 1e-18], settled));
+        // A larger current of its own must balance to the usual 1e-8.
+        assert!(accepts(8e-19, [1., 0., -1e-3, 7.9e-19], settled));
+        assert!(!accepts(1e-18, [1., 0., -1e-3, 9.9e-19], settled));
+        assert!(!accepts(2e-33, [1., 0., -1e-3, f64::NAN], settled));
+        // Residuals and corrections below 1e-30 never count, but a small
+        // residual does not excuse a large correction.
+        let quiet = |residual: f64, change: f64| {
+            let mut equations = system(residual);
+            equations.rhs[2] = 1e-60;
+            let solution = DVector::from_row_slice(&[1e-60, 0., -1e-63, 0.]);
+            let correction = DVector::from_row_slice(&[0., change, 0., 0.]);
+            residual_is_rounding(&equations, &solution, &correction)
+        };
+        assert!(quiet(0.9e-30, 0.) && !quiet(1.1e-30, 0.));
+        assert!(quiet(1e-40, 0.9e-30) && !quiet(1e-40, 1.1e-30));
+        // The error of a voltage may reach 4 ε of the largest voltage.
+        assert!(accepts(2e-33, noisy, [0., 8e-16, 0., 0.]));
+        assert!(!accepts(2e-33, noisy, [0., 9e-16, 0., 0.]));
+        assert!(accepts(2e-33, noisy, [0.9e-6, 0., 0., 0.]));
+        assert!(!accepts(2e-33, noisy, [1.1e-6, 0., 0., 0.]));
+        // It never exceeds 1 pV, even beside 4 kV.
+        let mut equations = system(2e-33);
+        equations.rhs[2] = 4e3;
+        let solution = DVector::from_row_slice(&[4e3, 0., -4., 1e-28]);
+        for (change, expected) in [(0.9e-12, true), (1.1e-12, false)] {
+            let correction = DVector::from_row_slice(&[0., change, 0., 0.]);
+            let accepted = residual_is_rounding(&equations, &solution, &correction);
+            assert_eq!(accepted, expected, "{change}");
+        }
+        // Rounding beside a megaampere can hide real errors.
+        for (volts, amperes, expected) in [(1e9, 1., true), (1., 0.9e6, true), (1., 1.1e6, false)] {
+            let mut equations = system(2e-33);
+            equations.rhs[2] = volts;
+            equations.matrix_entries.insert((0, 0), amperes / volts);
+            let solution = DVector::from_row_slice(&[volts, 0., -amperes, 1e-28]);
+            let accepted =
+                residual_is_rounding(&equations, &solution, &DVector::from_row_slice(&settled));
+            assert_eq!(accepted, expected, "{volts} V, {amperes} A");
+        }
+    }
+
+    #[test]
     fn only_rounding_noise_passes_after_the_relative_ac_test() {
         // V1 drives node 1 and a 1 kOhm load. A clamp diode in deep reverse
         // bias connects it to node 2, which V2 holds at 0 V. The unknowns
@@ -682,6 +870,13 @@ mod tests {
         ] {
             assert!(!accepts(wrong), "{wrong:?}");
         }
+
+        // An AC output can fall by hundreds of decades, so nothing is too
+        // small to count: 4 ε of 1e-23 A is less than 1e-32 A.
+        let quiet = system(1e-20);
+        let accepts_quiet =
+            |i| ac_residual_is_rounding(&quiet, &candidate([1e-20, 0., -1e-23, i]), &settled);
+        assert!(accepts_quiet(0.8e-38) && !accepts_quiet(1e-37) && !accepts_quiet(0.9e-30));
 
         // The last correction must be small beside each unknown. The noise
         // of 1e-28 A counts from 4 ε of the largest current, 1e-3 A.

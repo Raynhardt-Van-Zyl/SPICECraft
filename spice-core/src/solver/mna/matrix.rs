@@ -484,7 +484,7 @@ fn solve_real_verified(
         |x| real_residual::verify_candidate(original, x),
         |x| real_residual::correction_rhs(original, x),
         || solve_scaled(&equilibrate(original)?).ok(),
-        |_, _| false,
+        |x, correction| real_residual::residual_is_rounding(original, x, correction),
     )
 }
 

@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 147 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,380 scalar
+The 149 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,408 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -391,6 +391,13 @@ to bias two circuits. The
 transistors and needs them at most inputs. The [macromodel](spice-core/tests/common/tl07x.cir)
 follows the published TL07x structure with JFET inputs, diode clamps and gains
 up to 5 million. Its polynomial sources are written as separate linear ones.
+
+A [power MOSFET macromodel](spice-core/tests/common/power_mosfet.cir) contains a
+clamp diode that carries about 1e−32 A. Its bias at four gate voltages must agree
+within 0.1 µV. After a 10 V gate pulse, both crossings of the drain voltage must
+agree within 0.1 ns. ngspice runs this pulse with `reltol=1e-6`, since it stops at the
+first edge with the tolerance of the other tests.
+
 The [tests](spice-core/tests/ngspice_reference/dc_recovery.rs) compare internal
 nodes as well as the output.
 

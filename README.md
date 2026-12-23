@@ -420,8 +420,9 @@ Ib 0 base PWL(0 {drive} 100n {drive}
 
 Real DC matrix solves check the residual of each stamped equation. If factorization produces
 a finite solution that fails this check, the kernel can retry with exact power-of-two row
-scaling. A solution must pass against the original equations. A large residual identifies
-the failing equation in the solver error.
+scaling. A solution must pass against the original equations, apart from
+[rounding noise](ANALYSES.md#ac-and-noise). A large residual identifies the failing
+equation in the solver error.
 
 ## Node names
 

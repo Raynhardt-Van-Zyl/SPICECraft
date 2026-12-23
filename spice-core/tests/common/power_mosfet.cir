@@ -1,0 +1,31 @@
+* Power MOSFET macromodel with a nonlinear gate-drain capacitance
+.subckt power d g s
+M1 9 7 8 8 MM L=100u W=100u
+RS 8 s 20m
+RD 9 d 10m
+RG g 7 5
+RDS s d 5meg
+DB s d DB
+* The depletion capacitance of D2 follows the gate-drain voltage.
+D2 4 5 DC
+D3 0 5 DR
+RL 5 10 1
+FI2 7 9 VFI2 -1
+VFI2 4 0 0
+EV16 10 0 9 7 1
+CAP 11 10 2n
+FI1 7 9 VFI1 -1
+VFI1 11 6 0
+RCAP 6 10 1
+D4 0 6 DS
+.model MM NMOS(LEVEL=1 IS=1e-32 VTO=3.5 KP=30 CGSO=16u CGDO=10p)
+.model DB D(IS=2p RS=8m N=1.1 BV=100 IBV=250u TT=100n CJO=1n VJ=1 M=.5)
+.model DC D(IS=1e-32 N=50 CJO=2n VJ=.5 M=.8 FC=10n)
+.model DR D(IS=100p N=.4 RS=3u)
+.model DS D(IS=100p N=.4)
+.ends
+VDD p 0 12
+RLOAD p d 10
+VG in 0 0
+RIN in g 10
+X1 d g 0 power
