@@ -41,7 +41,9 @@ deck, so a refusal never reaches the CLI's CSV writer.
 - Library sections, conditional directives, `.CONTROL`, `.ENDC`, and
   unrecognized directives fail. So does an include, unless the caller
   [supplies its text](#supplied-includes). The supported print form is
-  `.PRINT DISTO V(node)`. The CLI still runs one inferred analysis.
+  `.PRINT DISTO V(node)`.
+- A second analysis card, such as `.TRAN` beside `.OP`, fails because only one
+  analysis would run.
 - Strict diagnostics identify the source and one-based physical line.
   Model errors inside devices identify the definition and, when reachable,
   a representative instance path. Solver and existing analysis diagnostics
@@ -49,7 +51,8 @@ deck, so a refusal never reaches the CLI's CSV writer.
 
 These checks cover input structure and model binding. Passing them does
 not certify all device options or numerical accuracy. The compatibility
-entry points keep the legacy behavior, including skipping unknown directives,
+entry points keep the legacy behavior, including skipping unknown directives
+other than `.IF`, `.ELSEIF`, `.ELSE`, `.ENDIF` and `.GLOBAL`,
 allowing generic models in some cases, ignoring some model fields, and
 processing cards after `.END` (one third of a volt at `y` above).
 Neither mode loads external netlists.

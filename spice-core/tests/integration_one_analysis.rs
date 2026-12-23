@@ -119,11 +119,16 @@ fn every_import_refuses_conditional_and_global_cards() {
             ] {
                 assert_eq!(error.unwrap().to_string(), expected);
             }
-            let error = assemble_document_with_source_fallback(&source).err().unwrap();
+            let error = assemble_document_with_source_fallback(&source)
+                .err()
+                .unwrap();
             assert!(error.to_string().contains(&expected), "{error}");
             assert!(refusal(&deck).contains(&format!("{FILE}:{line}: ")));
         }
     }
+    // A continued card is named by its first line.
+    let error = parse_netlist("* t\nV1 a 0 1\nR1 a 0 1\n.if (1\n* x\n+ >0)\n.op\n");
+    assert!(error.err().unwrap().to_string().ends_with("on line 4"));
     // Text in a comment, a title or a control block is no card.
     let deck = "* .if (1)\n.title .global x\nV1 a 0 1\nR1 a 0 1 ; .if\n.control\n.if\n.endc\n.op\n";
     assert!(parse_netlist(deck).is_ok());
