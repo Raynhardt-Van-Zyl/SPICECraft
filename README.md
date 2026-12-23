@@ -445,10 +445,11 @@ card there, such as `V1 in 0 9`. A title can look like a card: `Resistor in seri
 reads as 5 Ω between `in` and `series`.
 
 - Start a title with `.TITLE` or `*`. Then it is never a card.
-- Strict mode refuses a first line that could be either. It accepts a card with a
-  ground node, or with a declared model, subcircuit or pair of coils. It also accepts a
-  card with a number in its name, if another card uses one of its nodes. A title that is
-  no possible card is an error too.
+- Strict mode refuses a first line that could be either. It accepts a source or passive
+  part with a value if one node is ground, or if its name has a number and another card
+  uses one of its nodes. It also accepts a diode, transistor or switch with a declared
+  model, a call of a defined subcircuit, and a `K` card for two coils of the deck. A
+  title that is no possible card is an error too.
 - The default mode guesses. It takes an unknown word or a missing or impossible value as
   a title. A diode, transistor or switch is also a title if its name has no number, none
   of its nodes is ground and its model is neither declared nor a type name such as `NPN`.

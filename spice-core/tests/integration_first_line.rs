@@ -92,6 +92,7 @@ fn strict_import_accepts_a_first_line_that_is_clearly_a_card() {
     for deck in [
         "Xload a cell\n.subckt cell p\nR1 p 0 1k\n.ends\n.op\n",
         "Dclamp a b DX\n.model DX D\nV1 a 0 1\nR1 b 0 1k\n.op\n",
+        "Dclamp a b dx\n.model DX D\nV1 a 0 1\nR1 b 0 1k\n.op\n",
     ] {
         strict(deck).unwrap();
     }
@@ -234,12 +235,38 @@ fn default_import_refuses_a_grouped_device_on_the_first_line() {
         ("Qamp ( in out e ) QX", ".model QX NPN\n"),
         ("Mload ( in out s b ) MX", ".model MX NMOS\n"),
         ("Sbank ( in out ) ( c d ) SX", ".model SX SW\n"),
+        // One field for several nodes, and a missing parenthesis.
+        ("Dclamp (in,out) DX", ".model DX D\n"),
+        ("Dclamp (in out DX)", ".model DX D\n"),
+        ("Dclamp (in,out DX", ".model DX D\n"),
+        ("Dclamp (in 0 DX", ""),
+        ("Qamp (in,out,e) QX", ".model QX NPN\n"),
+        ("Jbuf (in,out,s) JX", ".model JX NJF\n"),
+        ("Mload (in,out,s,b) MX", ".model MX NMOS\n"),
+        ("Sbank (in,out) (c,d) SX", ".model SX SW\n"),
+        ("S1 (in,out) (c,0) SX", ".model SX SW\n"),
+        ("S1 in,out c,d SX", ".model SX SW\n"),
+        ("W1 (in,out) V1 WX", ".model WX CSW\n"),
     ] {
         let deck = format!("{first}\n{model}{DIVIDER}");
         let error = SimulationSession::from_netlist(&deck).err();
         let error = error.unwrap_or_else(|| panic!("{first}")).to_string();
         assert!(error.contains("start a title with .TITLE"), "{error}");
     }
+}
+
+#[test]
+fn an_incomplete_switch_is_not_dropped() {
+    for first in ["", "* t\n"] {
+        for switch in ["S1 in series 0 SX", "W1 in series WX"] {
+            let models = ".model SX SW\n.model WX CSW\n";
+            let deck = format!("{first}{switch}\n{models}{DIVIDER}");
+            assert!(SimulationSession::from_netlist(&deck).is_err(), "{deck}");
+        }
+    }
+    // Only the first line may be a title with these words.
+    let deck = format!("* t\nS1 bank test circuit\n{DIVIDER}");
+    assert!(SimulationSession::from_netlist(&deck).is_err());
 }
 
 #[test]

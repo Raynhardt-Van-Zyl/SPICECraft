@@ -301,35 +301,46 @@ fn looks_like_title_line(
     // nodes are unclear, any declared model marks a card, whose check then
     // names them.
     let ungrouped = node_fields::split_card(&fields);
+    let is_ground = |field: &str| field == "0" || field.eq_ignore_ascii_case("GND");
+    let is_known = |field: &str| is_model(field) || is_built_in(&kind, field);
+    let names_a_node_or_model = || {
+        let words = fields.iter().skip(1);
+        words
+            .map(|field| field.trim_matches(['(', ')', ',']))
+            .any(|field| is_ground(field) || is_known(field))
+    };
     let undeclared = |model: usize| {
-        let is_ground = |field: &&str| *field == "0" || field.eq_ignore_ascii_case("GND");
-        let is_known = |field: &&str| is_model(field) || is_built_in(&kind, field);
         first
             && !name.contains(|c: char| c.is_ascii_digit())
             && match &ungrouped {
                 Ok(fields) => {
-                    !fields.iter().take(model).any(is_ground)
-                        && !fields.get(model).is_some_and(is_known)
+                    !fields.iter().take(model).any(|field| is_ground(field))
+                        && !fields.get(model).is_some_and(|field| is_known(field))
                 }
-                Err(_) => {
-                    let words = fields.iter().skip(1);
-                    !words
-                        .map(|field| field.trim_matches(['(', ')', ',']))
-                        .any(|field| is_ground(&field) || is_known(&field))
-                }
+                Err(_) => !names_a_node_or_model(),
             }
     };
+    // `(in,out)` counts as two nodes.
+    let is_shorter = |count: usize| match &ungrouped {
+        Ok(fields) if first => fields.len() < count,
+        Err(_) if first => fields.len() < count && !names_a_node_or_model(),
+        _ => fields.len() < count,
+    };
+    // An incomplete switch is a title only on the first line, like
+    // `S1 bank test circuit`. Otherwise its own check reports it.
+    let is_switch_title =
+        |count: usize| is_shorter(4) || first && is_shorter(count) && !names_a_node_or_model();
     // A subcircuit name may be any word. Prefer a possible device there.
     // Three-terminal BJTs omit the substrate pin.
     let operand = match kind {
         Unknown(_) => return true,
         SubcircuitInstance => return false,
-        Bjt => return fields.len() < 5 || undeclared(4) && undeclared(5),
-        Jfet => return fields.len() < 4 || undeclared(4) && undeclared(5),
-        Diode => return fields.len() < 4 || undeclared(3),
-        Mosfet => return fields.len() < 6 || undeclared(5),
-        VoltageControlledSwitch => return fields.len() < 6 || undeclared(5),
-        CurrentControlledSwitch => return fields.len() < 5 || undeclared(4),
+        Bjt => return is_shorter(5) || undeclared(4) && undeclared(5),
+        Jfet => return is_shorter(4) || undeclared(4) && undeclared(5),
+        Diode => return is_shorter(4) || undeclared(3),
+        Mosfet => return is_shorter(6) || undeclared(5),
+        VoltageControlledSwitch => return is_switch_title(6) || undeclared(5),
+        CurrentControlledSwitch => return is_switch_title(5) || undeclared(4),
         LossyTransmissionLine => return fields.len() < 5,
         // Two winding names identify a K card even if its coefficient is
         // missing or misspelled and none of the names contains a digit.
