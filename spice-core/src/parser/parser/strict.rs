@@ -202,7 +202,7 @@ pub(in crate::parser) fn prepare(
             continue;
         }
         let keyword = name.to_ascii_uppercase();
-        card.check_directive_suffixes(&keyword)?;
+        card.check_suffixes(card.directive_values(&keyword))?;
         match keyword.as_str() {
             ".ENDS" | ".ENDE" => {
                 let Some(open) = scope else {
@@ -447,38 +447,39 @@ impl Card<'_> {
         Err(self.field_error(literal, message))
     }
 
-    /// Names on these cards may look like a number with a suffix.
-    fn check_directive_suffixes(&self, keyword: &str) -> Result<()> {
+    /// The values of a directive. The names before them may look like values.
+    fn directive_values(&self, keyword: &str) -> &str {
         match keyword {
             ".TITLE" | ".PRINT" | ".PZ" | ".END" | ".ENDS" | ".ENDE" | ".INC" | ".INCLUDE"
-            | ".LIB" => Ok(()),
+            | ".LIB" => "",
             ".SUBCKT" | ".MODEL" => {
-                let values = self.text.find(['=', '(']);
-                self.check_suffixes(values.map_or("", |start| &self.text[start..]))
+                let start = self.text.find(['=', '(']);
+                start.map_or("", |start| &self.text[start..])
             }
-            _ => self.check_suffixes(self.text),
+            _ => self.text,
         }
     }
 
-    /// Look behind the nodes, sources and models that the card names.
-    fn check_device_suffixes(&self, component: &ComponentKind, fields: &[&str]) -> Result<()> {
+    /// The values of a device, behind the nodes, sources and models it names.
+    fn device_values(&self, component: &ComponentKind, fields: &[&str]) -> &str {
         use ComponentKind::*;
         let names = match component {
             CurrentControlledCurrentSource | CurrentControlledVoltageSource | Diode => 3,
-            VoltageControlledVoltageSource | VoltageControlledCurrentSource => 4,
-            Jfet | CurrentControlledSwitch => 4,
+            VoltageControlledVoltageSource
+            | VoltageControlledCurrentSource
+            | CurrentControlledSwitch
+            | Jfet => 4,
             Mosfet | VoltageControlledSwitch | Bjt => 5,
             SubcircuitInstance => NetlistParser::port_count(&fields[1..]),
             _ => 2,
         };
-        let controls = usize::from(names == 4) + 1;
-        let values = NetlistParser::polynomial_coefficients(self.text, controls)
-            .filter(|_| NetlistParser::is_polynomial(fields))
-            .or_else(|| {
-                let first = self.text.substr_range(fields.get(names + 1)?)?;
-                self.text.get(first.start..)
-            });
-        self.check_suffixes(values.unwrap_or_default())
+        if NetlistParser::is_polynomial(fields) {
+            let controls = usize::from(names == 4) + 1;
+            return NetlistParser::polynomial_coefficients(self.text, controls).unwrap_or_default();
+        }
+        let first = fields.get(names + 1);
+        let start = first.and_then(|field| self.text.substr_range(field));
+        start.map_or("", |range| &self.text[range.start..])
     }
 
     fn validate_device(
@@ -495,7 +496,7 @@ impl Card<'_> {
             .map_err(|(field, message)| self.field_error(field, message))?;
         let name = fields[0];
         let component = ComponentKind::from_designator(name);
-        self.check_device_suffixes(&component, &fields)?;
+        self.check_suffixes(self.device_values(&component, &fields))?;
         // A value may need a parameter of the definition or of its caller.
         // Then leave the card to the assembly of each instance, which
         // reports the instance path.
