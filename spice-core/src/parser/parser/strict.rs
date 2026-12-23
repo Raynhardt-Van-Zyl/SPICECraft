@@ -452,12 +452,23 @@ impl Card<'_> {
         match keyword {
             ".TITLE" | ".PRINT" | ".PZ" | ".END" | ".ENDS" | ".ENDE" | ".INC" | ".INCLUDE"
             | ".LIB" => "",
+            // The ports of a definition may be in parentheses.
             ".SUBCKT" | ".MODEL" => {
-                let start = self.text.find(['=', '(']);
+                let start = self.text.find('=');
                 start.map_or("", |start| &self.text[start..])
+            }
+            // The result has a name too.
+            ".MEAS" | ".MEASURE" => {
+                let fields = NetlistParser::split_line(self.text);
+                fields.get(3).map_or("", |field| self.text_from(field))
             }
             _ => self.text,
         }
+    }
+
+    fn text_from(&self, field: &str) -> &str {
+        let start = self.text.substr_range(field).map(|range| range.start);
+        start.map_or("", |start| &self.text[start..])
     }
 
     /// The values of a device, behind the nodes, sources and models it names.
@@ -469,17 +480,20 @@ impl Card<'_> {
             | VoltageControlledCurrentSource
             | CurrentControlledSwitch
             | Jfet => 4,
+            LosslessTransmissionLine | LossyTransmissionLine => 4,
             Mosfet | VoltageControlledSwitch | Bjt => 5,
             SubcircuitInstance => NetlistParser::port_count(&fields[1..]),
             _ => 2,
         };
         if NetlistParser::is_polynomial(fields) {
+            // The word POLY follows two output nodes.
             let controls = usize::from(names == 4) + 1;
-            return NetlistParser::polynomial_coefficients(self.text, controls).unwrap_or_default();
+            let text = fields.get(3).map_or("", |field| self.text_from(field));
+            return NetlistParser::polynomial_coefficients(text, controls).unwrap_or_default();
         }
-        let first = fields.get(names + 1);
-        let start = first.and_then(|field| self.text.substr_range(field));
-        start.map_or("", |range| &self.text[range.start..])
+        fields
+            .get(names + 1)
+            .map_or("", |field| self.text_from(field))
     }
 
     fn validate_device(

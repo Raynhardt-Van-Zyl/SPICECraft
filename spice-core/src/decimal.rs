@@ -62,7 +62,8 @@ fn exponent_and_suffix(tail: &str) -> Option<(i32, &str)> {
 }
 
 /// Find a number with the suffix `a` in part of a card. ngspice reads atto,
-/// but most authors mean amperes. Skip node and source names in `V(1a)`.
+/// but most authors mean amperes. Skip node and source names in `V(1a)` and
+/// the name in `1a=2`.
 pub(crate) fn atto_literal(text: &str) -> Option<&str> {
     let in_word = |c: char| c.is_alphanumeric() || "_.$#:[]".contains(c);
     let mut rest = text;
@@ -81,7 +82,9 @@ pub(crate) fn atto_literal(text: &str) -> Option<&str> {
             }
             _ => suffix,
         };
-        if end == word && end > 0 && suffix.starts_with(['a', 'A']) {
+        let next = rest[word..].trim_start();
+        let is_name = next.starts_with('=') && !next.starts_with("==");
+        if end == word && end > 0 && suffix.starts_with(['a', 'A']) && !is_name {
             return Some(&rest[..end]);
         }
         let name = &rest[..word];

@@ -40,20 +40,14 @@ impl NetlistParser<'_> {
         Self::polynomial_operand(fields).is_some()
     }
 
-    /// The coefficients of a card with `POLY(n)`, after its controls.
-    pub(super) fn polynomial_coefficients<'a>(card: &'a str, controls: usize) -> Option<&'a str> {
-        let start = card.char_indices().find_map(|(start, _)| {
-            let word = card.get(start..start + 4)?;
-            let operand = card[start + 4..].trim_start();
-            (card[..start].ends_with(char::is_whitespace)
-                && word.eq_ignore_ascii_case("POLY")
-                && operand.starts_with('('))
-            .then_some(start + 4)
-        })?;
-        let (order, mut rest) = card[start..].trim_start()[1..].split_once(')')?;
+    /// The coefficients in the text of a card from `POLY(n)` on. Return `None`
+    /// if the number of controls is invalid, which is an error of its own.
+    pub(super) fn polynomial_coefficients(text: &str, controls: usize) -> Option<&str> {
+        let (_, operand) = text.split_once('(')?;
+        let (order, mut rest) = operand.split_once(')')?;
         let words = order.trim().parse::<usize>().ok()?.checked_mul(controls)?;
         let separator = |c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',');
-        for _ in 0..words.min(card.len()) {
+        for _ in 0..words.min(text.len()) {
             rest = rest.trim_start_matches(separator);
             rest = &rest[rest.find(separator).unwrap_or(rest.len())..];
         }

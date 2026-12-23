@@ -57,6 +57,13 @@ fn strict_import_refuses_the_suffix_a_in_every_value() {
         ("E1 a 0 POLY(2) (s,0) (s,0) 0 1a 2", "1a"),
         ("F1 a 0 V1 3a", "3a"),
         ("F1 a 0 POLY(1) V1 0 3a", "3a"),
+        ("F1 a 0 POLY(1) V1 5a 1", "5a"),
+        ("E1 (a,0)POLY(1) (s,0) 0 5a", "5a"),
+        ("E1 a,0,POLY(1) s 0 0 5a", "5a"),
+        ("R1 a s {if(5a==w,1,2)}", "5a"),
+        ("R1 a s 1k\n.model DX D IS = 1a", "1a"),
+        ("R1 a s 1k\n.subckt c (1a 2a) r=5a", "5a"),
+        ("R1 a s 1k\n.meas dc 2a find V(a) at=1a", "1a"),
         ("K1 L1 L2 .5a", ".5a"),
         ("M1 a s 0 0 MX W=1u L=2a", "2a"),
         ("J1 a s 0 JX 2a", "2a"),
@@ -101,6 +108,28 @@ fn names_may_end_with_a_after_a_digit() {
         FILE,
     )
     .unwrap();
+    let source = "V_5A in 0 DC 1 AC 1\nR9 in 0 1k\n";
+    for cards in [
+        "X1 in 0 c\n.subckt c (1a 2a)\nR1 1a 2a 1k\n.ends",
+        "X1 in 0 c\n.subckt c (1a,2a) r=1k\nR1 1a 2a {r}\n.ends",
+        "D1 in 0 2A\n.model 2A D",
+        "J1 in 0 0 2A\n.model 2A NJF",
+        "W1 in 0 V_5A 2A ON\n.model 2A CSW",
+        "S1 in 0 in 0 2A ON\n.model 2A SW",
+        "M1 in 0 0 0 2A W=1u L=1u\n.model 2A NMOS(LEVEL=1 VTO=1)",
+        "Q1 in 0 0 2A\n.model 2A NPN",
+        "Q1 in 0 0 0 2A\n.model 2A NPN",
+        "R1 1a 0 1k\nE1 1a 0 POLY(2) in 0 5a 0 0 1 1\nR2 5a 0 1k\nR3 5a in 1k",
+        "R1 in 0 1k\n.param 1a=2k 2a = 3",
+        "R1 in 1a 1k\nR2 1a 0 1k\n.ac lin 2 1 2\n.meas ac m max VM(1a)",
+        "R1 in 1a 1k\nR2 1a 0 1k\n.ac lin 2 1 2\n.meas ac 2a max VDB(1a)",
+        "R1 in 1a 1k\nC1 1a 0 1n\n.pz in 0 1a 0 vol pz",
+        ".dc V_5A 4 5 1",
+    ] {
+        let deck = format!("* t\n{source}{cards}\n");
+        SimulationSession::from_netlist_strict(&deck, FILE)
+            .unwrap_or_else(|error| panic!("{error}\n{deck}"));
+    }
 }
 
 #[test]
