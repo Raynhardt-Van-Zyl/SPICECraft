@@ -339,6 +339,123 @@ fn close_edges_keep_their_charge_at_a_coarse_step() {
     }
 }
 
+/// A step far longer than the edge and the time constant must not replace the
+/// charging current that the last sample shows.
+#[test]
+fn a_small_resistance_does_not_change_the_charge_of_an_edge() {
+    for ohms in [0.1, 1., 5., 50.] {
+        let deck = format!("V1 g 0 PULSE(0 10 100u 1n 1n 500u 1m)\nR1 g a {ohms}\nC1 a 0 1n\n");
+        let circuit = parse_netlist(&deck).unwrap();
+        for step in [1e-6, 3e-6, 1e-5] {
+            let (samples, _) = run(&circuit, "a", [step, 3e-4], None, METHODS[0]);
+            let ratio = charge(&samples) / -1e-8;
+            assert!((ratio - 1.).abs() < 0.006, "{ohms} Ohm {step}: {ratio}");
+        }
+    }
+}
+
+/// The later ramp makes the pulse small compared with the range of V1.
+#[test]
+fn a_small_pulse_on_a_supply_keeps_its_charge() {
+    // Corners far apart, and a few close ones, are no sampled waveform.
+    let spaced: String = (20..30).map(|i| format!("{i}u 10 ")).collect();
+    for (tail, resistor) in [
+        ("50.2u 10.1 50.3u 10 100u 10", "R1 a b 10m"),
+        ("100u 10.1", "R1 a b 1u"),
+    ] {
+        let circuit = parse_netlist(&format!(
+            "V1 a 0 PWL(0 0 10u 10 {spaced} 49.7u 10 49.8u 10 49.9u 10 50u 10 50.1u 10.1 {tail})\n\
+             {resistor}\nC1 b 0 1u\n"
+        ))
+        .unwrap();
+        let (mut samples, _) = run(&circuit, "b", [1e-7, 1e-4], None, METHODS[0]);
+        if tail.starts_with("100u") {
+            // The current ends with the edge.
+            for s in samples.iter().filter(|s| s.time > 50.11e-6) {
+                assert!(s.current.abs() < 1e-2, "{} A at {} s", s.current, s.time);
+            }
+        }
+        samples.retain(|s| s.time > 40e-6 && s.time < 50.2e-6 * (1. + 1e-9));
+        let ratio = charge(&samples) / -1e-7;
+        assert!((ratio - 1.).abs() < 0.01, "{tail}: {ratio}");
+    }
+}
+
+/// The step after the last sample is long. It must not repeat the charge that
+/// the last sample shows.
+#[test]
+fn a_sampled_waveform_that_stops_keeps_its_charge() {
+    let points: String = (0..20)
+        .map(|i| format!("{}u {} ", 20. + 0.1 * i as f64, 10. + 0.001 * i as f64))
+        .collect();
+    let deck = format!("V1 a 0 PWL(0 0 10u 10 {points})\nC1 a 0 1u\n");
+    let circuit = parse_netlist(&deck).unwrap();
+    for step in [1e-7, 1e-4] {
+        let (mut samples, _) = run(&circuit, "a", [step, 1e-4], None, METHODS[0]);
+        samples.retain(|s| s.time > 15e-6);
+        let ratio = charge(&samples) / -19e-9;
+        assert!((ratio - 1.).abs() < 0.01, "{step}: {ratio}");
+    }
+}
+
+/// A steep edge after many close corners is no smooth waveform, even if one
+/// step could span them all.
+#[test]
+fn an_edge_after_many_close_corners_keeps_its_charge() {
+    let flat = |range: std::ops::Range<usize>, value: f64| -> String {
+        range
+            .map(|i| format!("{}n {value} ", 100 + 10 * i))
+            .collect()
+    };
+    let (before, after) = (flat(0..10, 0.), flat(10..20, 5.));
+    for points in [
+        // The edge is the last segment, or more corners follow it.
+        format!("{before} 200n 5"),
+        format!("{before} {after}"),
+        "28.376469u 0 28.385382u 0 28.397056u 0 28.538567u 2.4 28.573709u 4.26 28.613804u 2.69 \
+         28.614163u 2.69 28.662449u -4.85 28.662709u 5"
+            .into(),
+    ] {
+        let circuit = parse_netlist(&format!("V1 a 0 PWL(0 0 {points})\nC1 a 0 1n\n")).unwrap();
+        for step in [1e-8, 1e-6, 3e-5, 1e-4] {
+            let (samples, _) = run(&circuit, "a", [step, 1e-4], None, METHODS[0]);
+            let ratio = charge(&samples) / -5e-9;
+            assert!((ratio - 1.).abs() < 0.02, "{points} {step}: {ratio}");
+        }
+    }
+}
+
+/// Small noise on a large supply has a corner at every step. The current must
+/// follow each slope there, and errors must not add up.
+#[test]
+fn small_noise_on_a_supply_does_not_leave_a_ringing_current() {
+    const STEP: f64 = 1e-7;
+    let noise = |i: usize| 10. + 1e-4 * ((i * i % 7) as f64);
+    let mut points = "0 0 1u 10 ".to_string();
+    for i in 0..400 {
+        points += &format!("{:e} {} ", 2e-6 + i as f64 * STEP, noise(i));
+    }
+    let circuit = parse_netlist(&format!("V1 a 0 PWL({points})\nC1 a 0 1u\n")).unwrap();
+    for method in METHODS {
+        let (samples, counts) = run(&circuit, "a", [STEP, 41e-6], None, method);
+        for i in 20..389 {
+            let time = 2e-6 + i as f64 * STEP;
+            let expected = -1e-6 * (noise(i) - noise(i - 1)) / STEP;
+            let sample = samples
+                .iter()
+                .find(|s| s.time > time - 0.01 * STEP)
+                .unwrap();
+            assert!(
+                (sample.current - expected).abs() < 1e-5,
+                "{method:?} {i}: {} vs {expected} A",
+                sample.current
+            );
+        }
+        // The first ramp and the plateau after it take about 9400 steps.
+        assert!(counts.accepted < 10200, "{method:?}: {counts:?}");
+    }
+}
+
 #[test]
 fn an_edge_and_a_gap_of_one_time_spacing_still_advance() {
     let circuit = parse_netlist(
@@ -365,7 +482,9 @@ fn a_jump_spreads_its_impulse_over_a_whole_step() {
 fn a_corner_does_not_lengthen_the_steps_of_a_switch_or_a_sine() {
     // The gate stops rising just after it closes the switch. The capacitor
     // then charges through 1010 ohm beside 5 kohm.
-    for (step, threshold) in [(1e-6, 2.5), (10e-6, 2.5), (1e-6, 4.9), (10e-6, 4.9)] {
+    let thresholds = [0.01, 0.03, 0.07, 0.12, 2.5, 4.9];
+    let steps = [1e-6, 3e-6, 10e-6];
+    for (step, threshold) in steps.iter().flat_map(|s| thresholds.map(|t| (*s, t))) {
         let circuit = parse_netlist(&format!(
             "V1 g 0 PULSE(0 5 5u 1n 1n 2u 200u)\nV2 v 0 5\nR1 v d 1k\nS1 d b g 0 SX\n\
              C1 b 0 1p\nR2 b 0 5k\n.model SX SW(VT={threshold} RON=10 ROFF=1g)\n"
@@ -464,7 +583,7 @@ fn many_corners_cost_few_more_steps() {
         IntegrationMethod::Trapezoidal,
     );
     // The ramps alone take about 145 steps each.
-    assert!(counts.accepted < 160 * KNOTS, "{counts:?}");
+    assert!(counts.accepted < 165 * KNOTS, "{counts:?}");
 }
 
 #[test]

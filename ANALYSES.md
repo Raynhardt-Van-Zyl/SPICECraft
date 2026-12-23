@@ -1327,13 +1327,22 @@ Euler runs need none.
 
 The sample at a corner still shows the current of the ramp that ends there, so an
 integral over the samples has an error of half the step that follows. The solver
-therefore splits the first step after a corner into a tenth and the rest, and estimates
-the currents for both and for one more step. The first part is at most a hundredth of the
-time to the corners on both sides. The charge of an edge into a capacitor, read with
-`.MEAS INTEG`, is then within about 0.5%, even if TSTEP is far longer than the edge. The
-solver does not split the steps of a fixed grid. It also keeps the steps between
-points of a `PWL` source about one step apart if no value changes by more than 3% of the
-range of the source from one point to the next.
+therefore starts with a short step and then takes the rest of the original step. The short
+step is at most a tenth of the original step and a hundredth of the edge. Here the edge is
+the shorter of the times to the corners before and after. If the original step is longer
+than a twentieth of the edge, the solver repeats the short step twice. A step longer than
+a twentieth of the edge gets no estimate. It starts from the currents of the last sample,
+because the trapezoidal formula then keeps the charge. In a trapezoidal run, the charge of
+an edge into a capacitor, read with `.MEAS INTEG`, is within about 1%, with or without a
+series resistance, even if TSTEP is far longer than the edge. In Gear and backward Euler
+runs it can be several times too large if the step is also far longer than the time
+constant.
+
+The solver does not split the steps of a fixed grid. It also keeps the steps of a smooth,
+densely sampled `PWL` source. This applies from the eighth corner in a row that is within
+about two steps of the last one, if the next one is too and the value changes by at most
+3% of the range of the source from one to the next. All these steps use the estimates, so
+the currents are right, and the errors of an integral cancel from corner to corner.
 
 If the circuit has a time constant far below the step, the first sample after a
 corner can differ from the settled value by several percent of the change. The
