@@ -259,22 +259,22 @@ fn matching_requires_every_coefficient_bit_and_fresh_rhs_verification() {
         (1., 2., 0.),
         (1f64.next_up(), 2., 0.),
         (1f64.next_up(), 2., -0.),
-        (1e30, 1., 0.),
+        (1e300, 1., 0.),
     ] {
         let (nodes, _) = workspace.solve(stamp(coefficient, drive, zero)).unwrap();
         assert_eq!(nodes[0], drive / coefficient);
     }
     assert_eq!(take_factorization_counts(), (1, 4));
-    // This cached LU yields an unrepresentable x[0] = 1e-330. The
-    // original equations must still reject the rounded zero and discard
-    // both the previous LU and any RHS-dependent scaled retry.
-    let error = workspace.solve(stamp(1e30, 1e-300, 0.)).unwrap_err();
+    // This cached LU yields x[0] = 1e-320, which keeps only three digits. The
+    // original equations must still reject that and discard both the
+    // previous LU and any RHS-dependent scaled retry.
+    let error = workspace.solve(stamp(1e300, 1e-20, 0.)).unwrap_err();
     assert!(error.to_string().contains("residual"), "{error}");
     take_factorization_counts();
-    workspace.solve(stamp(1e30, 1., 0.)).unwrap();
+    workspace.solve(stamp(1e300, 1., 0.)).unwrap();
     assert_eq!(take_factorization_counts(), (0, 1));
-    assert!(workspace.solve(stamp(1e30, f64::NAN, 0.)).is_err());
-    workspace.solve(stamp(1e30, 1., 0.)).unwrap();
+    assert!(workspace.solve(stamp(1e300, f64::NAN, 0.)).is_err());
+    workspace.solve(stamp(1e300, 1., 0.)).unwrap();
     assert_eq!(take_factorization_counts(), (0, 1));
 }
 

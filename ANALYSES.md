@@ -1050,8 +1050,8 @@ and currents too small for the 1eâˆ’6 test. Residuals and corrections below 1eâˆ
 never count here, so smaller results may have no correct digits. AC has no such floor.
 DC and transient solves skip this last check if any voltage or current exceeds 1e6 V or
 A, because rounding could then hide errors elsewhere. `.TF` and `.SENS` use the DC
-rules. A voltage or current too small for a 64-bit number is returned as 0. One too
-large is an error.
+rules. So an extremely small voltage can become 0, but one too large for a 64-bit number is
+an error.
 
 Nonlinear devices require a successful DC bias.
 The basic MOSFET model includes gate and body transconductance, drain output

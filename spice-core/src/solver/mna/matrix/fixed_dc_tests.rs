@@ -309,25 +309,25 @@ fn fixed_dc_batch_matches_ordered_solves_on_pivoting_networks() {
 #[test]
 fn fixed_dc_batch_preserves_rhs_failures_and_first_error_order() {
     let mut matrix = MNAMatrix::with_config(1, SolverConfig::new(0));
-    matrix.eq.add_matrix(0, 0, 1e30);
+    matrix.eq.add_matrix(0, 0, 1e300);
     let mut system = matrix.fixed_dc();
     let rhs = |value| DVector::from_element(1, value);
-    // x=1e-330 cannot be represented. Even with an existing LU the
-    // residual check on this particular column must still reject zero.
+    // x=1e-320 keeps only three digits. Even with an existing LU the
+    // residual check on this particular column must still reject it.
     for last in [rhs(1.), rhs(f64::NAN), DVector::zeros(2)] {
         let error = system
-            .solve_batch(vec![rhs(1.), rhs(1e-300), last])
+            .solve_batch(vec![rhs(1.), rhs(1e-20), last])
             .unwrap_err();
         assert!(error.to_string().contains("residual"), "{error}");
-        assert_eq!(system.matrix().eq.rhs, rhs(1e-300));
+        assert_eq!(system.matrix().eq.rhs, rhs(1e-20));
     }
     for invalid in [rhs(f64::NAN), DVector::zeros(2)] {
         let error = system
-            .solve_batch(vec![rhs(2.), invalid, rhs(1e-300)])
+            .solve_batch(vec![rhs(2.), invalid, rhs(1e-20)])
             .unwrap_err();
         assert!(error.to_string().contains("right-hand"), "{error}");
     }
-    let recovered = system.solve_batch(vec![rhs(1e30), rhs(-1e30)]).unwrap();
+    let recovered = system.solve_batch(vec![rhs(1e300), rhs(-1e300)]).unwrap();
     assert!((recovered[0][0] - 1.).abs() < 1e-15);
     assert!((recovered[1][0] + 1.).abs() < 1e-15);
 }
