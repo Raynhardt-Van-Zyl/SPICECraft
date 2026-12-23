@@ -1,0 +1,7 @@
+Resistor in series 5
+V1 in 0 9
+R1 in series 1k
+R2 series 0 2k
+.op
+.end
+* REJECT 1 ambiguous .TITLE

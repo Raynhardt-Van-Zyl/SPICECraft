@@ -1,0 +1,7 @@
+﻿V1 in 0 9
+R1 in out 1k
+R2 out 0 2k
+.op
+.end
+* CSV in,out
+* CSV 9,6
