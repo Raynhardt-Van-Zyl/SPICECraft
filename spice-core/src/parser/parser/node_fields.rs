@@ -43,7 +43,7 @@ pub(crate) fn expression_control<'a>(fields: &[&'a str]) -> Option<&'a str> {
     let is_expression = |field: &str| {
         field.starts_with(['{', '\'']) || field.contains('=') && !field.starts_with('(')
     };
-    let kind = ComponentKind::from_designator(fields[0]);
+    let kind = ComponentKind::from_designator(fields.first()?);
     if !matches!(
         kind,
         VoltageControlledVoltageSource | VoltageControlledCurrentSource | VoltageControlledSwitch
@@ -58,9 +58,9 @@ pub(crate) fn expression_control<'a>(fields: &[&'a str]) -> Option<&'a str> {
     if is_grouped(first) {
         return None;
     }
-    let equals = |index: usize| controls.get(index).is_some_and(|f| f.starts_with('='));
-    let second = controls.get(1).copied().filter(|f| is_expression(f));
-    second.or(equals(2).then_some(first))
+    let mut rest = controls.iter().skip(1).copied();
+    let second = rest.clone().next().filter(|field| is_expression(field));
+    second.or_else(|| rest.any(|field| field.starts_with('=')).then_some(first))
 }
 
 pub(crate) fn expression_message(owner: &str, control: &str) -> String {
@@ -95,7 +95,7 @@ fn is_grouped(field: &str) -> bool {
 }
 
 /// Return the first grouped node field of a device card.
-pub(super) fn grouped_node<'a>(fields: &[&'a str]) -> Option<&'a str> {
+fn grouped_node<'a>(fields: &[&'a str]) -> Option<&'a str> {
     let nodes = fields.get(1..)?.iter().take(node_count(fields));
     nodes.copied().find(|field| is_grouped(field))
 }
@@ -104,6 +104,16 @@ pub(super) fn grouped_node<'a>(fields: &[&'a str]) -> Option<&'a str> {
 pub(super) fn grouped_port<'a>(ports: &[&'a str]) -> Option<&'a str> {
     let ports = &ports[..port_count(ports)];
     ports.iter().copied().find(|field| is_grouped(field))
+}
+
+/// Find the first field of a device card that cannot be a node. `used` is
+/// false for a card that may belong to a definition without calls.
+pub(super) fn refused<'a>(fields: &[&'a str], used: bool) -> Option<(&'a str, String)> {
+    if let Some(node) = grouped_node(fields) {
+        return Some((node, grouping_message(fields[0], node)));
+    }
+    let control = expression_control(fields).filter(|_| used)?;
+    Some((control, expression_message(fields[0], control)))
 }
 
 /// Titles such as `Diode clamp (5 V, 1 A)` also read as device cards.

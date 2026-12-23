@@ -327,18 +327,11 @@ impl Card<'_> {
         use ComponentKind::*;
         let fields = NetlistParser::split_line(self.text);
         let name = fields[0];
-        if let Some(node) = node_fields::grouped_node(&fields) {
-            let mut message = node_fields::grouping_message(name, node);
+        if let Some((field, mut message)) = node_fields::refused(&fields, self.scope.is_none()) {
             if self.location.first == 1 {
                 message.push_str(node_fields::TITLE_HINT);
             }
-            return Err(self.field_error(node, message));
-        }
-        if self.scope.is_none() {
-            if let Some(control) = node_fields::expression_control(&fields) {
-                let message = node_fields::expression_message(name, control);
-                return Err(self.field_error(control, message));
-            }
+            return Err(self.field_error(field, message));
         }
         let component = ComponentKind::from_designator(name);
         // A separately defined child never inherits the caller's models.

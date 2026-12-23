@@ -1,5 +1,8 @@
 //! Node fields with parentheses or commas, which ngspice reads as two nodes.
-use spice_core::{analysis::DCAnalysis, engine::SimulationSession};
+use spice_core::{
+    analysis::DCAnalysis, engine::SimulationSession, netlist::assemble_document,
+    parser::parse_netlist_document,
+};
 
 const MODELS: &str = ".model DX D\n.model QX NPN\n.model MX NMOS\n.model JX NJF\n\
                       .model SX SW(RON=1 ROFF=1MEG VT=1)\n.model WX CSW(RON=1 ROFF=1MEG IT=1m)\n";
@@ -167,7 +170,7 @@ fn expressions_in_place_of_control_nodes_are_refused_where_used() {
         ("G1 o 0 cur=V(s,0) 0 5", "cur=V(s,0)"),
         ("E1 o 0 TABLE {V(s)} = (0,0) (1,1)", "{V(s)}"),
         ("E1 o 0 TABLE V(s,0) = (0,0) (1,1)", "TABLE"),
-        ("G1 o 0 TABLE V(s,0) =(0,0) (1,1)", "TABLE"),
+        ("G1 o 0 TABLE V(s, 0) =(0,0) (1,1)", "TABLE"),
         ("E1 o 0 LAPLACE {V(s,0)} {5}", "{V(s,0)}"),
         ("S1 o 0 VOL={V(s, 0)} SX", "VOL={V(s,"),
         ("S1 o 0 x= (s,0) SX", "x="),
@@ -225,10 +228,28 @@ fn a_title_that_reads_as_a_device_gets_a_hint() {
     assert!(message(&deck).ends_with("(start a title with .TITLE or '*')"));
     let strict = SimulationSession::from_netlist_strict(&deck, "nodes.cir").err();
     assert!(strict.unwrap().to_string().ends_with("or '*')"));
+    for title in [
+        "Gain stage with A=10 version 2",
+        "Example circuit for Vdd=5 run 3",
+    ] {
+        let deck = format!("{title}\n{body}");
+        assert!(message(&deck).ends_with("or '*')"), "{}", message(&deck));
+        let strict = SimulationSession::from_netlist_strict(&deck, "nodes.cir").err();
+        assert!(strict.unwrap().to_string().ends_with("or '*')"));
+    }
     // Later cards are no titles.
     assert!(!message(&format!("* clamp\n{deck}")).contains(".TITLE"));
     for prefix in [".TITLE ", "* "] {
         assert!(SimulationSession::from_netlist_strict(&format!("{prefix}{deck}"), "t").is_ok());
         assert!(SimulationSession::from_netlist(&format!("{prefix}{deck}")).is_ok());
     }
+}
+
+#[test]
+fn an_edited_card_without_fields_is_an_error() {
+    let deck = "* t\nX1 a cell\n.subckt cell p\nR1 p 0 1k\n.ends\n";
+    let mut document = parse_netlist_document(deck).unwrap();
+    document.subcircuits[0].body[0].fields.clear();
+    let error = assemble_document(&document).err().unwrap().to_string();
+    assert!(error.contains("got 0"), "{error}");
 }

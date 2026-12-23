@@ -167,15 +167,10 @@ impl<'a> NetlistParser<'a> {
             let Some(&name) = fields.first() else {
                 continue;
             };
-            if let Some(node) = node_fields::grouped_node(&fields) {
-                let mut message = node_fields::grouping_message(name, node);
+            if let Some((_, mut message)) = node_fields::refused(&fields, true) {
                 if std::ptr::eq(line, &self.logical_lines()?[0]) {
                     message.push_str(node_fields::TITLE_HINT);
                 }
-                return Err(crate::SpicError::Parse(message));
-            }
-            if let Some(control) = node_fields::expression_control(&fields) {
-                let message = node_fields::expression_message(name, control);
                 return Err(crate::SpicError::Parse(message));
             }
             let kind = ComponentKind::from_designator(name);
