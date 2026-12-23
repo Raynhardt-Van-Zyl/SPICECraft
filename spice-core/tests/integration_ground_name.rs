@@ -136,6 +136,15 @@ fn a_pin_named_gnd_is_a_pin() {
             assert!((actual - 1.).abs() < 1e-6, "{call}: {actual}");
         }
     }
+    // The pin may have any case.
+    for pin in ["GND", "Gnd"] {
+        let deck = format!(
+            "{top}X1 in out lift amp\n.subckt amp in out {pin}\nR1 in out 1k\nR2 out gnd 1k\n\
+             .ends\n.op\n"
+        );
+        let [strict, _] = both(&deck);
+        assert!(strict.err().unwrap().to_string().contains("'lift'"));
+    }
     // Otherwise compatibility import keeps the net of the call.
     for (call, instance, line) in [
         ("X1 in out lift amp", "X1", 5),
