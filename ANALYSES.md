@@ -1993,10 +1993,16 @@ before opening the destination. A successful export replaces its contents.
 
 [Continuation lines](spice-core/tests/parser_continuation.rs) begin with
 `+` after optional whitespace. Blank lines and full-line comments may
-intervene. A `;` comment ends at its physical newline. A missing preceding
+intervene. A comment ends at its physical newline. A missing preceding
 card or an empty continuation gives a parse error with the physical line
 number. The parser leaves control commands separate. The document retains
 the original physical lines with normalized line endings.
+
+A full-line comment starts with `*`, `;`, `$` or `//`. Within a card `;` always starts a
+comment. [`$` and `//`](spice-core/tests/integration_first_line.rs) need a space or a
+comma before them, so `net$1` and `a//b` stay names. ngspice 44.2 agrees on `$`, but
+ends a card at any `//`. One UTF-8 byte order mark at the start of a deck or a
+supplied include text is ignored.
 
 [Node lists](spice-core/tests/integration_node_fields.rs) may use parentheses and
 commas, so `R1 (a o) 1k`, `R1 a,o 1k` and `R1 a o 1k` are the same card. This includes
@@ -2008,9 +2014,9 @@ title. Start any other title with `*` or `.TITLE`, or it can read as a card.
 
 Numbers accept the suffixes `T`, `G`, `Meg`, `k`, `mil`, `m`, `u`, `n`, `p` and `f` in any
 case. [`mil`](spice-core/tests/integration_number_suffixes.rs) is 25.4 µm. ngspice 44.2
-reads it the same way on device and `.MODEL` cards and in B sources. In the braces or quotes
-of other cards, on `.PARAM` cards, and for the parameters of `.SUBCKT` and X cards it takes
-`2mil` as 2e-3. `10milliohm` is 254 µΩ in both.
+reads it the same way on device and `.MODEL` cards, in B sources and in `VOL=` and `CUR=`
+expressions. In the braces or quotes of other cards, on `.PARAM` cards, and for the parameters
+of `.SUBCKT` and X cards it takes `2mil` as 2e-3. `10milliohm` is 254 µΩ in both.
 Other letters after a number are a unit without effect, so `1kohm` is 1000. ngspice reads the
 suffix `a` as 1e-18, so `5A` is not five ampere there. Strict import refuses it.
 Compatibility import ignores it.
@@ -2021,6 +2027,20 @@ keeps grouped expressions intact in `.DC`, `.AC`, `.NOISE`, `.DISTO` and
 `.TRAN` grid operands. Independent DC, AC and waveform values also allow
 nested functions such as `{max(1u, period / 8)}`. These operands must
 evaluate to finite constants using the netlist parameters.
+
+`^` raises to a power. A minus sign before it applies last, so `-x^2` is `-(x^2)`.
+Some forms [depend on the simulator](spice-core/tests/integration_power_signs.rs), and
+strict import asks for parentheses:
+
+- `2^3^2` gives 64 in ngspice. Compatibility import reads `2^(3^2)`, or 512.
+- `2*-3^2` gives 18 in ngspice parameters and −18 in its B sources. Compatibility import
+  gives the same results. With a name, brackets or a call, as in `2*-x^2`, ngspice
+  parameters give `2/x^2` and compatibility import still squares `-x`.
+- `--2^2` gives −4 in ngspice parameters and 4 in compatibility import. `+-2^2` gives 4 in
+  ngspice parameters and −4 in compatibility import.
+
+Strict import accepts the last two forms only on a B card.
+A negative base with an odd whole exponent keeps its sign: `(-2)^3` is −8, but 8 in ngspice.
 
 - `NetlistDocument::initial_voltages` preserves ordered `.IC` assignments.
   `Circuit::set_initial_voltages` replaces them together. An empty list clears

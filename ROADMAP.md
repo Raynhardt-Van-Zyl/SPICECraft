@@ -178,13 +178,10 @@ named "Before v0.0.2" hold most of the issues behind it.
 
 - transmission lines (`T` and `O` cards), whose two ports are not connected
 - `table()` in expressions
-- `-x^2`, which is read as `(-x)^2`, and chains such as `2^3^2`
-- a first line that is a title but reads as a component
 
-The default mode also misreads a deck that starts with a byte order mark. It must
-report every card and field that it ignores. The release also needs [corrected
-pages](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/144), a change log, a
-list of supported devices and a list of known differences from ngspice 44.2.
+The default mode must report every card and field that it ignores. The release also needs
+[corrected pages](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/144), a change
+log, a list of supported devices and a list of known differences from ngspice 44.2.
 
 **Exit checks.**
 

@@ -1,5 +1,5 @@
 use crate::expression::{
-    evaluate_with_params, parse_behavioral_checked, parse_behavioral_expr, EvalContext, Expr,
+    evaluate_with_params, parse_behavioral_expr, parse_constant_checked, EvalContext, Expr,
 };
 use crate::netlist::{ComponentPayload, SwitchControlSpec};
 use std::{borrow::Cow, collections::HashMap};
@@ -91,7 +91,7 @@ impl<'a> super::NetlistParser<'a> {
         if let Some(value) = crate::decimal::literal_value(operand) {
             return Ok(Expr::Number(value));
         }
-        parse_behavioral_checked(operand)
+        parse_constant_checked(operand)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "expected a finite scalar or parameter expression".into())
     }

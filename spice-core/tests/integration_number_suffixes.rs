@@ -71,6 +71,7 @@ fn strict_import_refuses_the_suffix_a_in_every_value() {
         ("K1 L1 L2 .5a", ".5a"),
         ("M1 a s 0 0 MX W=1u L=2a", "2a"),
         ("J1 a s 0 JX 2a", "2a"),
+        ("J1 a s 0 0 JX 2a", "2a"),
         ("X1 a s cell r=1a", "1a"),
         ("R1 a s 1k\n.model DX D(IS=1a)", "1a"),
         ("R1 a s 1k\n.param x=3a", "3a"),

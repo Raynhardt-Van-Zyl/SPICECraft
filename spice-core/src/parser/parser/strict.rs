@@ -129,7 +129,7 @@ fn deck(input: &str) -> &str {
     let mut end = 0;
     for raw in input.split_inclusive('\n') {
         end += raw.len();
-        let keyword = raw
+        let keyword = lines::before_dollar(raw)
             .trim_start()
             .split(|c: char| c == ';' || c.is_whitespace())
             .next();
@@ -146,7 +146,8 @@ pub(in crate::parser) fn prepare(
     label: &str,
     includes: Option<&IncludeSources>,
 ) -> Result<PreparedNetlist> {
-    let input = deck(input);
+    let input = deck(lines::without_byte_order_mark(input));
+    let first_authored = input.lines().position(|line| !line.trim().is_empty());
     let (input, sources) = match includes {
         Some(includes) => {
             let (text, sources) = include::expand(input, label, includes)?;
@@ -204,7 +205,7 @@ pub(in crate::parser) fn prepare(
             continue;
         }
         let keyword = name.to_ascii_uppercase();
-        card.check_suffixes(card.directive_values(&keyword))?;
+        card.check_values(card.directive_values(&keyword), true)?;
         match keyword.as_str() {
             ".ENDS" | ".ENDE" => {
                 let Some(open) = scope else {
@@ -328,7 +329,11 @@ pub(in crate::parser) fn prepare(
         Ok(model)
     })?;
     // Resolve forward references only after all scopes have been collected.
-    let (_, body) = parser.title_and_body(&catalog.params)?;
+    let is_model = |name: &str| {
+        let models = kinds.get(&None);
+        models.is_some_and(|models| models.contains_key(&name.to_uppercase()))
+    };
+    let (_, body) = parser.title_and_body(&catalog.params, &is_model)?;
     let start = lines.len() - body.len();
     let declared: HashSet<_> = definitions
         .values()
@@ -336,28 +341,30 @@ pub(in crate::parser) fn prepare(
         .collect();
     let first = super::first_line(lines);
     for (index, card) in &devices {
-        if *index < start {
+        let is_first = first == Some(*index);
+        // Only the line that ngspice takes as the title, no included card.
+        let line = card.location.first;
+        let is_title_line =
+            sources.is_in_deck(line) && first_authored == Some(sources.authored_line(line) - 1);
+        // Grouped nodes have a message of their own on the first line.
+        let is_grouped = is_first && card.has_unclear_nodes();
+        let may_be_a_title = is_title_line && card.may_be_a_title(&devices);
+        if !is_grouped && (*index < start || may_be_a_title) {
             return Err(card.error(format!(
                 "ambiguous first card '{}', use .TITLE for a title",
                 card.text.trim()
             )));
         }
-        card.validate_device(
-            first == Some(*index),
-            &kinds,
-            &definitions,
-            &catalog.params,
-            &declared,
-        )
-        .map_err(|mut error| {
-            if let (Some(scope), SpicError::Parse(message)) = (card.scope, &mut error) {
-                if let Some(path) = instance_path(scope, &devices) {
-                    let device = card.text.split_whitespace().next().unwrap_or_default();
-                    message.push_str(&format!(" (instance {path}.{device})"));
+        card.validate_device(is_first, &kinds, &definitions, &catalog.params, &declared)
+            .map_err(|mut error| {
+                if let (Some(scope), SpicError::Parse(message)) = (card.scope, &mut error) {
+                    if let Some(path) = instance_path(scope, &devices) {
+                        let device = card.text.split_whitespace().next().unwrap_or_default();
+                        message.push_str(&format!(" (instance {path}.{device})"));
+                    }
                 }
-            }
-            error
-        })?;
+                error
+            })?;
     }
     let prepared = parser.prepare_catalog(catalog)?;
     review_ground_pins(prepared.document(), &devices)?;
@@ -523,8 +530,80 @@ fn has_area_placeholder(fields: &[&str]) -> bool {
         && fields.get(5).is_some_and(|field| !field.contains('='))
 }
 
+fn has_ground(fields: &[&str]) -> bool {
+    let kind = ComponentKind::from_designator(fields[0]);
+    let pins = super::component_pins(&kind, fields);
+    pins.iter()
+        .any(|pin| pin == "0" || pin.eq_ignore_ascii_case("GND"))
+}
+
 impl Card<'_> {
-    fn check_suffixes(&self, values: &str) -> Result<()> {
+    fn has_unclear_nodes(&self) -> bool {
+        let fields = NetlistParser::split_line_before_comment(self.text);
+        node_fields::device_fields(&fields, true, true).is_err()
+    }
+
+    /// ngspice takes the first line as the title. Accept a card there only if
+    /// it is clearly one: `Resistor in series 5` and `Rev 2 board 5` are not.
+    fn may_be_a_title(&self, devices: &[(usize, Card<'_>)]) -> bool {
+        use ComponentKind::*;
+        let fields = NetlistParser::split_line_before_comment(self.text);
+        let name = fields[0];
+        // The model or definition of these cards must exist, which no title
+        // meets by chance.
+        if matches!(
+            ComponentKind::from_designator(name),
+            Diode
+                | Bjt
+                | Jfet
+                | Mosfet
+                | SubcircuitInstance
+                | VoltageControlledSwitch
+                | CurrentControlledSwitch
+        ) {
+            return false;
+        }
+        // A K card names two coils instead of nodes.
+        let coupling = name.starts_with(['K', 'k']);
+        if !coupling && !name.contains(|c: char| c.is_ascii_digit()) {
+            return !has_ground(&fields);
+        }
+        let links = |fields: &[&str], coils: bool| match coils {
+            true => fields
+                .iter()
+                .skip(1)
+                .take(2)
+                .map(|f| f.to_uppercase())
+                .collect(),
+            false => super::component_pins(&ComponentKind::from_designator(fields[0]), fields)
+                .iter()
+                .map(|pin| pin.to_uppercase())
+                .collect::<Vec<_>>(),
+        };
+        let own = links(&fields, coupling);
+        let used = devices.iter().map(|(_, card)| card).any(|card| {
+            let other = NetlistParser::split_card_before_comment(card.text);
+            let is_other = card.scope.is_none() && !std::ptr::eq(card.text, self.text);
+            is_other
+                && if coupling {
+                    own.contains(&other[0].to_uppercase())
+                } else {
+                    links(&other, false).iter().any(|pin| own.contains(pin))
+                }
+        });
+        !used && !has_ground(&fields)
+    }
+
+    /// Refuse forms that the parser reads differently from ngspice. ngspice
+    /// gives a sign after an operator its usual meaning only in a B source.
+    fn check_values(&self, values: &str, is_constant: bool) -> Result<()> {
+        let hidden = crate::decimal::hide_probes(values);
+        if let Some(power) = crate::expression::unclear_power(&hidden, is_constant) {
+            let start = hidden.substr_range(power).map_or(0, |range| range.start);
+            let power = &values[start..start + power.len()];
+            let message = format!("unclear power '{power}', add parentheses to show the order");
+            return Err(self.field_error(power, message));
+        }
         let Some(literal) = crate::decimal::atto_literal(values) else {
             return Ok(());
         };
@@ -601,7 +680,8 @@ impl Card<'_> {
             .map_err(|(field, message)| self.field_error(field, message))?;
         let name = fields[0];
         let component = ComponentKind::from_designator(name);
-        self.check_suffixes(self.device_values(&component, &fields))?;
+        let is_constant = component != ComponentKind::BehavioralSource;
+        self.check_values(self.device_values(&component, &fields), is_constant)?;
         // A value may need a parameter of the definition or of its caller.
         // Then leave the card to the assembly of each instance, which
         // reports the instance path.
