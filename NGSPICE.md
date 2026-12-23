@@ -9,20 +9,17 @@ path of a trusted executable. From the repository root, run
 cargo test --locked -p spice-core --test ngspice_reference -- --ignored --nocapture --test-threads=1
 ```
 
-The [independent reference workflow](.github/workflows/ngspice.yml)
-runs these tests for changes to the simulator, on main and on the combined
-preview. It verifies a Debian amd64 package for ngspice 44.2+ds-1 against
-its SHA-256 digest before extracting it into runner-local storage. This
-keeps the simulator version independent of the runner image.
+GitHub Actions is switched off for this repository, so these tests run only when
+you start them. The [workflow file](.github/workflows/ngspice.yml) records how to
+get the same simulator: a Debian amd64 package for ngspice 44.2+ds-1 and its
+SHA-256 digest.
 
-To check the documented coverage locally, capture the complete output in
-a fresh file and verify it with Python 3. The command fails on a filtered
-test run, a missing comparison or an outdated count. Update the totals and
-the tolerance table when adding a new reference.
+To check the counts above as well, run the comparison through the check script.
+It fails on another ngspice version, a missing comparison or an outdated count.
+Update the totals and the tolerance table when you add a reference.
 
 ```sh
-cargo test --locked -p spice-core --test ngspice_reference -- --ignored --nocapture --test-threads=1 > reference.log 2>&1 &&
-python3 scripts/reference_counts.py reference.log
+scripts/check.sh --reference
 ```
 
 The tests send fixed decks on standard input with `ngspice -n -b` and read named
