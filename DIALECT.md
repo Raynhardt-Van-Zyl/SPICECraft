@@ -33,6 +33,8 @@ and the CLI must emit no CSV. Unlisted forms are unqualified.
 | External deck | Rejected | — | [include](spice-core/tests/dialect/v1/include.cir) | `.include missing.lib` fails at the file directive. |
 | Library section | Rejected | — | [library](spice-core/tests/dialect/v1/library.cir) | `.lib missing.lib tt` fails at the library directive. |
 | Command block | Rejected | — | [control](spice-core/tests/dialect/v1/control.cir) | `.control` fails before any command executes. |
+| Second analysis | Partial | [step-op](spice-core/tests/dialect/v1/step-op.cir) | [analysis-second](spice-core/tests/dialect/v1/analysis-second.cir) | `.STEP` with `.OP` divides 6 V to 3 V and 2 V. `.TRAN` beside `.OP` fails, because only the first would run. |
+| Global nodes | Rejected | — | [global-node](spice-core/tests/dialect/v1/global-node.cir) | `.global vdd` fails, since a definition would use its own `vdd`. |
 | Conditional cards | Rejected | — | [conditional](spice-core/tests/dialect/v1/conditional.cir) | `.if` fails before either branch can supply a load. |
 
 Earlier revisions of this unreleased profile rejected `BV`. The

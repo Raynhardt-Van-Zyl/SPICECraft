@@ -34,7 +34,10 @@ nonzero exit status. Run `cargo build --locked --release --bin spicecraft` to bu
 The command runs the first analysis inferred by the engine. It supports `.OP`
 (the default), `.DC`, `.AC`, `.TRAN`, `.TF`, `.NOISE`, `.PZ`, `.SENS`, `.DISTO` and DC sweeps with `.STEP PARAM`
 or `.STEP TEMP`.
-Use one analysis per input file. The command does not execute `.CONTROL` blocks.
+Use one analysis per input file. Strict mode refuses a second one, such as `.TRAN` beside
+`.OP`, while the default mode ignores it. A `.STEP`, `.MEAS` or `.FOUR` card may accompany
+its analysis. Both modes refuse `.IF` and `.GLOBAL`. The command does not execute
+`.CONTROL` blocks.
 Add `.TEMP 85` to select an operating temperature of 85 °C for bias and thermal noise.
 
 Run the [diode temperature sweep](spice-core/examples/diode_temperature.cir) to
