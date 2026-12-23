@@ -12,6 +12,18 @@ pub(super) fn validate(
     if kind.eq_ignore_ascii_case("SW") || kind.eq_ignore_ascii_case("CSW") {
         crate::netlist::switch_hysteresis(kind, parameters)?;
     }
+    if let Some((key, value)) = crate::netlist::ignored_threshold_sign(kind, parameters) {
+        let sign = if value < 0. { "negative" } else { "positive" };
+        return Err((
+            key.to_owned(),
+            format!("{kind} with a {sign} {key} (depletion mode) is not supported"),
+        ));
+    }
+    let is_mosfet = kind.eq_ignore_ascii_case("NMOS") || kind.eq_ignore_ascii_case("PMOS");
+    if is_mosfet && parameters.contains_key("VTO") && parameters.contains_key("VT0") {
+        let reason = "VTO and VT0 are the same parameter, keep one of them";
+        return Err(("VT0".to_owned(), reason.to_owned()));
+    }
     Ok(())
 }
 
@@ -115,7 +127,7 @@ mod tests {
             ("NPN", "BF BR CJE CJC VJE VJC MJE MJC TF TR VAF VAR XTB"),
             ("pnp", "BETA PE PC ME MC VA VB IKF ik IKR ISE Ne ISC NC"),
             ("nmos", "level Vt0 KP LD L W CGSO CGDO CGBO"),
-            ("PmOs", "VTO IS JS CJ CJSW CBD CBS MJ MJSW PB"),
+            ("PmOs", "KP IS JS CJ CJSW CBD CBS MJ MJSW PB"),
             ("njf", "level vto beta lambda cgs cgd"),
             ("PJFET", "N EG XTI TCV BEX VTOTC BETATCE"),
         ] {
@@ -171,6 +183,40 @@ mod tests {
             let error = validate(kind, &HashMap::from([(key.to_owned(), value + 1.)])).unwrap_err();
             assert_eq!(error.0, key);
             assert!(error.1.contains("only"));
+        }
+    }
+
+    #[test]
+    fn the_threshold_of_a_mosfet_has_the_sign_of_enhancement_mode() {
+        for (kind, sign) in [("nmos", 1.), ("PMOS", -1.)] {
+            let check = |fields: &[(&str, f64)]| {
+                let fields = fields.iter().map(|(k, v)| (k.to_string(), sign * v));
+                validate(kind, &fields.collect())
+            };
+            check(&[("VTO", 0.)]).unwrap();
+            check(&[("VT0", 0.5)]).unwrap();
+            check(&[("VTO", -5e-17)]).unwrap();
+            // ngspice uses the last of the two.
+            let (token, reason) = check(&[("VTO", 0.5), ("VT0", 0.5)]).unwrap_err();
+            assert!(token == "VT0" && reason.contains("same"), "{reason}");
+            for (key, fields) in [
+                ("VTO", vec![("VTO", -0.5)]),
+                ("VT0", vec![("VT0", -1e-9)]),
+                ("VTO", vec![("VTO", -0.5), ("VT0", 0.5)]),
+                ("VT0", vec![("VTO", 0.5), ("VT0", -0.5)]),
+            ] {
+                let (token, reason) = check(&fields).unwrap_err();
+                assert_eq!(token, key);
+                assert!(
+                    reason.contains(key) && reason.contains("depletion"),
+                    "{reason}"
+                );
+            }
+        }
+        for kind in ["NJF", "PJF"] {
+            for value in [-2., 2.] {
+                validate(kind, &HashMap::from([("VTO".to_owned(), value)])).unwrap();
+            }
         }
     }
 

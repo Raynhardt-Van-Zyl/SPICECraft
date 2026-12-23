@@ -1,5 +1,11 @@
 use std::{borrow::Cow, collections::HashMap};
 
+/// Netlists call node 0 also `GND`, in any case. Tables of circuits built in
+/// Rust keep exact names.
+pub(crate) fn is_ground(name: &str) -> bool {
+    name == "0" || name.eq_ignore_ascii_case("gnd")
+}
+
 #[derive(Debug, Clone)]
 pub struct NodeTable {
     names: HashMap<String, usize>,
@@ -19,10 +25,10 @@ impl NodeTable {
     }
 
     pub(super) fn for_netlist() -> Self {
-        Self {
-            fold_ascii: true,
-            ..Self::new()
-        }
+        let mut table = Self::new();
+        table.names.insert("gnd".to_owned(), 0);
+        table.fold_ascii = true;
+        table
     }
 
     fn key<'a>(&self, name: &'a str) -> Cow<'a, str> {

@@ -1,5 +1,6 @@
 use super::types::*;
 use super::{node_fields::split_ports, ControlBlock, NetlistParser};
+use crate::circuit::is_ground;
 use crate::expression::EvalContext;
 use crate::netlist::{
     subcircuit::parameters::{declared_names, HEADER},
@@ -155,7 +156,9 @@ impl<'a> NetlistParser<'a> {
                     .is_some_and(|kind| kind.eq_ignore_ascii_case("DISTO"))
                 {
                     let probe = parts[2..].join(" ");
-                    let Some((node, None | Some("0"), "")) = Self::voltage_probe(&probe) else {
+                    let Some((node, _, "")) = Self::voltage_probe(&probe)
+                        .filter(|(_, reference, _)| reference.is_none_or(is_ground))
+                    else {
                         return Err(SpicError::Parse(".PRINT DISTO requires V(node)".into()));
                     };
                     if in_subckt || disto_output.is_some() {

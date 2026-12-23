@@ -1,0 +1,10 @@
+* Width, length and multiplier scale the channel current
+VDD vdd 0 5
+Vg gate 0 2
+R1 vdd out 1k
+M1 out gate 0 0 N W=20u L=10u M=2 AD=1p AS=1p PD=4u PS=4u
+.model N NMOS(VTO=1 KP=1m)
+.op
+.end
+* CSV vdd,gate,out
+* CSV 5,2,3

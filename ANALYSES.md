@@ -734,6 +734,21 @@ In the [parallel MOSFET sweep](spice-core/examples/mosfet_parallel.cir),
 overdrive each channel draws 400 µA. With a 500 Ω load tied to 5 V, the
 output falls from 4.8 V at `M=1` to 4.2 V at `M=4`.
 
+An instance accepts `W`, `L`, `M`, `AD`, `AS`, `PD` and `PS`. Strict import
+refuses every other word on the card, such as `TEMP`, `OFF` or `IC`.
+Compatibility import ignores most of them.
+
+## MOSFET threshold
+
+The Level 1 model covers enhancement devices. `VTO` is zero or positive for an
+NMOS and zero or negative for a PMOS. The device equations use its magnitude,
+so they cannot describe a depletion device, which conducts at zero gate
+voltage. Strict import refuses the other sign and names the model line. If a
+subcircuit call sets the value, the message names the instance instead. `VT0` is
+the same parameter. ngspice uses the last of the two, and strict import refuses both.
+Compatibility import still reads the magnitude. A parameter sweep that moves a
+valid threshold through zero is an error in both modes.
+
 ## MOSFET gate overlap
 
 The Level 1 model accepts three fixed gate overlap coefficients in F/m. All
@@ -1949,8 +1964,9 @@ title. Start any other title with `*` or `.TITLE`, or it can read as a card.
 
 Numbers accept the suffixes `T`, `G`, `Meg`, `k`, `mil`, `m`, `u`, `n`, `p` and `f` in any
 case. [`mil`](spice-core/tests/integration_number_suffixes.rs) is 25.4 µm. ngspice 44.2
-reads it the same way on device and `.MODEL` cards. In braces, on `.PARAM` cards, and for the
-parameters of `.SUBCKT` and X cards it takes `2mil` as 2e-3. `10milliohm` is 254 µΩ in both.
+reads it the same way on device and `.MODEL` cards and in the expressions of B, E and G
+sources. In the braces or quotes of other cards, on `.PARAM` cards, and for the parameters of `.SUBCKT` and X cards it takes
+`2mil` as 2e-3. `10milliohm` is 254 µΩ in both.
 Other letters after a number are a unit without effect, so `1kohm` is 1000. ngspice reads the
 suffix `a` as 1e-18, so `5A` is not five ampere there. Strict import refuses it.
 Compatibility import ignores it.

@@ -13,6 +13,8 @@ fn prose_before_a_divider_is_metadata_across_parser_paths() {
         "Voltage divider with equal arms",
         "Resistive divider with equal arms",
         "Filter stage 1",
+        "GND bounce",
+        "RC to GND",
     ] {
         let deck = format!(
             "\n* Header\n; Comment\n  {title}  \nVIN in 0 10\nRUP in out 1k\nRDOWN out 0 1k\n"
