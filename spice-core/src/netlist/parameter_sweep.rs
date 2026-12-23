@@ -112,10 +112,11 @@ impl PreparedNetlist {
             let value = finite_value(expression, &context).ok_or_else(|| {
                 trial_error(&component.name, "passive value has no finite result")
             })?;
-            if component.kind == ComponentKind::Resistor && value <= 0.0 {
-                return Err(trial_error(&component.name, "resistance must be positive"));
-            }
-            if value < 0.0 {
+            if component.kind == ComponentKind::Resistor {
+                if value == 0.0 {
+                    return Err(trial_error(&component.name, "resistance must not be zero"));
+                }
+            } else if value < 0.0 {
                 return Err(trial_error(
                     &component.name,
                     "capacitance or inductance must be nonnegative",
@@ -145,8 +146,8 @@ impl PreparedNetlist {
                     .ok_or_else(|| trial_error(name, "resistor expression has no finite result"))
             };
             let value = evaluate(&binding.value)?;
-            if value <= 0.0 {
-                return Err(trial_error(name, "resistance must be positive"));
+            if value == 0.0 {
+                return Err(trial_error(name, "resistance must not be zero"));
             }
             overrides.insert(
                 binding.index,

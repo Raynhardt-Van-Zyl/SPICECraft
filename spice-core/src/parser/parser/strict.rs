@@ -10,8 +10,9 @@ use super::{
     PreparedNetlist,
 };
 use crate::{
-    netlist::subcircuit::{parameters::Scope, ScopeNames, SubcircuitLibrary},
-    netlist::NetlistDocument,
+    circuit::is_ground,
+    netlist::subcircuit::{parameters::Scope, InstanceScope, ScopeNames, SubcircuitLibrary},
+    netlist::{NetlistDocument, SubcircuitSpec},
     Result, SpicError,
 };
 use include::SourceMap;
@@ -176,6 +177,7 @@ pub(in crate::parser) fn prepare(
     let mut definitions: HashMap<String, Declared> = HashMap::new();
     let mut devices = Vec::new();
     let mut device_names = HashMap::new();
+    let mut analysis: Option<(&str, usize)> = None;
     for (index, (raw, location)) in lines.iter().zip(&locations).enumerate() {
         let text = raw.split_once(';').map_or(raw.as_ref(), |(s, _)| s);
         let mut parts = text.split_whitespace();
@@ -202,6 +204,7 @@ pub(in crate::parser) fn prepare(
             continue;
         }
         let keyword = name.to_ascii_uppercase();
+        card.check_suffixes(card.directive_values(&keyword))?;
         match keyword.as_str() {
             ".ENDS" | ".ENDE" => {
                 let Some(open) = scope else {
@@ -272,7 +275,18 @@ pub(in crate::parser) fn prepare(
                     text.trim()
                 )));
             }
-            _ if !keyword.starts_with("..") && NetlistParser::is_analysis_directive(name) => {}
+            _ if !keyword.starts_with("..") && NetlistParser::is_analysis_directive(name) => {
+                // These cards belong to another analysis. Only one of the
+                // others would run.
+                if !matches!(keyword.as_str(), ".STEP" | ".MEAS" | ".MEASURE" | ".FOUR") {
+                    if let Some((first, line)) = analysis.replace((name, location.first)) {
+                        return Err(card.error(format!(
+                            "only one analysis can run, '{name}' follows '{first}' {}",
+                            sources.reference(line, location.first)
+                        )));
+                    }
+                }
+            }
             _ => return Err(card.error(format!("unsupported directive '{name}' in strict mode"))),
         }
     }
@@ -346,6 +360,7 @@ pub(in crate::parser) fn prepare(
         })?;
     }
     let prepared = parser.prepare_catalog(catalog)?;
+    review_ground_pins(prepared.document(), &devices)?;
     if !declared.is_empty() {
         review_instance_models(prepared.document())?;
     }
@@ -370,14 +385,20 @@ fn review_instance_models(document: &NetlistDocument) -> Result<()> {
         if component.kind != ComponentKind::SubcircuitInstance {
             continue;
         }
-        let mut reviewed = None;
+        // Keep the last models alive. A freed list can give its address to the
+        // models of the next call, which would then look reviewed.
+        let mut reviewed: Option<Rc<_>> = None;
         library.expand_instance(component, &mut parameters, &mut names, |scope, _, _| {
             let Some(models) = scope.models.clone() else {
                 return Ok(());
             };
-            if reviewed.replace(Rc::as_ptr(&models)) == Some(Rc::as_ptr(&models)) {
+            if reviewed
+                .as_ref()
+                .is_some_and(|last| Rc::ptr_eq(last, &models))
+            {
                 return Ok(());
             }
+            reviewed = Some(Rc::clone(&models));
             for model in models.iter() {
                 if let Err((_, reason)) = model_fields::validate(&model.kind, &model.parameters) {
                     return Err(SpicError::Parse(format!(
@@ -390,6 +411,68 @@ fn review_instance_models(document: &NetlistDocument) -> Result<()> {
         })?;
     }
     Ok(())
+}
+
+/// A pin called GND means node 0 in ngspice. Accept it only if both readings
+/// agree, so every call has to tie it to ground.
+fn review_ground_pins(document: &NetlistDocument, devices: &[(usize, Card<'_>)]) -> Result<()> {
+    let is_pin = |node: &String| node.eq_ignore_ascii_case("GND");
+    let has_pin = |definition: &SubcircuitSpec| definition.external_nodes.iter().any(is_pin);
+    if !document.subcircuits.iter().any(has_pin) {
+        return Ok(());
+    }
+    let library = SubcircuitLibrary::from_specs(&document.subcircuits)?;
+    let mut parameters = Scope::new(document.parameters.scalars.clone());
+    let mut names = ScopeNames::default();
+    for component in &document.components {
+        if component.kind != ComponentKind::SubcircuitInstance {
+            continue;
+        }
+        let review = |scope: &InstanceScope| {
+            let Some(net) = scope.floating_ground() else {
+                return Ok(());
+            };
+            let path = scope.element_name("");
+            let path = path.trim_end_matches('.');
+            let message = format!(
+                "subcircuit instance '{path}' connects its pin 'GND' to '{net}', use node 0 or \
+                 rename the pin"
+            );
+            Err(match instance_card(path, devices) {
+                Some(card) => card.error(message),
+                None => SpicError::Parse(message),
+            })
+        };
+        library.walk_instance(component, &mut parameters, &mut names, review, |_, _, _| {
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// The call that creates the instance at `path`. A name may contain a dot.
+fn instance_card<'c, 'a>(path: &str, devices: &'c [(usize, Card<'a>)]) -> Option<&'c Card<'a>> {
+    let mut scope = None::<String>;
+    let mut rest = path;
+    loop {
+        let calls = devices.iter().filter_map(|(_, card)| {
+            let name = card.text.split_whitespace().next()?;
+            let start = rest.get(..name.len())?;
+            let tail = &rest[name.len()..];
+            (card.scope.map(str::to_uppercase) == scope
+                && start.eq_ignore_ascii_case(name)
+                && (tail.is_empty() || tail.starts_with('.')))
+            .then_some((card, tail))
+        });
+        let (card, tail) = calls.min_by_key(|(_, tail)| tail.len())?;
+        let Some(tail) = tail.strip_prefix('.') else {
+            return Some(card);
+        };
+        let fields = NetlistParser::split_card_before_comment(card.text);
+        let operands = &fields[1..][..NetlistParser::port_count(&fields[1..])];
+        scope = operands.last().map(|target| target.to_uppercase());
+        rest = tail;
+    }
 }
 
 // Report one concrete path to a failed definition. Only traverse on error,
@@ -434,7 +517,76 @@ fn instance_path(scope: &str, devices: &[(usize, Card<'_>)]) -> Option<String> {
     None
 }
 
+/// `J1 d g s 0 JX` has a zero before the model.
+fn has_area_placeholder(fields: &[&str]) -> bool {
+    fields.get(4).is_some_and(|node| is_ground(node))
+        && fields.get(5).is_some_and(|field| !field.contains('='))
+}
+
 impl Card<'_> {
+    fn check_suffixes(&self, values: &str) -> Result<()> {
+        let Some(literal) = crate::decimal::atto_literal(values) else {
+            return Ok(());
+        };
+        let message = format!(
+            "unclear suffix in '{literal}', ngspice reads 'a' as 1e-18, \
+             remove it or write the exponent"
+        );
+        Err(self.field_error(literal, message))
+    }
+
+    /// The values of a directive. The names before them may look like values.
+    fn directive_values(&self, keyword: &str) -> &str {
+        match keyword {
+            ".TITLE" | ".PRINT" | ".PZ" | ".END" | ".ENDS" | ".ENDE" | ".INC" | ".INCLUDE"
+            | ".LIB" => "",
+            // The ports of a definition may be in parentheses.
+            ".SUBCKT" | ".MODEL" => {
+                let start = self.text.find('=');
+                start.map_or("", |start| &self.text[start..])
+            }
+            // The result has a name too.
+            ".MEAS" | ".MEASURE" => {
+                let fields = NetlistParser::split_line(self.text);
+                fields.get(3).map_or("", |field| self.text_from(field))
+            }
+            _ => self.text,
+        }
+    }
+
+    fn text_from(&self, field: &str) -> &str {
+        let start = self.text.substr_range(field).map(|range| range.start);
+        start.map_or("", |start| &self.text[start..])
+    }
+
+    /// The values of a device, behind the nodes, sources and models it names.
+    fn device_values(&self, component: &ComponentKind, fields: &[&str]) -> &str {
+        use ComponentKind::*;
+        let names = match component {
+            // An expression follows the output nodes of an unused definition.
+            _ if node_fields::expression_control(fields).is_some() => 2,
+            Jfet if has_area_placeholder(fields) => 5,
+            CurrentControlledCurrentSource | CurrentControlledVoltageSource | Diode => 3,
+            VoltageControlledVoltageSource
+            | VoltageControlledCurrentSource
+            | CurrentControlledSwitch
+            | Jfet => 4,
+            LosslessTransmissionLine | LossyTransmissionLine => 4,
+            Mosfet | VoltageControlledSwitch | Bjt => 5,
+            SubcircuitInstance => NetlistParser::port_count(&fields[1..]),
+            _ => 2,
+        };
+        if NetlistParser::is_polynomial(fields) {
+            // The word POLY follows two output nodes.
+            let controls = usize::from(names == 4) + 1;
+            let text = fields.get(3).map_or("", |field| self.text_from(field));
+            return NetlistParser::polynomial_coefficients(text, controls).unwrap_or_default();
+        }
+        fields
+            .get(names + 1)
+            .map_or("", |field| self.text_from(field))
+    }
+
     fn validate_device(
         &self,
         first_line: bool,
@@ -449,6 +601,7 @@ impl Card<'_> {
             .map_err(|(field, message)| self.field_error(field, message))?;
         let name = fields[0];
         let component = ComponentKind::from_designator(name);
+        self.check_suffixes(self.device_values(&component, &fields))?;
         // A value may need a parameter of the definition or of its caller.
         // Then leave the card to the assembly of each instance, which
         // reports the instance path.
@@ -497,12 +650,8 @@ impl Card<'_> {
             Bjt => (if fields.len() == 6 { 5 } else { 4 }, &["NPN", "PNP"]),
             Mosfet => (5, &["NMOS", "PMOS"]),
             Jfet => {
-                let placeholder =
-                    fields.get(4) == Some(&"0") && fields.get(5).is_some_and(|s| !s.contains('='));
-                (
-                    if placeholder { 5 } else { 4 },
-                    &["NJF", "NJFET", "JFET", "PJF", "PJFET"],
-                )
+                let names = if has_area_placeholder(&fields) { 5 } else { 4 };
+                (names, &["NJF", "NJFET", "JFET", "PJF", "PJFET"])
             }
             VoltageControlledSwitch => (5, &["SW"]),
             CurrentControlledSwitch => (4, &["CSW"]),
@@ -553,7 +702,27 @@ impl Card<'_> {
                 return Err(self.error(format!("unsupported option '{option}' on '{name}'")));
             }
         }
-        self.validate_model(name, model, lookup(model), allowed)
+        self.validate_model(name, model, lookup(model), allowed)?;
+        if component == Mosfet {
+            self.validate_mosfet_options(name, &fields[index + 1..])?;
+        }
+        Ok(())
+    }
+
+    fn validate_mosfet_options(&self, name: &str, operands: &[&str]) -> Result<()> {
+        let first = operands.first();
+        let start = first.and_then(|first| self.text.substr_range(first));
+        let start = start.map_or(self.text.len(), |range| range.start);
+        let option = NetlistParser::unsupported_mosfet_option(name, &self.text[start..]);
+        match option {
+            Ok(None) => Ok(()),
+            Ok(Some((offset, option))) => {
+                let message = format!("unsupported option '{option}' on '{name}'");
+                Err(self.at(start + offset, message))
+            }
+            Err(SpicError::Parse(message)) => Err(self.error(message)),
+            Err(error) => Err(error),
+        }
     }
 
     fn validate_model(

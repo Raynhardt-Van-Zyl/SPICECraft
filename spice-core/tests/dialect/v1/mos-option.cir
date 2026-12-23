@@ -1,0 +1,10 @@
+* The device has no temperature of its own
+VDD vdd 0 5
+Vg gate 0 2
+R1 vdd out 1k
+M1 out gate 0 0 N W=20u
++ L=10u TEMP=125
+.model N NMOS(VTO=1 KP=1m)
+.op
+.end
+* REJECT 6 M1 TEMP

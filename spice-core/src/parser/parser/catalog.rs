@@ -1,5 +1,6 @@
 use super::types::*;
 use super::{node_fields::split_ports, ControlBlock, NetlistParser};
+use crate::circuit::is_ground;
 use crate::expression::EvalContext;
 use crate::netlist::{
     subcircuit::parameters::{declared_names, HEADER},
@@ -62,7 +63,7 @@ impl<'a> NetlistParser<'a> {
         let mut incompatible_step_analysis = None;
         let mut malformed_analysis = None;
 
-        for line in self.logical_lines()? {
+        for (index, line) in self.logical_lines()?.iter().enumerate() {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('*') {
                 continue;
@@ -75,6 +76,15 @@ impl<'a> NetlistParser<'a> {
                 .next()
                 .and_then(|line| line.split_whitespace().next());
             let sweep_keyword = directive.filter(|_| !in_control && !in_subckt);
+            // The condition may follow without a space.
+            let keyword_alone = directive.and_then(|name| name.split('(').next());
+            if let Some(keyword) = keyword_alone.filter(|name| !in_control && changes_circuit(name))
+            {
+                return Err(SpicError::Parse(format!(
+                    "unsupported directive '{keyword}' on line {}",
+                    self.physical_line(index)
+                )));
+            }
             if !in_control && directive == Some(".IC") {
                 if in_subckt {
                     return Err(SpicError::Parse(".IC must be a top-level directive".into()));
@@ -146,7 +156,9 @@ impl<'a> NetlistParser<'a> {
                     .is_some_and(|kind| kind.eq_ignore_ascii_case("DISTO"))
                 {
                     let probe = parts[2..].join(" ");
-                    let Some((node, None | Some("0"), "")) = Self::voltage_probe(&probe) else {
+                    let Some((node, _, "")) = Self::voltage_probe(&probe)
+                        .filter(|(_, reference, _)| reference.is_none_or(is_ground))
+                    else {
                         return Err(SpicError::Parse(".PRINT DISTO requires V(node)".into()));
                     };
                     if in_subckt || disto_output.is_some() {
@@ -390,6 +402,11 @@ fn directive_operands(line: &str) -> Vec<String> {
         .skip(1)
         .map(str::to_owned)
         .collect()
+}
+
+/// Ignoring one of these would solve another circuit.
+fn changes_circuit(keyword: &str) -> bool {
+    matches!(keyword, ".IF" | ".ELSEIF" | ".ELSE" | ".ENDIF" | ".GLOBAL")
 }
 
 fn supports_parameter_sweep_directive(keyword: &str) -> bool {

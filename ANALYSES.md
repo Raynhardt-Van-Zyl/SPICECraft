@@ -41,7 +41,9 @@ deck, so a refusal never reaches the CLI's CSV writer.
 - Library sections, conditional directives, `.CONTROL`, `.ENDC`, and
   unrecognized directives fail. So does an include, unless the caller
   [supplies its text](#supplied-includes). The supported print form is
-  `.PRINT DISTO V(node)`. The CLI still runs one inferred analysis.
+  `.PRINT DISTO V(node)`.
+- A second analysis card, such as `.TRAN` beside `.OP`, fails because only one
+  analysis would run.
 - Strict diagnostics identify the source and one-based physical line.
   Model errors inside devices identify the definition and, when reachable,
   a representative instance path. Solver and existing analysis diagnostics
@@ -49,7 +51,8 @@ deck, so a refusal never reaches the CLI's CSV writer.
 
 These checks cover input structure and model binding. Passing them does
 not certify all device options or numerical accuracy. The compatibility
-entry points keep the legacy behavior, including skipping unknown directives,
+entry points keep the legacy behavior, including skipping unknown directives
+other than `.IF`, `.ELSEIF`, `.ELSE`, `.ENDIF` and `.GLOBAL`,
 allowing generic models in some cases, ignoring some model fields, and
 processing cards after `.END` (one third of a volt at `y` above).
 Neither mode loads external netlists.
@@ -268,7 +271,7 @@ stages must pass the ordinary convergence checks and satisfy signed source
 constraints and physical current balance, including the node shunts, to a
 scaled tolerance of 1e−8.
 
-This fallback covers built-in resistors, independent sources and MOS1
+This fallback covers built-in positive resistors, independent sources and MOS1
 channels without body diodes. It requires a nonzero current drive, distinct
 ground-referenced voltage sources and fixed gate and bulk voltages. It
 leaves source values intact.
@@ -343,8 +346,8 @@ in logarithmic form when needed to keep the current and its derivative finite.
   The sample limit applies to the product of the two grid lengths.
 - All forms accept independent voltage and current sources, resistors in ohms
   and `TEMP` in °C. Element names are case-insensitive. Use a full name such as
-  `X1.Rload` to sweep a single subcircuit instance. Resistance must be positive
-  with finite conductance, and temperatures must exceed −273.15 °C. Both bounds
+  `X1.Rload` to sweep a single subcircuit instance. Resistance may have
+  either sign but not be zero, and temperatures must exceed −273.15 °C. Both bounds
   must be valid even when the stop falls between samples. Sweeps permit up to
   1,000,000 samples and restore all original values on success or error.
 - `.DC TEMP 100 -20 -35` visits 100, 65, 30 and −5 °C. A fixed `.TEMP` applies
@@ -485,8 +488,8 @@ nonnegative. Source values are signed. Voltage uses the first terminal
 relative to the second, and positive current flows from first to second.
 A tolerance above 1 can reverse a source. Controlled gains, model
 parameters, AC settings and waveforms stay fixed. Each trial solves a
-fresh DC bias. An invalid draw such as a negative resistance fails the
-run without clipping or resampling.
+fresh DC bias. An invalid draw, for example one that reverses the sign of a
+resistor, fails the run without clipping or resampling.
 
 The uniform draw `u` in [0, 1) uses the high 53 bits of a SplitMix64 output
 divided by 2^53. For seed `s`, zero-based trial `t` and assembled element
@@ -650,8 +653,24 @@ does not calculate self-heating.
   and coefficients may use [parameter expressions](spice-core/tests/resistor_temperature_step.rs).
 - [DC sweeps and sensitivities](spice-core/tests/integration_resistor_temperature.rs)
   use nominal resistance as the independent parameter. Conductance and thermal
-  noise use the effective resistance. A nonpositive or nonfinite resistance
-  or conductance fails the trial and restores the original settings.
+  noise use the effective resistance. A sweep of the resistance may use either
+  sign, but not zero. A temperature that reverses the sign, or a resistance or
+  conductance that is not finite, fails the trial and restores the original
+  settings.
+
+### Negative resistors
+
+A [negative resistance](spice-core/tests/integration_negative_resistor.rs)
+keeps its sign, as in ngspice 44.2. Such a resistor delivers power, so a
+circuit with one can be unstable. A transient run then grows without limit, or
+stops at the step limit. With `UIC`, the startup check covers circuits of
+resistors, capacitors, inductors and independent sources. If the circuit also has
+a diode or a controlled source, give a maximum step well below the shortest time
+constant, or the first values can be far off. Zero is an error. When a negative resistor cancels the
+rest of a node exactly, only the 1 pS shunt sets its voltage, which is then very
+large. `.NOISE` refuses a circuit with a negative resistor,
+because it has no thermal noise of its own. Negative capacitances and
+inductances are errors.
 
 ### Semiconductor temperatures
 
@@ -714,6 +733,21 @@ In the [parallel MOSFET sweep](spice-core/examples/mosfet_parallel.cir),
 `L=2.5u` and `LD=0.25u` give an effective length of 2 µm. At 1 V of
 overdrive each channel draws 400 µA. With a 500 Ω load tied to 5 V, the
 output falls from 4.8 V at `M=1` to 4.2 V at `M=4`.
+
+An instance accepts `W`, `L`, `M`, `AD`, `AS`, `PD` and `PS`. Strict import
+refuses every other word on the card, such as `TEMP`, `OFF` or `IC`.
+Compatibility import ignores most of them.
+
+## MOSFET threshold
+
+The Level 1 model covers enhancement devices. `VTO` is zero or positive for an
+NMOS and zero or negative for a PMOS. The device equations use its magnitude,
+so they cannot describe a depletion device, which conducts at zero gate
+voltage. Strict import refuses the other sign and names the model line. If a
+subcircuit call sets the value, the message names the instance instead. `VT0` is
+the same parameter. ngspice uses the last of the two, and strict import refuses both.
+Compatibility import still reads the magnitude. A parameter sweep that moves a
+valid threshold through zero is an error in both modes.
 
 ## MOSFET gate overlap
 
@@ -1197,7 +1231,7 @@ status. A request that fails validation before integration has no counts.
 | `startup_rejections` | Rejections caused by the passive startup error estimate |
 | `estimate_solves` | Additional private half steps attempted during startup |
 | `unavailable_estimates` | Optional estimates that could not be evaluated |
-| `startup_at_minimum` | The multi-storage adaptive startup accepted its first interval at or below the minimum step without a half-step check on that interval |
+| `startup_at_minimum` | The adaptive startup check accepted its first interval at or below the minimum step without a half-step check on that interval |
 | `corner_solves` | Private solves for the rates just after a [source corner](#source-corners) |
 
 The time-zero point adds no steps. Private estimates produce no rows and
@@ -1516,8 +1550,9 @@ variable grids and multimode circuits. The
 [convergence study](benchmarks/transient.md) reports errors and costs
 for each method.
 
-The passive startup checks apply to native positive R, L and C elements
-with constant independent drives. Disjoint pairs of coupled inductors also
+The startup checks apply to native R, L and C elements with constant
+independent drives, including negative resistors. Next to a negative resistor
+they also run with a single capacitor or inductor. Disjoint pairs of coupled inductors also
 qualify when the stored mutual inductance agrees with both live winding
 values and remains strictly below perfect coupling in magnitude. The
 controller tracks each winding current separately, so nearly cancelling
@@ -1960,6 +1995,15 @@ Balanced parentheses inside a name belong to it, as in `net(1)`. Unbalanced or n
 parentheses, `net(a,1)`, a device name such as `S1(a,o)` and a model joined to other text
 are errors. So is such a card on the first line with text, which ngspice takes as the
 title. Start any other title with `*` or `.TITLE`, or it can read as a card.
+
+Numbers accept the suffixes `T`, `G`, `Meg`, `k`, `mil`, `m`, `u`, `n`, `p` and `f` in any
+case. [`mil`](spice-core/tests/integration_number_suffixes.rs) is 25.4 µm. ngspice 44.2
+reads it the same way on device and `.MODEL` cards and in B sources. In the braces or quotes
+of other cards, on `.PARAM` cards, and for the parameters of `.SUBCKT` and X cards it takes
+`2mil` as 2e-3. `10milliohm` is 254 µΩ in both.
+Other letters after a number are a unit without effect, so `1kohm` is 1000. ngspice reads the
+suffix `a` as 1e-18, so `5A` is not five ampere there. Strict import refuses it.
+Compatibility import ignores it.
 
 Use braces or single quotes around expressions that contain spaces.
 The [analysis parser](spice-core/tests/parser_analysis_expressions.rs)
