@@ -334,6 +334,12 @@ impl Card<'_> {
             }
             return Err(self.field_error(node, message));
         }
+        if self.scope.is_none() {
+            if let Some(control) = node_fields::expression_control(&fields) {
+                let message = node_fields::expression_message(name, control);
+                return Err(self.field_error(control, message));
+            }
+        }
         let component = ComponentKind::from_designator(name);
         // A separately defined child never inherits the caller's models.
         // A local declaration hides the global even if its kind is wrong.

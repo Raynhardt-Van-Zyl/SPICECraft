@@ -108,6 +108,9 @@ fn balanced_names_and_other_operands_stay_valid() {
         ("V1 a 0 2\nE1 o 0 POLY(1) (a,0) 0 5\nR2 o 0 1k", "o", 10.),
         ("V1 a 0 2\nE1 o 0 a 0 {max(1,5)}\nR2 o 0 1k", "o", 10.),
         ("V1 a 0 2\nX1 a pin(2) cell\nR2 pin(2) 0 1k\n.subckt cell in(1) out(1)\nR1 in(1) out(1) 1k\n.ends", "pin(2)", 1.),
+        ("V1 q' 0 2\nE1 o 0 q' 0 5\nR2 o 0 1k", "o", 10.),
+        ("V1 ~{Q} 0 2\nG1 0 o ~{Q} 0 5m\nR2 o 0 1k", "o", 10.),
+        ("V1' a 0 2\nR1 a 0 1k\nH1 o 0 V1' 5k\nR2 o 0 1k", "o", -10.),
         ("V1 a(1) 0 2\nR1 a(1) o 1k\nR2 o 0 1k\n.ic V(o)=1", "o", 1.),
     ] {
         let deck = format!("RC divider (two) nodes\n{deck}\n.op\n.end\n");
@@ -140,19 +143,8 @@ fn only_nodes_are_checked() {
         [None, None]
     );
     assert_eq!(import("Q1 a o 0 Q,1\n.model Q,1 NPN"), [None, None]);
-    // These forms are unsupported, but not because of their nodes.
+    // Parameters are unsupported, but not because of the comma.
     for card in [
-        "E1 o 0 VALUE={V(a, 0)}",
-        "G1 o 0 value = {V(a,0)}",
-        "E1 o 0 TABLE {V(a)} = (0,0) (1,1)",
-        "E1 o 0 vol='V(a,0)*2'",
-        "E1 o 0 VOL = 'V(a,0)*2'",
-        "G1 o 0 cur='max(V(a),1)'",
-        "E1 o 0 LAPLACE {V(a,0)} {1/(1+s)}",
-        "G1 o 0 LAPLACE={V(a,0)} {1/(1+s)}",
-        "E1 o 0 FREQ {V(a,0)} = (0,0,0) (1k,0,0)",
-        "E1 o 0 SUM {V(a,0)} {V(o,0)}",
-        "S1 o 0 VOL={V(a,0)} SX\n.model SX SW",
         "X1 a o cell PARAMS: k={max(1, 2)}\n.subckt cell p n\nR1 p n 1k\n.ends",
         "X1 a o cell\n.subckt cell p n k={max(1, 2)}\nR1 p n 1k\n.ends",
     ] {
@@ -161,28 +153,59 @@ fn only_nodes_are_checked() {
             assert!(!error.contains("invalid node"), "{card}: {error}");
         }
     }
-    // These would otherwise read as two unknown nodes and a gain.
-    for card in ["E1 o 0 LAPLACE {V(a,0)} {5}", "G1 o 0 VALUE={V(a,0)} 0 5"] {
-        let nested = format!("X1 a o cell\n.subckt cell a o\n{card}\n.ends");
-        for error in import(card).into_iter().chain(import(&nested)) {
-            let error = error.unwrap_or_else(|| panic!("accepted {card}"));
-            assert!(error.contains("unsupported expression"), "{error}");
-        }
-    }
-    for card in ["E1 o 0 VALUE V(a,0) 5", "E1 o 0 TABLE (a,0) 5"] {
-        for error in import(card) {
-            assert!(error.unwrap().contains("invalid node"), "{card}");
-        }
-    }
-    // Compatibility import loads a definition that no instance uses.
-    for card in [
-        "E1 p n vol='V(p,n)*2'",
-        "E1 p n 'V(p,n)*2'",
-        "E1 p n vol=V(p,n)",
-        "G1 p n LAPLACE {V(p,n)} {1/(1+s)}",
+}
+
+#[test]
+fn expressions_in_place_of_control_nodes_are_refused_where_used() {
+    for (card, control) in [
+        ("E1 o 0 VALUE={V(s, 0)}", "VALUE={V(s,"),
+        ("G1 o 0 value = {V(s,0)}", "="),
+        ("E1 o 0 VALUE {V(s,0)} 5", "{V(s,0)}"),
+        ("E1 o 0 vol='V(s,0)*2'", "vol='V(s,0)*2'"),
+        ("E1 o 0 VOL = 'V(s,0)*2'", "="),
+        ("E1 o 0 'V(s,0)*2' 0 5", "'V(s,0)*2'"),
+        ("G1 o 0 cur=V(s,0) 0 5", "cur=V(s,0)"),
+        ("E1 o 0 TABLE {V(s)} = (0,0) (1,1)", "{V(s)}"),
+        ("E1 o 0 TABLE V(s,0) = (0,0) (1,1)", "TABLE"),
+        ("G1 o 0 TABLE V(s,0) =(0,0) (1,1)", "TABLE"),
+        ("E1 o 0 LAPLACE {V(s,0)} {5}", "{V(s,0)}"),
+        ("S1 o 0 VOL={V(s, 0)} SX", "VOL={V(s,"),
+        ("S1 o 0 x= (s,0) SX", "x="),
     ] {
-        let [_, permissive] = import(&format!("R1 a o 1k\n.subckt cell p n\n{card}\n.ends"));
-        assert_eq!(permissive, None, "{card}");
+        let name = &card[..2];
+        let sessions = |cards: &str| {
+            let deck = format!("* t\nVS s 0 2\nRo o 0 1k\n{cards}\n{MODELS}.op\n.end\n");
+            [
+                SimulationSession::from_netlist_strict(&deck, "nodes.cir"),
+                SimulationSession::from_netlist(&deck),
+            ]
+            .map(|session| session.err().map(|error| error.to_string()))
+        };
+        let refused = |cards: &str, owner: &str| {
+            sessions(cards).map(|error| {
+                let error = error.unwrap_or_else(|| panic!("accepted {cards}"));
+                let message = format!("unsupported expression '{control}' on '{owner}'");
+                assert!(error.contains(&message), "{message}: {error}");
+                error
+            })
+        };
+        let [strict, _] = refused(card, name);
+        assert!(strict.contains("nodes.cir:4: "), "{strict}");
+        let definition = format!(".subckt cell o s\n{card}\n.ends");
+        refused(&format!("X1 o s cell\n{definition}"), &format!("X1.{name}"));
+        // A deck may include a library without calling this definition.
+        assert_eq!(sessions(&definition), [None, None], "{card}");
+    }
+    // These read as grouped nodes, not as an expression.
+    for (card, node) in [
+        ("E1 o 0 TABLE (s,0) 5", "(s,0)"),
+        ("E1 o 0 VALUE V(s,0) 5", "V(s,0)"),
+        ("E1 o 0 s,0 {5}", "s,0"),
+        ("G1 o 0 (s= 0 5", "(s="),
+        ("S1 o 0 q' (0 SX", "(0"),
+    ] {
+        let deck = format!("* nodes\nVS s 0 1\n{card}\nRo o 0 1k\n{MODELS}.op\n.end\n");
+        check(&deck, node, &card[..2], 3);
     }
 }
 

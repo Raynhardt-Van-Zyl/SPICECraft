@@ -231,16 +231,6 @@ impl<'a> super::NetlistParser<'a> {
         start: usize,
         params: &HashMap<String, f64>,
     ) -> crate::Result<f64> {
-        let controls = &parts[3..start];
-        if let Some(control) = controls
-            .iter()
-            .find(|f| super::node_fields::is_expression(f))
-        {
-            return Err(crate::SpicError::Parse(format!(
-                "unsupported expression '{control}' for '{}', use a linear B source",
-                parts[0]
-            )));
-        }
         let operand = parts[start..].join(" ");
         Self::scalar_value(&operand, params).map_err(|error| {
             crate::SpicError::Parse(format!(

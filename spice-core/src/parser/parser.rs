@@ -4,7 +4,7 @@ mod control;
 mod directives;
 mod lines;
 mod models;
-mod node_fields;
+pub(crate) mod node_fields;
 mod polynomial;
 mod prepass;
 mod resistors;
@@ -172,6 +172,10 @@ impl<'a> NetlistParser<'a> {
                 if std::ptr::eq(line, &self.logical_lines()?[0]) {
                     message.push_str(node_fields::TITLE_HINT);
                 }
+                return Err(crate::SpicError::Parse(message));
+            }
+            if let Some(control) = node_fields::expression_control(&fields) {
+                let message = node_fields::expression_message(name, control);
                 return Err(crate::SpicError::Parse(message));
             }
             let kind = ComponentKind::from_designator(name);

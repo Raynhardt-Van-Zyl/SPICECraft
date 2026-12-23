@@ -1,5 +1,5 @@
 use super::{ComponentSpec, SubcircuitBodyKind, SubcircuitBodySpec, SubcircuitSpec};
-use crate::{Result, SpicError};
+use crate::{parser::parser::node_fields, Result, SpicError};
 use std::collections::{HashMap, HashSet};
 use std::slice;
 
@@ -201,6 +201,11 @@ impl<'a> SubcircuitLibrary<'a> {
 }
 
 fn validate_fields(element: &SubcircuitBodySpec, element_name: &str) -> Result<()> {
+    let fields: Vec<&str> = element.fields.iter().map(String::as_str).collect();
+    if let Some(control) = node_fields::expression_control(&fields) {
+        let message = node_fields::expression_message(element_name, control);
+        return Err(SpicError::Circuit(message));
+    }
     let expected = element.kind.minimum_fields();
     let actual = element.fields.len();
     if actual < expected {

@@ -15,7 +15,7 @@ fn node_count(fields: &[&str]) -> usize {
         VoltageControlledVoltageSource
         | VoltageControlledCurrentSource
         | VoltageControlledSwitch
-            if NetlistParser::is_polynomial(fields) || has_expression(fields) =>
+            if NetlistParser::is_polynomial(fields) || expression_control(fields).is_some() =>
         {
             2
         }
@@ -34,17 +34,38 @@ fn node_count(fields: &[&str]) -> usize {
     }
 }
 
-/// Some forms have an expression in place of control nodes, for example
-/// `VALUE={V(a,b)}`, `vol='V(a,b)'` or `LAPLACE {V(a,b)} {1/(1+s)}`.
-/// [`NetlistParser::parse_controlled_gain`] refuses them where they are used.
-fn has_expression(fields: &[&str]) -> bool {
-    let mut controls = fields.iter().skip(3).take(2).peekable();
-    controls.peek().is_some_and(|field| !field.starts_with('('))
-        && controls.any(|field| is_expression(field))
+/// Return the control of an E, G or S card that is an expression instead of
+/// two nodes, for example `VALUE={V(a,b)}`, `vol='V(a,b)'`, `LAPLACE {V(a)}`
+/// or `TABLE V(a,b) = (0,0)`. Refuse it only where the card is used, since
+/// libraries often contain such cards in definitions that a deck never calls.
+pub(crate) fn expression_control<'a>(fields: &[&'a str]) -> Option<&'a str> {
+    use ComponentKind::*;
+    let is_expression = |field: &str| {
+        field.starts_with(['{', '\'']) || field.contains('=') && !field.starts_with('(')
+    };
+    let kind = ComponentKind::from_designator(fields[0]);
+    if !matches!(
+        kind,
+        VoltageControlledVoltageSource | VoltageControlledCurrentSource | VoltageControlledSwitch
+    ) || NetlistParser::is_polynomial(fields)
+    {
+        return None;
+    }
+    let controls = fields.get(3..)?;
+    let first = *controls.first()?;
+    if is_expression(first) {
+        return Some(first);
+    }
+    if is_grouped(first) {
+        return None;
+    }
+    let equals = |index: usize| controls.get(index).is_some_and(|f| f.starts_with('='));
+    let second = controls.get(1).copied().filter(|f| is_expression(f));
+    second.or(equals(2).then_some(first))
 }
 
-pub(super) fn is_expression(field: &str) -> bool {
-    field.contains(['=', '{', '\''])
+pub(crate) fn expression_message(owner: &str, control: &str) -> String {
+    format!("unsupported expression '{control}' on '{owner}', use a linear B source")
 }
 
 fn port_count(fields: &[&str]) -> usize {
