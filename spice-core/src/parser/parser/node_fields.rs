@@ -53,11 +53,13 @@ pub(super) fn is_parameter(field: &str) -> bool {
 /// Names such as `net(1)` and `Net-(D1-Pad1)` are common in exported decks.
 fn is_grouped(field: &str) -> bool {
     let mut depth = 0;
-    let closes_early = field.chars().any(|c| {
+    for c in field.chars() {
         depth += i32::from(c == '(') - i32::from(c == ')');
-        depth < 0
-    });
-    field.starts_with('(') || field.contains(',') || closes_early || depth != 0
+        if depth < 0 {
+            return true;
+        }
+    }
+    depth != 0 || field.starts_with('(') || field.contains(',')
 }
 
 /// Return the first grouped node field of a device card.

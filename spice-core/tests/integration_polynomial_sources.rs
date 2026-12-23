@@ -47,6 +47,7 @@ fn each_source_adds_its_constant_and_linear_terms() {
         // Nodes of that name on plain cards, 0 V here.
         ("E1 o 0 a poly (3)\nRP poly 0 1", 6.),
         ("E1 o 0 a poly ((3))\nRP poly 0 1", 6.),
+        ("E1 o 0 a xpoly (3)\nRP xpoly 0 1", 6.),
         ("E1 o 0 a 0 max(3,poly)\n.param poly=1", 6.),
         ("F1 0 o VM {max(3, poly)}\n.param poly=1", 6.),
         // Currents of 2 and 3 mA, into 1 kohm for the current outputs.

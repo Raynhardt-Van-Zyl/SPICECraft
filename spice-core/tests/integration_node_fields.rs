@@ -46,6 +46,7 @@ fn every_device_card_refuses_grouped_nodes() {
         "S1 o 0 @ SX",
         "Q1 s @ QX",
         "Q1 s @ 0 QX",
+        "Q1 s 0 @ QX",
         "M1 s o @ MX",
         "J1 s @ JX",
         "T1 s 0 @ Z0=50 TD=1n",
@@ -60,6 +61,7 @@ fn every_device_card_refuses_grouped_nodes() {
             ("(a o", "(a"),
             ("a o)", "o)"),
             ("a )o(", ")o("),
+            ("a(b o", "a(b"),
             ("(a,o)", "(a,o)"),
             ("a,o", "a,o"),
             ("a, o", "a,"),
@@ -116,6 +118,37 @@ fn balanced_names_and_other_operands_stay_valid() {
             let voltages = DCAnalysis::new().run(session.circuit()).unwrap();
             let actual = voltages[session.circuit().get_node_index(node).unwrap() - 1];
             assert!((actual - expected).abs() < 1e-5, "{actual} {expected}\n{deck}");
+        }
+    }
+}
+
+#[test]
+fn only_nodes_are_checked() {
+    let import = |body: &str| {
+        let deck = format!("* nodes\nV1 a 0 2\n{body}\nR2 o 0 1k\n.op\n.end\n");
+        [
+            SimulationSession::from_netlist_strict(&deck, "nodes.cir"),
+            SimulationSession::from_netlist(&deck),
+        ]
+        .map(|session| session.err().map(|error| error.to_string()))
+    };
+    // Commas in these names or operands do not separate nodes.
+    assert_eq!(
+        import("X1 a o cell,1\n.subckt cell,1 p n\nR1 p n 1k\n.ends"),
+        [None, None]
+    );
+    assert_eq!(import("Q1 a o 0 Q,1\n.model Q,1 NPN"), [None, None]);
+    // These forms are unsupported, but not because of their nodes.
+    for card in [
+        "E1 o 0 VALUE={V(a, 0)}",
+        "G1 o 0 value = {V(a,0)}",
+        "E1 o 0 TABLE {V(a)} = (0,0) (1,1)",
+        "X1 a o cell PARAMS: k={max(1, 2)}\n.subckt cell p n\nR1 p n 1k\n.ends",
+        "X1 a o cell\n.subckt cell p n k={max(1, 2)}\nR1 p n 1k\n.ends",
+    ] {
+        for error in import(card) {
+            let error = error.unwrap_or_else(|| panic!("accepted {card}"));
+            assert!(!error.contains("invalid node"), "{card}: {error}");
         }
     }
 }
