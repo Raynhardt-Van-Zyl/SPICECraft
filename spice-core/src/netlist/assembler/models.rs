@@ -60,11 +60,9 @@ impl<'a> ModelRegistry<'a> {
         (p, n): (usize, usize),
         spec: &ResistorSpec,
     ) -> Result<Resistor> {
-        // Resistor::new preserves the legacy magnitude convention for plain
-        // cards. A temperature model requires a positive nominal resistance.
-        if !spec.value.is_finite() || spec.value <= 0.0 {
+        if !spec.value.is_finite() || spec.value == 0.0 {
             return Err(SpicError::Circuit(format!(
-                "resistor '{name}' requires a finite positive nominal resistance"
+                "resistor '{name}' requires a finite, nonzero nominal resistance"
             )));
         }
         let mut resistor = Resistor::new(name, p, n, spec.value);

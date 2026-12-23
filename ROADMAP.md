@@ -182,9 +182,7 @@ named "Before v0.0.2" hold most of the issues behind it.
 - unknown MOSFET instance options, and thresholds of the opposite sign
 - the number suffixes `mil` and `a`, `-x^2`, which is read as `(-x)^2`, and chains
   such as `2^3^2`
-- a resistor with a negative value
 - a first line that is a title but reads as a component
-- nodes in parentheses, such as `R1 (a o) 1k`
 
 The default mode also misreads a deck that starts with a byte order mark. It must
 report every card and field that it ignores. The release also needs [corrected
