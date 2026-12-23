@@ -1,0 +1,134 @@
+//! Signs and chains around `^`. Expected values come from ordinary algebra and
+//! agree with ngspice 44.2, except for the chain that only compatibility
+//! import accepts.
+use spice_core::{
+    engine::{real_node_value, AnalysisRequest, RunOutput, SimulationSession},
+    Result,
+};
+
+fn value(session: Result<SimulationSession>) -> f64 {
+    let mut session = session.unwrap();
+    let RunOutput::OperatingPoint { voltages, .. } = session.run(AnalysisRequest::Infer).unwrap()
+    else {
+        panic!("expected an operating point");
+    };
+    real_node_value(session.circuit(), &voltages, "a").unwrap()
+}
+
+fn parameter(expression: &str) -> String {
+    format!("* t\n.param x=3 y=2 k={expression}\nV1 a 0 {{k}}\nR1 a 0 1k\n.op\n.end\n")
+}
+
+fn source(expression: &str) -> String {
+    format!("* t\nB1 a 0 V={expression}\nR1 a 0 1k\n.op\n.end\n")
+}
+
+#[test]
+fn a_leading_minus_applies_to_the_whole_power() {
+    for (expression, exact) in [
+        ("-2^2", -4.),
+        ("- 2 ^ 2", -4.),
+        ("-2^2*3", -12.),
+        ("2*(-3^2)", -18.),
+        ("max(-20,-3^2)", -9.),
+        ("-2^-2", -0.25),
+        ("(-2)^2", 4.),
+        ("(-2)^3", -8.),
+        ("2^-2", 0.25),
+        ("1-2^2", -3.),
+        ("2*3^2", 18.),
+        ("-3^2+1", -8.),
+        ("+2^2", 4.),
+        ("1e-1^2", 0.01),
+    ] {
+        for deck in [parameter(&format!("{{{expression}}}")), source(expression)] {
+            for session in [
+                SimulationSession::from_netlist_strict(&deck, "t"),
+                SimulationSession::from_netlist(&deck),
+            ] {
+                let actual = value(session);
+                assert!(
+                    (actual - exact).abs() < 1e-7,
+                    "{expression}: {actual}, expected {exact}"
+                );
+            }
+        }
+    }
+    // Names of parameters behave like numbers.
+    let actual = value(SimulationSession::from_netlist_strict(
+        &parameter("{-x^y}"),
+        "t",
+    ));
+    assert!((actual + 9.).abs() < 1e-7, "{actual}");
+}
+
+#[test]
+fn a_sign_after_an_operator_follows_ngspice() {
+    // ngspice reads the same text in two ways.
+    for (expression, constant, behavioral) in [
+        ("2*-3^2", 18., -18.),
+        ("1+-2^2", 5., -3.),
+        ("1--2^2", -3., 5.),
+    ] {
+        let deck = parameter(&format!("{{{expression}}}"));
+        let actual = value(SimulationSession::from_netlist(&deck));
+        assert!((actual - constant).abs() < 1e-7, "{expression}: {actual}");
+        let error = SimulationSession::from_netlist_strict(&deck, "t.cir")
+            .err()
+            .unwrap();
+        let error = error.to_string();
+        assert!(
+            error.contains("t.cir:2") && error.contains("parentheses"),
+            "{error}"
+        );
+        for session in [
+            SimulationSession::from_netlist_strict(&source(expression), "t"),
+            SimulationSession::from_netlist(&source(expression)),
+        ] {
+            let actual = value(session);
+            assert!((actual - behavioral).abs() < 1e-7, "{expression}: {actual}");
+        }
+    }
+}
+
+#[test]
+fn strict_import_asks_for_brackets_in_a_chain_of_powers() {
+    for expression in [
+        "2^3^2",
+        "2 ^ 3 ^ 2",
+        "2^-1^2",
+        "(1+1)^sqrt(9)^2",
+        "2^(1+2)^2",
+    ] {
+        for deck in [parameter(&format!("{{{expression}}}")), source(expression)] {
+            let error = SimulationSession::from_netlist_strict(&deck, "t.cir")
+                .err()
+                .unwrap();
+            let error = error.to_string();
+            let message = format!("unclear power '{expression}', add parentheses");
+            assert!(
+                error.contains("t.cir:2") && error.contains(&message),
+                "{error}"
+            );
+        }
+    }
+    for (expression, exact) in [("(2^3)^2", 64.), ("2^(3^2)", 512.)] {
+        for deck in [parameter(&format!("{{{expression}}}")), source(expression)] {
+            let actual = value(SimulationSession::from_netlist_strict(&deck, "t"));
+            assert!((actual - exact).abs() < 1e-5, "{expression}: {actual}");
+        }
+    }
+    // Compatibility import keeps the value of earlier versions.
+    let actual = value(SimulationSession::from_netlist(&parameter("{2^3^2}")));
+    assert!((actual - 512.).abs() < 1e-5, "{actual}");
+}
+
+#[test]
+fn titles_may_contain_any_text() {
+    for deck in [
+        "* 2^3^2\nV1 a 0 1\nR1 a 0 1k\n.op\n",
+        ".title 2^3^2\nV1 a 0 1\nR1 a 0 1k\n.op\n",
+    ] {
+        value(SimulationSession::from_netlist_strict(deck, "t"));
+    }
+}

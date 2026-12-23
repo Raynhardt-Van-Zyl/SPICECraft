@@ -14,6 +14,7 @@ and the CLI must emit no CSV. Unlisted forms are unqualified.
 | --- | --- | --- | --- | --- |
 | Operating point and `.END` | Supported | [divider](spice-core/tests/dialect/v1/divider.cir) | — | `Tap` and `tap` share a node. The 6 V divider gives 4 V and ignores a resistor after `.END`. |
 | Global scalar expressions | Supported | [expressions](spice-core/tests/dialect/v1/expressions.cir) | — | A derived `.PARAM` and braced arithmetic give 1.5 mA through 3 kΩ, or 4.5 V. |
+| Powers | Partial | [powers](spice-core/tests/dialect/v1/powers.cir) | [power-chain](spice-core/tests/dialect/v1/power-chain.cir) | `-x^2` means `-(x^2)`, so 25 V − 3² V leaves 16 V. ngspice reads `2^3^2` as 64 and other tools as 512, so it needs parentheses. |
 | Hierarchy | Supported | [hierarchy](spice-core/tests/dialect/v1/hierarchy.cir) | — | A global resistor model gives 4 V at `Xload.Xcell.Tap` through two calls. |
 | Local declarations | Supported | [local-model](spice-core/tests/dialect/v1/local-model.cir) | — | The original divider with its resistor model inside the definition gives 4 V at `Xload.Tap`. |
 | Local model shadowing | Partial | [local-shadow](spice-core/tests/dialect/v1/local-shadow.cir) | [local-wrong-type](spice-core/tests/dialect/v1/local-wrong-type.cir) | At 127 °C the caller, child and sibling use distinct values of `TC1` and give 3, 2 and 4 V. A local resistor model hides a global diode of the same name, so the diode reference fails. |

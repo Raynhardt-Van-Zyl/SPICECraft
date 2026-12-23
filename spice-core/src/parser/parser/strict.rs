@@ -189,6 +189,9 @@ pub(in crate::parser) fn prepare(
             location,
             scope,
         };
+        if name.starts_with('.') && !name.eq_ignore_ascii_case(".TITLE") {
+            card.check_powers()?;
+        }
         if !name.starts_with('.') {
             // The scope is borrowed from the opening .SUBCKT card, so
             // repeated instances share one definition and one name table.
@@ -326,6 +329,7 @@ pub(in crate::parser) fn prepare(
                 card.text.trim()
             )));
         }
+        card.check_powers()?;
         card.validate_device(&kinds, &definitions, &catalog.params, &declared)
             .map_err(|mut error| {
                 if let (Some(scope), SpicError::Parse(message)) = (card.scope, &mut error) {
@@ -428,6 +432,16 @@ fn instance_path(scope: &str, devices: &[(usize, Card<'_>)]) -> Option<String> {
 }
 
 impl Card<'_> {
+    /// ngspice gives a sign after an operator its usual meaning only in a
+    /// behavioral source.
+    fn check_powers(&self) -> Result<()> {
+        let constants = !self.text.trim_start().starts_with(['B', 'b']);
+        crate::expression::unclear_power(self.text, constants).map_or(Ok(()), |power| {
+            let message = format!("unclear power '{power}', add parentheses to show the order");
+            Err(self.field_error(power, message))
+        })
+    }
+
     fn validate_device(
         &self,
         models: &ModelKinds<'_>,

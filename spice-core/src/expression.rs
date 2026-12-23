@@ -303,6 +303,8 @@ pub struct ExpressionParser {
     pos: usize,
     input: Vec<char>,
     behavioral: bool,
+    /// A sign after an operator binds before `^`, as in ngspice parameters.
+    sign_first: bool,
     nesting: usize,
     nodes: usize,
     limit: Option<ExpressionLimit>,
@@ -314,6 +316,7 @@ impl ExpressionParser {
             pos: 0,
             input: expr.chars().collect(),
             behavioral: false,
+            sign_first: true,
             nesting: 0,
             nodes: 0,
             limit: None,
@@ -337,7 +340,7 @@ impl ExpressionParser {
         Some(expression)
     }
 
-    fn nested(&mut self, parse: fn(&mut Self) -> Option<Expr>) -> Option<Expr> {
+    fn nested(&mut self, parse: impl FnOnce(&mut Self) -> Option<Expr>) -> Option<Expr> {
         if self.nesting == MAX_EXPRESSION_DEPTH {
             self.limit = Some(ExpressionLimit::Depth);
             return None;
@@ -379,20 +382,20 @@ impl ExpressionParser {
     }
 
     fn parse_additive(&mut self) -> Option<Expr> {
-        let mut left = self.parse_multiplicative()?;
+        let mut left = self.parse_multiplicative(true)?;
 
         loop {
             self.skip_whitespace();
             match self.peek() {
                 Some('+') => {
                     self.advance();
-                    let right = self.parse_multiplicative()?;
+                    let right = self.parse_multiplicative(false)?;
                     self.count_node()?;
                     left = Expr::Add(Box::new(left), Box::new(right));
                 }
                 Some('-') => {
                     self.advance();
-                    let right = self.parse_multiplicative()?;
+                    let right = self.parse_multiplicative(false)?;
                     self.count_node()?;
                     left = Expr::Sub(Box::new(left), Box::new(right));
                 }
@@ -403,21 +406,22 @@ impl ExpressionParser {
         Some(left)
     }
 
-    fn parse_multiplicative(&mut self) -> Option<Expr> {
-        let mut left = self.parse_power()?;
+    /// `leading` marks the first term of an expression or of a bracket.
+    fn parse_multiplicative(&mut self, leading: bool) -> Option<Expr> {
+        let mut left = self.parse_power(leading)?;
 
         loop {
             self.skip_whitespace();
             match self.peek() {
                 Some('*') => {
                     self.advance();
-                    let right = self.parse_power()?;
+                    let right = self.parse_power(false)?;
                     self.count_node()?;
                     left = Expr::Mul(Box::new(left), Box::new(right));
                 }
                 Some('/') => {
                     self.advance();
-                    let right = self.parse_power()?;
+                    let right = self.parse_power(false)?;
                     self.count_node()?;
                     left = Expr::Div(Box::new(left), Box::new(right));
                 }
@@ -428,14 +432,32 @@ impl ExpressionParser {
         Some(left)
     }
 
-    fn parse_power(&mut self) -> Option<Expr> {
+    /// `-x^2` is `-(x^2)`. After an operator, as in `2*-3^2`, ngspice agrees in
+    /// a behavioral source but reads `(-3)^2` in a parameter expression.
+    fn parse_power(&mut self, leading: bool) -> Option<Expr> {
+        self.skip_whitespace();
+        if leading || !self.sign_first {
+            match self.peek() {
+                Some('-') => {
+                    self.advance();
+                    self.count_node()?;
+                    let operand = self.nested(|parser| parser.parse_power(leading))?;
+                    return Some(Expr::Neg(Box::new(operand)));
+                }
+                Some('+') => {
+                    self.advance();
+                    return self.nested(|parser| parser.parse_power(leading));
+                }
+                _ => {}
+            }
+        }
         let left = self.parse_unary()?;
 
         self.skip_whitespace();
         if self.peek() == Some('^') {
             self.advance();
             self.count_node()?;
-            let right = self.nested(Self::parse_power)?;
+            let right = self.nested(|parser| parser.parse_power(false))?;
             return Some(Expr::Pow(Box::new(left), Box::new(right)));
         }
 
@@ -649,8 +671,18 @@ pub fn parse_behavioral_expr(s: &str) -> Option<Expr> {
 }
 
 pub(crate) fn parse_behavioral_checked(s: &str) -> Result<Option<Expr>, ExpressionLimit> {
+    parse_checked(s, false)
+}
+
+/// Read a complete expression of numbers and parameters.
+pub(crate) fn parse_constant_checked(s: &str) -> Result<Option<Expr>, ExpressionLimit> {
+    parse_checked(s, true)
+}
+
+fn parse_checked(s: &str, sign_first: bool) -> Result<Option<Expr>, ExpressionLimit> {
     let mut parser = ExpressionParser::new(s);
     parser.behavioral = true;
+    parser.sign_first = sign_first;
     let expression = parser.parse();
     if let Some(limit) = parser.limit {
         return Err(limit);
@@ -666,6 +698,62 @@ pub fn parse_parameter_value(s: &str) -> Option<f64> {
     } else {
         s.parse::<f64>().ok()
     }
+}
+
+/// Find a power that ngspice 44.2 reads in another way. This is a chain such
+/// as `2^3^2`, and with `sign_first` also a sign between an operator and the
+/// base, as in `2*-3^2`.
+pub(crate) fn unclear_power(text: &str, sign_first: bool) -> Option<&str> {
+    let bytes = text.as_bytes();
+    let blank = |b: &u8| b.is_ascii_whitespace();
+    let sign = |b: &u8| matches!(b, b'-' | b'+');
+    let mut first = 0;
+    for (index, _) in text.match_indices('^') {
+        let base = operand_start(bytes, index);
+        let mut before = bytes[..base].iter().rev().filter(|b| !blank(b)).peekable();
+        let mut signs = 0;
+        while before.next_if(|b| sign(b)).is_some() {
+            signs += 1;
+        }
+        let chained = before.peek() == Some(&&b'^');
+        // One sign after an operand subtracts or adds.
+        let after_operator = match before.peek() {
+            Some(b'*' | b'/') => signs > 0,
+            Some(&&b) if in_word(b) || matches!(b, b')' | b'}') => signs > 1,
+            _ => false,
+        };
+        if !chained {
+            first = base;
+        }
+        if chained || (sign_first && after_operator) {
+            let exponent = &text[index + 1..];
+            let word = exponent.trim_start_matches(|c: char| c.is_whitespace() || "+-".contains(c));
+            let length = word.bytes().take_while(|&b| in_word(b)).count();
+            return Some(&text[first..text.len() - word.len() + length]);
+        }
+    }
+    None
+}
+
+fn in_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.')
+}
+
+/// Start of the name, number, call or group that ends before `end`.
+fn operand_start(bytes: &[u8], end: usize) -> usize {
+    let blanks = bytes[..end].iter().rev();
+    let mut start = end - blanks.take_while(|b| b.is_ascii_whitespace()).count();
+    let mut depth = 0;
+    while start > 0 {
+        match bytes[start - 1] {
+            b')' | b'}' => depth += 1,
+            b'(' | b'{' if depth > 0 => depth -= 1,
+            byte if depth > 0 || in_word(byte) => {}
+            _ => break,
+        }
+        start -= 1;
+    }
+    start
 }
 
 pub fn evaluate_with_params(s: &str, params: &HashMap<String, f64>) -> Option<f64> {
