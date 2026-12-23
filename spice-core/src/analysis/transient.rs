@@ -683,7 +683,9 @@ impl TransientAnalysis {
         // A very fast mode settles during the first one, which leaves its
         // impulse in the rates of that step.
         const CORNER_STEPS: usize = 2;
+        const CORNER_FRACTION: f64 = 0.1;
         let mut corner = 0;
+        let mut after_corner = None;
         while t < self.stop_time {
             if counts.accepted >= MAX_STEPS {
                 return Err(SpicError::Analysis(format!(
@@ -705,6 +707,19 @@ impl TransientAnalysis {
             step_limit = step_limit.min(state.integration.initial_discharge_step());
             dt = dt.min(clamp_step(step_limit.max(t.next_up() - t)));
             let event = events.breakpoints.next_breakpoint(t);
+            // The sample at a corner has the currents of its left side. Follow
+            // it closely, so that an integral over the samples loses little of
+            // the jump. Keep fixed grids. Points about one step apart describe
+            // a smooth waveform, where the jumps are small and cancel.
+            if corner > CORNER_STEPS && retries == 0 {
+                let segment = event.unwrap_or(self.stop_time) - t;
+                if controller.grow_factor > 1.0 && segment > 2.0 * dt {
+                    after_corner = Some(dt);
+                    dt = clamp_step((dt * CORNER_FRACTION).max(t.next_up() - t));
+                } else {
+                    corner = CORNER_STEPS;
+                }
+            }
             let jump = events.jumps.next_breakpoint(t);
             let mut boundary = event.unwrap_or(self.stop_time);
             if jump == Some(boundary) {
@@ -880,11 +895,19 @@ impl TransientAnalysis {
                     } else {
                         clamp_step(suggested)
                     };
+                    // The short step after a corner is no reason to grow back
+                    // slowly. It must not hide a failed or a passive step.
+                    if let Some(step) = after_corner.take() {
+                        if retries == 0 && restart.is_none() && passive.is_none() {
+                            dt = dt.max(clamp_step(step));
+                        }
+                    }
                     // Step growth on a flat plateau says nothing about the
                     // slope on the other side of a source corner. Resume at
                     // most at the initial step without growing a shorter retry.
                     corner = if events.reactive && event == Some(t_next) {
-                        CORNER_STEPS
+                        // One more for the short step.
+                        CORNER_STEPS + 1
                     } else {
                         corner.saturating_sub(1)
                     };

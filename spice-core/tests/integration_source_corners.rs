@@ -145,11 +145,28 @@ fn a_fast_time_constant_settles_after_a_corner() {
             for corner in [20e-6, 60e-6, 100e-6, 140e-6] {
                 let after: Vec<_> = samples.iter().filter(|s| s.time > corner).collect();
                 for (n, s) in after.iter().take(8).enumerate() {
-                    let exact = -1e-6 * slope(&points, s.time);
+                    // The current settles with the time constant of 1 ns.
+                    let old = slope(&points, corner);
+                    let new = slope(&points, s.time);
+                    let decay = (-(s.time - corner) / 1e-9).exp();
+                    let exact = -1e-6 * (new + (old - new) * decay);
                     let error = (s.current - exact).abs();
                     // The current changes by 25 mA at the largest corner. The
-                    // first sample may keep a few percent of that.
-                    let limit = if n == 0 { 2e-3 } else { 1e-4 };
+                    // first sample may keep a few percent of that. Steps of
+                    // a few time constants then follow the decay less closely.
+                    let limit = match s.time - corner {
+                        // One Euler step of a time constant leaves 1/2
+                        // instead of 1/e, and the next a part of that.
+                        delay
+                            if (n < 2 || delay < 20e-9)
+                                && method == IntegrationMethod::BackwardEuler =>
+                        {
+                            6e-3
+                        }
+                        _ if n == 0 => 2e-3,
+                        delay if delay < 20e-9 => 5e-4,
+                        _ => 1e-4,
+                    };
                     assert!(
                         error < limit,
                         "{method:?} {max_step:?}: {error} A, step {n} after {corner} s"
@@ -235,6 +252,89 @@ fn a_failed_estimate_leaves_the_corner_with_an_euler_step() {
         let error = (s.current + s.voltage / 1e3).abs();
         assert!(error < 1e-9, "{error} A at {} s", s.time);
     }
+}
+
+/// The sample at a corner keeps the current of the left side, so a straight
+/// line to the next sample loses half of that step.
+#[test]
+fn the_samples_of_one_edge_hold_its_charge() {
+    for (deck, node, exact) in [
+        (
+            "V1 a 0 PULSE(0 5 1u 100n 100n 1u 9u)\nC1 a 0 1n\n",
+            "a",
+            -5e-9,
+        ),
+        ("V1 a 0 PWL(0 0 1u 0 2u 1)\nC1 a 0 1n\n", "a", -1e-9),
+        // The flux of a coil, read as the voltage of its node.
+        ("I1 0 b PWL(0 0 1u 0 1.1u 1)\nL1 b 0 1u\n", "b", 1e-6),
+    ] {
+        let circuit = parse_netlist(deck).unwrap();
+        for (method, max_step) in METHODS
+            .into_iter()
+            .flat_map(|method| [None, Some(0.1e-6), Some(1e-9)].map(|max| (method, max)))
+        {
+            let (samples, _) = run(&circuit, node, [0.1e-6, 2e-6], max_step, method);
+            let value = |s: &Sample| if node == "b" { s.voltage } else { s.current };
+            let area: f64 = samples
+                .windows(2)
+                .map(|w| 0.5 * (value(&w[0]) + value(&w[1])) * (w[1].time - w[0].time))
+                .sum();
+            assert!(
+                (area / exact - 1.).abs() < 2e-3,
+                "{method:?} {max_step:?}: {area:e}, expected {exact:e}\n{deck}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_fixed_grid_gets_no_step_of_another_length() {
+    let circuit = parse_netlist("V1 a 0 PWL(0 0 1 0 3 1)\nC1 a 0 1\n").unwrap();
+    let mut analysis = TransientAnalysis::new(4., 0.125);
+    analysis.timestep_controller.grow_factor = 1.;
+    analysis.timestep_controller.min_timestep = 0.125;
+    let trace = analysis.run(&circuit).unwrap();
+    assert_eq!(trace.time_points.len(), 33);
+    analysis.timestep_controller.min_timestep = 1e-6;
+    let trace = analysis.run(&circuit).unwrap();
+    let steps: Vec<_> = trace.time_points.windows(2).map(|w| w[1] - w[0]).collect();
+    // The step at the start of the ramp comes from its limit per step.
+    let at = trace.time_points.iter().position(|t| *t == 1.).unwrap();
+    assert!(steps[at] >= steps[at + 1], "{:?}", &steps[at..at + 5]);
+}
+
+#[test]
+fn each_corner_counts_its_private_solves() {
+    for (points, solves) in [
+        // Two solves on the short step and on two more.
+        ("0 0 1u 0 2u 1", 6),
+        // The step after a jump is an Euler step without an estimate.
+        ("0 0 1u 0 1u 1 2u 1", 4),
+        ("0 0 2u 1", 0),
+    ] {
+        let circuit = parse_netlist(&format!("V1 a 0 PWL({points})\nC1 a 0 1n\n")).unwrap();
+        let (_, counts) = run(&circuit, "a", [0.1e-6, 2e-6], None, METHODS[0]);
+        assert_eq!(counts.corner_solves, solves, "{points}");
+    }
+}
+
+/// One short step per corner must not hold back those that follow.
+#[test]
+fn many_corners_cost_few_more_steps() {
+    const KNOTS: usize = 100;
+    let points: String = (0..KNOTS)
+        .map(|i| format!("{i}u {} ", (i * i % 7) as f64 / 70.))
+        .collect();
+    let circuit = parse_netlist(&format!("V1 a 0 PWL({points})\nR1 a b 1k\nC1 b 0 1n\n")).unwrap();
+    let (_, counts) = run(
+        &circuit,
+        "b",
+        [1e-6, KNOTS as f64 * 1e-6],
+        None,
+        IntegrationMethod::Trapezoidal,
+    );
+    // The ramps alone take about 145 steps each.
+    assert!(counts.accepted < 160 * KNOTS, "{counts:?}");
 }
 
 #[test]

@@ -1286,16 +1286,23 @@ corner](spice-core/tests/integration_source_corners.rs) the solver therefore
 estimates the new currents and voltages. It takes two private Euler steps, over
 half of the next step and over all of it, and extrapolates them back to the
 corner. These two steps use the trapezoidal formula, also in a Gear run, because
-BDF2 would mix the slopes on both sides. If an estimate fails, the step uses
-backward Euler. `corner_solves` in the [step
+BDF2 would mix the slopes on both sides. If an estimate fails, or right after a
+jump, the step uses backward Euler. `corner_solves` in the [step
 statistics](#transient-step-statistics) counts the private solves. Backward
 Euler runs need none.
 
-The sample at a corner still shows the current of the ramp that ends there. If
-the circuit has a time constant far below the step, the first sample after a
-corner can differ from the settled value by several percent of the change. A `PWL` source with a point at
-nearly every step has a corner there each time, which can more than double the
-run time.
+The sample at a corner still shows the current of the ramp that ends there, so an
+integral over the samples loses half of the step that follows. After each corner the
+solver therefore inserts a step of a tenth of the usual length. The charge of a 100 ns
+edge into a capacitor, read with `.MEAS INTEG`, is then about 0.1% low. Fixed grids get
+no such step, nor do the points of a `PWL` source about one step apart. The error can be
+ten times larger there.
+
+If the circuit has a time constant far below the step, the first sample after a
+corner can differ from the settled value by several percent of the change. The
+estimates also damp fast oscillations that the source does not drive, but only at
+corners. A `PWL` source with a point at nearly every step has a corner there each
+time, which can make the run up to about four times slower.
 
 At an [ideal pulse edge](spice-core/tests/integration_transient_jumps.rs),
 the sample at the edge carries the new drive. Circuits with energy storage
