@@ -11,6 +11,8 @@ mod mos_body;
 mod polynomial;
 #[path = "ngspice_reference/sens_outputs.rs"]
 mod sens_outputs;
+#[path = "ngspice_reference/subcircuit_parameters.rs"]
+mod subcircuit_parameters;
 #[path = "ngspice_reference/switches.rs"]
 mod switches;
 #[path = "ngspice_reference/tf_current.rs"]

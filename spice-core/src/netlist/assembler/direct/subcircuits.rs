@@ -5,7 +5,7 @@ use crate::{
         Circuit,
     },
     netlist::{
-        subcircuit::{InstanceScope, ScopeNames, SubcircuitLibrary},
+        subcircuit::{parameters::Scope, InstanceScope, ScopeNames, SubcircuitLibrary},
         ComponentSpec, SubcircuitBodyKind, SubcircuitBodySpec,
     },
     parser::{parser::types::SourceSpec, NetlistParser},
@@ -18,21 +18,29 @@ pub(super) fn assemble_typed_subcircuit_instance(
     subcircuit_library: &SubcircuitLibrary<'_>,
     globals: &ModelRegistry<'_>,
     locals: &HashMap<&str, ModelRegistry<'_>>,
-    params: &HashMap<String, f64>,
+    parameters: &mut Scope,
     circuit: &mut Circuit,
     names: &mut ScopeNames,
 ) -> Result<()> {
-    subcircuit_library.expand_instance(component, names, |scope, element| {
-        let model_registry = locals
-            .get(scope.definition.name.as_str())
-            .unwrap_or(globals);
-        SubcircuitAssembler {
-            model_registry,
-            params,
-            circuit,
-        }
-        .add_element(scope, element)
-    })
+    subcircuit_library.expand_instance(
+        component,
+        parameters,
+        names,
+        |scope, parameters, element| {
+            let models = scope.models.clone();
+            let instance = models.as_ref().map(|models| globals.with_locals(models));
+            let model_registry = instance
+                .as_ref()
+                .or_else(|| locals.get(scope.definition.name.as_str()))
+                .unwrap_or(globals);
+            SubcircuitAssembler {
+                model_registry,
+                params: parameters.values(),
+                circuit,
+            }
+            .add_element(scope, element)
+        },
+    )
 }
 
 struct SubcircuitAssembler<'a, 'document> {

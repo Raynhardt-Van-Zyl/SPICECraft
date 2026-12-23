@@ -229,24 +229,24 @@ fn local_model_diagnostics_preserve_scope_and_physical_line() {
 }
 
 #[test]
-fn local_model_support_does_not_enable_parameterized_or_nested_definitions() {
-    for directive in [".param k=1", ".subckt Child p"] {
+fn definitions_cannot_nest_and_calls_need_declared_parameters() {
+    rejected(
+        ".subckt A p\n.subckt Child p\n.ends",
+        2,
+        &[".SUBCKT A", "unsupported"],
+    );
+    for field in ["k", "params:k", "k="] {
         rejected(
-            &format!(".subckt A p\n{directive}\n.ends"),
+            &format!(".subckt A p\n+ PARAMS: {field}\n.ends"),
             2,
-            &[".SUBCKT A", "unsupported"],
+            &["parameter", "k"],
         );
     }
-    for field in ["PaRaMs:", "k=1", "params:k=1"] {
-        rejected(
-            &format!(".subckt A p\n+ {field}\n.ends"),
-            2,
-            &[".SUBCKT A", field],
-        );
+    for field in ["k=1", "params:k=1"] {
         rejected(
             &format!("X1 x A\n+ {field}\n.subckt A p\n.ends"),
             2,
-            &["X1", "override", field],
+            &["'A' has no parameter 'k'"],
         );
     }
 }

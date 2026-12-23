@@ -145,12 +145,13 @@ fn only_nodes_are_checked() {
         import("X1 a o cell,1\n.subckt cell,1 p n\nR1 p n 1k\n.ends"),
         [None, None]
     );
+    assert_eq!(
+        import("X1 a o cell\n.subckt cell p n k={max(1, 2)}\nR1 p n 1k\n.ends"),
+        [None, None]
+    );
     assert_eq!(import("Q1 a o 0 Q,1\n.model Q,1 NPN"), [None, None]);
-    // Parameters are unsupported, but not because of the comma.
-    for card in [
-        "X1 a o cell PARAMS: k={max(1, 2)}\n.subckt cell p n\nR1 p n 1k\n.ends",
-        "X1 a o cell\n.subckt cell p n k={max(1, 2)}\nR1 p n 1k\n.ends",
-    ] {
+    // The definition has no parameter k. The comma is not the reason.
+    for card in ["X1 a o cell PARAMS: k={max(1, 2)}\n.subckt cell p n\nR1 p n 1k\n.ends"] {
         for error in import(card) {
             let error = error.unwrap_or_else(|| panic!("accepted {card}"));
             assert!(!error.contains("invalid node"), "{card}: {error}");

@@ -346,8 +346,8 @@ fn definitions_and_the_deck_end_stay_within_one_source() {
         ),
         (
             ".subckt s a\n.inc p\n.ends",
-            ".param x=1",
-            "p:1: .SUBCKT s: unsupported directive '.param' inside a subcircuit (included from bench.cir:2)",
+            ".temp 30",
+            "p:1: .SUBCKT s: unsupported directive '.temp' inside a subcircuit (included from bench.cir:2)",
         ),
         (
             ".inc p",

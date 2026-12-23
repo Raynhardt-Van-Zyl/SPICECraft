@@ -96,7 +96,7 @@ impl<'a> super::NetlistParser<'a> {
             .ok_or_else(|| "expected a finite scalar or parameter expression".into())
     }
 
-    pub(super) fn scalar_value(
+    pub(crate) fn scalar_value(
         operand: &str,
         params: &HashMap<String, f64>,
     ) -> std::result::Result<f64, String> {
@@ -240,30 +240,46 @@ impl<'a> super::NetlistParser<'a> {
         })
     }
 
+    /// Split `NAME=value` assignments at the names. `label` describes them
+    /// in errors. Stop after the first error.
+    pub(crate) fn assignments<'s>(
+        text: &'s str,
+        label: &'s str,
+    ) -> impl Iterator<Item = std::result::Result<(&'s str, &'s str), String>> {
+        let mut remaining = text.trim();
+        std::iter::from_fn(move || {
+            if remaining.is_empty() {
+                return None;
+            }
+            let Some((key, operand, rest)) = split_assignment(remaining) else {
+                let found = std::mem::take(&mut remaining);
+                return Some(Err(format!("expected {label} assignment, found '{found}'")));
+            };
+            remaining = rest;
+            if key.is_empty() || key.contains(char::is_whitespace) {
+                remaining = "";
+                return Some(Err(format!("invalid {label} name '{key}'")));
+            }
+            Some(Ok((key, operand)))
+        })
+    }
+
     pub(super) fn parse_param_line(
         line: &str,
         params: &mut HashMap<String, f64>,
     ) -> crate::Result<Vec<String>> {
         let statement = line.split_once(';').map_or(line, |(line, _)| line);
-        let mut remaining = statement
+        let operands = statement
             .split_once(char::is_whitespace)
-            .map_or("", |(_, rest)| rest.trim());
+            .map_or("", |(_, rest)| rest);
         let mut declarations = Vec::new();
-        while !remaining.is_empty() {
-            let (key, operand, rest) = split_assignment(remaining).ok_or_else(|| {
-                crate::SpicError::Parse(format!("expected .PARAM assignment, found '{remaining}'"))
-            })?;
-            if key.is_empty() || key.contains(char::is_whitespace) {
-                return Err(crate::SpicError::Parse(format!(
-                    "invalid .PARAM name '{key}'"
-                )));
-            }
+        for assignment in Self::assignments(operands, ".PARAM") {
+            let (key, operand) = assignment.map_err(crate::SpicError::Parse)?;
             let value = Self::scalar_value(operand, params).map_err(|error| {
                 crate::SpicError::Parse(format!("invalid .PARAM {key}='{operand}': {error}"))
             })?;
             params.insert(key.to_uppercase(), value);
             declarations.push(format!("{key}={operand}"));
-            remaining = rest;
         }
         Ok(declarations)
     }

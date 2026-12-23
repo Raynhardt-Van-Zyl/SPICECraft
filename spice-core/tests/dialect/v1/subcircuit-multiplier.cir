@@ -1,0 +1,9 @@
+* ngspice would connect two cells in parallel
+V1 in 0 4
+X1 in 0 load M=2
+.subckt load p n r=1k
+R1 p n {r}
+.ends
+.op
+.end
+* REJECT 3 load parameter 'M'

@@ -1,9 +1,9 @@
 use crate::{
-    expression::{EvalContext, Expr},
+    expression::{affine::uses_parameter, EvalContext, Expr},
     netlist::{ComponentPayload, ModelSpec},
     Result, SpicError,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 // Preserve the failing fragment as a slice of the joined card. Strict input
 // can map it back to the physical source even for repeated model assignments.
@@ -152,22 +152,30 @@ impl<'a> super::NetlistParser<'a> {
     }
 
     pub(super) fn parse_models<'line>(
-        lines: impl ExactSizeIterator<Item = &'line str>,
-        params: &HashMap<String, f64>,
+        // Each card, true for one in a definition.
+        lines: impl ExactSizeIterator<Item = (&'line str, bool)>,
+        context: &EvalContext,
+        // Names that a definition declares. Each instance binds the values
+        // of its local models that use them, so leave those out here.
+        declared: &HashSet<String>,
         mut review: impl FnMut(usize, ModelResult<'_>) -> Result<ModelSpec>,
     ) -> Result<Vec<ModelSpec>> {
         if lines.len() == 0 {
             return Ok(Vec::new());
         }
-        let context = EvalContext {
-            params: params.clone(),
-            ..EvalContext::default()
-        };
         lines
-            .map(|line| {
+            .map(|(line, local)| {
                 let (name, kind, mut rest) = model_fields(line).map_err(|e| (line, e))?;
-                let parameters = model_parameters(name, kind, &mut rest, &context, |_, v| v)
-                    .map_err(|e| (rest, e))?;
+                let parameters = model_parameters(name, kind, &mut rest, |e| {
+                    if local && uses_parameter(&e, declared) {
+                        return Ok(None);
+                    }
+                    e.evaluate_constant(context).map(Some)
+                })
+                .map_err(|e| (rest, e))?
+                .into_iter()
+                .filter_map(|(key, value)| Some((key, value?)))
+                .collect();
                 Ok(ModelSpec {
                     name: name.to_string(),
                     kind: kind.to_string(),
@@ -187,7 +195,22 @@ impl<'a> super::NetlistParser<'a> {
         context: &EvalContext,
     ) -> Result<HashMap<String, Expr>> {
         let (name, kind, mut rest) = model_fields(line)?;
-        model_parameters(name, kind, &mut rest, context, |expression, _| expression)
+        model_parameters(name, kind, &mut rest, |expression| {
+            expression.evaluate_constant(context)?;
+            Ok(expression)
+        })
+    }
+
+    /// Keep only the assignments that refer to a parameter.
+    pub(crate) fn parameterized_model(line: &str) -> Result<Vec<(String, Expr)>> {
+        let (name, kind, mut rest) = model_fields(line)?;
+        let constant = EvalContext::default();
+        let mut expressions: Vec<_> = model_parameters(name, kind, &mut rest, Ok)?
+            .into_iter()
+            .filter(|(_, expression)| expression.evaluate_constant(&constant).is_err())
+            .collect();
+        expressions.sort_by(|(a, _), (b, _)| a.cmp(b));
+        Ok(expressions)
     }
 }
 
@@ -292,8 +315,7 @@ fn model_parameters<T>(
     name: &str,
     kind: &str,
     assignments: &mut &str,
-    context: &EvalContext,
-    retain: impl Fn(Expr, f64) -> T,
+    retain: impl Fn(Expr) -> std::result::Result<T, String>,
 ) -> Result<HashMap<String, T>> {
     let mut parameters = HashMap::new();
     let bjt = kind.eq_ignore_ascii_case("NPN") || kind.eq_ignore_ascii_case("PNP");
@@ -320,7 +342,7 @@ fn model_parameters<T>(
             ))
         };
         let expression = super::NetlistParser::constant_expression(operand).map_err(invalid)?;
-        let value = expression.evaluate_constant(context).map_err(invalid)?;
+        let value = retain(expression).map_err(invalid)?;
         let key = key.to_uppercase();
         // Resolve aliases while assignment order is available. Keep the
         // final authored spelling in the typed map.
@@ -336,7 +358,7 @@ fn model_parameters<T>(
         if let Some(other) = other {
             parameters.remove(other);
         }
-        parameters.insert(key, retain(expression, value));
+        parameters.insert(key, value);
         *assignments = remaining;
     }
 

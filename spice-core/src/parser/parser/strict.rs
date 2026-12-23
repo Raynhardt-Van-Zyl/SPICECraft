@@ -5,14 +5,28 @@ mod model_fields;
 
 pub use include::IncludeSources;
 
-use super::{lines, node_fields, ComponentKind, NetlistParser, PreparedNetlist};
-use crate::{Result, SpicError};
+use super::{
+    catalog::strip_params_keyword, lines, node_fields, ComponentKind, NetlistParser,
+    PreparedNetlist,
+};
+use crate::{
+    netlist::subcircuit::{parameters::Scope, ScopeNames, SubcircuitLibrary},
+    netlist::NetlistDocument,
+    Result, SpicError,
+};
 use include::SourceMap;
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 
 // A scope borrows its name from the opening .SUBCKT card. None is global.
 type ModelKinds<'a> = HashMap<Option<&'a str>, HashMap<String, String>>;
+
+struct Declared {
+    line: usize,
+    /// Parameters of the definition, true for those that a call can set.
+    parameters: HashMap<String, bool>,
+}
 
 // Lines of the expanded deck. SourceMap translates them for diagnostics.
 struct Location {
@@ -58,6 +72,38 @@ impl Card<'_> {
             self.location.line_at(offset),
             format_args!("{scope}{message}"),
         )
+    }
+
+    /// Look for a name outside its possible use as a parameter too. That
+    /// only delays a report until an instance is built.
+    fn mentions(&self, names: &HashSet<String>) -> bool {
+        let separator = |c: char| c.is_whitespace() || "{}()'\"=+-*/^,<>!&|?:%~".contains(c);
+        !names.is_empty()
+            && self
+                .text
+                .split(separator)
+                .any(|word| names.contains(&word.to_uppercase()))
+    }
+
+    /// Check the assignments from a field to the end of the card. A value
+    /// may refer to a name that only a caller declares.
+    fn parameters(
+        &self,
+        first: &str,
+        label: &str,
+        mut declare: impl FnMut(&str) -> std::result::Result<(), String>,
+    ) -> Result<()> {
+        let start = self.text.substr_range(first).map_or(0, |range| range.start);
+        let text = strip_params_keyword(&self.text[start..]);
+        for assignment in NetlistParser::assignments(text, label) {
+            let (name, operand) = assignment.map_err(|message| self.at(start, message))?;
+            NetlistParser::constant_expression(operand)
+                .map(|_| ())
+                .map_err(|error| format!("invalid {label} {name}='{operand}': {error}"))
+                .and_then(|()| declare(name))
+                .map_err(|message| self.field_error(name, message))?;
+        }
+        Ok(())
     }
 
     fn model_error(&self, name: &str, key: &str, reason: &str) -> SpicError {
@@ -127,7 +173,7 @@ pub(in crate::parser) fn prepare(
     let lines = parser.logical_lines()?;
     let mut scope = None;
     let mut models = Vec::new();
-    let mut definitions: HashMap<String, usize> = HashMap::new();
+    let mut definitions: HashMap<String, Declared> = HashMap::new();
     let mut devices = Vec::new();
     let mut device_names = HashMap::new();
     for (index, (raw, location)) in lines.iter().zip(&locations).enumerate() {
@@ -166,7 +212,7 @@ pub(in crate::parser) fn prepare(
                         return Err(card.error(format!("mismatched '{text}'")));
                     }
                 }
-                let opened = definitions[&open.to_uppercase()];
+                let opened = definitions[&open.to_uppercase()].line;
                 if !sources.same_source(opened, location.first) {
                     return Err(card.error(format!(
                         "'{name}' cannot close a definition opened {}",
@@ -180,6 +226,12 @@ pub(in crate::parser) fn prepare(
                     return Err(card.error(".MODEL needs a name and device type"));
                 }
                 models.push(card);
+            }
+            ".PARAM" if scope.is_some() => {
+                let owner = scope.map(str::to_uppercase).unwrap_or_default();
+                if let (Some(first), Some(owner)) = (parts.next(), definitions.get_mut(&owner)) {
+                    card.parameters(first, ".PARAM", |name| owner.declare(name, false))?;
+                }
             }
             _ if scope.is_some() => {
                 return Err(card.error(format!(
@@ -195,16 +247,14 @@ pub(in crate::parser) fn prepare(
                     let message = node_fields::grouping_message(&format!(".SUBCKT {sub}"), node);
                     return Err(card.field_error(node, message));
                 }
-                if let Some(field) = fields.iter().find(|f| node_fields::is_parameter(f)) {
-                    return Err(card.field_error(
-                        field,
-                        format!("unsupported parameter '{field}' on .SUBCKT {sub}"),
-                    ));
+                let mut declared = Declared {
+                    line: location.first,
+                    parameters: HashMap::new(),
+                };
+                if let Some(first) = fields.get(NetlistParser::port_count(&fields)) {
+                    card.parameters(first, "parameter", |name| declared.declare(name, true))?;
                 }
-                if definitions
-                    .insert(sub.to_uppercase(), location.first)
-                    .is_some()
-                {
+                if definitions.insert(sub.to_uppercase(), declared).is_some() {
                     return Err(card.error(format!("duplicate .SUBCKT '{sub}'")));
                 }
                 scope = Some(sub);
@@ -227,7 +277,7 @@ pub(in crate::parser) fn prepare(
     }
     if let Some(sub) = scope {
         return Err(sources.error(
-            definitions[&sub.to_uppercase()],
+            definitions[&sub.to_uppercase()].line,
             format_args!(".SUBCKT {sub} missing .ENDS"),
         ));
     }
@@ -247,7 +297,17 @@ pub(in crate::parser) fn prepare(
         if scope.insert(key, model.kind.to_ascii_uppercase()).is_some() {
             return Err(card.error(format!("duplicate .MODEL '{}'", model.name)));
         }
-        if let Err((token, reason)) = model_fields::validate(&model.kind, &model.parameters) {
+        // Values that use a parameter are missing until an instance binds
+        // them. Then check combinations with the values of each call.
+        let complete = NetlistParser::parameterized_model(&model.source_line)?
+            .iter()
+            .all(|(key, _)| model.parameters.contains_key(key));
+        let checked = if complete {
+            model_fields::validate(&model.kind, &model.parameters)
+        } else {
+            model_fields::validate_fields(&model.kind, &model.parameters)
+        };
+        if let Err((token, reason)) = checked {
             return Err(card.model_error(&model.name, &token, &reason));
         }
         Ok(model)
@@ -255,6 +315,10 @@ pub(in crate::parser) fn prepare(
     // Resolve forward references only after all scopes have been collected.
     let (_, body) = parser.title_and_body(&catalog.params)?;
     let start = lines.len() - body.len();
+    let declared: HashSet<_> = definitions
+        .values()
+        .flat_map(|definition| definition.parameters.keys().cloned())
+        .collect();
     for (index, card) in &devices {
         if *index < start {
             return Err(card.error(format!(
@@ -262,7 +326,7 @@ pub(in crate::parser) fn prepare(
                 card.text.trim()
             )));
         }
-        card.validate_device(&kinds, &definitions, &catalog.params)
+        card.validate_device(&kinds, &definitions, &catalog.params, &declared)
             .map_err(|mut error| {
                 if let (Some(scope), SpicError::Parse(message)) = (card.scope, &mut error) {
                     if let Some(path) = instance_path(scope, &devices) {
@@ -273,7 +337,51 @@ pub(in crate::parser) fn prepare(
                 error
             })?;
     }
-    parser.prepare_catalog(catalog)
+    let prepared = parser.prepare_catalog(catalog)?;
+    if !declared.is_empty() {
+        review_instance_models(prepared.document())?;
+    }
+    Ok(prepared)
+}
+
+impl Declared {
+    fn declare(&mut self, name: &str, formal: bool) -> std::result::Result<(), String> {
+        match self.parameters.insert(name.to_uppercase(), formal) {
+            Some(_) => Err(format!("parameter '{name}' is declared twice")),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A call can give a local model values that its defaults do not have.
+fn review_instance_models(document: &NetlistDocument) -> Result<()> {
+    let library = SubcircuitLibrary::from_specs(&document.subcircuits)?;
+    let mut parameters = Scope::new(document.parameters.scalars.clone());
+    let mut names = ScopeNames::default();
+    for component in &document.components {
+        if component.kind != ComponentKind::SubcircuitInstance {
+            continue;
+        }
+        let mut reviewed = None;
+        library.expand_instance(component, &mut parameters, &mut names, |scope, _, _| {
+            let Some(models) = scope.models.clone() else {
+                return Ok(());
+            };
+            if reviewed.replace(Rc::as_ptr(&models)) == Some(Rc::as_ptr(&models)) {
+                return Ok(());
+            }
+            for model in models.iter() {
+                if let Err((_, reason)) = model_fields::validate(&model.kind, &model.parameters) {
+                    return Err(SpicError::Parse(format!(
+                        "model '{}': {reason}",
+                        scope.element_name(&model.name)
+                    )));
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 // Report one concrete path to a failed definition. Only traverse on error,
@@ -284,7 +392,9 @@ fn instance_path(scope: &str, devices: &[(usize, Card<'_>)]) -> Option<String> {
         let mut parts = card.text.split_whitespace();
         let name = parts.next()?;
         if name.starts_with(['X', 'x']) {
-            if let Some(target) = parts.next_back() {
+            let fields: Vec<_> = parts.collect();
+            let operands = &fields[..NetlistParser::port_count(&fields)];
+            if let Some(target) = operands.last() {
                 let parent = card.scope.unwrap_or_default().to_uppercase();
                 children
                     .entry(parent)
@@ -321,8 +431,9 @@ impl Card<'_> {
     fn validate_device(
         &self,
         models: &ModelKinds<'_>,
-        definitions: &HashMap<String, usize>,
+        definitions: &HashMap<String, Declared>,
         params: &HashMap<String, f64>,
+        declared: &HashSet<String>,
     ) -> Result<()> {
         use ComponentKind::*;
         let fields = NetlistParser::split_line(self.text);
@@ -334,6 +445,10 @@ impl Card<'_> {
             return Err(self.field_error(field, message));
         }
         let component = ComponentKind::from_designator(name);
+        // A value may need a parameter of the definition or of its caller.
+        // Then leave the card to the assembly of each instance, which
+        // reports the instance path.
+        let deferred = self.scope.is_some() && self.mentions(declared);
         // A separately defined child never inherits the caller's models.
         // A local declaration hides the global even if its kind is wrong.
         let lookup = |model: &str| {
@@ -342,10 +457,11 @@ impl Card<'_> {
             get(self.scope).or_else(|| get(None)).map(String::as_str)
         };
         if let Some(source) = NetlistParser::polynomial_source(&fields, params) {
-            return source.map(|_| ()).map_err(|error| match error {
-                SpicError::Parse(message) => self.error(message),
-                other => other,
-            });
+            return match source {
+                Err(SpicError::Parse(message)) if !deferred => Err(self.error(message)),
+                Err(error) if !deferred => Err(error),
+                _ => Ok(()),
+            };
         }
         let (index, allowed): (usize, &[&str]) = match component {
             Resistor if fields.len() > 4 => {
@@ -355,11 +471,13 @@ impl Card<'_> {
                 let spec = NetlistParser::parse_resistor(&fields, params, |m| lookup(m).is_some())
                     .or_else(|err| {
                         NetlistParser::parse_resistor(&fields, params, |_| true).map_err(|_| err)
-                    })
-                    .map_err(|err| match err {
-                        SpicError::Parse(message) => self.error(message),
-                        other => other,
-                    })?;
+                    });
+                let spec = match spec {
+                    Ok(spec) => spec,
+                    Err(_) if deferred => return Ok(()),
+                    Err(SpicError::Parse(message)) => return Err(self.error(message)),
+                    Err(other) => return Err(other),
+                };
                 let Some(model) = spec.model else {
                     return Ok(());
                 };
@@ -384,24 +502,32 @@ impl Card<'_> {
             }
             VoltageControlledSwitch => (5, &["SW"]),
             CurrentControlledSwitch => (4, &["CSW"]),
+            LossyTransmissionLine if deferred => return Ok(()),
             LossyTransmissionLine => return self.validate_lossy_line(&fields, params),
             SubcircuitInstance => {
-                if let Some(&field) = fields[1..]
-                    .iter()
-                    .find(|part| node_fields::is_parameter(part))
-                {
-                    return Err(self.field_error(
-                        field,
-                        format!("unsupported parameter override '{field}' on '{name}'"),
-                    ));
-                }
-                let sub = fields.last().unwrap();
-                if !definitions.contains_key(&sub.to_uppercase()) {
+                let (operands, overrides) =
+                    fields[1..].split_at(NetlistParser::port_count(&fields[1..]));
+                let Some(&sub) = operands.last() else {
+                    return Err(self.error(format!("'{name}' has no subcircuit name")));
+                };
+                let Some(definition) = definitions.get(&sub.to_uppercase()) else {
                     return Err(
                         self.error(format!("'{name}' references undefined subcircuit '{sub}'"))
                     );
-                }
-                return Ok(());
+                };
+                let mut set = HashSet::new();
+                return overrides.first().map_or(Ok(()), |first| {
+                    self.parameters(first, "parameter", |key| {
+                        let upper = key.to_uppercase();
+                        if definition.parameters.get(&upper) != Some(&true) {
+                            return Err(format!("subcircuit '{sub}' has no parameter '{key}'"));
+                        }
+                        if !set.insert(upper) {
+                            return Err(format!("parameter '{key}' is set twice on '{name}'"));
+                        }
+                        Ok(())
+                    })
+                });
             }
             Unknown(_) => return Err(self.error(format!("unsupported component '{name}'"))),
             _ => return Ok(()),

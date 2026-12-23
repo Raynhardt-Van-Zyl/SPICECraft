@@ -1,0 +1,14 @@
+* One divider definition with a default and a replaced value
+V1 in 0 4
+X1 in a divider
+X2 in b divider PARAMS: top={3*unit}
+.param unit=1k
+.subckt divider p n PARAMS: top=1k
+.param bottom={unit}
+R1 p n {top}
+R2 n 0 {bottom}
+.ends
+.op
+.end
+* CSV in,a,b
+* CSV 4,2,1

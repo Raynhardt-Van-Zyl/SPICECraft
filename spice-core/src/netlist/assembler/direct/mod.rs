@@ -24,7 +24,7 @@ use crate::{
     circuit::{elements::Resistor, Circuit},
     netlist::{
         parameter_sweep::TrialValues,
-        subcircuit::{ComponentOrigin, ScopeNames, SubcircuitLibrary},
+        subcircuit::{parameters::Scope, ComponentOrigin, ScopeNames, SubcircuitLibrary},
         ComponentKind, ComponentPayload, ComponentSpec, ControlSpec, LossyLineParams,
         NetlistDocument, SubcircuitPassiveKind as PassiveKind, SwitchControlSpec,
     },
@@ -91,6 +91,11 @@ pub(super) fn assemble_typed_document(
         .any(|component| component.kind == ComponentKind::SubcircuitInstance);
     let mut scope_names = ScopeNames::default();
     let params = trial.map_or(&document.parameters.scalars, |values| &values.params);
+    let mut shared_params = Scope::new(if has_instances {
+        params.clone()
+    } else {
+        HashMap::new()
+    });
 
     for (index, component, payload) in components() {
         let first_element = circuit.elements().len();
@@ -372,7 +377,7 @@ pub(super) fn assemble_typed_document(
                     &subcircuit_library,
                     &model_registry,
                     &local_models,
-                    params,
+                    &mut shared_params,
                     &mut circuit,
                     &mut scope_names,
                 )
