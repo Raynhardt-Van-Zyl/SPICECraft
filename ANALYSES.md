@@ -987,7 +987,18 @@ voltage source. Both [real](spice-core/tests/integration_dc_refinement.rs) and
 LU factorization for up to two iterative refinement steps.
 Each solves `A δ = b − Ax` and adds the correction `δ` to the candidate.
 The solver repeats the same checks on all original equations before
-accepting a corrected solution. Nonlinear devices require a successful DC bias.
+accepting a corrected solution.
+
+A diode in deep reverse bias can leave a node with a current near 1e−200 A. No
+relative check of that equation alone can pass, because the solution carries rounding
+noise of other equations. For AC, the solver therefore makes one last check of the
+equations that still fail. Such a residual may not exceed `n ε Σ |a| m`, where n is the
+number of equations, ε is 2.2e−16 and m is the largest voltage or current of the
+solution, whichever the coefficient `a` multiplies. It may also never exceed 1 pA in a
+node equation or 1 pV in a branch equation. A solution that passes the first checks
+is never changed by this.
+
+Nonlinear devices require a successful DC bias.
 The basic MOSFET model includes gate and body transconductance, drain output
 conductance and [gate overlap capacitances](#mosfet-gate-overlap).
 See the [AC tests](spice-core/tests/integration_ac_verification.rs).
