@@ -996,7 +996,8 @@ noise of other equations. For AC, the solver therefore makes one last check of t
 equations that still fail. Such a residual may not exceed `n ε Σ |a| m`, where n is the
 number of equations, ε is 2.2e−16 and m is the largest voltage or current of the
 solution, whichever the coefficient `a` multiplies. It may also never exceed 1 pA in a
-node equation or 1 pV in a branch equation. A solution that passes the first checks
+node equation or 1 pV in a branch equation. An equation with its own AC source gets
+no such allowance. A solution that passes the first checks
 is never changed by this.
 
 Nonlinear devices require a successful DC bias.

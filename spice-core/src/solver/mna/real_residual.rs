@@ -546,7 +546,7 @@ fn ac_row_is_small(row: &[RowResidual; 2]) -> bool {
 /// Elimination loses about n ε of the largest terms that a row can have, so
 /// weigh its coefficients with the largest voltage or current of the whole
 /// solution. The absolute limit keeps a wild solution from raising its own
-/// allowance.
+/// allowance. An equation with its own excitation must still balance that.
 pub(super) fn ac_residual_is_rounding(
     equations: &impl AcSystem,
     solution: &DVector<Complex64>,
@@ -560,17 +560,19 @@ pub(super) fn ac_residual_is_rounding(
     let largest = |values: &[Complex64]| values.iter().map(|v| v.norm()).fold(0.0, f64::max);
     let (voltages, currents) = solution.as_slice().split_at(nodes);
     let scales = [largest(voltages), largest(currents)];
-    let mut terms: Vec<f64> = equations.rhs().iter().map(|b| b.norm()).collect();
+    let mut terms = vec![0.0; rows.len()];
     for (row, column, a) in equations.sparse_entries() {
         terms[row] += a.norm() * scales[usize::from(column >= nodes)];
     }
     let rounding = rows.len() as f64 * f64::EPSILON;
-    rows.iter().zip(terms).all(|(row, terms)| {
-        ac_row_is_small(row) || {
-            let [real, imag] = row;
-            let residual = ac_row_residual(row) * 2f64.powi(real.exponent.max(imag.exponent));
-            residual <= (rounding * terms).min(ABSOLUTE_LIMIT)
-        }
+    let mut rows = rows.iter().zip(terms).zip(equations.rhs());
+    rows.all(|((row, terms), &drive)| {
+        ac_row_is_small(row)
+            || drive == Complex64::ZERO && {
+                let [real, imag] = row;
+                let residual = ac_row_residual(row) * 2f64.powi(real.exponent.max(imag.exponent));
+                residual <= (rounding * terms).min(ABSOLUTE_LIMIT)
+            }
     })
 }
 
@@ -645,6 +647,11 @@ mod tests {
         ] {
             assert!(!accepts(wrong), "{wrong:?}");
         }
+
+        // The same noise must not hide a current source at the clamp.
+        let mut equations = system(1.);
+        equations.rhs[1] = 1e-20.into();
+        assert!(!ac_residual_is_rounding(&equations, &candidate(noisy)));
 
         // A large solution cannot raise its own allowance above 1 pA.
         let equations = system(1e30);
