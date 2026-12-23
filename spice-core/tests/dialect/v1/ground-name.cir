@@ -1,0 +1,12 @@
+* GND is node 0 in any case
+V1 vin GND 12
+X1 vin vout gnd cell
+.subckt cell in out gnd
+R1 in out 10k
+R2 out m 5k
+R3 m Gnd 5k
+.ends
+.op
+.end
+* CSV vin,vout,X1.m
+* CSV 12,6,3

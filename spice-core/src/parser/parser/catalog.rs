@@ -1,5 +1,5 @@
 use super::types::*;
-use super::{ControlBlock, NetlistParser};
+use super::{node_fields::split_ports, ControlBlock, NetlistParser};
 use crate::circuit::is_ground;
 use crate::expression::EvalContext;
 use crate::netlist::{
@@ -249,6 +249,8 @@ impl<'a> NetlistParser<'a> {
                     in_subckt = true;
                     current_subckt_name = parts[1].to_string();
                     let (ports, defaults) = parts[2..].split_at(Self::port_count(&parts[2..]));
+                    // Assembly refuses ports that cannot be split.
+                    let ports = split_ports(ports).unwrap_or_else(|_| ports.to_vec());
                     current_subckt_nodes = ports.iter().map(|s| s.to_string()).collect();
                     subcircuit_lines.clear();
                     if !defaults.is_empty() {

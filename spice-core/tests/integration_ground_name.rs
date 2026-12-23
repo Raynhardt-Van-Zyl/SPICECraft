@@ -73,7 +73,7 @@ fn every_card_and_probe_reads_gnd_as_node_0() {
         "V1 a @ DC 1 AC 1\nR1 a b 1k\nD1 b @ DX\n.model DX D\n.noise V(b,@) V1 dec 2 1k 100k\n"
             .to_string(),
         "V1 a @ DC 0 DISTOF1 1m\nR1 a b 1k\nD1 b @ DX\n.model DX D\n\
-         .disto lin 1 1k 1k\n.print disto V(b,@)\n"
+         .disto lin 2 1k 2k\n.print disto V(b,@)\n"
             .to_string(),
         "I1 @ b 1m AC 1\nR1 b @ 1k\nC1 b @ 1n\n.pz b @ b @ vol pz\n".to_string(),
         // Older decks have a ground placeholder before a JFET model.
@@ -88,7 +88,9 @@ fn every_card_and_probe_reads_gnd_as_node_0() {
             let deck = deck(ground);
             for (session, expected) in both(&deck).into_iter().zip(&expected) {
                 // Only the label of a report repeats the authored name.
-                let actual = report(session, &deck).replace(&format!(",{ground})"), ",0)");
+                let actual = report(session, &deck)
+                    .replace(&format!(",{ground})"), ",0)")
+                    .replace(&format!("\"{ground}\""), "\"0\"");
                 assert_eq!(&actual, expected, "{deck}");
             }
         }
@@ -126,16 +128,19 @@ fn a_pin_named_gnd_is_a_pin() {
         }
     }
     // Otherwise compatibility import keeps the net of the call.
-    for (call, instance) in [
-        ("X1 in out lift amp", "X1"),
-        ("X1 in out lift outer", "X1.X1"),
+    for (call, instance, line) in [
+        ("X1 in out lift amp", "X1", 5),
+        ("X1 (in out lift) amp", "X1", 5),
+        ("X1 in out lift outer", "X1.X1", 11),
     ] {
         let [strict, compatible] = run(call);
         let actual = voltage(&mut compatible.unwrap(), "out");
         assert!((actual - 1.5).abs() < 1e-6, "{call}: {actual}");
         let error = strict.err().unwrap().to_string();
         assert!(
-            error.contains(&format!("'{instance}'")) && error.contains("'lift'"),
+            error.contains(&format!("{FILE}:{line}"))
+                && error.contains(&format!("'{instance}'"))
+                && error.contains("'lift'"),
             "{error}"
         );
     }

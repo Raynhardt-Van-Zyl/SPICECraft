@@ -247,6 +247,12 @@ impl<'a> SubcircuitLibrary<'a> {
 
 fn validate_fields(element: &SubcircuitBodySpec, element_name: &str) -> Result<()> {
     let fields: Vec<&str> = element.fields.iter().map(String::as_str).collect();
+    if let Some(model) = node_fields::joined_model(&fields) {
+        return Err(SpicError::Circuit(node_fields::grouping_message(
+            element_name,
+            model,
+        )));
+    }
     if let Some(control) = node_fields::expression_control(&fields) {
         let message = node_fields::expression_message(element_name, control);
         return Err(SpicError::Circuit(message));

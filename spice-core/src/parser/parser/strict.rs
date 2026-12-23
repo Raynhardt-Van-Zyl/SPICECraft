@@ -244,7 +244,8 @@ pub(in crate::parser) fn prepare(
                     .next()
                     .ok_or_else(|| card.error("missing .SUBCKT name"))?;
                 let fields: Vec<&str> = parts.collect();
-                if let Some(node) = node_fields::grouped_port(&fields) {
+                let count = NetlistParser::port_count(&fields);
+                if let Err(node) = node_fields::split_ports(&fields[..count]) {
                     let message = node_fields::grouping_message(&format!(".SUBCKT {sub}"), node);
                     return Err(card.field_error(node, message));
                 }
@@ -252,7 +253,7 @@ pub(in crate::parser) fn prepare(
                     line: location.first,
                     parameters: HashMap::new(),
                 };
-                if let Some(first) = fields.get(NetlistParser::port_count(&fields)) {
+                if let Some(first) = fields.get(count) {
                     card.parameters(first, "parameter", |name| declared.declare(name, true))?;
                 }
                 if definitions.insert(sub.to_uppercase(), declared).is_some() {
@@ -320,6 +321,7 @@ pub(in crate::parser) fn prepare(
         .values()
         .flat_map(|definition| definition.parameters.keys().cloned())
         .collect();
+    let first = super::first_line(lines);
     for (index, card) in &devices {
         if *index < start {
             return Err(card.error(format!(
@@ -327,19 +329,25 @@ pub(in crate::parser) fn prepare(
                 card.text.trim()
             )));
         }
-        card.validate_device(&kinds, &definitions, &catalog.params, &declared)
-            .map_err(|mut error| {
-                if let (Some(scope), SpicError::Parse(message)) = (card.scope, &mut error) {
-                    if let Some(path) = instance_path(scope, &devices) {
-                        let device = card.text.split_whitespace().next().unwrap_or_default();
-                        message.push_str(&format!(" (instance {path}.{device})"));
-                    }
+        card.validate_device(
+            first == Some(*index),
+            &kinds,
+            &definitions,
+            &catalog.params,
+            &declared,
+        )
+        .map_err(|mut error| {
+            if let (Some(scope), SpicError::Parse(message)) = (card.scope, &mut error) {
+                if let Some(path) = instance_path(scope, &devices) {
+                    let device = card.text.split_whitespace().next().unwrap_or_default();
+                    message.push_str(&format!(" (instance {path}.{device})"));
                 }
-                error
-            })?;
+            }
+            error
+        })?;
     }
     let prepared = parser.prepare_catalog(catalog)?;
-    review_ground_pins(prepared.document())?;
+    review_ground_pins(prepared.document(), &devices)?;
     if !declared.is_empty() {
         review_instance_models(prepared.document())?;
     }
@@ -388,7 +396,7 @@ fn review_instance_models(document: &NetlistDocument) -> Result<()> {
 
 /// A pin called GND means node 0 in ngspice. Accept it only if both readings
 /// agree, so every call has to tie it to ground.
-fn review_ground_pins(document: &NetlistDocument) -> Result<()> {
+fn review_ground_pins(document: &NetlistDocument, devices: &[(usize, Card<'_>)]) -> Result<()> {
     let is_pin = |node: &String| node.eq_ignore_ascii_case("GND");
     let has_pin = |definition: &SubcircuitSpec| definition.external_nodes.iter().any(is_pin);
     if !document.subcircuits.iter().any(has_pin) {
@@ -405,14 +413,40 @@ fn review_ground_pins(document: &NetlistDocument) -> Result<()> {
             let Some(net) = scope.floating_ground() else {
                 return Ok(());
             };
-            Err(SpicError::Parse(format!(
-                "subcircuit instance '{}' connects its pin 'GND' to '{net}', use node 0 or \
-                 rename the pin",
-                scope.element_name("").trim_end_matches('.')
-            )))
+            let path = scope.element_name("");
+            let path = path.trim_end_matches('.');
+            let message = format!(
+                "subcircuit instance '{path}' connects its pin 'GND' to '{net}', use node 0 or \
+                 rename the pin"
+            );
+            Err(match instance_card(path, devices) {
+                Some(card) => card.error(message),
+                None => SpicError::Parse(message),
+            })
         })?;
     }
     Ok(())
+}
+
+/// The call that creates the instance at `path`.
+fn instance_card<'c, 'a>(path: &str, devices: &'c [(usize, Card<'a>)]) -> Option<&'c Card<'a>> {
+    let mut scope = None::<String>;
+    let mut found = None;
+    for name in path.split('.') {
+        let (_, card) = devices.iter().find(|(_, card)| {
+            card.scope.map(str::to_uppercase) == scope
+                && card
+                    .text
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|first| first.eq_ignore_ascii_case(name))
+        })?;
+        let fields = NetlistParser::split_card_before_comment(card.text);
+        let operands = &fields[1..][..NetlistParser::port_count(&fields[1..])];
+        scope = operands.last().map(|target| target.to_uppercase());
+        found = Some(card);
+    }
+    found
 }
 
 // Report one concrete path to a failed definition. Only traverse on error,
@@ -420,17 +454,16 @@ fn review_ground_pins(document: &NetlistDocument) -> Result<()> {
 fn instance_path(scope: &str, devices: &[(usize, Card<'_>)]) -> Option<String> {
     let mut children = HashMap::<_, Vec<_>>::new();
     for (_, card) in devices {
-        let mut parts = card.text.split_whitespace();
-        let name = parts.next()?;
+        let fields = NetlistParser::split_card_before_comment(card.text);
+        let (name, fields) = fields.split_first()?;
         if name.starts_with(['X', 'x']) {
-            let fields: Vec<_> = parts.collect();
-            let operands = &fields[..NetlistParser::port_count(&fields)];
+            let operands = &fields[..NetlistParser::port_count(fields)];
             if let Some(target) = operands.last() {
                 let parent = card.scope.unwrap_or_default().to_uppercase();
                 children
                     .entry(parent)
                     .or_default()
-                    .push((name, target.to_uppercase()));
+                    .push((*name, target.to_uppercase()));
             }
         }
     }
@@ -461,6 +494,7 @@ fn instance_path(scope: &str, devices: &[(usize, Card<'_>)]) -> Option<String> {
 impl Card<'_> {
     fn validate_device(
         &self,
+        first_line: bool,
         models: &ModelKinds<'_>,
         definitions: &HashMap<String, Declared>,
         params: &HashMap<String, f64>,
@@ -468,13 +502,9 @@ impl Card<'_> {
     ) -> Result<()> {
         use ComponentKind::*;
         let fields = NetlistParser::split_line(self.text);
+        let fields = node_fields::device_fields(&fields, self.scope.is_none(), first_line)
+            .map_err(|(field, message)| self.field_error(field, message))?;
         let name = fields[0];
-        if let Some((field, mut message)) = node_fields::refused(&fields, self.scope.is_none()) {
-            if self.location.first == 1 {
-                message.push_str(node_fields::TITLE_HINT);
-            }
-            return Err(self.field_error(field, message));
-        }
         let component = ComponentKind::from_designator(name);
         // A value may need a parameter of the definition or of its caller.
         // Then leave the card to the assembly of each instance, which
