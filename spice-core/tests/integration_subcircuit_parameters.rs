@@ -322,10 +322,11 @@ fn strict_import_checks_a_local_model_with_the_values_of_each_call() {
         )
     };
     assert!(SimulationSession::from_netlist_strict(&deck(&cards("0")), "cell.cir").is_ok());
-    // The models of X3 may take the memory that held those of X2. Repeat the
-    // import, since that happened in one of twenty runs.
-    let deck = deck(&cards("1"));
-    for _ in 0..300 {
+    // The models of X3 may take the memory that held those of X2. Whether they
+    // do depends on the allocator, so vary the size of the deck.
+    for extra in 0..300 {
+        let loads: String = (0..extra).map(|n| format!("R9{n} u 0 1k\n")).collect();
+        let deck = deck(&(loads + &cards("1")));
         let error = SimulationSession::from_netlist_strict(&deck, "cell.cir")
             .err()
             .unwrap()
