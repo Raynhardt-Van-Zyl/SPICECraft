@@ -1,6 +1,6 @@
 //! Signs and chains around `^`. Expected values come from ordinary algebra.
-//! ngspice 44.2 agrees in behavioral sources. Its parameters lose the sign of
-//! `(-2)^3`, and refuse or misread some forms with a sign after an operator.
+//! ngspice 44.2 loses the sign of `(-2)^3`. Its behavioral sources agree in the
+//! other cases. Its parameters refuse or misread some signs after an operator.
 use spice_core::{
     engine::{real_node_value, AnalysisRequest, RunOutput, SimulationSession},
     Result,

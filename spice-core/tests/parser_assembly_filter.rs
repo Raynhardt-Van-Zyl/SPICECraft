@@ -78,6 +78,11 @@ fn a_title_that_starts_with_t_or_o_is_not_a_line() {
         "Tank at 0 and resonance frequency",
         "Operational amplifier with gain of 10",
         "Test circuit for homework problem 3",
+        "TL072 inverting amplifier with gain 10",
+        "TL072 active filter cutoff frequency 1kHz",
+        "TL494 buck converter 12 to 5",
+        "Tuned amplifier with a 50 ohm Z0 match",
+        "T1 a c b d 50",
     ] {
         let deck = format!("{title}\n{rest}");
         let session = SimulationSession::from_netlist(&deck).unwrap();
@@ -94,14 +99,14 @@ fn a_title_that_starts_with_t_or_o_is_not_a_line() {
         "TLINE a 0 b 0 50 1n",
         "TLINE a c b d 50 1n",
         "tline a c b d z0=50 td=1n",
-        "T1 a c b d .5k",
+        "T1 a c b d .5k .1n",
         "TLINE a c b d Z0=50",
         "OLINE a c b d LEN=1",
         "TLINE a c b d TD = 1n",
         "O1 a 0 b 0 LINE",
         "O1 a gnd b gnd LINE",
-        "T1 a c b d {z}",
-        "T1 a c b d 50",
+        "O1 a GND b 0 LINE",
+        "T1 a c b d {z} '2*t'",
     ] {
         let error = SimulationSession::from_netlist(&format!("{card}\n{rest}")).err();
         let error = error.expect(card).to_string();

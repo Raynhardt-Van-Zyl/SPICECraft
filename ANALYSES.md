@@ -1970,8 +1970,8 @@ title. Start any other title with `*` or `.TITLE`, or it can read as a card.
 
 Numbers accept the suffixes `T`, `G`, `Meg`, `k`, `mil`, `m`, `u`, `n`, `p` and `f` in any
 case. [`mil`](spice-core/tests/integration_number_suffixes.rs) is 25.4 µm. ngspice 44.2
-reads it the same way on device and `.MODEL` cards, in B sources and in `VOL=` and `CUR=`
-expressions. In the braces or quotes of other cards, on `.PARAM` cards, and for the parameters
+reads it the same way on device and `.MODEL` cards, in B sources and in `VOL=`, `CUR=` and
+`VALUE=` expressions. In the braces or quotes of other cards, on `.PARAM` cards, and for the parameters
 of `.SUBCKT` and X cards it takes `2mil` as 2e-3. `10milliohm` is 254 µΩ in both.
 Other letters after a number are a unit without effect, so `1kohm` is 1000. ngspice reads the
 suffix `a` as 1e-18, so `5A` is not five ampere there. Strict import refuses it.

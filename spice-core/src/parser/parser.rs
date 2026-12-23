@@ -444,13 +444,13 @@ fn is_line_card(kind: &ComponentKind, fields: &[&str]) -> bool {
             && keys.iter().any(|name| name.eq_ignore_ascii_case(key))
     });
     let starts_a_value = |c: char| c.is_ascii_digit() || ".{'".contains(c);
-    // One number can end a title, like `Operational amplifier with gain of 10`.
-    let is_numbered = fields[0].contains(|c: char| c.is_ascii_digit());
-    let has_values = operands.len() > usize::from(!is_numbered)
+    // One number can end a title, like `TL072 inverting amplifier with gain 10`.
+    // Both kinds of line need two values.
+    let has_values = operands.len() > 1
         && operands
             .iter()
             .all(|field| field.starts_with(starts_a_value));
-    let is_grounded = fields[2] == fields[4] && is_ground(fields[2]);
+    let is_grounded = is_ground(fields[2]) && is_ground(fields[4]);
     has_key || is_grounded || has_values
 }
 
