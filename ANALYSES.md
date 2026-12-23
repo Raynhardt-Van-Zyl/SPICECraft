@@ -1048,9 +1048,10 @@ a source or a linearized device current if that also stays below the limit for t
 residual. The last correction may reach `n ε m`, but at most 1 pV or 1 pA, in voltages
 and currents too small for the 1e−6 test. Residuals and corrections below 1e−30 A or V
 never count here, so smaller results may have no correct digits. AC has no such floor.
-DC and transient solves skip this last check if any voltage or current exceeds 1e6 V or
-A, because rounding could then hide errors elsewhere. `.TF` and `.SENS` use the DC
-rules. So an extremely small voltage can become 0, but one too large for a 64-bit number is
+DC and transient solves skip this last check if any element carries more than 1e6 A,
+because rounding could then hide errors elsewhere. Voltages have no such limit, so a
+high gain on the difference of two voltages above about 1 GV can amplify their
+rounding. `.TF` and `.SENS` use the DC rules. So an extremely small voltage can become 0, but one too large for a 64-bit number is
 an error.
 
 Nonlinear devices require a successful DC bias.

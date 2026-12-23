@@ -150,6 +150,44 @@ fn an_idle_diode_does_not_block_the_bias_of_a_power_mosfet() {
     }
 }
 
+/// The MOSFET at 5 V gate drive with more cards.
+fn beside_the_power_mosfet(cards: &str) -> String {
+    let deck = POWER_MOSFET.replace("VG in 0 0", "VG in 0 5");
+    format!("{deck}{cards}\n")
+}
+
+#[test]
+fn a_node_above_one_megohm_has_a_transfer_function() {
+    // .TF drives 1 A into the output, so v(x) reaches 5 MV.
+    let deck = beside_the_power_mosfet("Rx d x 10meg\nRy x 0 10meg\n.tf v(x) VG");
+    let mut session = SimulationSession::from_netlist(&deck).unwrap();
+    let RunOutput::TransferFunction { result } = session.run(AnalysisRequest::Infer).unwrap()
+    else {
+        panic!("expected a transfer function");
+    };
+    // ngspice 44.2 gives -9.33865e-03 and 5.000000e+06.
+    assert!((result.gain + 9.33865e-3).abs() < 1e-7, "{}", result.gain);
+    assert!((result.output_impedance - 5e6).abs() < 100.);
+}
+
+#[test]
+fn a_huge_current_that_is_no_unknown_prevents_the_rounding_allowance() {
+    // G1 drives its current through R1. At 8e11 A, rounding hides the load of
+    // node 3, and the idle diodes of the MOSFET must not excuse that.
+    let bias = |amperes: f64| {
+        let cards = format!(
+            "V1 1 0 1\nR9 1 0 1k\nG1 3 2 1 0 {amperes:e}\nR1 2 3 {:e}\n\
+             R2 2 1 114.358meg\nR3 3 0 184.063",
+            42487. / amperes
+        );
+        DCAnalysis::new().run(&parse_netlist(&beside_the_power_mosfet(&cards)).unwrap())
+    };
+    let error = bias(8.19728e11).unwrap_err().to_string();
+    assert!(error.contains("residual is too large"), "{error}");
+    // The same voltages at 1 A.
+    assert!(bias(1.).is_ok());
+}
+
 #[test]
 fn a_diode_can_decay_to_zero_volts() {
     // The last voltages before zero are below the normal range.

@@ -570,7 +570,7 @@ pub(super) fn residual_is_rounding(
         Allowance {
             noise: 1.0,
             least: 1e-30,
-            plausible: 1e6,
+            largest_current: 1e6,
         },
         failed,
     )
@@ -603,10 +603,34 @@ pub(super) fn ac_residual_is_rounding(
         Allowance {
             noise: 1e-6,
             least: 0.0,
-            plausible: f64::INFINITY,
+            largest_current: f64::INFINITY,
         },
         failed,
     )
+}
+
+/// Bound the currents that are no unknowns, such as those of resistors, diodes
+/// and G sources. A node equation Σ a v equals v₀ Σ a + Σ a (v − v₀) for its own
+/// voltage v₀. Terms of the second form are currents to ground and between
+/// nodes. Those of the first are also large for a low resistance at a high
+/// voltage without any current.
+fn largest_element_current<T: ComplexField<RealField = f64>>(
+    entries: &[(usize, usize, T)],
+    voltages: &[T],
+) -> f64 {
+    let mut to_ground = vec![T::zero(); voltages.len()];
+    let mut largest = 0f64;
+    for (row, column, a) in entries {
+        if let (Some(own), Some(other)) = (voltages.get(*row), voltages.get(*column)) {
+            to_ground[*row] += a.clone();
+            let current = a.clone() * (other.clone() - own.clone());
+            largest = largest.max(current.modulus());
+        }
+    }
+    let grounded = to_ground.into_iter().zip(voltages);
+    grounded.fold(largest, |largest, (a, own)| {
+        largest.max((a * own.clone()).modulus())
+    })
 }
 
 struct Allowance {
@@ -615,9 +639,10 @@ struct Allowance {
     /// Volts or amperes that never count. When every source falls to zero,
     /// so does the noise, but not what capacitors keep of earlier noise.
     least: f64,
-    /// Largest voltage or current of a solution to excuse. The conductance
-    /// of an ideal diode at 1e12 A hides loads above about 100 ohm.
-    plausible: f64,
+    /// Refuse a solution with a current above this in any element. An ideal
+    /// diode at 1e12 A hides loads above about 100 ohm. Voltages have no limit,
+    /// since `.TF` drives 1 A into the output impedance.
+    largest_current: f64,
 }
 
 /// Decide whether every residual that fails the relative test is rounding
@@ -650,7 +675,13 @@ fn all_rounding<T: ComplexField<RealField = f64>>(
     let largest = |values: &[T]| values.iter().map(size).fold(0.0, f64::max);
     let (voltages, currents) = solution.as_slice().split_at(nodes);
     let scales = [largest(voltages), largest(currents)];
-    if scales.iter().any(|scale| *scale > allowance.plausible) {
+    if scales[1] > allowance.largest_current {
+        return false;
+    }
+    let entries: Vec<_> = entries.collect();
+    if allowance.largest_current.is_finite()
+        && largest_element_current(&entries, voltages) > allowance.largest_current
+    {
         return false;
     }
     let rounding = solution.len() as f64 * f64::EPSILON;
@@ -711,6 +742,17 @@ mod tests {
         let rhs = ac_correction_rhs(&equations, &x).unwrap();
         assert_eq!(rhs[0], Complex64::from(-3e-200 * 1.1e-115));
         assert_eq!(rhs[1], Complex64::from(-1.1));
+    }
+
+    #[test]
+    fn a_real_residual_below_the_normal_range_still_allows_a_correction() {
+        let mut equations = EquationSystem::new(2);
+        for (row, value) in [(0, 3e-200), (1, 1.)] {
+            equations.matrix_entries.insert((row, row), value);
+        }
+        let x = DVector::from_row_slice(&[1.1e-115, 1.1]);
+        let rhs = correction_rhs(&equations, &x).unwrap();
+        assert_eq!(rhs.as_slice(), [-3e-200 * 1.1e-115, -1.1]);
     }
 
     #[test]
@@ -779,13 +821,8 @@ mod tests {
             let accepted = residual_is_rounding(&equations, &solution, &correction);
             assert_eq!(accepted, expected, "{change}");
         }
-        // Rounding beside a megavolt or a megaampere can hide real errors.
-        for (volts, amperes, expected) in [
-            (0.9e6, 1., true),
-            (1.1e6, 1., false),
-            (1., 0.9e6, true),
-            (1., 1.1e6, false),
-        ] {
+        // Rounding beside a megaampere can hide real errors.
+        for (volts, amperes, expected) in [(1e9, 1., true), (1., 0.9e6, true), (1., 1.1e6, false)] {
             let mut equations = system(2e-33);
             equations.rhs[2] = volts;
             equations.matrix_entries.insert((0, 0), amperes / volts);
@@ -839,6 +876,13 @@ mod tests {
         ] {
             assert!(!accepts(wrong), "{wrong:?}");
         }
+
+        // An AC output can fall by hundreds of decades, so nothing is too
+        // small to count: 4 ε of 1e-23 A is less than 1e-32 A.
+        let quiet = system(1e-20);
+        let accepts_quiet =
+            |i| ac_residual_is_rounding(&quiet, &candidate([1e-20, 0., -1e-23, i]), &settled);
+        assert!(accepts_quiet(0.8e-38) && !accepts_quiet(1e-37) && !accepts_quiet(0.9e-30));
 
         // The last correction must be small beside each unknown. The noise
         // of 1e-28 A counts from 4 ε of the largest current, 1e-3 A.
