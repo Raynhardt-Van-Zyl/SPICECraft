@@ -252,6 +252,18 @@ fn first_line(lines: &[Cow<'_, str>]) -> Option<usize> {
     lines.iter().position(|line| !line.trim().is_empty())
 }
 
+/// Whether the default import takes this name for a model of its own.
+fn is_built_in(kind: &ComponentKind, name: &str) -> bool {
+    let names: &[&str] = match kind {
+        ComponentKind::Diode => &["D", "DIODE"],
+        ComponentKind::Bjt => &["NPN", "PNP"],
+        ComponentKind::Jfet => &["NJF", "NJFET", "JFET", "PJF", "PJFET"],
+        ComponentKind::Mosfet => &["NMOS", "PMOS"],
+        _ => &[],
+    };
+    names.iter().any(|known| name.eq_ignore_ascii_case(known))
+}
+
 fn looks_like_title_line(
     line: &str,
     first: bool,
@@ -278,22 +290,21 @@ fn looks_like_title_line(
     // names them.
     let ungrouped = node_fields::split_card(&fields);
     let undeclared = |model: usize| {
-        let is_known = |field: &&str| {
-            is_model(field)
-                || ["NPN", "PNP", "NJF", "PJF", "NMOS", "PMOS"]
-                    .iter()
-                    .any(|kind| field.eq_ignore_ascii_case(kind))
-        };
-        let bare = || {
-            let words = fields.iter().skip(1);
-            words.map(|field| field.trim_matches(['(', ')', ',']))
-        };
+        let is_ground = |field: &&str| *field == "0" || field.eq_ignore_ascii_case("GND");
+        let is_known = |field: &&str| is_model(field) || is_built_in(&kind, field);
         first
             && !name.contains(|c: char| c.is_ascii_digit())
-            && !bare().any(|field| field == "0" || field.eq_ignore_ascii_case("GND"))
-            && !match &ungrouped {
-                Ok(fields) => fields.get(model).is_some_and(is_known),
-                Err(_) => bare().any(|field| is_known(&field)),
+            && match &ungrouped {
+                Ok(fields) => {
+                    !fields.iter().take(model).any(is_ground)
+                        && !fields.get(model).is_some_and(is_known)
+                }
+                Err(_) => {
+                    let words = fields.iter().skip(1);
+                    !words
+                        .map(|field| field.trim_matches(['(', ')', ',']))
+                        .any(|field| is_ground(&field) || is_known(&field))
+                }
             }
     };
     // A subcircuit name may be any word. Prefer a possible device there.

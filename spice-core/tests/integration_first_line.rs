@@ -49,6 +49,7 @@ fn strict_import_refuses_a_first_line_that_may_be_a_title() {
         "Diode clamp test circuit",
         "Switch bank in the output stage",
         "K1 lamp coupler .5",
+        "Kelvin lamp coupler .5",
         "Rload in series 1k",
     ] {
         for blank in ["", "\n \n"] {
@@ -83,7 +84,9 @@ fn strict_import_accepts_a_first_line_that_is_clearly_a_card() {
     }
     for coils in ["L1 L2", "l1 l2"] {
         let rest = "L1 a 0 1m\nL2 b 0 1m\nR1 b 0 1\nI1 0 a 1\n.op\n";
-        strict(&format!("K1 {coils} .5\n{rest}")).unwrap();
+        for name in ["K1", "Kcore"] {
+            strict(&format!("{name} {coils} .5\n{rest}")).unwrap();
+        }
     }
     strict("Rload in GND 1k\nV1 in 0 9\nR1 GND 0 1k\n.op\n").unwrap();
     for deck in [
@@ -117,6 +120,35 @@ fn a_card_from_an_include_is_no_title() {
 }
 
 #[test]
+fn a_card_after_an_empty_include_is_no_title() {
+    let mut includes = IncludeSources::new();
+    includes.insert("b", "\n").unwrap();
+    let deck = ".inc b\nRload in out 1k\nV1 in 0 9\nR2 out 0 2k\n.op\n";
+    SimulationSession::from_netlist_strict_with_includes(deck, FILE, &includes).unwrap();
+    let title = "\nRload in out 1k\n.inc b\nV1 in 0 9\nR2 out 0 2k\n.op\n";
+    let session = SimulationSession::from_netlist_strict_with_includes(title, FILE, &includes);
+    let error = session.err().unwrap().to_string();
+    assert!(error.contains("first.cir:2: ambiguous"), "{error}");
+}
+
+#[test]
+fn a_transistor_with_an_extra_node_is_not_dropped() {
+    let deck = format!("Jbuf in out s sub JX\n.model JX NJF\n{DIVIDER}");
+    assert!(SimulationSession::from_netlist(&deck).is_err());
+}
+
+#[test]
+fn the_deck_ends_at_an_end_card_with_a_comment() {
+    for end in [".end $ x", ".end,$ x", ".END // x", ".end ; x"] {
+        for (count, _) in [solve(strict(&format!(
+            "* t\n{DIVIDER}{end}\nR9 series 0 2k\n"
+        )))] {
+            assert_eq!(count, 3, "{end}");
+        }
+    }
+}
+
+#[test]
 fn an_included_comment_does_not_open_a_continuation() {
     for comment in ["$ parts", "// parts", "* parts"] {
         let mut includes = IncludeSources::new();
@@ -143,10 +175,15 @@ fn default_import_takes_a_device_without_a_model_as_the_title() {
         "Motor drive with a resistive load",
         "Wien bridge oscillator with load",
         "Diode clamp (rev 2) test",
+        "Diode in series with 0 V bias",
+        // A declared model name, but not in the place of the model.
+        "Diode in series with DX model",
+        "S1 bank test circuit",
+        "W1 bank test",
         "Switch bank in the output stage",
         "Wien bridge oscillator test",
     ] {
-        let deck = format!("{title}\n{DIVIDER}");
+        let deck = format!("{title}\n.model DX D\n{DIVIDER}");
         assert_eq!(parse_netlist_document(&deck).unwrap().title, title);
         let session = SimulationSession::from_netlist(&deck).map_err(|error| error.to_string());
         let (count, volts) = solve(session);
@@ -170,6 +207,14 @@ fn default_import_takes_a_device_without_a_model_as_the_title() {
         ("* t\nDclamp in out DX", ""),
         ("Dclamp in GND DX", ""),
         ("Jbuf in out s NJF", ""),
+        ("Jbuf in out s njfet", ""),
+        ("Jbuf in out s JFET", ""),
+        ("Jbuf in out s PJF", ""),
+        ("Jbuf in out s PJFET", ""),
+        ("Drect in out D", ""),
+        ("Drect in out diode", ""),
+        ("Qamp in out e PNP", ""),
+        ("Mload in out s b NMOS", ""),
         ("Qamp in out e npn", ""),
         ("Mload in out s b PMOS", ""),
     ] {
@@ -261,7 +306,11 @@ fn a_title_and_a_control_command_keep_dollars() {
     assert_eq!(document.title, title);
     let deck = format!(".title Cost $ 5\n{DIVIDER}");
     assert_eq!(parse_netlist_document(&deck).unwrap().title, "Cost $ 5");
-    let deck = format!("* t\n{DIVIDER}.control\nprint $ x\n.endc\n");
+    let deck = format!("* t\n{DIVIDER}.control\nprint $ x\n$ whole\n.endc\n");
     let block = parse_netlist_document(&deck).unwrap().control_block;
-    assert!(format!("{block:?}").contains("$ X"), "{block:?}");
+    let block = format!("{block:?}").to_uppercase();
+    assert!(
+        block.contains("$ X") && block.contains("$ WHOLE"),
+        "{block}"
+    );
 }

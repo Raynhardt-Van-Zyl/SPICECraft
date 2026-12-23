@@ -128,7 +128,7 @@ fn deck(input: &str) -> &str {
     let mut end = 0;
     for raw in input.split_inclusive('\n') {
         end += raw.len();
-        let keyword = raw
+        let keyword = lines::before_dollar(raw)
             .trim_start()
             .split(|c: char| c == ';' || c.is_whitespace())
             .next();
@@ -146,6 +146,7 @@ pub(in crate::parser) fn prepare(
     includes: Option<&IncludeSources>,
 ) -> Result<PreparedNetlist> {
     let input = deck(lines::without_byte_order_mark(input));
+    let first_authored = input.lines().position(|line| !line.trim().is_empty());
     let (input, sources) = match includes {
         Some(includes) => {
             let (text, sources) = include::expand(input, label, includes)?;
@@ -327,11 +328,14 @@ pub(in crate::parser) fn prepare(
     let first = super::first_line(lines);
     for (index, card) in &devices {
         let is_first = first == Some(*index);
-        // An included card is not on the first line of the deck.
-        let in_deck = sources.is_in_deck(card.location.first);
+        // Only the line that ngspice takes as the title, no included card.
+        let line = card.location.first;
+        let is_title_line =
+            sources.is_in_deck(line) && first_authored == Some(sources.authored_line(line) - 1);
         // Grouped nodes have a message of their own on the first line.
         let is_grouped = is_first && card.has_unclear_nodes();
-        if !is_grouped && (*index < start || is_first && in_deck && card.may_be_a_title(&devices)) {
+        let may_be_a_title = is_title_line && card.may_be_a_title(&devices);
+        if !is_grouped && (*index < start || may_be_a_title) {
             return Err(card.error(format!(
                 "ambiguous first card '{}', use .TITLE for a title",
                 card.text.trim()
@@ -470,11 +474,11 @@ impl Card<'_> {
         ) {
             return false;
         }
-        if !name.contains(|c: char| c.is_ascii_digit()) {
-            return !has_ground(&fields);
-        }
         // A K card names two coils instead of nodes.
         let coupling = name.starts_with(['K', 'k']);
+        if !coupling && !name.contains(|c: char| c.is_ascii_digit()) {
+            return !has_ground(&fields);
+        }
         let links = |fields: &[&str], coils: bool| match coils {
             true => fields
                 .iter()

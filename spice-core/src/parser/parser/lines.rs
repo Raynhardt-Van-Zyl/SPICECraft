@@ -65,7 +65,7 @@ pub(super) fn located_lines(
     let mut control = false;
     for (number, raw) in input.lines().enumerate() {
         let text = raw.trim_start();
-        if text.is_empty() || is_comment(text) && !control {
+        if text.is_empty() || is_comment(text) {
             record(lines.len(), 0, number + 1);
             let is_known = text.is_empty() || text.starts_with(['*', ';']);
             lines.push(Cow::Borrowed(if is_known { raw } else { "*" }));
