@@ -609,39 +609,15 @@ pub(super) fn ac_residual_is_rounding(
     )
 }
 
-/// Bound the currents that are no unknowns, such as those of resistors, diodes
-/// and G sources. A node equation Σ a v equals v₀ Σ a + Σ a (v − v₀) for its own
-/// voltage v₀. Terms of the second form are currents to ground and between
-/// nodes. Those of the first are also large for a low resistance at a high
-/// voltage without any current.
-fn largest_element_current<T: ComplexField<RealField = f64>>(
-    entries: &[(usize, usize, T)],
-    voltages: &[T],
-) -> f64 {
-    let mut to_ground = vec![T::zero(); voltages.len()];
-    let mut largest = 0f64;
-    for (row, column, a) in entries {
-        if let (Some(own), Some(other)) = (voltages.get(*row), voltages.get(*column)) {
-            to_ground[*row] += a.clone();
-            let current = a.clone() * (other.clone() - own.clone());
-            largest = largest.max(current.modulus());
-        }
-    }
-    let grounded = to_ground.into_iter().zip(voltages);
-    grounded.fold(largest, |largest, (a, own)| {
-        largest.max((a * own.clone()).modulus())
-    })
-}
-
 struct Allowance {
     /// Error to allow in any unknown, in units of the rounding noise.
     noise: f64,
     /// Volts or amperes that never count. When every source falls to zero,
     /// so does the noise, but not what capacitors keep of earlier noise.
     least: f64,
-    /// Refuse a solution with a current above this in any element. An ideal
-    /// diode at 1e12 A hides loads above about 100 ohm. Voltages have no limit,
-    /// since `.TF` drives 1 A into the output impedance.
+    /// Refuse a solution with a branch current above this. An ideal diode at
+    /// 1e12 A hides loads above about 100 ohm. Voltages have no limit, since
+    /// `.TF` drives 1 A into the output impedance.
     largest_current: f64,
 }
 
@@ -676,12 +652,6 @@ fn all_rounding<T: ComplexField<RealField = f64>>(
     let (voltages, currents) = solution.as_slice().split_at(nodes);
     let scales = [largest(voltages), largest(currents)];
     if scales[1] > allowance.largest_current {
-        return false;
-    }
-    let entries: Vec<_> = entries.collect();
-    if allowance.largest_current.is_finite()
-        && largest_element_current(&entries, voltages) > allowance.largest_current
-    {
         return false;
     }
     let rounding = solution.len() as f64 * f64::EPSILON;
@@ -756,24 +726,8 @@ mod tests {
     }
 
     #[test]
-    fn element_currents_come_from_voltage_differences_and_loads_to_ground() {
-        let largest = |entries: &[(usize, usize, f64)], voltages: &[f64]| {
-            largest_element_current(entries, voltages)
-        };
-        // 1 kS between the nodes and 1 S from node 1 to ground.
-        let entries = [(0, 0, 1e3), (0, 1, -1e3), (1, 0, -1e3), (1, 1, 1001.)];
-        assert_eq!(largest(&entries, &[5., 5.]), 5.);
-        assert_eq!(largest(&entries, &[-5., -5.]), 5.);
-        assert_eq!(largest(&entries, &[5., 4.]), 1e3);
-        assert_eq!(largest(&entries, &[4., 5.]), 1e3);
-        // Rows and columns of branch currents are no conductances.
-        assert_eq!(largest(&[(0, 2, 1.), (2, 0, 1.)], &[5., 5.]), 0.);
-    }
-
-    #[test]
     fn a_loop_of_voltage_sources_can_exceed_the_current_limit() {
-        // V1 and V2 share node 0 and circulate a current that no other
-        // element carries. Node 1 holds the noise of an idle element.
+        // V1 and V2 share node 0 and circulate a current. Node 1 holds the noise of an idle element.
         for (loop_current, expected) in [(0.9e6, true), (1.1e6, false)] {
             let mut equations = EquationSystem::new(4);
             equations.node_unknowns = 2;

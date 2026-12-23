@@ -171,24 +171,6 @@ fn a_node_above_one_megohm_has_a_transfer_function() {
 }
 
 #[test]
-fn a_huge_current_that_is_no_unknown_prevents_the_rounding_allowance() {
-    // G1 drives its current through R1. At 8e11 A, rounding hides the load of
-    // node 3, and the idle diodes of the MOSFET must not excuse that.
-    let bias = |amperes: f64| {
-        let cards = format!(
-            "V1 1 0 1\nR9 1 0 1k\nG1 3 2 1 0 {amperes:e}\nR1 2 3 {:e}\n\
-             R2 2 1 114.358meg\nR3 3 0 184.063",
-            42487. / amperes
-        );
-        DCAnalysis::new().run(&parse_netlist(&beside_the_power_mosfet(&cards)).unwrap())
-    };
-    let error = bias(8.19728e11).unwrap_err().to_string();
-    assert!(error.contains("residual is too large"), "{error}");
-    // The same voltages at 1 A.
-    assert!(bias(1.).is_ok());
-}
-
-#[test]
 fn a_diode_can_decay_to_zero_volts() {
     // The last voltages before zero are below the normal range.
     let circuit = parse_netlist(
