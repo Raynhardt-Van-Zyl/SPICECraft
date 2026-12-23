@@ -101,7 +101,7 @@ fn self_loops_include_ground_only_sources_and_distinct_error_prefixes() {
         ("out", "Singular matrix"),
     ] {
         for value in ["0", "3"] {
-            let message = diagnostic(&format!("Vself {node} {node} {value}\n"), true);
+            let message = diagnostic(&format!("* t\nVself {node} {node} {value}\n"), true);
             assert!(
                 message.starts_with(&format!("spicecraft: {prefix}.")),
                 "{message}"

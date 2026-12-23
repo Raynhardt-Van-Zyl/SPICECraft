@@ -1,0 +1,10 @@
+$ A dollar sign or two slashes after a space start a comment
+Vin in 0 3 $ supply
+R1 in net$1 1k // upper arm
+R2 net$1 0 $ lower arm
+// R3 net$1 0 1
++ 2k
+.op $ run
+.end
+* CSV in,net$1
+* CSV 3,2

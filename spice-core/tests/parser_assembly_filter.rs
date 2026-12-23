@@ -107,6 +107,10 @@ fn a_title_that_starts_with_t_or_o_is_not_a_line() {
         let error = error.expect(card).to_string();
         assert!(error.contains("transmission lines"), "{error}");
     }
+    // The check for grouped nodes may come first.
+    for card in ["O1 (a 0) (b 0) LOSSY", "Tline (a,0) (b,0) 50 1n"] {
+        assert!(SimulationSession::from_netlist(&format!("{card}\n{rest}")).is_err());
+    }
     // Only the first line of the deck can be a title without a mark.
     for card in ["Oline in ref out com LOSSY", "Tline in ref out com 50 ohm"] {
         for start in ["* t\n", ".title t\n", "* t\n\n* x\n"] {
