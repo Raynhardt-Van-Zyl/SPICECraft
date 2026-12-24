@@ -120,9 +120,21 @@ fn strict_and_workers_combine_in_either_order_for_valid_and_invalid_inputs() {
 #[test]
 fn default_and_worker_only_runs_keep_legacy_diode_and_include_handling() {
     let deck = "V1 in 0 1\nR1 in out 1k\n.include missing.lib\nD1 out 0 AbsentDiode\n.op\n.end\n";
-    let baseline = success(stdin(&["-"], deck));
-    assert!(baseline.starts_with("in,out\n"));
-    assert_eq!(success(stdin(&["--workers", "2", "-"], deck)), baseline);
+    let run = |args: &[&str]| {
+        let output = stdin(args, deck);
+        assert!(output.status.success());
+        let messages = String::from_utf8(output.stderr).unwrap();
+        let named = [
+            "<stdin>:3: external file",
+            "<stdin>:4: 'D1' references undefined",
+        ];
+        assert!(named.iter().all(|m| messages.contains(m)), "{messages}");
+        assert_eq!(messages.lines().count(), 2);
+        output.stdout
+    };
+    let baseline = run(&["-"]);
+    assert!(baseline.starts_with(b"in,out\n"));
+    assert_eq!(run(&["--workers", "2", "-"]), baseline);
 }
 
 const INCLUDES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/includes");

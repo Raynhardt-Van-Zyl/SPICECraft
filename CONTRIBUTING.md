@@ -10,6 +10,24 @@ give the expected result and how you derived it. Have the pull request independe
 GitHub Actions is switched off for this repository to avoid cost. Run the checks below on your
 machine before merging, and give the commit and the results in the pull request.
 
+## Choose the branch
+
+Several versions grow side by side. Each issue has a milestone, and its pull request goes to
+the branch of that version:
+
+- `main` holds the earliest version that is not complete.
+- `version/v0.1` and the other `version/` branches hold the later ones.
+
+Start your branch from its target. A correction for an earlier version goes there first, and
+the maintainer merges it forward into each later version. A version branch is merged into
+`main` when all its exit checks in the [roadmap](ROADMAP.md#versions) are met and the version
+before it is complete.
+
+GitHub closes an issue by itself only for a merge into `main`. It deletes the branch of each
+merged pull request.
+
+## Set up
+
 Use stable Rust for the kernel and Python 3 for the examples. The
 [engine checkpoint](CHECKPOINT.md) has checks for a fresh checkout and the rules
 to keep when you change the engine.

@@ -58,13 +58,13 @@ impl<'a> super::NetlistParser<'a> {
         Ok(values)
     }
 
-    /// The first word on a MOSFET card that is not part of its geometry, with
-    /// its offset in the operands.
-    pub(super) fn unsupported_mosfet_option(
+    /// The words on a MOSFET card that are not part of its geometry, with
+    /// their offsets in the operands.
+    pub(super) fn unsupported_mosfet_options(
         name: &str,
         operands: &str,
-    ) -> Result<Option<(usize, String)>> {
-        let mut unsupported = None;
+    ) -> Result<Vec<(usize, String)>> {
+        let mut unsupported = Vec::new();
         located_mosfet_options(name, operands, |offset, key, (start, value)| {
             // `L=1u thermal` has a word behind its value.
             let extra = || {
@@ -79,7 +79,7 @@ impl<'a> super::NetlistParser<'a> {
             } else {
                 Some((offset, key.to_owned()))
             };
-            unsupported = unsupported.take().or(found);
+            unsupported.extend(found);
             Ok(())
         })?;
         Ok(unsupported)
