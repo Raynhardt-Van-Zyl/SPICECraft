@@ -218,6 +218,34 @@ fn each_report_goes_to_every_analysis_of_its_type() {
     let spectrum = alone(circuit, ".tran 10n 2u\n.four 1Meg V(out)");
     assert!(spectrum.starts_with("Harmonic,"));
     assert_eq!(text(&runs[1].result), spectrum);
+
+    // Without the card, both sweeps would use the node 'out'.
+    let cards = [".disto lin 2 1k 2k", ".op", ".disto dec 2 1k 100k"];
+    let print = ".print disto V(in)";
+    for deck in [
+        format!("{LINEAR}{print}\n{}\n", cards.join("\n")),
+        format!("{LINEAR}{}\n{print}\n", cards.join("\n")),
+    ] {
+        let mut strict = SimulationSession::from_netlist_strict(&deck, "disto.cir").unwrap();
+        for runs in [session(&deck).run_all().unwrap(), strict.run_all().unwrap()] {
+            assert_eq!(runs.len(), 3);
+            for index in [0, 2] {
+                let expected = alone(LINEAR, &format!("{}\n{print}", cards[index]));
+                assert_ne!(expected, alone(LINEAR, cards[index]));
+                assert_eq!(text(&runs[index].result), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_default_import_runs_a_card_after_the_end() {
+    let deck = format!("{LINEAR}.op\n.end\n.tf V(out) V1\n");
+    let runs = session(&deck).run_all().unwrap();
+    let names: Vec<_> = runs.iter().map(|run| run.analysis.directive()).collect();
+    assert_eq!(names, [".OP", ".TF"]);
+    let mut strict = SimulationSession::from_netlist_strict(&deck, "end.cir").unwrap();
+    assert_eq!(strict.run_all().unwrap().len(), 1);
 }
 
 #[test]

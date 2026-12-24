@@ -91,7 +91,6 @@ fn malformed_ambiguous_and_nested_distortion_requests_fail() {
         ".DISTO DEC 1 1 10\n.PRINT DISTO V(in) V(out)",
         ".DISTO DEC 1 1 10\n.PRINT DISTO V(in,out)",
         ".DISTO DEC 1 1 10\n.PRINT DISTO V(in)\n.PRINT DISTO V(out)",
-        ".DISTO DEC 1 1 10\n.PRINT DISTO V(in)\n.DISTO LIN 1 2 3",
         ".SUBCKT a b c\n.DISTO DEC 1 1 10\n.ENDS",
         ".SUBCKT a b c\n.PRINT DISTO V(b)\n.ENDS\n.DISTO DEC 1 1 10",
     ] {
