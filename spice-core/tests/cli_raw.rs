@@ -246,7 +246,8 @@ fn every_plot_has_the_values_and_units_of_its_csv_table() {
     let voltage = ("v(v-sweep)", "voltage");
     let nested = [("v(V1-sweep)", "voltage"), ("Rx-sweep", "res-sweep")];
     let celsius = ("temp-sweep", "temp-sweep");
-    let cards: [(&str, &str, &[(&str, &str)]); 7] = [
+    type Variables<'a> = &'a [(&'a str, &'a str)];
+    let cards: [(&str, &str, Variables); 7] = [
         (".op", "Operating Point", &[]),
         (".dc V1 1.5 -1 -0.25", SWEEP, &[voltage]),
         (".dc V1 0 1 0.5 Rx 1k 3k 1k", SWEEP, &nested),
