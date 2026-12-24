@@ -1,4 +1,5 @@
 mod control;
+mod deck;
 mod measurements;
 mod output;
 mod reports;
@@ -10,6 +11,7 @@ mod values;
 
 pub use crate::analysis::{ACSweepMode, WindowType};
 pub use control::{ControlCommandKind, ControlCommandView, ControlPlan};
+pub use deck::{DeckAnalysis, DeckRun};
 pub use measurements::{
     compute_measurement_value, compute_transient_measurement_value, TransientMeasurementKind,
     TransientMeasurementRequest, TransientMeasurementResult,
@@ -455,6 +457,7 @@ impl SimulationSession {
                 if let Some(output) = self.infer_temperature_sweep()? {
                     return Ok(output);
                 }
+                self.refuse_ignored_analyses()?;
                 if let Some(output) = self.infer_report()? {
                     return Ok(output);
                 }

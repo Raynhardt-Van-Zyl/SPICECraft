@@ -30,6 +30,7 @@ pub struct PreparedNetlist {
     step: std::result::Result<Option<ParameterStep>, String>,
     bindings: std::result::Result<Bindings, String>,
     malformed_analysis: Option<String>,
+    strict: bool,
 }
 
 impl PreparedNetlist {
@@ -48,7 +49,18 @@ impl PreparedNetlist {
             step,
             bindings,
             malformed_analysis,
+            strict: false,
         }
+    }
+
+    /// Record that the deck passed the strict checks.
+    pub(crate) fn into_strict(mut self) -> Self {
+        self.strict = true;
+        self
+    }
+
+    pub(crate) fn is_strict(&self) -> bool {
+        self.strict
     }
 
     pub(crate) fn validate_inferred_analysis(&self) -> Result<()> {

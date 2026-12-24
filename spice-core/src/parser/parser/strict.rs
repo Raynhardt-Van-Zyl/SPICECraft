@@ -371,7 +371,7 @@ pub(in crate::parser) fn prepare(
     if !declared.is_empty() {
         review_instance_models(prepared.document())?;
     }
-    Ok(prepared)
+    Ok(prepared.into_strict())
 }
 
 impl Declared {

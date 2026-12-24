@@ -8,6 +8,9 @@ use crate::{
 
 #[derive(Debug, Clone)]
 pub enum AnalysisRequest {
+    /// The first analysis card with its reports or `.STEP`, or an operating
+    /// point without one. Fails on a deck from strict import that has several,
+    /// see [`SimulationSession::run_all`].
     Infer,
     OperatingPoint,
     /// Sweep an independent source, resistor or TEMP at a fixed sample count.
@@ -207,6 +210,8 @@ impl SimulationSession {
 }
 
 impl AnalysisRequest {
+    /// The request for the first analysis card. It ignores later analyses,
+    /// reports and `.STEP` cards.
     pub fn infer_from_specs(specs: &[AnalysisSpec]) -> Self {
         for spec in specs {
             match spec {
