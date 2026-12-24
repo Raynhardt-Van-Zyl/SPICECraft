@@ -282,6 +282,35 @@ fn a_node_that_rounding_moves_does_not_stop_the_start() {
             check(resistance, &circuit, nodes);
         }
     }
+    // The search keeps the switch as it is before the start: open above 4 V
+    // only after it was closed, and closed from 6 V.
+    let switched = blocking_stack(
+        "0.01",
+        "RZ cc z 1k\nS1 z 0 cc 0 SM\n.model SM SW(VT=5 VH=1 RON=1 ROFF=1g)\n",
+    );
+    let circuit = parse_netlist(&switched).unwrap();
+    let nodes = DCAnalysis::new().run(&circuit).unwrap();
+    check("switch", &circuit, &nodes);
+    assert!((voltage(&circuit, &nodes, "z") - 9. / 1001.).abs() < 1e-6);
+}
+
+#[test]
+fn a_loop_that_amplifies_rounding_has_no_wrong_bias() {
+    // V(g) must supply 3.42 pA to RL through Q1. The exact value is 3.6586 V.
+    // Rounding moves V(g) by up to 0.4 V in each iteration. A trial near the
+    // exact value may be returned, any other must be an error.
+    for resistance in ["0.001", "0.003", "0.01"] {
+        let deck = format!(
+            "Vcc cc 0 12\nVr r 0 3.42\nE1 g 0 r fb 100k\nQ1 cc g o QN\nQ2 0 g o QP\n\
+             RE o fb {resistance}\nRL fb 0 1t\n.model QN NPN(IS=1f BF=100)\n\
+             .model QP PNP(IS=1f BF=50)\n"
+        );
+        let circuit = parse_netlist(&deck).unwrap();
+        if let Ok(nodes) = DCAnalysis::new().run(&circuit) {
+            let gate = voltage(&circuit, &nodes, "g");
+            assert!((gate - 3.6586).abs() < 3e-3, "{resistance}: {gate}");
+        }
+    }
 }
 
 #[test]

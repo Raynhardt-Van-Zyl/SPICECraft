@@ -296,8 +296,9 @@ bounded searches follow in this order:
 1. Shunt stepping adds a conductance from every node to ground and lowers it to
    1 pS. It starts at 10 mS, or up to 1 S if that is not enough.
 2. Source stepping raises all independent sources from zero.
-3. The ordinary iteration runs again and can return a trial that solves the circuit but
-   that rounding keeps moving. It applies the [check of a transient step](#cli-inputs).
+3. The ordinary iteration runs again and can return a trial that rounding keeps moving.
+   The next Newton step from there would change no node voltage by more than 1 mV, and the
+   part of it that rounding does not explain stays below 50 µV.
 
 Shunt and source stepping start each stage from the device biases of the last one. A
 failed stage is split, up to 60 stages for each. Only a solution of the original
@@ -331,7 +332,7 @@ amplifier macromodel with a loop gain above 100,000. ngspice
 If all searches fail, the original error remains. For
 `SpicError::ConvergenceFailed` the CLI adds the node that still moved most in the
 last iteration of the failed ordinary solve, the elements connected to it, the
-reach of each search, any refused voltage and switches that leave a solved bias. Rust
+reach of the first two searches, any refused voltage and switches that leave a solved bias. Rust
 callers get this text from
 `spice_core::analysis::dc::convergence_failure(session.circuit())`. The call repeats
 the solve at the nominal DC values, which the text states. After a failed sweep point,
