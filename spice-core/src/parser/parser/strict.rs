@@ -491,7 +491,14 @@ fn review(
     problems.check(pins)?;
     if !declared.is_empty() {
         let bound = review_instance_models(prepared.document(), &models, problems);
+        // Both reviews expand the subcircuits. Name a failure only once.
+        let expands = bound.is_ok();
         problems.check(bound)?;
+        if expands {
+            let sources =
+                review_instance_sources(prepared.document(), &devices, &declared, problems);
+            problems.check(sources)?;
+        }
     }
     Ok(prepared)
 }
@@ -543,6 +550,55 @@ fn review_instance_models(
         library.walk_instance(component, &mut parameters, &mut names, review, |_, _, _| {
             Ok(())
         })?;
+    }
+    Ok(())
+}
+
+/// A call can give a local source times that its defaults do not have.
+fn review_instance_sources(
+    document: &NetlistDocument,
+    devices: &[(usize, Card<'_>)],
+    declared: &HashSet<String>,
+    problems: &mut Problems,
+) -> Result<()> {
+    let cards = devices.iter().map(|(_, card)| card);
+    let cards: HashMap<_, _> = cards
+        .filter(|card| card.text.to_ascii_uppercase().contains("PWL") && card.mentions(declared))
+        .filter_map(|card| {
+            let name = card.text.split_whitespace().next()?;
+            Some(((card.scope?.to_uppercase(), name.to_uppercase()), card))
+        })
+        .collect();
+    if cards.is_empty() {
+        return Ok(());
+    }
+    let library = SubcircuitLibrary::from_specs(&document.subcircuits)?;
+    let mut parameters = Scope::new(document.parameters.scalars.clone());
+    let mut names = ScopeNames::default();
+    let mut reported = HashSet::new();
+    for component in &document.components {
+        if component.kind != ComponentKind::SubcircuitInstance {
+            continue;
+        }
+        library.expand_instance(
+            component,
+            &mut parameters,
+            &mut names,
+            |scope, parameters, element| {
+                let definition = scope.definition.name.to_uppercase();
+                let key = (definition, element.name.to_uppercase());
+                let Some(card) = cards.get(&key) else {
+                    return Ok(());
+                };
+                match card.check_pwl_order(parameters.values()) {
+                    // Name each card once.
+                    Err(error) if reported.insert(key) => {
+                        problems.add(in_instance(error, &scope.element_name(&element.name)))
+                    }
+                    _ => Ok(()),
+                }
+            },
+        )?;
     }
     Ok(())
 }
@@ -754,6 +810,21 @@ impl Card<'_> {
         })
     }
 
+    fn check_pwl_order(&self, params: &HashMap<String, f64>) -> Result<()> {
+        let fields = NetlistParser::split_line(self.text);
+        let fields = node_fields::device_fields(&fields, self.scope.is_none(), false)
+            .map_err(|(field, message)| self.field_error(field, message))?;
+        let values = self.device_values(&ComponentKind::VoltageSource, &fields);
+        match NetlistParser::decreasing_pwl_time(values, params) {
+            Some((time, before)) => {
+                let message =
+                    format!("the PWL time '{time}' is before '{before}', sort the points");
+                Err(self.field_error(time, message))
+            }
+            None => Ok(()),
+        }
+    }
+
     /// Refuse forms that the parser reads differently from ngspice or not at all.
     /// ngspice gives a sign after an operator its usual meaning only in a B source.
     fn check_values(&self, values: &str, is_constant: bool) -> Result<()> {
@@ -761,11 +832,11 @@ impl Card<'_> {
             return Err(self.field_error(call, "the function table() is not supported"));
         }
         let hidden = crate::decimal::hide_probes(values);
-        if let Some(power) = crate::expression::unclear_power(&hidden, is_constant) {
-            let start = hidden.substr_range(power).map_or(0, |range| range.start);
-            let power = &values[start..start + power.len()];
-            let message = format!("unclear power '{power}', add parentheses to show the order");
-            return Err(self.field_error(power, message));
+        if let Some((kind, part)) = crate::expression::unclear_order(&hidden, is_constant) {
+            let start = hidden.substr_range(part).map_or(0, |range| range.start);
+            let part = &values[start..start + part.len()];
+            let message = format!("unclear {kind} '{part}', add parentheses to show the order");
+            return Err(self.field_error(part, message));
         }
         let Some(literal) = crate::decimal::atto_literal(values) else {
             return Ok(());
@@ -865,6 +936,7 @@ impl Card<'_> {
             };
         }
         let (index, allowed): (usize, &[&str]) = match component {
+            VoltageSource | CurrentSource if !deferred => return self.check_pwl_order(params),
             Resistor if fields.len() > 4 => {
                 // Use the assembler's disambiguation for spaced expressions
                 // and either order of the value and model. Retry an unknown
