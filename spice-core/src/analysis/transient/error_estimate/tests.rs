@@ -271,6 +271,43 @@ fn a_new_history_begins_after_an_edge_or_a_withdrawn_sample() {
     assert_eq!(bend(&mut estimate, 0.0), (false, true));
 }
 
+#[test]
+fn the_line_error_of_a_node_does_not_depend_on_the_method() {
+    let circuit = parse_netlist("V1 a 0 0\n").unwrap();
+    let mut state = ElementState::new();
+    let solution = sample(&mut state, 0.0);
+    let startup = TransientStartup::OperatingPoint;
+    let mut estimate = ErrorEstimate::new(&circuit, startup, 1e-3, &solution, &state);
+    // A source with the voltage t^2, in Euler steps of 1 s and 3 s.
+    accept(&mut estimate, [0.0, 1.0], Edge::None, 1.0);
+    accept(&mut estimate, [1.0, 4.0], Edge::None, 16.0);
+    let errors = [0, 1].map(|i| estimate.quantities[0].line_error(&estimate.steps, i));
+    assert_eq!(errors, [2.25, 0.25]);
+}
+
+#[test]
+fn a_step_above_both_limits_counts_once() {
+    let circuit = parse_netlist("V1 a 0 0\nC1 a 0 1u\n").unwrap();
+    let mut state = ElementState::new();
+    let solution = sample(&mut state, 0.0);
+    let startup = TransientStartup::OperatingPoint;
+    let mut estimate = ErrorEstimate::new(&circuit, startup, 1e-3, &solution, &state);
+    let mut counts = TransientStepCounts::default();
+    let error = LocalError {
+        first_order: false,
+        factor: 1.0 / 12.0,
+    };
+    // The voltage t^3. Two steps check the lines, and three the integration.
+    for (time, lines, steps) in [(1.0, false, 0), (2.0, true, 2), (3.0, true, 3)] {
+        let solution = sample(&mut state, time * time * time);
+        let sample = (&solution, &state);
+        estimate.accept([time - 1.0, time], error, Edge::None, sample, &mut counts);
+        assert_eq!(counts.line_error.is_some(), lines);
+        assert_eq!(counts.integration_error.is_some(), steps == 3);
+        assert_eq!(counts.steps_above_limit, steps);
+    }
+}
+
 const METHODS: [IntegrationMethod; 3] = [BackwardEuler, Trapezoidal, Gear];
 
 #[test]

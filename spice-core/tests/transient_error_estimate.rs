@@ -1,7 +1,10 @@
 //! What a run reports about the errors of its steps. The unit tests of the estimate compare
 //! single steps with exact curves.
 use spice_core::{
-    analysis::{TransientAnalysis, TransientStartup, TransientStepCounts, TransientStepError},
+    analysis::{
+        TransientAnalysis, TransientSample, TransientStartup, TransientStepCounts,
+        TransientStepError,
+    },
     engine::{AnalysisRequest, SimulationSession},
 };
 use std::ops::ControlFlow::{Break, Continue};
@@ -106,10 +109,16 @@ fn a_run_from_zero_begins_after_its_first_step() {
     let analysis = TransientAnalysis::new(1e-3, 1e-5);
     let circuit = session.circuit();
     let zero = TransientStartup::Zero;
-    let flow = analysis
-        .visit_window_with_counts(circuit, 0., None, zero, &mut counts, |_| Ok(Continue(())));
-    assert!(flow.unwrap().is_continue());
-    assert!(ratio(counts.line_error) < 1e-6, "{counts:?}");
+    let mut run = || {
+        let visit = |_: TransientSample<'_>| Ok(Continue(()));
+        let flow = analysis.visit_window_with_counts(circuit, 0., None, zero, &mut counts, visit);
+        assert!(flow.unwrap().is_continue());
+        counts
+    };
+    let first = run();
+    assert!(ratio(first.line_error) < 1e-6, "{first:?}");
+    // The next run starts with new counts.
+    assert_eq!(run(), first);
 }
 
 #[test]
@@ -174,7 +183,7 @@ fn points_on_a_straight_line_keep_the_history() {
     let (counts, _) = run(&format!(
         "V1 a 0 PWL({points})\nR1 a b 1k\nC1 b 0 5n\n.tran 1u 50u 0 1u"
     ));
-    assert!(ratio(counts.integration_error) > 0.1, "{counts:?}");
+    assert!(ratio(counts.integration_error) > 100.0, "{counts:?}");
 }
 
 #[test]
@@ -206,6 +215,76 @@ fn the_estimate_changes_no_sample() {
         assert_eq!(counts.accepted + 1, counted.len());
         assert!(counts.line_error.is_some());
     }
+}
+
+#[test]
+fn a_junction_charge_has_the_error_of_a_capacitor() {
+    // Two blocking junctions with constant capacitances.
+    let found = |device: &str| {
+        let (counts, session) = run(&format!(
+            "V1 a 0 PULSE(0 -5 1n 1n 1n 1 2)\nR1 a b 1k\n{device}\n.tran .2n 40n"
+        ));
+        let error = counts.integration_error.unwrap();
+        (error.name(session.circuit()), error.time(), error.ratio())
+    };
+    let (_, time, expected) = found("C1 b 0 4p");
+    assert!(expected > 0.1, "{expected}");
+    let (name, junction_time, ratio) =
+        found("Q1 0 b 0 QM\n.model QM NPN(IS=1e-20 CJE=2p MJE=0 CJC=2p MJC=0)");
+    assert_eq!(name, "Q1");
+    assert!(
+        (junction_time / time - 1.0).abs() < 1e-3,
+        "{junction_time} {time}"
+    );
+    assert!((ratio / expected - 1.0).abs() < 0.01, "{ratio} {expected}");
+}
+
+#[test]
+fn the_series_resistance_of_a_diode_acts_like_a_resistor() {
+    let found = |device: &str| {
+        let deck = format!("V1 a 0 PULSE(0 -5 1n 1n 1n 1 2)\nR1 a b 10\n{device}");
+        let (counts, session) = run_grid(&deck, 0.2e-9, 40e-9);
+        let error = counts.integration_error.unwrap();
+        assert_eq!(error.name(session.circuit()), "D1");
+        error.ratio()
+    };
+    let expected = found("R2 b c 1k\nD1 c 0 DM\n.model DM D(IS=1e-20 CJO=4p)");
+    let ratio = found("D1 b 0 DM\n.model DM D(IS=1e-20 CJO=4p RS=1k)");
+    assert!((ratio / expected - 1.0).abs() < 0.01, "{ratio} {expected}");
+}
+
+#[test]
+fn an_edge_without_a_sample_before_it_is_no_error() {
+    // For some of these currents, the solver goes back to the sample before the last one and
+    // then steps over the whole edge.
+    let mut completed = 0;
+    for part in 0..10 {
+        let session = SimulationSession::from_netlist(&format!(
+            "Vcc vc 0 9\nVin i 0 PULSE(-1 9 1.3u 0 0 5u 10u)\nRb i b 1k\nR1 vc q 8200\n\
+             Q1 x q b QN\nQ2 y x z QN\nR2 vc y 1800\nR3 z 0 1k\nQ3 o z 0 QN\nR4 vc p 130\n\
+             Q4 p y w QN\nD1 w o D1\nRl o 0 3300\n.model QN NPN(IS={:e} BF=100)\n\
+             .model D1 D(IS=1e-14)\n.tran 500n 40u",
+            1e-14 * (1.0 + 1e-9 * f64::from(part))
+        ))
+        .unwrap();
+        let request = AnalysisRequest::infer_from_specs(session.analyses());
+        let mut counts = TransientStepCounts::default();
+        let run = session.visit_transient_with_counts(request, &mut counts, |_| Ok(Continue(())));
+        completed += usize::from(run.is_ok());
+        assert!(ratio(counts.line_error) < 0.5, "{part}: {counts:?}");
+    }
+    assert!(completed > 4, "{completed}");
+}
+
+#[test]
+fn a_constant_source_does_not_hide_the_first_step() {
+    let deck = "V1 a 0 PWL(0 1 1 1)\nR1 a 0 1k\nV2 b 0 SIN(0 5 100k 0 0 90)\nR2 b 0 1k\n\
+                .tran 1u 20u 0 1u";
+    let (counts, _) = run(deck);
+    let error = counts.line_error.unwrap();
+    // The run begins at a peak, where the recent range is still small. Its second step is the
+    // worst, and the third comes at 80 ns.
+    assert!(error.time() < 60e-9, "{error:?}");
 }
 
 #[test]
