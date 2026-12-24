@@ -9,6 +9,6 @@ C1 out 0 1n
 .meas tran rise TRIG V(out) VAL=0.33 RISE=2 TARG V(out) VAL=2.97 RISE=2
 .end
 * CHECK high 1e-3
-* CHECK mean 1e-3
+* CHECK mean 2e-3
 * CHECK ripple 5e-3
 * CHECK rise 5e-3

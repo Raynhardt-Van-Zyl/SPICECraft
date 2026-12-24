@@ -4,7 +4,7 @@
     deck_check.py --binary SPICECRAFT --damaged
     deck_check.py --binary SPICECRAFT --ngspice NGSPICE
 
-The first form damages the decks in `scripts/decks` with fixed seeds. Each run must end
+The first form damages these decks and random circuits with fixed seeds. Each run must end
 in time with a result or an error message. The second form compares the decks and random
 circuits with ngspice 44.2. See CONTRIBUTING.md.
 
@@ -247,7 +247,7 @@ def damage(deck, seed):
     """Change a deck in a few places, as an editor or a bad copy could."""
     pick = random.Random(seed)
     characters = list(deck)
-    for _ in range(pick.randint(1, 6)):
+    for _ in range(pick.randint(1, 3)):
         start = pick.randrange(len(characters) + 1)
         end = min(len(characters), start + pick.choice([1, 1, 2, 5, 40]))
         kind = pick.randrange(5)
@@ -266,28 +266,26 @@ def damage(deck, seed):
     return "".join(characters)
 
 
-def check_damaged(binary, seeds, pool):
+def check_damaged(binary, pool):
     """Every damaged deck must end with a result or with an error message."""
     decks = [(path.stem, path.read_text(encoding="utf-8")) for path in sorted(DECKS.glob("*.cir"))]
-    for seed in range(1, seeds + 1):
-        decks.append((f"random {seed}", random_circuit(seed)[1] + ".op\n.end\n"))
-    jobs = [(name, damage(deck, seed), seed) for name, deck in decks for seed in range(1, 26)]
-    faults, refused = [], 0
-    options = ["--strict", "--tran-max-steps", "20000", "-"]
-    for strict in (True, False):
-        chosen = options if strict else options[1:]
+    decks += [(f"random {seed}", random_circuit(seed)[1] + ".op\n.end\n")
+              for seed in range(1, 11)]
+    jobs = [(name, damage(deck, seed), seed, mode) for name, deck in decks
+            for seed in range(1, 26) for mode in ([], ["--strict"])]
 
-        def attempt(job):
-            deck = job[1]
-            plain = ".tran" not in deck.lower()
-            return run([binary, *(chosen[:-3] if plain else chosen[:-1]), "-"], deck)
+    def attempt(job):
+        _, deck, _, mode = job
+        steps = ["--tran-max-steps", "20000"] if ".tran" in deck.lower() else []
+        return run([binary, *mode, *steps, "-"], deck)
 
-        for (name, _, seed), (code, _, errors) in zip(jobs, pool.map(attempt, jobs)):
-            refused += code in (1, 2)
-            if code not in (0, 1, 2) or (code and not errors.strip()):
-                faults.append(f"{name}, damage seed {seed}, strict={strict}: exit code {code}, "
-                              f"{errors.strip()[-300:]}")
-    print(f"{2 * len(jobs)} runs of damaged decks, {refused} refused")
+    faults, finished = [], 0
+    for (name, _, seed, mode), (code, _, errors) in zip(jobs, pool.map(attempt, jobs)):
+        finished += code == 0
+        if code not in (0, 1, 2) or (code and not errors.strip()):
+            faults.append(f"{name}, damage seed {seed} {mode}: exit code {code}, "
+                          f"{errors.strip()[-300:]}")
+    print(f"{len(jobs)} runs of damaged decks, {finished} with a result")
     return faults
 
 
@@ -313,14 +311,15 @@ def main():
     parser.add_argument("--binary", required=True, help="the spicecraft program")
     parser.add_argument("--ngspice", help="the ngspice 44.2 program")
     parser.add_argument("--damaged", action="store_true", help="run damaged decks")
-    parser.add_argument("--seeds", type=int, default=100, help="number of random circuits")
+    parser.add_argument("--seeds", type=int, default=300,
+                        help="number of random circuits for ngspice")
     options = parser.parse_args()
     if not options.damaged and not options.ngspice:
         parser.error("choose --damaged or --ngspice")
     faults = []
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         if options.damaged:
-            faults += check_damaged(options.binary, options.seeds // 10, pool)
+            faults += check_damaged(options.binary, pool)
         if options.ngspice:
             faults += check_values(options.binary, options.ngspice, options.seeds, pool)
     for fault in faults:

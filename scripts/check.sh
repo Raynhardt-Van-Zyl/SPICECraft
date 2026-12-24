@@ -12,6 +12,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
 output="$(mktemp -d)"
 trap 'rm -rf "$output"' EXIT
+binary="${CARGO_TARGET_DIR:-target}/debug/spicecraft"
 
 run() {
     printf '\n== %s\n' "$*"
@@ -39,10 +40,12 @@ reference() {
         exit 1
     fi
     python3 scripts/reference_counts.py "$log"
+    run cargo build --locked --bin spicecraft
+    run python3 -B scripts/deck_check.py --binary "$binary" --ngspice "$ngspice"
 }
 
 kernel() {
-    local binary="${CARGO_TARGET_DIR:-target}/debug/spicecraft" workers
+    local workers
     run cargo fmt --all -- --check
     run cargo clippy --locked --workspace --all-targets -- -D warnings
     run cargo check --locked -p spice-core --features parallel-faer
@@ -51,6 +54,8 @@ kernel() {
     run env RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --workspace
 
     run python3 -B scripts/check_examples.py "$binary"
+    run python3 -B -m unittest discover -s scripts
+    run python3 -B scripts/deck_check.py --binary "$binary" --damaged
     run python3 -B benchmarks/sweeps.py --smoke "$binary"
     run python3 -B benchmarks/temperature.py --smoke "$binary"
     run python3 -B benchmarks/switch_events.py --binary "$binary"

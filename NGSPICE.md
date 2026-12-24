@@ -22,6 +22,12 @@ Update the totals and the tolerance table when you add a reference.
 scripts/check.sh --reference
 ```
 
+The script then runs [`deck_check.py`](scripts/deck_check.py). It compares the measurements in
+the [user decks](scripts/decks) with ngspice, each within the limit in its deck. It also
+compares the bias and the small signals of 300 random circuits with a fixed seed. A circuit
+with feedback can have several biases. If the two programs find different ones, ngspice must
+keep the bias of SPICECraft when it starts there.
+
 The tests send fixed decks on standard input with `ngspice -n -b` and read named
 scalars in the C locale. They use no intermediate files or network services.
 The reference run used ngspice 44.2 on Linux. Other versions may differ in their
