@@ -296,7 +296,7 @@ fn transfer(
     }
     let mut g = g.select_rows(&indices).select_columns(&indices);
     let mut e = e.select_rows(&indices).select_columns(&indices);
-    let rates = (0..indices.len())
+    let rates: Vec<_> = (0..indices.len())
         .filter_map(|i| {
             let storage = e.row(i).amax();
             (storage > 0.0).then(|| g.row(i).amax() / storage)
@@ -322,12 +322,24 @@ fn transfer(
     }
     // Cramer's rule gives H(s) = det(N(s)) / det(G + sE), where N
     // replaces exactly the requested output column by the unit drive.
-    let mut poles = finite_roots(g.clone(), e.clone(), "denominator")?;
+    let denominator = (g.clone(), e.clone());
     g.set_column(output, &drive);
     e.column_mut(output).fill(0.0);
-    let mut zeros = finite_roots(g, e, "numerator")?;
-    cancel_common_roots(&mut poles, &mut zeros);
-    verify_transfer(&poles, &zeros, rates, response)?;
+    let verified_roots = |prepare: fn(&mut DMatrix<f64>, &DMatrix<f64>)| {
+        let roots = |(mut g, e): (DMatrix<f64>, DMatrix<f64>), label| {
+            prepare(&mut g, &e);
+            finite_roots(g, e, label)
+        };
+        let mut poles = roots(denominator.clone(), "denominator")?;
+        let mut zeros = roots((g.clone(), e.clone()), "numerator")?;
+        cancel_common_roots(&mut poles, &mut zeros);
+        verify_transfer(&poles, &zeros, rates.clone(), response)?;
+        Ok((poles, zeros))
+    };
+    // Neither scaling is accurate for every circuit, but the AC response
+    // tells which roots to trust. Report the first error if both fail.
+    let (poles, zeros) = verified_roots(|_, _| ())
+        .or_else(|error: SpicError| verified_roots(scale_static_columns).map_err(|_| error))?;
     Ok(PZResult {
         pole_real: poles.iter().map(|p| p.re).collect(),
         pole_imag: poles.iter().map(|p| p.im).collect(),
@@ -407,6 +419,20 @@ fn connected_indices(g: &DMatrix<f64>, e: &DMatrix<f64>, output: usize) -> Vec<u
     (0..connected.len()).filter(|&i| connected[i]).collect()
 }
 
+/// A column without storage has no scale of its own. Next to the stiff
+/// conductances of a junction the orthogonal transformations can lose its
+/// coupling. The finite roots do not depend on the scale of a column, and
+/// powers of two change no digits.
+fn scale_static_columns(g: &mut DMatrix<f64>, e: &DMatrix<f64>) {
+    let largest = g.amax();
+    for (mut column, storage) in g.column_iter_mut().zip(e.column_iter()) {
+        let ratio = largest / column.amax();
+        if storage.amax() == 0.0 && ratio.is_normal() {
+            column.scale_mut(ratio.log2().floor().exp2());
+        }
+    }
+}
+
 /// Deflate the algebraic constraints in the matrix pencil before taking
 /// eigenvalues. The energy-storage matrix E is usually singular in MNA.
 fn finite_roots(mut g: DMatrix<f64>, mut e: DMatrix<f64>, label: &str) -> Result<Vec<C>> {
@@ -426,16 +452,6 @@ fn finite_roots(mut g: DMatrix<f64>, mut e: DMatrix<f64>, label: &str) -> Result
         .iter()
         .filter(|&&d| d == 0.0)
         .count();
-    // A column without storage has no scale of its own. Next to the stiff
-    // conductances of a junction its coupling would be lost in the
-    // orthogonal transformations below. Powers of two change no digits.
-    let largest = g.amax();
-    for i in 0..g.ncols() {
-        let ratio = largest / g.column(i).amax();
-        if e.column(i).amax() == 0.0 && ratio.is_normal() {
-            g.column_mut(i).scale_mut(ratio.log2().floor().exp2());
-        }
-    }
     let tolerance = 32.0 * f64::EPSILON * g.nrows() as f64;
     let e_tol = tolerance * e.amax();
     if !g.iter().chain(e.iter()).all(|v| v.is_finite()) {
