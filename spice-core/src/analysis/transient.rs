@@ -1,7 +1,7 @@
 mod startup;
 pub use startup::TransientStartup;
 
-use crate::analysis::{DCAnalysis, TransientResult};
+use crate::analysis::{dc::Accept, DCAnalysis, TransientResult};
 use crate::circuit::elements::{
     junction_capacitors, uses_nonlinear_bias, Capacitor, CapacitorKey, CurrentSource, Diode,
     ElementState, ElementStateKey, ElementStateSlot, Inductor, MosfetState, SourceWaveform,
@@ -940,7 +940,7 @@ impl TransientAnalysis {
         // from the accepted capacitor voltages and inductor currents.
         // Hysteretic switches hold their accepted state so that a crossing
         // can be located even if its far side has no consistent state.
-        Self::step_solver().solve_held(circuit, state.clone(), |bias, _| {
+        Self::step_solver().solve_held(Accept::Solved, circuit, state.clone(), |bias, _| {
             MNAMatrix::stamp_transient(circuit, step, state, bias)
         })
     }
@@ -951,7 +951,7 @@ impl TransientAnalysis {
         state: &ElementState,
         held: (DVector<f64>, ElementState),
     ) -> Result<(DVector<f64>, ElementState)> {
-        Self::step_solver().settle_latches(circuit, held, |bias, _| {
+        Self::step_solver().settle_latches(Accept::Solved, circuit, held, |bias, _| {
             MNAMatrix::stamp_transient(circuit, step, state, bias)
         })
     }

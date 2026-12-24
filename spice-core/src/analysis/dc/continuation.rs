@@ -2,8 +2,8 @@
 //! misses. Every stage solves a modified circuit from the device biases of
 //! the last one. Only a solution of the original equations is returned.
 use super::{
-    Bias, Circuit, DCAnalysis, DVector, ElementState, HashMap, Iteration, MNAMatrix, VoltageSource,
-    UNSETTLED,
+    Accept, Bias, Circuit, DCAnalysis, DVector, ElementState, HashMap, Iteration, MNAMatrix,
+    VoltageSource, UNSETTLED,
 };
 use crate::circuit::Latches;
 use crate::stamping::EquationSystem;
@@ -133,6 +133,7 @@ where
         // with very high gain. Averaged ones can break a cycle of trials.
         [false, true].into_iter().find_map(|averaged| {
             let iteration = Iteration {
+                accept: Accept::Settled,
                 released: None,
                 averaged,
                 watch: &mut |_, _| {},
@@ -153,12 +154,12 @@ where
         let stamp = &mut self.stamp;
         let mut latches = HashMap::new();
         // A switch that opens here can leave a node without a current path.
-        let settled = self
-            .analysis
-            .settle_latches(self.circuit, bias, |bias, previous| {
-                latches.clone_from(&bias.switch_latches);
-                stamp(bias, previous, 1.0)
-            });
+        let settled =
+            self.analysis
+                .settle_latches(Accept::Settled, self.circuit, bias, |bias, previous| {
+                    latches.clone_from(&bias.switch_latches);
+                    stamp(bias, previous, 1.0)
+                });
         let bias = match settled {
             Ok(bias) => bias,
             Err(error) => {
@@ -182,15 +183,7 @@ where
     /// conductance outside the netlist: doubling it halves the voltage.
     /// Return the farthest node that would move by more than 1%.
     fn shunt_dependence(&mut self, (nodes, state): &Bias) -> Option<(usize, f64)> {
-        let voltage = |node: usize| if node == 0 { 0.0 } else { nodes[node - 1] };
-        let supplied: f64 = self
-            .circuit
-            .elements()
-            .iter()
-            .filter_map(|e| (e.as_ref() as &dyn std::any::Any).downcast_ref::<VoltageSource>())
-            .map(|v| (voltage(v.node_p) - voltage(v.node_n)).abs())
-            .sum();
-        let limit = HEADROOM + supplied;
+        let limit = supply_limit(self.circuit, nodes);
         if nodes.amax() <= limit {
             return None;
         }
@@ -280,6 +273,18 @@ where
     }
 }
 
+/// A node beyond this voltage may depend on the node shunts.
+pub(super) fn supply_limit(circuit: &Circuit, nodes: &DVector<f64>) -> f64 {
+    let voltage = |node: usize| if node == 0 { 0.0 } else { nodes[node - 1] };
+    let supplied: f64 = circuit
+        .elements()
+        .iter()
+        .filter_map(|e| (e.as_ref() as &dyn std::any::Any).downcast_ref::<VoltageSource>())
+        .map(|v| (voltage(v.node_p) - voltage(v.node_n)).abs())
+        .sum();
+    HEADROOM + supplied
+}
+
 fn add_shunts(matrix: &mut MNAMatrix, circuit: &Circuit, conductance: f64) {
     for node in 0..circuit.node_count().saturating_sub(1) {
         matrix.eq.add_matrix(node, node, conductance);
@@ -310,6 +315,7 @@ pub fn convergence_failure(circuit: &Circuit) -> Option<String> {
     let mut visited = Vec::new();
     loop {
         let iteration = Iteration {
+            accept: Accept::Settled,
             released: None,
             averaged: true,
             watch: &mut |solution, previous| {

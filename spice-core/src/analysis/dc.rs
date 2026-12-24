@@ -147,8 +147,27 @@ type Bias = (DVector<f64>, ElementState);
 
 type Watch<'a> = dyn FnMut(&DVector<f64>, Option<&DVector<f64>>) + 'a;
 
+/// Which trial ends a Newton run.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Accept {
+    /// One that repeats the trial before it.
+    Settled,
+    /// Also one that solves the circuit, although rounding still moves a part
+    /// that hardly connects to ground. For a transient step, since the accepted
+    /// samples before it already show which bias the circuit has.
+    Solved,
+}
+
+/// Every tenth trial from this one is checked for [`Accept::Solved`].
+const FIRST_CHECK: usize = 100;
+/// The largest move of a node in such a trial.
+const CHECKED_MOVE: f64 = 1e-2;
+/// The largest remaining Newton step, for each volt of the highest node.
+const CHECKED_ERROR: f64 = 1e-5;
+
 /// How one Newton run treats its trials.
 struct Iteration<'a> {
+    accept: Accept,
     /// Hysteretic switches that follow every trial instead of being held.
     released: Option<&'a Latches<'a>>,
     /// Average later trials with the previous one.
@@ -183,39 +202,6 @@ impl Default for DCAnalysis {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Trials before Newton asks whether rounding alone moves the solution.
-const NOISE_TRIALS: usize = 10;
-
-/// The voltage tolerance for a trial that may differ from the previous one by
-/// rounding only, or `vntol` when a node moved by more than rounding explains.
-///
-/// Whatever the estimate says, refuse a step above 0.1 % of the largest node
-/// voltage, at least 1 mV and at most 10 mV. A device has two controlling
-/// nodes, so its voltage may move by twice as much. A junction that limits its
-/// step still differs from its nodes by more than that.
-fn rounding_tolerance(
-    mna: &mut MNAMatrix,
-    solved: &DVector<f64>,
-    previous: &DVector<f64>,
-    vntol: f64,
-) -> f64 {
-    const LOST_ROUNDINGS: f64 = 4.0;
-    const RELATIVE_LIMIT: f64 = 1e-3;
-    let Ok(noise) = mna.rounding_noise(solved) else {
-        return vntol;
-    };
-    let limit = (RELATIVE_LIMIT * previous.amax()).clamp(1e-3, 1e-2);
-    let mut largest = 0.0_f64;
-    for ((value, old), noise) in solved.iter().zip(previous).zip(&noise) {
-        let allowed = (LOST_ROUNDINGS * noise).min(limit).max(vntol);
-        if (value - old).abs() > allowed {
-            return vntol;
-        }
-        largest = largest.max(allowed);
-    }
-    2.0 * largest
 }
 
 impl DCAnalysis {
@@ -336,11 +322,11 @@ impl DCAnalysis {
     ) -> Result<Bias> {
         let latches = Latches::of(circuit);
         if latches.is_empty() {
-            return self.solve_held(circuit, state, stamp);
+            return self.solve_held(Accept::Settled, circuit, state, stamp);
         }
         let settled = self
-            .solve_held(circuit, state.clone(), &mut stamp)
-            .and_then(|held| self.settle_latches(circuit, held, &mut stamp));
+            .solve_held(Accept::Settled, circuit, state.clone(), &mut stamp)
+            .and_then(|held| self.settle_latches(Accept::Settled, circuit, held, &mut stamp));
         // A state that the controls rule out can leave the circuit without
         // a solution.
         match settled {
@@ -366,7 +352,13 @@ impl DCAnalysis {
         let first = latches.held(&initial);
         let changes = |states: &[bool]| states.iter().zip(&first).filter(|(a, b)| a != b).count();
         let mut settled = self
-            .solve_released(circuit, initial.clone(), Some(latches), &mut stamp)
+            .solve_released(
+                Accept::Settled,
+                circuit,
+                initial.clone(),
+                Some(latches),
+                &mut stamp,
+            )
             .ok()?;
         let mut unsolvable = HashSet::from([first.clone()]);
         for together in [true, false] {
@@ -388,7 +380,7 @@ impl DCAnalysis {
                 }
                 let mut start = initial.clone();
                 latches.set(&mut start, &trial);
-                let Ok(bias) = self.solve_held(circuit, start, &mut stamp) else {
+                let Ok(bias) = self.solve_held(Accept::Settled, circuit, start, &mut stamp) else {
                     unsolvable.insert(trial);
                     continue;
                 };
@@ -396,7 +388,9 @@ impl DCAnalysis {
                     states = trial;
                     undone = Some(bias);
                     since_change = 0;
-                } else if let Ok(bias) = self.settle_latches(circuit, bias, &mut stamp) {
+                } else if let Ok(bias) =
+                    self.settle_latches(Accept::Settled, circuit, bias, &mut stamp)
+                {
                     let next = latches.held(&bias.1);
                     if changes(&next) < changes(&states) {
                         states = next;
@@ -406,7 +400,7 @@ impl DCAnalysis {
                 }
             }
             if let Some(Ok(bias)) =
-                undone.map(|bias| self.settle_latches(circuit, bias, &mut stamp))
+                undone.map(|bias| self.settle_latches(Accept::Settled, circuit, bias, &mut stamp))
             {
                 if changes(&latches.held(&bias.1)) < changes(&latches.held(&settled.1)) {
                     settled = bias;
@@ -421,6 +415,7 @@ impl DCAnalysis {
     /// iterates may overshoot, so only a converged bias can flip a switch.
     pub(super) fn settle_latches(
         &self,
+        accept: Accept,
         circuit: &Circuit,
         (mut solution, mut state): Bias,
         mut stamp: impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
@@ -442,28 +437,31 @@ impl DCAnalysis {
                 return Err(SpicError::Solver(UNSETTLED.into()));
             }
             latches.set(&mut state, &next);
-            (solution, state) = self.solve_held(circuit, state, &mut stamp)?;
+            (solution, state) = self.solve_held(accept, circuit, state, &mut stamp)?;
         }
     }
 
     /// Solve with every hysteretic switch held in its state from `state`.
     pub(super) fn solve_held(
         &self,
+        accept: Accept,
         circuit: &Circuit,
         state: ElementState,
         stamp: impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
     ) -> Result<Bias> {
-        self.solve_released(circuit, state, None, stamp)
+        self.solve_released(accept, circuit, state, None, stamp)
     }
 
     fn solve_released(
         &self,
+        accept: Accept,
         circuit: &Circuit,
         state: ElementState,
         released: Option<&Latches<'_>>,
         stamp: impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
     ) -> Result<Bias> {
         let iteration = Iteration {
+            accept,
             released,
             averaged: true,
             watch: &mut |_, _| {},
@@ -478,6 +476,7 @@ impl DCAnalysis {
         circuit: &Circuit,
         mut state: ElementState,
         Iteration {
+            accept,
             released,
             averaged,
             watch,
@@ -516,22 +515,33 @@ impl DCAnalysis {
             let solved_full = mna.solve_dc()?;
             let mut solution = mna.node_solution(&solved_full);
             let mut max_delta = f64::INFINITY;
-            let mut tolerance = self.newton.vntol;
             if let Some(prev) = &previous {
                 max_delta = solution
                     .iter()
                     .zip(prev.iter())
                     .map(|(a, b)| (a - b).abs())
                     .fold(0.0, f64::max);
-                if iteration >= NOISE_TRIALS && max_delta >= self.newton.vntol {
-                    tolerance = rounding_tolerance(&mut mna, &solved_full, prev, tolerance);
+                if accept == Accept::Solved
+                    && iteration >= FIRST_CHECK
+                    && iteration.is_multiple_of(10)
+                    && max_delta <= CHECKED_MOVE
+                {
+                    let mut trial = state.clone();
+                    if has_switches || has_jfet {
+                        set_node_bias(&mut trial, &solution);
+                    }
+                    trial.branch_currents = mna.branch_current_solution(&solved_full);
+                    if Self::solves(circuit, &solved_full, &solution, &mut trial, &mut stamp) {
+                        return Ok((solution, trial));
+                    }
                 }
                 // Damp only intermediate trials. The accepted node voltages
                 // and branch currents must come from the same linear solve.
                 // A current source driving a reverse-blocking junction can
                 // put I/gmin on a node before breakdown. Averaging that raw
                 // iterate into the next solve defeats the diode's own limit.
-                if averaged && iteration >= 4 && !reverse_limited && max_delta >= tolerance {
+                if averaged && iteration >= 4 && !reverse_limited && max_delta >= self.newton.vntol
+                {
                     solution = prev.zip_map(&solution, f64::midpoint);
                 }
             }
@@ -572,8 +582,7 @@ impl DCAnalysis {
 
             let (state_delta, limited) = Self::update_device_state(circuit, &solution, &mut state);
             reverse_limited = limited;
-
-            if !switched && max_delta.max(state_delta) < tolerance {
+            if !switched && max_delta.max(state_delta) < self.newton.vntol {
                 if !has_switches {
                     state.branch_currents = mna.branch_current_solution(&solved_full);
                 }
@@ -587,6 +596,33 @@ impl DCAnalysis {
         Err(SpicError::ConvergenceFailed {
             iterations: self.newton.max_iterations,
         })
+    }
+
+    /// Whether `solved` leaves almost no Newton step, apart from the part that
+    /// rounding explains. Its nodes and currents are in `state`, which also
+    /// gets its device voltages.
+    fn solves(
+        circuit: &Circuit,
+        solved: &DVector<f64>,
+        nodes: &DVector<f64>,
+        state: &mut ElementState,
+        stamp: &mut impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
+    ) -> bool {
+        if nodes.amax() > continuation::supply_limit(circuit, nodes) {
+            return false;
+        }
+        Self::update_device_state(circuit, nodes, state);
+        // No device may still limit its voltage.
+        if Self::update_device_state(circuit, nodes, state) != (0.0, false) {
+            return false;
+        }
+        let Ok(mut equations) = stamp(state, Some(nodes)) else {
+            return false;
+        };
+        let limit = CHECKED_ERROR * nodes.amax().max(1.0);
+        equations
+            .remaining_step(solved)
+            .is_some_and(|step| equations.node_solution(&step).amax() <= limit)
     }
 
     fn node_voltage(solution: &DVector<f64>, node_idx: usize) -> f64 {
@@ -1055,38 +1091,6 @@ impl DCSweepAnalysis {
 mod tests {
     use super::*;
     use crate::{circuit::elements::VT, parser::parse_netlist};
-
-    #[test]
-    fn rounding_explains_only_the_steps_of_nodes_that_it_moves() {
-        // `a`, `b` and `c` float. `d` does not.
-        let tolerance = |volts: f64, leak: &str, node: &str, step: f64| {
-            let deck =
-                format!("V1 a b {volts}\nRs a c .5\nR1 c 0 {leak}\nR2 b 0 {leak}\nR3 d 0 1\n");
-            let circuit = parse_netlist(&deck).unwrap();
-            let mut mna = MNAMatrix::stamp_dc(&circuit);
-            let solved = mna.solve_dc().unwrap();
-            let mut previous = mna.node_solution(&solved);
-            previous[circuit.get_node_index(node).unwrap() - 1] += step;
-            rounding_tolerance(&mut mna, &solved, &previous, 1e-9)
-        };
-        // One rounding moves the source by 0.444 uV, so allow 1.776 uV and
-        // twice that for a device.
-        let allowed = 4.0 * 4.0 * 2.0 * 5.0 * f64::EPSILON / 20e-9;
-        for step in [0.99, -0.99] {
-            let device = tolerance(10.0, "100meg", "c", step * allowed);
-            assert!((device / allowed - 2.0).abs() < 1e-3, "{device} {allowed}");
-        }
-        assert_eq!(tolerance(10.0, "100meg", "c", 1.01 * allowed), 1e-9);
-        assert_eq!(tolerance(10.0, "100meg", "d", 0.99 * allowed), 1e-9);
-        assert!(tolerance(10.0, "100meg", "d", 0.99e-9) > allowed);
-        // Only shunts of 1 pS hold the source, so 0.1 % of the largest node
-        // voltage applies, between 1 mV and 10 mV.
-        for (volts, limit) in [(1.0, 1e-3), (10.0, 1e-3 * 20.0 / 3.0), (100.0, 1e-2)] {
-            let device = tolerance(volts, "1e15", "c", 0.99 * limit);
-            assert!((device / limit - 2.0).abs() < 1e-3, "{device} {limit}");
-            assert_eq!(tolerance(volts, "1e15", "c", 1.01 * limit), 1e-9);
-        }
-    }
 
     const THERMAL: &str = "V1 x 0 2\nR1 x 0 1k TC1=.01\n.TEMP 42\n";
 

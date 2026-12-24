@@ -70,3 +70,47 @@ fn a_blocking_bridge_with_a_floating_winding_completes() {
         }
     }
 }
+
+#[test]
+fn rounding_of_a_floating_part_does_not_hide_an_unsolved_diode() {
+    // A source without any path to ground drives a diode through 1 megohm.
+    for series in ["1m", "10m", "1"] {
+        let circuit = parse_netlist(&format!(
+            "V1 a b SIN(24 2 1k)\nRs a x {series}\nR1 x c 1meg\nD1 c b D\n\
+             .model D D(IS=1e-18)\n"
+        ))
+        .unwrap();
+        let [c, b] = ["c", "b"].map(|name| circuit.get_node_index(name).unwrap() - 1);
+        let result = TransientAnalysis::new(1e-3, 5e-6).run(&circuit).unwrap();
+        for (time, x) in result.time_points.iter().zip(&result.voltages).skip(1) {
+            let source = 24.0 + 2.0 * (std::f64::consts::TAU * 1e3 * time).sin();
+            // The diode law at 27 degrees, k T / q = 25.8649 mV.
+            let mut exact = 0.8;
+            for _ in 0..20 {
+                exact = 0.025_864_9 * ((source - exact) / 1e6 / 1e-18).ln();
+            }
+            let actual = x[c] - x[b];
+            assert!(
+                (actual - exact).abs() < 1e-5,
+                "{series} {time}: {actual} {exact}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_step_without_a_current_path_still_fails() {
+    // The switch opens at 1 us. Then only the shunt of 1 pS at each node could
+    // carry the current of I1, at -300 MV.
+    let circuit = parse_netlist(
+        "V1 in 0 5\nS1 in a g 0 M\nR2 a c 1k\nD1 c e D\nI1 e 0 1m\n\
+         Vg g 0 PULSE(5 0 1u 1n 1n 1 2)\n.model D D(IS=1e-15)\n\
+         .model M SW(RON=1 ROFF=1e15 VT=2.5)\n",
+    )
+    .unwrap();
+    let error = TransientAnalysis::new(5e-6, 1e-6)
+        .run(&circuit)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("transient solve failed"), "{error}");
+}
