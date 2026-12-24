@@ -194,6 +194,12 @@ impl JFET {
         ]
     }
 
+    /// The voltage above pinch-off at the end of the channel that conducts first.
+    pub(crate) fn overdrive(&self, junctions: [f64; 2]) -> f64 {
+        let [source, drain] = junctions.map(|voltage| self.polarity() * voltage);
+        source.max(drain) - self.model.channel_parameters().1
+    }
+
     /// Intrinsic drain-to-source channel current and its partial derivatives
     /// with respect to Vgs and Vds, excluding the gate junctions.
     pub fn ids(&self, vgs: f64, vds: f64) -> (f64, f64, f64) {

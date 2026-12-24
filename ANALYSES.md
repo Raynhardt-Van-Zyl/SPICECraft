@@ -179,6 +179,139 @@ source or an E, H or B voltage branch of its own definition, as F and H do.
 [Tests](spice-core/tests/integration_subcircuit_switches.rs) compare nested
 switches bit for bit with the flat circuit.
 
+## Default values
+
+These tables list the value that SPICECraft uses when a deck does not set a field. The
+last column shows the default of ngspice 44.2 only where it is different. All values are
+at 27 °C, the default operating temperature and the default `TNOM` in both programs. `.NOISE`
+alone uses [300 K](#ac-and-noise) if the deck sets no temperature.
+
+### Resistors
+
+| Field | SPICECraft | ngspice 44.2 |
+| --- | --- | --- |
+| `TC1` or `TC`, `TC2` | 0 | |
+| `TNOM` | 27 °C | |
+
+A resistor model has no geometry fields (sheet resistance, `W`, `L`).
+See [resistor temperature coefficients](#resistor-temperature-coefficients).
+
+### Diodes
+
+| Field | SPICECraft | ngspice 44.2 |
+| --- | --- | --- |
+| `IS` | 1e-14 A | |
+| `N` | 1 | |
+| `RS` | 0 Ω | |
+| `CJO`, `CJ0` or `CJ` | 0 F | |
+| `VJ` or `PB` | 1 V | |
+| `M` or `MJ` | 0.5 | |
+| `FC` | 0.5 | |
+| `TT` | 0 s | |
+| `EG`, `XTI` | 1.11 eV, 3 | |
+| `BV` | none, no breakdown | |
+| `IBV` | 1 mA | |
+| `NBV` | the value of `N` | |
+
+See [reverse breakdown](#reverse-diode-breakdown),
+[diode charge](#diode-charge-and-reverse-recovery) and
+[semiconductor temperatures](#semiconductor-temperatures).
+
+### Bipolar transistors (`NPN`, `PNP`)
+
+| Field | SPICECraft | ngspice 44.2 |
+| --- | --- | --- |
+| `IS` | 1e-15 A | 1e-16 A |
+| `BF`, `BR` | 100, 1 | |
+| `VAF`, `VAR` | 0, no Early effect | |
+| `IKF`, `IKR`, `ISE`, `ISC` | 0, no effect | |
+| `NE`, `NC` | 1.5, 2 | |
+| `CJE`, `CJC` | 0 F | |
+| `VJE`, `VJC` | 0.75 V | |
+| `MJE`, `MJC` | 0.33 | |
+| `FC` | 0.5 | |
+| `TF`, `TR` | 0 s | |
+| `EG`, `XTI`, `XTB` | 1.11 eV, 3, 0 | |
+
+With 10 µA into a transistor with connected base and collector, the default `IS` gives
+595.3 mV in SPICECraft and 654.9 mV in ngspice. With `IS=1e-15` both give 595.3 mV. The
+emission coefficients `NF` and `NR` are always 1.
+
+### MOSFETs, level 1 (`NMOS`, `PMOS`)
+
+| Field | SPICECraft | ngspice 44.2 |
+| --- | --- | --- |
+| `VTO` or `VT0` | 0.7 V for NMOS, −0.7 V for PMOS | 0 V |
+| `KP` | 2e-5 A/V² | |
+| `LAMBDA`, `GAMMA` | 0 | |
+| `PHI` | 0.6 V | |
+| `W` | 10 µm | 100 µm |
+| `L` | 1 µm | 100 µm |
+| `M` | 1 | |
+| `LD` | 0 | |
+| `IS` | 0 A, no current in the body junctions | 1e-14 A |
+| `JS` | 0 | |
+| `AD`, `AS`, `PD`, `PS` | 0 | |
+| `CGSO`, `CGDO`, `CGBO` | 0 | |
+| `CBD`, `CBS`, `CJ`, `CJSW` | 0 | |
+| `PB`, `MJ`, `MJSW`, `FC` | 0.8 V, 0.5, 0.5, 0.5 | |
+
+`W`, `L` and `M` are device options. The first two can also stand in the model. A device
+without any field has a ratio `W/L` of 10 in SPICECraft and 1 in ngspice. At 5 V supply,
+2 V gate voltage and a 1 kΩ load, the drain is at 4.831 V in SPICECraft and 4.960 V in
+ngspice. Set `VTO`, `W` and `L` to get the same result. See
+[geometry](#mosfet-geometry), [gate overlap](#mosfet-gate-overlap) and
+[body junctions](#mosfet-body-junctions).
+
+### Junction field-effect transistors (`NJF`, `PJF`)
+
+| Field | SPICECraft | ngspice 44.2 |
+| --- | --- | --- |
+| `VTO` | −2 V for both types | |
+| `BETA` | 1e-4 A/V² | |
+| `LAMBDA` | 0 | |
+| `IS`, `N` | 1e-14 A, 1 | |
+| `CGS`, `CGD` | 0 F | |
+| `PB`, `FC` | 1 V, 0.5 | |
+| `EG`, `XTI` | 1.11 eV, 0 | |
+| `TCV`, `BEX` | 0 | |
+| area, `M` (device options) | 1, 1 | |
+
+ngspice 44.2 calculates with `XTI=0` if the field is omitted, although `showmod` prints 3.
+See [junction field-effect transistors](#junction-field-effect-transistors).
+
+### Switches (`SW`, `CSW`)
+
+`RON`, `ROFF`, `VT`, `VH`, `IT` and `IH` are in the
+[switch table](#dc-operating-point-and-sweeps). The first state is `OFF`. ngspice 44.2 has
+the same defaults.
+
+### Sources
+
+A source needs a value, a waveform or an `AC` clause. An omitted `DC` value is the value of
+the waveform at time zero, or 0 without a waveform. The `AC` phase is 0 if it is omitted. The
+[README](README.md#source-forms) lists the forms.
+
+| Field | SPICECraft | ngspice 44.2 |
+| --- | --- | --- |
+| `AC` without a magnitude | error | 1 |
+| `SIN(VO VA FREQ TD THETA PHASE)`: first three values | required | `FREQ` is `1 / TSTOP` |
+| `SIN`: `FREQ` of 0 | 0 Hz | `1 / TSTOP` |
+| `SIN`: `TD`, `THETA`, `PHASE` | 0 s, 0 s⁻¹, 0° | |
+| `PULSE(V1 V2 TD TR TF PW PER)`: first two values | required | |
+| `PULSE`: `TD` | 0 s | |
+| `PULSE`: `TR` omitted or 0 | jump without duration | `TSTEP` |
+| `PULSE`: `TF` omitted | the value of `TR` | `TSTEP` |
+| `PULSE`: `TF` of 0 | jump without duration | `TSTEP` |
+| `PULSE`: `PW` omitted | the pulse does not end | `TSTOP` |
+| `PULSE`: `PW` of 0 | no flat part | `TSTOP` |
+| `PULSE`: `PER` omitted or 0 | one pulse | `TSTOP` |
+| `PWL`: before the first and after the last point | the nearest value | |
+| `PWL`: points out of order | sorted by time, refused in strict mode | used as written, with a warning |
+
+`TSTEP` and `TSTOP` are the first two values on the `.TRAN` card. Its other defaults are in
+[transient step control](#transient-step-control).
+
 ## DC operating point and sweeps
 
 The opt-in [sparse DC experiment](benchmarks/dc_batch.md) groups up to
@@ -289,6 +422,12 @@ This fallback covers built-in positive resistors, independent sources and MOS1
 channels without body diodes. It requires a nonzero current drive, distinct
 ground-referenced voltage sources and fixed gate and bulk voltages. It
 leaves source values intact.
+
+A MOSFET or JFET just above its threshold halves its overdrive in each iteration, so two
+equal trials there can still be volts from the bias. If a channel is within 1 mV of its
+threshold, the solve therefore follows up to 100 further steps, until the overdrive changes
+by less than 10%. It goes on if they leave the trial by more than 10 mV. Transient steps
+have no such check, except after a switch with hysteresis flips.
 
 If this retry fails, or ordinary Newton iteration misses any other bias, these
 bounded searches follow in this order:
@@ -1455,6 +1594,78 @@ start keeps only the requested [output window](spice-core/tests/integration_tran
 with the original absolute times, including both ends. A maximum step applies before
 and during the window.
 
+### Transient step control
+
+`.TRAN TSTEP TSTOP [TSTART [TMAX]]` controls the time steps as follows. A step is the time
+between two accepted samples.
+
+| Rule | Value |
+| --- | --- |
+| First step | `TSTEP` |
+| Minimum step | `TSTEP / 1000`, but at least 1 ps and at most `TSTEP` |
+| Maximum step without `TMAX` | 100 × `TSTEP` |
+| Maximum step with `TMAX` | the smaller of `TMAX` and 100 × `TSTEP` |
+
+After each accepted step, SPICECraft compares all node voltages with the previous sample.
+The *change* is the length of the difference vector (the root of the sum of squares),
+divided by the length of the voltage vector or by 1 V, whichever is larger.
+
+- A change above 0.001 halves the next step.
+- A change below 0.0001 multiplies the next step by 1.5.
+- Any other change keeps the step.
+- A step that the solver cannot solve is repeated with half its length.
+
+Source corners, ramps, sines and switches (all described above) make single steps shorter.
+So do the [startup checks](#integration-methods) after `UIC`. `--tran-min-step` lowers the
+minimum step, and [`--tran-stats`](#transient-step-statistics) prints the number of steps.
+
+**Small signals need `TMAX`.** The change is not an estimate of the error, and no message
+tells that a step was too long. If all voltages change by less than 0.1 mV per step, the step
+grows to 100 × `TSTEP`, however fast the circuit is. A large supply voltage in the same circuit
+raises this limit: beside 400 V it is 40 mV. Set `TMAX` to a small part of the shortest time
+constant or period. This RC circuit has a time constant of 5 µs and a 1 mV step.
+
+```spice
+V1 in 0 PULSE(0 1m 10u 0 0 1 2)
+R1 in o 1k
+C1 o 0 5n
+.tran 1u 200u
+.meas tran v FIND V(o) AT=20u
+```
+
+The exact value is 0.86466 mV. The deck gives 0.86177 mV. With `.tran 1u 200u 0 .1u` it
+gives 0.86467 mV. [#155](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/155) plans an
+estimate of the error.
+
+**A jump at time zero needs `TMAX` too.** The first step is one `TSTEP`, also for a large
+signal. This matters after a `PULSE` edge without a duration at time zero, and after `UIC` in
+a circuit that the [startup checks](#integration-methods) do not cover, such as one with a
+diode, transistor or controlled source. After later edges the steps are shorter. This RC circuit
+has a time constant of 1 µs.
+
+```spice
+V1 a 0 PULSE(0 1 0 0 0 1 2)
+R1 a o 1k
+C1 o 0 1n
+.tran 1u 10u
+.meas tran v FIND V(o) AT=1u
+```
+
+The exact value is 0.63212 V. The deck gives 0.50000 V. With `.tran 1u 10u 0 1n` it gives
+0.63212 V. A `TSTEP` of 10 ns gives 0.63210 V.
+
+**Large signals use many steps.** A node that rings with an amplitude of 1 V needs about
+5,000 steps for each cycle, so this circuit reaches the limit of 100,000 steps after about 19
+cycles, at 118 µs. `TMAX` does not help there, because it cannot make steps longer. Raise
+the limit with [`--tran-max-steps`](#transient-step-statistics) or run a shorter time.
+
+```spice
+I1 0 o PULSE(0 1m 0 1u 1u 1 2)
+L1 o 0 1m
+C1 o 0 1n
+.tran 1u 200u
+```
+
 ### Initial conditions
 
 Netlist `.TRAN` starts from the time-zero operating point by default.
@@ -1521,6 +1732,30 @@ precharges the overlap and makes the drain start at zero.
 [Sharing tests](spice-core/tests/integration_uic_charge_sharing.rs) cover
 floating groups and reversed device order. [Junction tests](spice-core/tests/integration_uic_junction_sharing.rs)
 cover nonlinear charge and prebias.
+
+With `UIC`, a source of more than about 3 V that drives a diode or a base through a
+capacitor can stop the run with `transient solve failed`. A transit time (`TT` or `TF`) can
+raise this limit. From about 2 V the run can also end with a wrong junction voltage and no
+message: with 3 V, 100 pF and `.tran 1n 1u UIC`, a diode reads 0.243 V instead of 0.501 V.
+Add a resistor of 10 Ω in series with the capacitor, or omit `UIC`. The first
+deck stops. With the resistor in the second deck the run ends.
+
+```spice
+V1 a 0 5
+C1 a b 100p
+D1 b 0 DX
+.model DX D(IS=1e-14)
+.tran 1n 1u UIC
+```
+
+```spice
+V1 a 0 5
+R1 a c 10
+C1 c b 100p
+D1 b 0 DX
+.model DX D(IS=1e-14)
+.tran 1n 1u UIC
+```
 
 For netlist behavior, use `AnalysisRequest::Infer`, `AnalysisRequest::TransientDeck`
 or `TransientAnalysis::run_window_with_startup` with
@@ -1740,12 +1975,10 @@ Earlier versions ignored these fields in compatibility input and refused
 them in strict input. A compatibility deck that sets one of the four
 currents therefore gives different, corrected results.
 
-With `UIC`, a source of about 3 V or more connected to a base through a
-capacitor without series resistance can stop a transistor with a knee
-current with `transient solve failed`. Add series resistance, such as 10 Ω,
-or omit `UIC`. An ideal voltage source of 2 V straight across the junction can
-do the same without `UIC`. Earlier versions ignored the knee, so such a
-compatibility deck may have run before.
+An ideal voltage source of 2 V straight across the junction of a transistor with
+a knee current can stop the run with `transient solve failed`. Earlier versions
+ignored the knee, so such a compatibility deck may have run before. A
+[`UIC` start](#initial-conditions) through a capacitor can also stop.
 
 In a circuit from a netlist, a transistor with one of the four currents is not a
 `BJT` element, so `downcast_ref::<BJT>()` returns `None` for it.

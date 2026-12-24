@@ -171,6 +171,9 @@ const WHOLE_ERROR: f64 = 1e-3;
 /// The Newton steps that must stay this close to a trial for [`Accept::Exact`].
 /// So many halvings take any overdrive of a MOSFET below its leakage.
 const STEPS_AHEAD: usize = 100;
+/// Steps that go this far from a settled trial, in volts, lead to another
+/// bias. Rounding alone can move a node that only leakage holds by millivolts.
+const LEFT: f64 = 1e-2;
 
 /// How one Newton run treats its trials.
 struct Iteration<'a> {
@@ -583,7 +586,18 @@ impl DCAnalysis {
                 if !has_switches {
                     state.branch_currents = mna.branch_current_solution(&solved_full);
                 }
-                return Ok((solution, state));
+                let is_done = accept == Accept::Solved
+                    || Self::stays(
+                        Accept::Settled,
+                        circuit,
+                        &mna,
+                        &solution,
+                        &state,
+                        &mut stamp,
+                    ) != Some(false);
+                if is_done {
+                    return Ok((solution, state));
+                }
             }
 
             watch(&solution, previous.as_ref());
@@ -630,21 +644,67 @@ impl DCAnalysis {
             if equations.node_solution(&step).amax() > WHOLE_ERROR {
                 return None;
             }
-            // A MOSFET that has just turned on halves its overdrive in each step,
-            // so one small step can also begin a way of volts. Follow it.
-            let mut ahead = state.clone();
-            for _ in 0..STEPS_AHEAD {
-                let mut equations = stamp(&ahead, Some(&nodes)).ok()?;
-                let next = equations.solve_dc().ok()?;
-                let next = equations.node_solution(&next);
-                if (&next - &nodes).amax() > WHOLE_ERROR {
-                    return None;
-                }
-                set_node_bias(&mut ahead, &next);
-                Self::update_device_state(circuit, &next, &mut ahead);
+            if Self::stays(accept, circuit, mna, &nodes, &state, stamp) != Some(true) {
+                return None;
             }
         }
         Some(state)
+    }
+
+    /// The overdrive of each channel within [`WHOLE_ERROR`] of its threshold.
+    fn threshold_channels(circuit: &Circuit, state: &ElementState) -> Vec<(usize, f64)> {
+        let elements = circuit.elements().iter().enumerate();
+        let channels = elements.filter_map(|(id, element)| {
+            let device = element.as_any();
+            if let Some(mosfet) = device.downcast_ref::<Mosfet>() {
+                let at = state.mosfet_state(id)?;
+                Some((id, mosfet.channel_bias(at.vgs, at.vds, at.vbs).overdrive))
+            } else {
+                let at = state.fet_junction_biases.get(&id)?;
+                Some((id, device.downcast_ref::<JFET>()?.overdrive(*at)))
+            }
+        });
+        channels
+            .filter(|(_, overdrive)| overdrive.abs() < WHOLE_ERROR)
+            .collect()
+    }
+
+    /// A FET that has just turned on halves its overdrive in each step, so a
+    /// small step can also begin a way of volts. Follow it from `nodes` and
+    /// tell whether the steps stay near, or `None` if one has no solution.
+    fn stays(
+        accept: Accept,
+        circuit: &Circuit,
+        mna: &MNAMatrix,
+        nodes: &DVector<f64>,
+        state: &ElementState,
+        stamp: &mut impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
+    ) -> Option<bool> {
+        let is_exact = accept == Accept::Exact;
+        let reach = if is_exact { WHOLE_ERROR } else { LEFT };
+        let mut ahead = state.clone();
+        let mut channels = Self::threshold_channels(circuit, state);
+        for _ in 0..STEPS_AHEAD {
+            // A trial that settled has only its channels left to follow.
+            if !is_exact && channels.is_empty() {
+                break;
+            }
+            let next = stamp(&ahead, Some(nodes)).ok()?.solve_dc().ok()?;
+            let next = mna.node_solution(&next);
+            if (&next - nodes).amax() > reach {
+                return Some(false);
+            }
+            set_node_bias(&mut ahead, &next);
+            Self::update_device_state(circuit, &next, &mut ahead);
+            let last = std::mem::replace(&mut channels, Self::threshold_channels(circuit, &ahead));
+            let rests = |(old, new): (&(usize, f64), &(usize, f64))| {
+                old.0 == new.0 && (old.1 - new.1).abs() <= f64::max(0.1 * new.1.abs(), 1e-12)
+            };
+            if !is_exact && last.len() == channels.len() && last.iter().zip(&channels).all(rests) {
+                break;
+            }
+        }
+        Some(true)
     }
 
     fn node_voltage(solution: &DVector<f64>, node_idx: usize) -> f64 {
