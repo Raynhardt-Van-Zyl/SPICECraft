@@ -462,6 +462,7 @@ See [reverse breakdown](#reverse-diode-breakdown),
 | --- | --- | --- |
 | `IS` | 1e-15 A | 1e-16 A |
 | `BF`, `BR` | 100, 1 | |
+| `RB`, `RC`, `RE` | 0 Ω | |
 | `VAF`, `VAR` | 0, no Early effect | |
 | `IKF`, `IKR`, `ISE`, `ISC` | 0, no effect | |
 | `NE`, `NC` | 1.5, 2 | |
@@ -793,16 +794,13 @@ cover bias, temperature, admittance, noise and switching.
 
 A transistor with `RE` can stop with `transient solve failed` when a
 threshold switch changes in the same circuit, even far away from the
-transistor. This is rare: 1 of 60 random circuits did. The first step after the change is then so short that the junction
-charges give very large currents, and their rounding through `RE` keeps the
-node voltages from settling. Very sharp source edges can do the same without a
+transistor. This is rare: 1 of 60 random circuits did. The first step after the
+change is then so short that the junction charges give very large currents, and
+their rounding through `RE` keeps the node voltages from settling. Very sharp source edges can do the same without a
 switch. A resistor outside the emitter has the same effect.
-Earlier versions ignored `RE`, so such a compatibility deck may have run before.
 
-Earlier versions ignored these fields in compatibility input and refused them
-in strict input. A compatibility deck that sets one of them therefore gives
-different, corrected results. In a circuit from a netlist, such a transistor is
-not a `BJT` element for `downcast_ref::<BJT>()`.
+In a circuit from a netlist, a transistor with such a resistance is not a `BJT`
+element for `downcast_ref::<BJT>()`.
 
 ### MOSFET geometry
 

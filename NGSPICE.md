@@ -633,17 +633,16 @@ Later versions are planned to read `.GLOBAL` ([#169](https://github.com/Raynhard
   .op
   ```
 
-- **Series resistances of a bipolar transistor.** The default mode ignores `RB`, `RC` and
-  `RE`, with a warning, so this result is wrong. Strict mode refuses them
-  ([#164](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/164)). SPICECraft: 0.0232
-  V. ngspice: 2.117 V.
+- **Base resistance that depends on the current.** The default mode ignores `RBM` and `IRB`,
+  with a warning, and keeps `RB` at every bias. Strict mode refuses them
+  ([#164](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/164)). SPICECraft: 2.930 V. ngspice: 0.0745 V.
 
   ```spice
   V1 v 0 5
-  R1 v c 1k
-  V2 b 0 .8
+  R1 v c 100
+  V2 b 0 1
   Q1 c b 0 QM
-  .model QM NPN(IS=1e-15 BF=100 RB=1k RE=10 RC=10)
+  .model QM NPN(IS=1e-15 BF=100 RB=1k RBM=10 IRB=10u)
   .op
   ```
 

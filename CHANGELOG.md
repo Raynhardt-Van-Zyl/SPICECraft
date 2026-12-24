@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3, not released
+
+These changes come after those of the [next section](#v003-not-released).
+
+### Changed results
+
+- `RB`, `RC` and `RE` of a bipolar transistor have an effect. Before, the default mode ignored them and strict mode refused them. A collector had 0.023 V, now 2.117 V. With `RE`, a transient run can rarely stop with an error where it finished before. ([#164](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/164))
+
 ## v0.0.3, not released
 
 These changes come after those of the [next section](#v002-not-released). The changed
