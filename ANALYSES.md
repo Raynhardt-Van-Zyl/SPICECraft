@@ -991,18 +991,30 @@ ngspice 44.2 ignores `ON` on `W`. Without a band they have no effect. `IC=` and 
 | `.STEP PARAM`, `.STEP TEMP` and Monte Carlo trials | Settled from the flag in every trial |
 | `.TRAN` | Starts from the operating point. With `UIC`, settled from the flag and the control at time zero |
 
-A solve holds the states until the circuit converges, then changes every switch whose
-control lies outside its band and solves again. An intermediate Newton iterate does
-not latch a switch, which it can in ngspice. The analysis fails if these changes repeat, as
-they do at the operating point of a relaxation oscillator. Run it with `.TRAN ... UIC`.
-A symmetric pair of cross-coupled switches can fail in the same way. Give them opposite
-flags to select one side. If several settled states exist, the result is the one reached
-from the flags, not a search over all. When no solution exists with the switches held,
-an operating point lets them follow the Newton iterates to a state that has one. It then
-restores flags as long as the circuit settles with fewer changes. Where either of two
-switches would do, the one listed first keeps its flag. An iterate can still leave a set
-of switches closed that hold each other, if other switches must also change. A
-transient step has no such search and returns the convergence error.
+The solver finds the states in two steps:
+
+1. It solves the circuit and keeps each switch in the state that it starts with.
+2. When the circuit has converged, the solver looks for switches whose control lies outside
+   their band. It changes all of them and solves again. This repeats until no switch has to
+   change.
+
+An intermediate Newton iterate does not latch a switch in these steps. In ngspice it can. If
+several settled states exist, the result is the one reached from the flags. The solver does
+not search for the others.
+
+The analysis fails if the same states come back, as they do at the operating point of a
+relaxation oscillator. Run it with `.TRAN ... UIC`. A symmetric pair of cross-coupled switches
+can fail in the same way. Give them opposite flags to select one side.
+
+Sometimes the circuit has no solution while the switches are held. For an operating point, the
+solver then lets the switches follow the Newton iterates until the circuit settles. Some of
+these changes may not be necessary, so the solver sets switches back to their flags as long as
+the circuit settles with fewer changes. If either of two switches can keep its flag, the one
+listed first keeps it. One case remains: some switches can stay closed only because they hold
+each other, if other switches must also change.
+
+A transient step uses the two steps only. If the circuit has no solution there, it returns the
+convergence error.
 
 The [hysteresis tests](spice-core/tests/switch_hysteresis.rs) check both directions of
 a sweep, trials in different orders and worker counts, and an oscillator against its
