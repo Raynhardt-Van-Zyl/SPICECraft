@@ -337,7 +337,8 @@ switches bit for bit with the flat circuit.
 
 A source needs a value, a waveform or an `AC` clause. An omitted `DC` value is the value of
 the waveform at time zero, or 0 without a waveform. The `AC` phase is 0 if it is omitted. The
-[README](README.md#source-forms) lists the forms.
+[README](README.md#source-forms) lists the forms. An empty cell in the last column means that
+ngspice 44.2 has the same default.
 
 | Field | SPICECraft | ngspice 44.2 |
 | --- | --- | --- |
@@ -421,7 +422,8 @@ and behavioral voltage sources. A scalar behavioral voltage retains its 1 µΩ s
 These tables list the value that SPICECraft uses when a deck does not set a field. The
 last column shows the default of ngspice 44.2 only where it is different. All values are
 at 27 °C, the default operating temperature and the default `TNOM` in both programs. `.NOISE`
-alone uses [300 K](#ac-and-noise) if the deck sets no temperature.
+alone uses [300 K](#ac-and-noise) if the deck sets no temperature. The defaults of sources are
+in [their own part](#sources).
 
 #### Resistors
 
@@ -520,7 +522,7 @@ See [junction field-effect transistors](#junction-field-effect-transistors).
 #### Switches (`SW`, `CSW`)
 
 `RON`, `ROFF`, `VT`, `VH`, `IT` and `IH` are in the
-[switch table](#dc-operating-point-and-sweeps). The first state is `OFF`. ngspice 44.2 has
+[switch table](#switches). The first state is `OFF`. ngspice 44.2 has
 the same defaults.
 
 ### Resistor temperature coefficients
@@ -959,6 +961,12 @@ the default threshold and an idle control differs. Set a positive `VT` or `IT` t
 the tie. Strict input
 refuses `IT` and `IH` on `SW`, and `VT` and `VH` on `CSW`.
 
+Voltage and current switches select their resistance from the previous bias and must
+settle before the solver accepts the operating point. A current switch compares `IT` with
+`I(V)` of its sensing source, which is positive when current enters the source's positive
+terminal. This is the direction that F and H sources and `.MEAS` use. Put a 0 V source in
+series with the branch to measure, with its positive terminal on the incoming side.
+
 #### Switch hysteresis
 
 `VH` and `IH` add a hold band on each side of the threshold. They are half-widths,
@@ -999,7 +1007,7 @@ transient step has no such search and returns the convergence error.
 The [hysteresis tests](spice-core/tests/switch_hysteresis.rs) check both directions of
 a sweep, trials in different orders and worker counts, and an oscillator against its
 closed-form period within 1 ns. The transient limits for
-[brief excursions](#transient-and-spectral-analyses) matter more here, since a
+[brief excursions](#switching-instants) matter more here, since a
 missed crossing leaves the wrong state for the rest of the run.
 
 ### Semiconductor temperatures
@@ -1036,6 +1044,9 @@ non-default model coefficients.
 ## Analyses
 
 ### DC operating point and sweeps
+
+The [convergence limits](#convergence-limits) and the
+[recovery searches](#dc-recovery-searches) describe how the solver finds an operating point.
 
 - `.DC target start stop increment` and `AnalysisRequest::DcSweepStep` use a signed
   increment. Decimal suffixes are scaled before conversion to `f64`. Grid arithmetic uses
@@ -1270,15 +1281,7 @@ The linear directive, legacy `.AC start stop count`, `AnalysisRequest::Ac` and
 `ACAnalysis::new` use a total point count. Sweeps accept 1 to 1,000,000 points
 and increasing finite bounds. Linear sweeps may start at zero.
 Decade and octave sweeps require positive frequencies. AC returns all samples or an
-error. Real and complex matrix solutions undergo scaled per-equation residual checks
-with a relative tolerance of 1e−8. After a failed check, the solver can
-recover values imposed by a single matrix coefficient, such as a grounded
-voltage source. Both [real](spice-core/tests/integration_dc_refinement.rs) and
-[complex](spice-core/tests/integration_ac_refinement.rs) solves can reuse the
-LU factorization for up to two iterative refinement steps.
-Each solves `A δ = b − Ax` and adds the correction `δ` to the candidate.
-The solver repeats the same checks on all original equations before
-accepting a corrected solution.
+error. Each solution must pass the [residual checks](#residual-checks).
 
 Nonlinear devices require a successful DC bias.
 The basic MOSFET model includes gate and body transconductance, drain output
@@ -1437,7 +1440,8 @@ divided by the length of the voltage vector or by 1 V, whichever is larger.
 - Any other change keeps the step.
 - A step that the solver cannot solve is repeated with half its length.
 
-Source corners, ramps, sines and switches (all described above) make single steps shorter.
+[Source corners](#source-corners), [ramps, sines](#steps-for-sine-sources-and-ramps) and
+[switches](#switching-instants) make single steps shorter.
 So do the [startup checks](#integration-methods) after `UIC`. `--tran-min-step` lowers the
 minimum step, and [`--tran-stats`](#transient-step-statistics) prints the number of steps.
 
@@ -1948,12 +1952,7 @@ before opening the destination. A successful export replaces its contents.
 
 The default DC iteration limit is 200 and the absolute voltage tolerance is 1 µV.
 Rust callers can set `newton.max_iterations` and `newton.vntol` on the DC analysis.
-Exhausting the iteration budget returns `SpicError::ConvergenceFailed`. Voltage and
-current switches select their resistance from the previous bias and must settle before
-the solver accepts the operating point. A current switch compares `IT` with
-`I(V)` of its sensing source, which is positive when current enters the source's positive
-terminal. This is the direction that F and H sources and `.MEAS` use. Put a 0 V source in
-series with the branch to measure, with its positive terminal on the incoming side.
+Exhausting the iteration budget returns `SpicError::ConvergenceFailed`.
 
 Each solve of a transient step must settle to 1 nV. In a part of the circuit that hardly
 connects to ground, such as the winding of a blocking
@@ -2075,6 +2074,16 @@ scoped names, so the path is independent of sweep values. Controlled
 sources, inductors and custom elements are outside this check.
 
 ### Residual checks
+
+Real and complex matrix solutions undergo scaled per-equation residual checks
+with a relative tolerance of 1e−8. After a failed check, the solver can
+recover values imposed by a single matrix coefficient, such as a grounded
+voltage source. Both [real](spice-core/tests/integration_dc_refinement.rs) and
+[complex](spice-core/tests/integration_ac_refinement.rs) solves can reuse the
+LU factorization for up to two iterative refinement steps.
+Each solves `A δ = b − Ax` and adds the correction `δ` to the candidate.
+The solver repeats the same checks on all original equations before
+accepting a corrected solution.
 
 A diode in deep reverse bias, as in
 [amplifier macromodels](spice-core/tests/integration_ac_refinement.rs), can leave a node with a current near 1e−200 A. No
@@ -2428,7 +2437,7 @@ Streaming probes and visitors can expose rows before a later failure.
 Check the final result or exit code. A custom AC element may have stamped
 later frequencies in the failing batch.
 
-For [compiled AC circuits](#ac-and-noise), all workers share
+For [compiled AC circuits](#compiled-ac-sweeps), all workers share
 one immutable column layout and symbolic analysis. The caller compiles it
 before dispatch.
 Each frequency has private values and numeric factors. Zero entries can

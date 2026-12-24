@@ -2,7 +2,7 @@
 
 Compile the constant small-signal terms and sparse layout after the DC
 operating point. Each frequency still needs its own numerical LU, solution
-and residual check. The [analysis guide](../ANALYSES.md#ac-and-noise)
+and residual check. The [analysis guide](../ANALYSES.md#compiled-ac-sweeps)
 describes which devices can share the layout.
 
 ## Reproduce
