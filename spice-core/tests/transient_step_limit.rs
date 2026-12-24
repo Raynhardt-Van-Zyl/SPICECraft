@@ -80,7 +80,9 @@ fn every_transient_request_of_a_session_uses_the_limit() {
     assert_eq!(steps(&mut session), count);
     session.set_transient_max_steps(Some(count - 1)).unwrap();
     let is_limit = |error: SpicError| error.to_string().contains("step limit");
-    assert!(is_limit(session.run(AnalysisRequest::Infer).unwrap_err()));
+    let error = session.run(AnalysisRequest::Infer).unwrap_err();
+    assert!(error.to_string().contains("set_transient_max_steps"));
+    assert!(is_limit(error));
 
     let request = AnalysisRequest::infer_from_specs(session.analyses());
     let visit = session.visit_transient(request, |_| Ok(std::ops::ControlFlow::Continue(())));
@@ -179,6 +181,12 @@ fn the_option_accepts_reports_and_refuses_wrong_values() {
         let error = text(&output.stderr);
         assert!(error.contains(message), "{args:?}: {error}");
     }
+    // An option without its value is not the name of a deck.
+    let output = Command::new(env!("CARGO_BIN_EXE_spicecraft"))
+        .arg(flag)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
     let output = cli(&[flag, "5"], &format!("{RC}.op\n"));
     assert!(text(&output.stderr).contains("requires a .TRAN analysis"));
 }
