@@ -1,4 +1,5 @@
 use spice_core::{
+    analysis::DCAnalysis,
     circuit::{
         elements::{CurrentSource, SourceWaveform, VoltageSource},
         Circuit,
@@ -201,4 +202,28 @@ fn prepared_parameter_steps_still_reject_waveforms_and_ac_clauses() {
         };
         assert_eq!(voltages[0], 2.);
     }
+}
+
+#[test]
+fn the_other_waveforms_of_ngspice_are_named() {
+    for (card, name) in [
+        ("EXP(0 1 1u 1u 5u 1u)", "EXP"),
+        ("exp (0 1)", "EXP"),
+        ("DC 1 AC 1 SFFM(0 1 1k 5 100)", "SFFM"),
+        ("DC 0 Am(1 1 1k 1Meg 0)", "AM"),
+        ("SIN(0 1 1k) AM", "AM"),
+    ] {
+        for deck in [
+            format!("* t\nV1 a 0 {card}\nR1 a 0 1k\n"),
+            format!("* t\nX1 a s\n.subckt s a\nI1 a 0 {card}\nR1 a 0 1k\n.ends\n"),
+        ] {
+            let error = SimulationSession::from_netlist(&deck).err().unwrap();
+            let expected = format!("unsupported waveform '{name}', use SIN, PULSE or PWL");
+            assert!(error.to_string().contains(&expected), "{deck}{error}");
+        }
+    }
+    // The exponential function gives a constant.
+    let session = SimulationSession::from_netlist("* t\nV1 a 0 exp(1)\nR1 a 0 1k\n").unwrap();
+    let voltages = DCAnalysis::new().run(session.circuit()).unwrap();
+    assert!((voltages[0] - std::f64::consts::E).abs() < 1e-9);
 }
