@@ -726,3 +726,30 @@ fn the_current_settles_on_the_plateau_after_an_edge() {
         }
     }
 }
+
+/// With many corners the usual step returns right after each short one. It must
+/// not replace the shorter steps that another part of the circuit needs.
+#[test]
+fn many_corners_do_not_lengthen_the_steps_of_another_circuit() {
+    let points: String = (0..2000)
+        .map(|i| format!("{i}e-7 {:e} ", 1e-9 * (f64::from(i) * TAU / 128.).sin()))
+        .collect();
+    let deck = format!("Vm m 0 PWL({points})\nCm m 0 1p\nI1 0 a PWL(0 0 200u 50u)\nC1 a 0 1n\n");
+    let circuit = parse_netlist(&deck).unwrap();
+    let (samples, _) = run(&circuit, "a", [1e-7, 2e-4], None, METHODS[0]);
+    let longest = samples
+        .windows(2)
+        .filter(|w| w[0].time > 90e-6 && w[1].time < 110e-6);
+    let longest = longest.map(|w| w[1].time - w[0].time).fold(0., f64::max);
+    assert!(longest < 6e-8, "{longest}");
+}
+
+#[test]
+fn an_ideal_jump_needs_no_further_short_steps() {
+    let deck = "V1 a 0 PULSE(0 1 10u 0 0 1 2)\nR1 a b 1k\nC1 b 0 1n\n";
+    let circuit = parse_netlist(deck).unwrap();
+    let (samples, counts) = run(&circuit, "b", [1e-6, 40e-6], None, METHODS[0]);
+    let edge = samples.partition_point(|s| s.time <= 10e-6);
+    let first = samples[edge].time - samples[edge - 1].time;
+    assert!((0.9e-9..1.6e-9).contains(&first), "{first} {counts:?}");
+}

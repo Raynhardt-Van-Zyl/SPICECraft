@@ -703,7 +703,7 @@ impl TransientAnalysis {
         const CORNER_STEPS: usize = 3;
         const CORNER_FRACTION: f64 = 0.1;
         const EDGE_FRACTION: f64 = 0.01;
-        // The steps after them grow by this factor and need no estimate. The
+        // The steps grow by this factor and need no estimate after the third. The
         // trapezoidal formula keeps the charge. One step is close to every time
         // constant between the first step and the usual one, so that no mode is
         // left to alternate.
@@ -723,8 +723,8 @@ impl TransientAnalysis {
         let mut left_segment = None;
         // Length to which the steps after a corner grow back.
         let mut regrowth = None;
-        // The same length from there to the next source event. The clip at that
-        // event must not shorten the steps after it.
+        // The same length from there on, or a shorter one that the controller
+        // asks for. A clip at a source event must not reduce it.
         let mut resumed = None;
         while t < self.stop_time {
             if counts.accepted >= MAX_STEPS {
@@ -749,8 +749,8 @@ impl TransientAnalysis {
             let event = events.breakpoints.next_breakpoint(t);
             // The sample at a corner has the currents of its left side. Follow
             // it closely, so that an integral over the samples loses little of
-            // the step. Keep fixed grids and the short steps after a switch or
-            // a passive start. No step resolves the impulse of an ideal jump.
+            // the step. Keep fixed grids. No step resolves the impulse of an
+            // ideal jump, and the steps after it are short already.
             if let Some(segment) = left_segment.take() {
                 let edge = event.map_or(segment, |event| (event - t).min(segment));
                 let end = event.map_or(t + dt, |event| event.min(t + dt));
@@ -760,7 +760,6 @@ impl TransientAnalysis {
                 if controller.grow_factor > 1.0
                     && step_ceiling > controller.min_timestep
                     && state.integration.previous_step.is_some()
-                    && restart.is_none()
                     && 2.0 * short < end - t
                 {
                     regrowth = Some(dt);
@@ -946,26 +945,17 @@ impl TransientAnalysis {
                     // step on, a request for shorter steps comes first.
                     let may_grow = step_dt < controller.min_timestep
                         || suggested >= step_dt * (1.0 - f64::EPSILON.sqrt());
-                    resumed = resumed.filter(|_| may_grow);
-                    if let Some(whole) = resumed.take_if(|_| event == Some(t_next)) {
-                        dt = dt.max(whole);
+                    if !may_grow {
+                        resumed = resumed.map(|whole: f64| whole.min(suggested));
+                    }
+                    if event == Some(t_next) {
+                        dt = dt.max(resumed.unwrap_or(0.0));
                     }
                     if let Some(whole) = regrowth.take().filter(|_| may_grow) {
-                        let grown = if corner > 1 {
-                            step_dt
-                        } else {
-                            corner_growth * step_dt
-                        };
-                        if grown < whole {
-                            dt = grown;
+                        dt = whole.min(corner_growth * step_dt);
+                        if dt < whole {
                             regrowth = Some(whole);
                         } else {
-                            // A single short step leaves the rest of the usual one.
-                            dt = if corner_growth.is_finite() {
-                                whole
-                            } else {
-                                whole - step_dt
-                            };
                             resumed = Some(whole);
                         }
                     }
