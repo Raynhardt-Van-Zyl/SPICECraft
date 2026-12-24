@@ -23,6 +23,7 @@ fn check_combinations(kind: &str, parameters: &HashMap<String, f64>) -> Result<(
     }
     if kind.eq_ignore_ascii_case("SW") || kind.eq_ignore_ascii_case("CSW") {
         crate::netlist::switch_hysteresis(kind, parameters)?;
+        check_switch_resistances(kind, parameters)?;
     }
     if let Some((key, value)) = crate::netlist::ignored_threshold_sign(kind, parameters) {
         let sign = if value < 0. { "negative" } else { "positive" };
@@ -39,6 +40,33 @@ fn check_combinations(kind: &str, parameters: &HashMap<String, f64>) -> Result<(
     Ok(())
 }
 
+/// Neither resistance of a real switch is zero or negative, and it conducts
+/// better when it is on. ngspice 44.2 solves other values without a warning.
+fn check_switch_resistances(kind: &str, parameters: &HashMap<String, f64>) -> Result<(), Problem> {
+    let read = |key: &str| {
+        let mut fields = parameters.iter();
+        fields.find(|(field, _)| field.eq_ignore_ascii_case(key))
+    };
+    let on = read("RON").map_or(1., |(_, &value)| value);
+    if on <= 0. {
+        let reason = format!("{kind} model needs a positive RON, got RON={on}");
+        return Err(("RON".to_owned(), reason));
+    }
+    let off = read("ROFF").map_or(1e12, |(_, &value)| value);
+    if off < on {
+        // The other one has its default.
+        let key = if read("ROFF").is_some() {
+            "ROFF"
+        } else {
+            "RON"
+        };
+        let reason =
+            format!("{kind} model needs ROFF of at least RON, got ROFF={off} and RON={on}");
+        return Err((key.to_owned(), reason));
+    }
+    Ok(())
+}
+
 /// Match the fields consumed by netlist/assembler/models.rs. The registry
 /// still checks device-specific ranges after applying instance overrides.
 /// Some fields are only supported at a single value, such as MOS LEVEL=1.
@@ -46,7 +74,7 @@ fn field_problems(kind: &str, parameters: &HashMap<String, f64>) -> Vec<Problem>
     let (fields, fixed): (&[&str], &[(&str, f64)]) = match kind.to_ascii_uppercase().as_str() {
         "R" | "RES" => (&["TC", "TC1", "TC2", "TNOM"], &[]),
         "SW" => (&["RON", "ROFF", "VT", "VTH", "VH"], &[]),
-        "CSW" => (&["RON", "ROFF", "IT", "ITH", "IH"], &[]),
+        "CSW" => (&["RON", "ROFF", "IT", "IH"], &[]),
         "D" | "DIODE" => (
             &[
                 "IS", "JS", "N", "RS", "CJO", "CJ0", "CJ", "VJ", "PB", "M", "MJ", "FC", "TT",
@@ -112,6 +140,9 @@ fn field_problems(kind: &str, parameters: &HashMap<String, f64>) -> Vec<Problem>
             format!(
                 "unsupported {kind} model {token}={value} (only {field}={required} is supported)"
             )
+        } else if field == "ITH" && kind.eq_ignore_ascii_case("CSW") {
+            // The default mode reads it, but ngspice 44.2 ignores it.
+            format!("unsupported {kind} model parameter '{token}', use IT")
         } else {
             format!("unsupported {kind} model parameter '{token}'")
         };
@@ -138,7 +169,7 @@ mod tests {
             ("res", "Tc1"),
             ("sw", "ron roff vt"),
             ("SW", "RON ROFF VT vh"),
-            ("CSW", "RON ROFF IT Ith IH"),
+            ("CSW", "RON ROFF IT IH"),
             ("d", "IS N RS cjo VJ M FC TT TNOM EG XTI BV"),
             ("Diode", "JS CJ0 PB MJ VT bv IBV nBv"),
             ("NPN", "BF BR CJE CJC VJE VJC MJE MJC TF TR VAF VAR XTB"),
@@ -176,6 +207,7 @@ mod tests {
             ("CSW", "VH"),
             ("CSW", "VT"),
             ("CSW", "VTH"),
+            ("CSW", "ITH"),
             ("R", "RSH"),
         ] {
             let error = validate(kind, &HashMap::from([(key.to_owned(), 0.)])).unwrap_err();
@@ -200,6 +232,36 @@ mod tests {
             let error = validate(kind, &HashMap::from([(key.to_owned(), value + 1.)])).unwrap_err();
             assert_eq!(error.0, key);
             assert!(error.1.contains("only"));
+        }
+    }
+
+    #[test]
+    fn a_switch_needs_a_positive_on_resistance_and_no_smaller_off_resistance() {
+        for kind in ["SW", "csw"] {
+            let check = |fields: &[(&str, f64)]| {
+                let fields = fields.iter().map(|&(key, value)| (key.to_owned(), value));
+                validate(kind, &fields.collect())
+            };
+            for fields in [
+                &[("RON", 1e-9)][..],
+                &[("ROFF", 1.)],
+                &[("RON", 5.), ("ROFF", 5.)],
+                &[("RON", 1e12)],
+            ] {
+                check(fields).unwrap();
+            }
+            for (key, fields) in [
+                ("RON", &[("RON", 0.)][..]),
+                ("RON", &[("RON", -1.), ("ROFF", 5.)]),
+                ("RON", &[("RON", 2e12)]),
+                ("ROFF", &[("RON", 5.), ("roff", 4.)]),
+                ("ROFF", &[("ROFF", 0.5)]),
+                ("ROFF", &[("ROFF", -1.)]),
+            ] {
+                let (token, reason) = check(fields).unwrap_err();
+                assert_eq!(token, key, "{reason}");
+                assert!(reason.contains("RON="), "{reason}");
+            }
         }
     }
 

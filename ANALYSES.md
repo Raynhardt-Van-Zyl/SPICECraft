@@ -214,7 +214,12 @@ A switch conducts through `RON` when its control exceeds the threshold. At exact
 threshold it stays off, while ngspice conducts in an operating point, so a switch with
 the default threshold and an idle control differs. Set a positive `VT` or `IT` to avoid
 the tie. Strict input
-refuses `IT` and `IH` on `SW`, and `VT` and `VH` on `CSW`.
+refuses `IT` and `IH` on `SW`, and `VT` and `VH` on `CSW`. It also refuses `ITH`,
+which the default mode reads as `IT` and ngspice 44.2 ignores.
+
+Strict input refuses `RON` of zero or less and `ROFF` below `RON`, which describe no switch.
+Both may be equal. The default mode warns and solves the circuit with at least 1 pΩ,
+while ngspice 44.2 also solves a negative value.
 
 ### Switch hysteresis
 

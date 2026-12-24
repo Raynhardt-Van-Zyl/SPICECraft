@@ -1,0 +1,11 @@
+* An open switch leaks through ROFF
+Vs in 0 4
+Rs in out 1k
+Vc c 0 0
+S1 out 0 c 0 Sw
+.model Sw SW(RON=1k ROFF=3k VT=1)
+.dc Vc 0 2 2
+.end
+* CSV Source (Vc),in,c,out
+* CSV 0,4,0,2.99999999775
+* CSV 2,4,2,1.99999999900
