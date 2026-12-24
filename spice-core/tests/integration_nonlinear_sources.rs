@@ -246,6 +246,11 @@ fn a_trial_may_leave_the_domain_but_a_solution_may_not() {
     let v = operating_point("V1 a 0 5\nB1 o 0 V={0.5*(V(o)+V(a)/V(o))}\nR1 o 0 1\n").unwrap();
     close(v("o"), 5f64.sqrt(), 1e-9);
 
+    // The root needs 0.5 V, so a point 1 mV from the zero start has no value
+    // either. With s = sqrt(V(o)-0.5), s² - s - 4.5 = 0.
+    let v = operating_point("V1 a 0 5\nB1 o 0 V=sqrt(V(o)-0.5)+V(a)\nR1 o 0 1\n").unwrap();
+    close(v("o"), 5.0 + 0.5 * (1.0 + 19f64.sqrt()), 1e-9);
+
     // The junction voltage falls over many trials in which the root has no value.
     let v = operating_point(
         "V1 a 0 5\nR1 a d 10\nB1 d 0 I={1e-14*(exp(V(d)/0.025)-1)}\n\
@@ -270,6 +275,18 @@ fn a_trial_may_leave_the_domain_but_a_solution_may_not() {
             "{expression}: {error}"
         );
     }
+}
+
+#[test]
+fn the_first_power_keeps_the_sign_of_its_base() {
+    // In a linear source and in a nonlinear one.
+    let v = operating_point(
+        "V1 a 0 -2\nV2 b 0 3\nB1 o 0 V=V(a)^1\nR1 o 0 1k\n\
+         B2 p 0 V=V(a)^1*V(b)\nR2 p 0 1k\n",
+    )
+    .unwrap();
+    close(v("o"), -2.0, 1e-12);
+    close(v("p"), -6.0, 1e-12);
 }
 
 #[test]

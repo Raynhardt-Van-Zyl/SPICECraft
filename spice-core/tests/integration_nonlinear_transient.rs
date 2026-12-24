@@ -12,26 +12,28 @@ fn run(
     (stop, step): (f64, f64),
     startup: TransientStartup,
 ) -> Result<(Circuit, TransientResult, TransientStepCounts), SpicError> {
+    run_analysis(deck, &TransientAnalysis::new(stop, step), startup)
+}
+
+fn run_analysis(
+    deck: &str,
+    analysis: &TransientAnalysis,
+    startup: TransientStartup,
+) -> Result<(Circuit, TransientResult, TransientStepCounts), SpicError> {
     let circuit = parse_netlist(deck)?;
     let mut counts = TransientStepCounts::default();
     let mut result = TransientResult {
         time_points: Vec::new(),
         voltages: Vec::new(),
     };
-    let flow = TransientAnalysis::new(stop, step).visit_window_with_counts(
-        &circuit,
-        0.0,
-        None,
-        startup,
-        &mut counts,
-        |sample| {
+    let flow =
+        analysis.visit_window_with_counts(&circuit, 0.0, None, startup, &mut counts, |sample| {
             result.time_points.push(sample.time);
             result
                 .voltages
                 .push(nalgebra::DVector::from_column_slice(sample.voltages));
             Ok(ControlFlow::Continue(()))
-        },
-    )?;
+        })?;
     assert!(flow.is_continue());
     Ok((circuit, result, counts))
 }
@@ -137,6 +139,26 @@ fn a_relaxation_oscillator_keeps_its_period() {
     for pair in edges.windows(2) {
         close(pair[1] - pair[0], half, 1e-9);
     }
+}
+
+#[test]
+fn a_comparator_with_hysteresis_follows_a_slow_ramp_with_a_short_minimum_step() {
+    // The output holds the other state until 100*(V(a) - 0.4*5) = -5. It then
+    // leaves with RC/39 = 2.6 ns, less than the default minimum step of 10 ns.
+    let deck = "V1 a 0 PWL(0 -3 1m 3 2m -3)\nB1 x 0 V=limit(100*(V(a)+0.4*V(o)),-5,5)\n\
+        R1 x o 1k\nC1 o 0 100p\n";
+    let mut analysis = TransientAnalysis::new(2e-3, 1e-5);
+    analysis.timestep_controller.min_timestep = 1e-14;
+    let (circuit, result, _) = run_analysis(deck, &analysis, FROM_BIAS).unwrap();
+    let (a, o) = (trace(&circuit, &result, "a"), trace(&circuit, &result, "o"));
+    let flips: Vec<f64> = (1..o.len())
+        .filter(|&i| (o[i - 1].1 > 0.0) != (o[i].1 > 0.0))
+        .map(|i| a[i].1)
+        .collect();
+    assert_eq!(flips.len(), 2, "{flips:?}");
+    // The ramp of 6 V/ms moves on by less than 1 mV during the change.
+    close(flips[0], 1.95, 1e-3);
+    close(flips[1], -1.95, 1e-3);
 }
 
 #[test]
