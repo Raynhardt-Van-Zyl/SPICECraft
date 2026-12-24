@@ -10,5 +10,5 @@ M1 d g 0 0 NM W=100u L=1u
 * CHECK steps 1500
 * CHECK error 5e-3
 * CHECK crossing 0.1e-6 of 341.42e-6
-* STOPS step limit #155
+* STOPS error 5e-3 #155
 * FINE .tran 1u 1m 0 0.1u

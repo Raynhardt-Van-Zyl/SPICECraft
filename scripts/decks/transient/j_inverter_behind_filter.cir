@@ -12,5 +12,5 @@ CG g 0 1n IC=0
 * CHECK steps 1500
 * CHECK error 15e-3
 * CHECK crossing 0.1e-6 of 83.53e-6
-* STOPS step limit #155
+* STOPS error 15e-3 #155
 * FINE .tran 1u 1m 0 0.05u uic

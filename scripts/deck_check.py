@@ -26,9 +26,12 @@ A deck in `decks/transient` names one voltage and has one limit for each of its 
                                 straight lines through the samples, here only after 5 ms
     * CHECK mean 0.01 of 2.502  largest difference from this mean voltage. In the same way
                                 `crossing` is the first time at 2.5 V, and `period` the mean
-                                time between two upward crossings of 0 V
+                                time between two upward crossings of 0 V. With `period`, the
+                                table must also have as many cycles as the reference
     * KNOWN error 0.03 0.05 #1  the present value, which is beyond the limit, and its issue
-    * STOPS step limit #1       the present error message contains these words
+    * STOPS error 10e-3 #1      the run reaches its step limit today. Until then the voltage
+                                stays within this distance of the reference. `STOPS mean`
+                                compares the mean voltage of this part
     * FINE .tran 10u 2m 0 1u    with this card, ngspice must keep a tenth of each limit
 
 When such a deck meets its limit, its KNOWN or STOPS note is a fault and must go.
@@ -74,8 +77,8 @@ def run(command, text=None, folder=None, limit=TIME_LIMIT):
     return done.returncode, done.stdout, done.stderr
 
 
-def spicecraft(binary, deck, *options):
-    code, output, errors = run([binary, *options, "-"], deck)
+def spicecraft(binary, deck):
+    code, output, errors = run([binary, "-"], deck)
     if code != 0:
         raise RuntimeError(f"SPICECraft: {errors.strip()[:300]}")
     rows = [line.split(",") for line in output.splitlines()]
@@ -153,7 +156,7 @@ def trace_notes(deck):
     for text in texts["CHECK"]:
         words = text.split()
         if words[0] in limits or not re.fullmatch(
-                r"steps \d+|error \S+( from \S+)?|(mean|crossing|period) \S+ of \S+", text):
+                r"steps [1-9]\d*|error \S+( from \S+)?|(mean|crossing|period) \S+ of \S+", text):
             raise ValueError(f"wrong note CHECK {text}")
         limits[words[0]] = float(words[1]), float(words[3]) if len(words) > 2 else 0.0
     for text in texts["KNOWN"]:
@@ -161,7 +164,7 @@ def trace_notes(deck):
         if name in known or not limits[name][0] < float(least) < float(most):
             raise ValueError(f"wrong note KNOWN {text}")
         known[name] = float(least), float(most), issue
-    stops = [re.fullmatch(r"(.+) (#\d+)", text).groups() for text in texts["STOPS"]]
+    stops = [re.fullmatch(r"(error|mean) (\S+) (#\d+)", text).groups() for text in texts["STOPS"]]
     if "steps" not in limits or len(limits) < 2:
         raise ValueError("needs CHECK steps and one more CHECK")
     if len(texts["PROBE"]) != 1 or len(texts["FINE"]) != 1 or len(stops) > 1 or stops and known:
@@ -169,6 +172,7 @@ def trace_notes(deck):
     fine = texts["FINE"][0]
     stop, unit = re.fullmatch(r"\.tran \S+ ([\d.]+)([mun]?) 0 .+", fine).groups()
     end = float(stop) * {"": 1, "m": 1e-3, "u": 1e-6, "n": 1e-9}[unit]
+    stops = [(name, float(limit), issue) for name, limit, issue in stops]
     return texts["PROBE"][0], limits, known, stops, (fine, end)
 
 
@@ -179,6 +183,36 @@ def crossings(times, values, level):
             if min(v1, v2) < level <= max(v1, v2)]
 
 
+def mean_value(times, values):
+    """Return the mean of the straight lines through the samples."""
+    area = sum((t2 - t1) * (v1 + v2) / 2 for t1, t2, v1, v2 in
+               zip(times, times[1:], values, values[1:]))
+    return area / (times[-1] - times[0])
+
+
+def rising(times, values, level):
+    return [time for time, rises in crossings(times, values, level) if rises]
+
+
+def check_cycles(times, values, reference, points, period):
+    """Raise RuntimeError unless the table swings as often as the reference.
+
+    Each cycle must pass 0 V and reach half of the largest reference voltage on both sides.
+    One cycle more or less is allowed, because the run can end beside a crossing. The first
+    cycle must begin within a quarter of a period of the reference."""
+    points = [time for time in points if time <= times[-1]]
+    expected = [reference(time) for time in points]
+    half = max(expected) / 2
+    for level in (-half, 0, half):
+        count, right = (len(rising(*table, level)) for table in ((times, values), (points, expected)))
+        if abs(count - right) > 1:
+            raise RuntimeError(f"the voltage rises {count} times through {level:.3g} V, "
+                               f"the reference {right} times")
+    first, right = (rising(*table, 0)[:1] for table in ((times, values), (points, expected)))
+    if first and right and abs(first[0] - right[0]) > period / 4:
+        raise RuntimeError(f"the first cycle begins at {first[0]:.3g} s, not at {right[0]:.3g} s")
+
+
 def trace_values(times, values, limits, reference, points):
     """Return the distance of each checked value from its reference."""
     result = {}
@@ -186,19 +220,19 @@ def trace_values(times, values, limits, reference, points):
         result["steps"] = len(times) - 1
     if "error" in limits:
         line, begin = straight_lines(list(zip(times, values))), limits["error"][1]
-        # The distance has its peaks at the samples and at the bends of the reference.
+        # Between two of these times the straight line has no bend, so only a bend of the
+        # reference can hide a larger distance. A unit test holds this below 1/20 of the limit.
         result["error"] = max(abs(line(time) - reference(time)) for time in (*times, *points)
                               if begin <= time <= times[-1])
     if "mean" in limits:
-        area = sum((t2 - t1) * (v1 + v2) / 2 for t1, t2, v1, v2 in
-                   zip(times, times[1:], values, values[1:]))
-        result["mean"] = abs(area / (times[-1] - times[0]) - limits["mean"][1])
+        result["mean"] = abs(mean_value(times, values) - limits["mean"][1])
     if "crossing" in limits:
         first = min((time for time, _ in crossings(times, values, 2.5)), default=math.inf)
         result["crossing"] = abs(first - limits["crossing"][1])
     if "period" in limits:
-        rising = [time for time, rises in crossings(times, values, 0) if rises]
-        mean = (rising[-1] - rising[0]) / (len(rising) - 1) if len(rising) > 1 else math.inf
+        check_cycles(times, values, reference, points, limits["period"][1])
+        starts = rising(times, values, 0)
+        mean = (starts[-1] - starts[0]) / (len(starts) - 1) if len(starts) > 1 else math.inf
         result["period"] = abs(mean - limits["period"][1])
     return result
 
@@ -209,10 +243,31 @@ def trace(rows):
         times, values = zip(*((float(time), float(value)) for time, value in rows))
     except ValueError:
         raise RuntimeError("the table is empty or not complete") from None
-    if not all(map(math.isfinite, times + values)) \
-            or not all(a < b for a, b in zip(times, times[1:])):
-        raise RuntimeError("a value is not a number or a time comes twice")
+    if not all(map(math.isfinite, times + values)):
+        raise RuntimeError("a value is not a finite number")
+    if not all(a < b for a, b in zip(times, times[1:])):
+        raise RuntimeError("the times do not increase")
     return times, values
+
+
+def run_trace(binary, deck, probe, steps):
+    """Run a transient deck in SPICECraft.
+
+    Return the times, the values and the time at which the step limit stopped the run. This
+    is None after a complete run. Any other error raises RuntimeError."""
+    code, output, errors = run([binary, "--strict", "--tran-probe", probe,
+                                "--tran-max-steps", str(steps), "-"], deck)
+    stop = re.search(rf"transient reached the {steps} step limit at t=(\S+) s before", errors)
+    if code != 0 and not (code == 1 and stop):
+        raise RuntimeError(f"SPICECraft: exit code {code}, {errors.strip()[:300]}")
+    times, values = trace(line.split(",") for line in output.splitlines()[1:])
+    if times[0] != 0:
+        raise RuntimeError(f"the table starts at {times[0]} s, not at 0 s")
+    if code == 0:
+        return times, values, None
+    if len(times) - 1 != steps:
+        raise RuntimeError(f"the table has {len(times) - 1} steps, but the run stopped after {steps}")
+    return times, values, float(stop[1])
 
 
 def compare_trace(path, binary, program=None):
@@ -244,20 +299,27 @@ def compare_trace(path, binary, program=None):
                       if key != "steps"}
             known = {}
         else:
-            end = points[-1]
-            rows = spicecraft(binary, deck, "--strict", "--tran-probe", probe,
-                              "--tran-max-steps", f"{limits['steps'][0]:.0f}")
-            times, values = trace(rows[1:])
-            if stops:
-                return [], [f"{name}: the run ends now. Remove its STOPS note"]
+            steps = int(limits["steps"][0])
+            times, values, stopped = run_trace(binary, deck, probe, steps)
+            end = points[-1] if stopped is None else stopped
+            if stops and stopped is None:
+                raise RuntimeError("the run ends now. Remove its STOPS note")
+            if stopped is not None and not stops:
+                raise RuntimeError(f"the run reaches its limit of {steps} steps at {stopped} s")
         if not math.isclose(times[-1], end, rel_tol=1e-9):
-            return [], [f"{name}: the run ends at {times[-1]} s, not at {end} s"]
+            raise RuntimeError(f"the table ends at {times[-1]} s, not at {end} s")
+        if stops and not program:
+            # The limits of the deck are for the whole run. Compare the part that exists.
+            key, limit, issue = stops[0]
+            part = [time for time in points if time < end] + [end]
+            goal = mean_value(part, [reference(time) for time in part]) if key == "mean" else 0.0
+            limits, known = {key: (limit, goal)}, {key: (0.0, limit, issue)}
+            name += f" stops after {steps} steps at {end:.3g} s,"
+        found = trace_values(times, values, limits, reference, points)
     except RuntimeError as error:
-        if not program and stops and stops[0][0] in str(error):
-            return [f"{name}: stops at the {stops[0][0]}, known fault {stops[0][1]}"], []
         return [], [f"{name}: {error}"]
     lines, faults = [], []
-    for key, value in trace_values(times, values, limits, reference, points).items():
+    for key, value in found.items():
         least, most, issue = known.get(key, (0.0, limits[key][0], None))
         lines.append(f"{name} {key}: {value:.3g} of {limits[key][0]:g}"
                      + (f", known fault {issue}" if issue else ""))
@@ -456,9 +518,9 @@ def check_damaged(binary, pool):
 
 def check_decks(compare, folder, binary, program, pool):
     """Compare each deck of a folder and print the report."""
-    faults = []
-    for lines, wrong in pool.map(lambda path: compare(path, binary, program),
-                                 sorted(folder.glob("*.cir"))):
+    paths = sorted(folder.glob("*.cir"))
+    faults = [] if paths else [f"no decks in {folder}"]
+    for lines, wrong in pool.map(lambda path: compare(path, binary, program), paths):
         if lines:
             print(*lines, sep="\n")
         faults += wrong

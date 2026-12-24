@@ -8,5 +8,6 @@ C1 out 0 100n
 * PROBE V(out)
 * CHECK steps 3000
 * CHECK error 0.1e-3 from 490e-6
-* STOPS step limit #155
+* STOPS error 0.1 #155
+* Without the step limit, the error is 0.113 mV today (#155).
 * FINE .tran 1u 1m 0 10n

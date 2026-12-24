@@ -10,5 +10,5 @@ C1 d 0 100p
 * PROBE V(d)
 * CHECK steps 4000
 * CHECK error 20e-3
-* STOPS step limit #155
+* STOPS error 20e-3 #155
 * FINE .tran 10n 10u 0 0.1n

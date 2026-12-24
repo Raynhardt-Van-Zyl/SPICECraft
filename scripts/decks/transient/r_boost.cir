@@ -13,5 +13,5 @@ R1 out 0 50
 * PROBE V(out)
 * CHECK steps 50000
 * CHECK error 30e-3
-* STOPS step limit #155
+* STOPS error 30e-3 #155
 * FINE .tran 100n 1m 0 5n uic

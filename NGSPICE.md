@@ -857,7 +857,9 @@ closed forms. For decks E, F, L and R a small program solves the equations, with
 0.4, 0.3, 1 and 0.7 mV.
 
 `scripts/check.sh --reference` compares each reference with ngspice at a very small largest
-step. The difference must stay below a tenth of the limit. The rest of it has these causes:
+step. The difference must stay below a tenth of the limit. For deck L this covers the first
+1.3 µs of 20 µs and for deck N the first 1 µs of 100 µs. After that these circuits are at rest.
+The remaining difference has these causes:
 
 - Between samples ngspice has straight lines too. This is the main part for pulses and for the
   inverters.
@@ -865,10 +867,18 @@ step. The difference must stay below a tenth of the limit. The rest of it has th
 - ngspice opens and closes a switch at the first step after the threshold. This moves the mean
   of deck K by about 0.5 mV, and decks F and R by less than 1 mV.
 
-No deck meets both limits today. The values below come from runs without a step limit. In the
-check, a run stops at the step limit of its deck. Each fault is written in its deck with
-[#155](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/155). When a deck meets its
-limits, the check fails until this note is removed.
+No deck meets all its limits today: 7 have too large an error and 14 need too many steps. The
+second deck G and deck H have both faults. The values below come from runs without a step limit.
+
+In the check, a run stops at the step limit of its deck. Such a deck has a `STOPS` note. The
+check then compares only the part before the stop, for deck C the first 15 µs of 10 ms. It does
+not check the limits for the whole run. A deck that ends with too large an error has a `KNOWN`
+note with the present range. All notes name
+[#155](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/155). When a run ends within its
+step limit, or an error comes within its limit, the check fails until the note is removed.
+
+For deck P the voltage must also swing as often as the reference and reach half of its largest
+value. This finds missing cycles and strong damping. The design has no limit for weak damping.
 
 | Deck | Largest error | Today | Most steps | Today |
 |---|---|---|---|---|
