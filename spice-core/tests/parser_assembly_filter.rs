@@ -288,13 +288,25 @@ fn a_refusal_in_the_default_mode_lists_the_lines() {
         matches!(&error, SpicError::Circuit(text) if text.ends_with("(line 5)")),
         "{error}"
     );
-    // Other errors say nothing about a refused card.
-    for body in [
-        "R1 a 0 {nosuch}\nR2 a 0 {table(1,1,1)}",
-        "E1 b 0 VALUE={table(V(a),0,0,1,1)}\nB2 b 0 V={table(V(a),0,0,1,1)}",
-        "B1 b 0 V={1+}\nB2 b 0 V={table(V(a),0,0,1,1)}",
+    // Not every error quotes the call or names it.
+    for card in [
+        "M1 a a 0 0 MX W={table(1,1,1)} L=1u\n.model MX NMOS",
+        ".temp {table(1,0,0,1,1)}",
+        "X1 a c\n.subckt c a PARAMS: x=1\n.model DM D(IS={table(x,2,3)})\nD1 a 0 DM\n.ends",
+        "J1 a a 0 JX {table(1,1,1)}\n.model JX NJF",
+        "C1 a 0 {table(1,1,1)} IC={nosuch}",
     ] {
-        let error = refusal(body).to_string();
-        assert!(!error.contains("table() is not supported"), "{error}");
+        let line = 3 + card
+            .lines()
+            .position(|line| line.contains("table("))
+            .unwrap();
+        let error = refusal(card).to_string();
+        let note = format!(". The function table() is not supported (line {line})");
+        assert!(error.ends_with(&note), "{error}\n{card}");
+    }
+    // An error of a deck without such cards stays.
+    for card in ["R1 a 0 {nosuch}", "E1 b 0 VALUE={V(a)*V(a)}"] {
+        let error = refusal(card).to_string();
+        assert!(!error.contains("not supported (line"), "{error}");
     }
 }

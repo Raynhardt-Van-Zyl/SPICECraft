@@ -204,8 +204,9 @@ pub(in crate::parser) fn warnings(input: &str, label: &str) -> Vec<String> {
     .collect()
 }
 
-/// Add the lines of the refused cards to an error of the default mode about a
-/// transmission line or the function table(), which no mode accepts.
+/// Say in an error of the default mode, which has no line, where the deck has
+/// a transmission line of the same name, or else calls of the function table().
+/// No mode accepts them. The deck can also have another fault.
 pub(crate) fn locate_refusal(input: &str, error: SpicError) -> SpicError {
     let (SpicError::Circuit(text) | SpicError::Parse(text)) = &error else {
         return error;
@@ -214,17 +215,6 @@ pub(crate) fn locate_refusal(input: &str, error: SpicError) -> SpicError {
     let path = text
         .split_once(LINE)
         .map(|(path, _)| path.trim_start_matches('\''));
-    // The error quotes the expression.
-    let call = table_call(text)
-        .and_then(|call| call.split(['\'', '}']).next())
-        .filter(|_| {
-            text.contains("unsupported function 'TABLE'")
-                || text.contains("expected a finite scalar or parameter expression")
-                || text.contains("invalid behavioral source expression")
-        });
-    if path.is_none() && call.is_none() {
-        return error;
-    }
     // The error names a path such as X1.T7, and a warning the card alone.
     let is_same = |message: &str| match path {
         Some(path) => message.split_once(LINE).is_some_and(|(start, _)| {
@@ -246,14 +236,17 @@ pub(crate) fn locate_refusal(input: &str, error: SpicError) -> SpicError {
         .filter(|(_, message)| is_same(message))
         .filter_map(|(line, _)| line.parse().ok())
         .collect();
-    // The checks do not see a call without braces.
-    if let Some(call) = call {
-        let is_quoted = |line: &str| line.contains(call) && !line.trim_start().starts_with('*');
-        let found = input
-            .lines()
-            .enumerate()
-            .filter(|(_, line)| is_quoted(line));
-        lines.extend(found.map(|(index, _)| index + 1));
+    // The checks do not see a call without braces, but the error can quote it.
+    let quoted = table_call(text).and_then(|call| call.split(['\'', '}']).next());
+    if let (None, Some(call)) = (path, quoted) {
+        let cards = input.lines().enumerate().filter(|(_, line)| {
+            !lines::is_comment(line)
+                && lines::before_dollar(line)
+                    .split(';')
+                    .next()
+                    .is_some_and(|card| card.contains(call))
+        });
+        lines.extend(cards.map(|(index, _)| index + 1));
     }
     lines.sort_unstable();
     lines.dedup();
