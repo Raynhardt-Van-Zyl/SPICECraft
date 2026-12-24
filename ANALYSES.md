@@ -2024,6 +2024,8 @@ all transistors amplify at the usual start, and their gains multiply beyond the
    rounded numbers, so the exact solution can be some distance away, in most tests up to
    3 mV. Where picoamperes or a fraction of a millivolt decide whether a transistor or a
    switch conducts, other nodes can be volts away.
+4. Source stepping runs again and starts with all nodes at zero, where no bipolar
+   transistor amplifies.
 
 Shunt and source stepping start each stage from the device biases of the last one. A
 failed stage is split, up to 60 stages for each. Only a solution of the original
@@ -2057,7 +2059,7 @@ amplifier macromodel with a loop gain above 100,000. ngspice
 If all searches fail, the original error remains. For
 `SpicError::ConvergenceFailed` the CLI adds the node that still moved most in the
 last iteration of the failed ordinary solve, the elements connected to it, the
-reach of the first two searches, any refused voltage and switches that leave a solved bias. Rust
+reach of shunt and source stepping, any refused voltage and switches that leave a solved bias. Rust
 callers get this text from
 `spice_core::analysis::dc::convergence_failure(session.circuit())`. The call repeats
 the solve at the nominal DC values, which the text states. After a failed sweep point,

@@ -15,6 +15,7 @@ results correct errors of the time steps and of operating points. No option rest
 
 - The transient run of a rectifier bridge whose winding has no path to ground no longer stops while the bridge blocks. ([#204](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/204))
 - A transient run that can only find its start through leakage currents no longer stops there with "Convergence failed", for example with a cascode of blocking transistors. A few such circuits still stop. ([#210](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/210))
+- The operating point of a long chain of bipolar inverters no longer stops with "DC solution residual is too large" or "Singular matrix". Of 1,596 chains with 2 to 60 stages, 415 stopped, now none. A ring of such stages can still stop. ([#PRNUM](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/PRNUM))
 
 ### New features
 

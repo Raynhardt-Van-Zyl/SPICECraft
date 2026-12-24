@@ -145,6 +145,15 @@ fn a_chain_whose_first_matrix_cannot_be_solved_is_biased() {
 }
 
 #[test]
+fn a_long_chain_is_biased_from_rest() {
+    // Each search from the usual start fails here.
+    for stages in [42, 46] {
+        let circuit = parse_netlist(&inverters(stages)).unwrap();
+        check_inverters(&circuit, &DCAnalysis::new().run(&circuit).unwrap(), stages);
+    }
+}
+
+#[test]
 fn a_search_does_not_hide_a_loop_of_voltage_sources() {
     for source in ["V2 cc 0 5", "V2 cc 0 4", "E2 cc 0 cc 0 1"] {
         let circuit = parse_netlist(&format!("{}{source}\n", inverters(3))).unwrap();

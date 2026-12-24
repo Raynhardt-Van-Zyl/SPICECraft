@@ -3,8 +3,8 @@
 //! the last one. Only a solution of the original equations is returned, at
 //! worst a trial that rounding keeps moving and that Newton steps stay near.
 use super::{
-    Accept, Bias, Circuit, DCAnalysis, DVector, ElementState, HashMap, Iteration, MNAMatrix,
-    VoltageSource, UNSETTLED,
+    set_node_bias, Accept, Bias, Circuit, DCAnalysis, DVector, ElementState, HashMap, Iteration,
+    MNAMatrix, VoltageSource, UNSETTLED,
 };
 use crate::circuit::{elements::uses_nonlinear_bias, Latches};
 use crate::stamping::EquationSystem;
@@ -114,11 +114,15 @@ where
             .and_then(|seed| self.solve(&seed, ORIGINAL))
             .and_then(|bias| self.accept(bias))
             .or_else(|| {
-                let bias = self.raise_sources()?;
+                let bias = self.raise_sources(self.initial.clone())?;
                 self.accept(bias)
             })
             .or_else(|| {
                 let bias = self.solve_despite_rounding()?;
+                self.accept(bias)
+            })
+            .or_else(|| {
+                let bias = self.raise_sources(self.at_rest())?;
                 self.accept(bias)
             })
     }
@@ -261,15 +265,28 @@ where
         None
     }
 
-    fn raise_sources(&mut self) -> Option<Bias> {
-        let mut seed = self.initial.clone();
+    /// The initial state with all nodes at zero, which solves most circuits
+    /// without drive. No transistor amplifies there, unlike at the usual start.
+    fn at_rest(&self) -> ElementState {
+        let nodes = DVector::zeros(self.circuit.node_count().saturating_sub(1));
+        let mut state = self.initial.clone();
+        set_node_bias(&mut state, &nodes);
+        DCAnalysis::update_device_state(self.circuit, &nodes, &mut state);
+        state
+    }
+
+    fn raise_sources(&mut self, mut seed: ElementState) -> Option<Bias> {
+        let mut reached = None;
         let mut drive = 0.0;
         let mut step: f64 = 0.1;
         for _ in 0..MAX_STAGES {
             let solved = self.solve(&seed, Stage { shunt: 0.0, drive });
-            match (solved, self.progress.drive) {
+            match (solved, reached) {
                 (Some((nodes, state)), previous) => {
-                    self.progress.drive = Some(drive);
+                    reached = Some(drive);
+                    if self.progress.drive.is_none_or(|best| drive > best) {
+                        self.progress.drive = reached;
+                    }
                     if drive == 1.0 {
                         return Some((nodes, state));
                     }
