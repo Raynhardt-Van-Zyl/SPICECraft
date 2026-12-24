@@ -2400,6 +2400,14 @@ An ideal pulse already has a separate left sample. The first step
 after the change uses backward Euler. Rejected trials count towards
 `--tran-stats` and never appear in the waveform.
 
+In very short steps, the charge of a saturated transistor can give currents whose
+rounding keeps the voltages from settling. If such a step fails, the solver tries steps
+that are eight times longer each, up to the minimum step or 1 ps, whichever is shorter.
+This locates a switching instant that much less exactly, and joins source edges that are
+closer together. If the circuit has no solution during a pulse of about 2 ps or less,
+the run can pass that pulse without an error.
+The first and the last sample keep the requested times.
+
 On adaptive runs without an explicit maximum, the next few intervals
 can be shorter than the normal controller minimum. They grow with elapsed
 time after the edge, up to the normal minimum or a limit of 512 accepted
