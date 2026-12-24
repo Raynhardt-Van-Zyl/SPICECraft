@@ -294,7 +294,7 @@ impl DCAnalysis {
             result => result,
         };
         match result {
-            Err(e) if advanced && continuation::can_recover(&e) => {
+            Err(e) if continuation::can_recover(&e, circuit, advanced) => {
                 continuation::recover(self, circuit, &initial, progress, |bias, _, drive| {
                     Ok(stamp_driven(circuit, bias, drive))
                 })
@@ -305,10 +305,9 @@ impl DCAnalysis {
     }
 
     /// Solve like [`Self::solve_bias`] from the initial state, then try
-    /// continuation if a Newton iteration fails. The last argument of `stamp`
-    /// scales the independent sources. The original error survives a failed
-    /// recovery. A matrix that is singular before the first solve has no
-    /// remedy here.
+    /// continuation if this fails and [`continuation::can_recover`] allows it.
+    /// The last argument of `stamp` scales the independent sources. The
+    /// original error survives a failed recovery.
     pub(super) fn solve_or_continue(
         &self,
         circuit: &Circuit,
@@ -321,7 +320,7 @@ impl DCAnalysis {
             stamp(bias, previous, 1.0)
         });
         match result {
-            Err(e) if advanced && continuation::can_recover(&e) => {
+            Err(e) if continuation::can_recover(&e, circuit, advanced) => {
                 continuation::recover(self, circuit, initial, &mut Progress::default(), stamp)
                     .ok_or(e)
             }

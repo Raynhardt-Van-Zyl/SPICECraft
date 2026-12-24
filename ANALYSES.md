@@ -2010,7 +2010,10 @@ ground-referenced voltage sources and fixed gate and bulk voltages. It
 leaves source values intact.
 
 If this retry fails, or ordinary Newton iteration misses any other bias, these
-bounded searches follow in this order:
+bounded searches follow in this order. They also follow if the first matrix cannot be
+solved. In a [long chain of inverters](spice-core/tests/integration_dc_recovery.rs)
+all transistors amplify at the usual start, and their gains multiply beyond the
+16 digits of the solver.
 
 1. Shunt stepping adds a conductance from every node to ground and lowers it to
    1 pS. It starts at 10 mS, or up to 1 S if that is not enough.
@@ -2021,6 +2024,11 @@ bounded searches follow in this order:
    rounded numbers, so the exact solution can be some distance away, in most tests up to
    3 mV. Where picoamperes or a fraction of a millivolt decide whether a transistor or a
    switch conducts, other nodes can be volts away.
+4. Source stepping runs again and starts with all nodes at zero, where no bipolar
+   transistor amplifies.
+
+A circuit with several solutions, such as a latch, can end in any of them, also in the
+unstable one between its two states.
 
 Shunt and source stepping start each stage from the device biases of the last one. A
 failed stage is split, up to 60 stages for each. Only a solution of the original
@@ -2029,9 +2037,9 @@ hysteresis keep their states during a search and settle afterwards. If they
 settle in states without an ordinary solution, the searches run once more
 there. Every DC sweep point, trial and transient start is recovered by itself.
 Its result does not depend on its neighbors, except for the switch states that
-a `.DC` sweep carries along. A singular first matrix, transient Newton trials and
-an iteration budget below 200 do not trigger a search. Biases that converge
-without help are unchanged.
+a `.DC` sweep carries along. Transient Newton trials and an iteration budget below
+200 do not trigger a search, nor does a first matrix that cannot be solved in a circuit
+without semiconductors or switches. Biases that converge without help are unchanged.
 
 A recovered bias is also refused if it exists only because of the solver's 1 pS
 node shunts. This applies to a node more than 1 kV beyond the sum of all
@@ -2054,7 +2062,7 @@ amplifier macromodel with a loop gain above 100,000. ngspice
 If all searches fail, the original error remains. For
 `SpicError::ConvergenceFailed` the CLI adds the node that still moved most in the
 last iteration of the failed ordinary solve, the elements connected to it, the
-reach of the first two searches, any refused voltage and switches that leave a solved bias. Rust
+reach of shunt and source stepping, any refused voltage and switches that leave a solved bias. Rust
 callers get this text from
 `spice_core::analysis::dc::convergence_failure(session.circuit())`. The call repeats
 the solve at the nominal DC values, which the text states. After a failed sweep point,
