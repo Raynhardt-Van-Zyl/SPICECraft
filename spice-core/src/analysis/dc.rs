@@ -332,7 +332,7 @@ impl DCAnalysis {
         }
         let settled = self
             .solve_held(Accept::Settled, circuit, state.clone(), &mut stamp)
-            .and_then(|held| self.settle_latches(Accept::Settled, circuit, held, &mut stamp));
+            .and_then(|held| self.settle_latches(circuit, held, &mut stamp));
         // A state that the controls rule out can leave the circuit without
         // a solution.
         match settled {
@@ -394,9 +394,7 @@ impl DCAnalysis {
                     states = trial;
                     undone = Some(bias);
                     since_change = 0;
-                } else if let Ok(bias) =
-                    self.settle_latches(Accept::Settled, circuit, bias, &mut stamp)
-                {
+                } else if let Ok(bias) = self.settle_latches(circuit, bias, &mut stamp) {
                     let next = latches.held(&bias.1);
                     if changes(&next) < changes(&states) {
                         states = next;
@@ -406,7 +404,7 @@ impl DCAnalysis {
                 }
             }
             if let Some(Ok(bias)) =
-                undone.map(|bias| self.settle_latches(Accept::Settled, circuit, bias, &mut stamp))
+                undone.map(|bias| self.settle_latches(circuit, bias, &mut stamp))
             {
                 if changes(&latches.held(&bias.1)) < changes(&latches.held(&settled.1)) {
                     settled = bias;
@@ -421,7 +419,6 @@ impl DCAnalysis {
     /// iterates may overshoot, so only a converged bias can flip a switch.
     pub(super) fn settle_latches(
         &self,
-        accept: Accept,
         circuit: &Circuit,
         (mut solution, mut state): Bias,
         mut stamp: impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
@@ -443,7 +440,7 @@ impl DCAnalysis {
                 return Err(SpicError::Solver(UNSETTLED.into()));
             }
             latches.set(&mut state, &next);
-            (solution, state) = self.solve_held(accept, circuit, state, &mut stamp)?;
+            (solution, state) = self.solve_held(Accept::Settled, circuit, state, &mut stamp)?;
         }
     }
 
@@ -572,6 +569,7 @@ impl DCAnalysis {
 
             let (state_delta, limited) = Self::update_device_state(circuit, &solution, &mut state);
             reverse_limited = limited;
+
             if !switched && max_delta.max(state_delta) < self.newton.vntol {
                 if !has_switches {
                     state.branch_currents = mna.branch_current_solution(&solved_full);
@@ -1143,6 +1141,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_solved_trial_only_replaces_a_run_that_does_not_settle() {
+        let source = |volts: f64| parse_netlist(&format!("V1 a 0 {volts}\nR1 a 0 1\n")).unwrap();
+        // Move the source by `noise(trial)` volts, up and down in turn.
+        let run = |accept: Accept, noise: fn(usize) -> f64| {
+            let (exact, start) = (source(1.0), ElementState::default());
+            let mut trial = 0;
+            DCAnalysis::new().solve_held(accept, &exact, start, |state, _| {
+                // Only the check sets the node voltages. It sees the exact source.
+                if !state.node_voltages.is_empty() {
+                    return STAMP(state, &exact);
+                }
+                trial += 1;
+                let sign = if trial % 2 == 0 { 1.0 } else { -1.0 };
+                STAMP(state, &source(1.0 + sign * noise(trial)))
+            })
+        };
+        // Every trial from 100 on would pass the check, but 150 settles.
+        let late = |trial| if trial < 150 { 1e-5 } else { 0.0 };
+        assert_eq!(run(Accept::Solved, late).unwrap().0[0], 1.0);
+        // Only trials 120 to 129 pass the check.
+        let once = |trial| if trial / 10 == 12 { 1e-5 } else { 1e-3 };
+        assert!((run(Accept::Solved, once).unwrap().0[0] - 1.0).abs() < 2e-5);
+        assert!(run(Accept::Settled, once).is_err());
+        assert!(run(Accept::Solved, |_| 1e-3).is_err());
     }
 
     #[test]

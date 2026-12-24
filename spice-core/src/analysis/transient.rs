@@ -951,7 +951,7 @@ impl TransientAnalysis {
         state: &ElementState,
         held: (DVector<f64>, ElementState),
     ) -> Result<(DVector<f64>, ElementState)> {
-        Self::step_solver().settle_latches(Accept::Solved, circuit, held, |bias, _| {
+        Self::step_solver().settle_latches(circuit, held, |bias, _| {
             MNAMatrix::stamp_transient(circuit, step, state, bias)
         })
     }

@@ -74,20 +74,22 @@ fn a_blocking_bridge_with_a_floating_winding_completes() {
 
 #[test]
 fn a_switch_can_change_while_the_bridge_blocks() {
-    // The step that locates the change is solved again with the new state.
     let circuit = parse_netlist(
-        "V1 a b SIN(0 17 50 0 0 80)\nRs a a1 0.5\nD1 a1 p DR\nD2 b p DR\nD3 0 a1 DR\n\
-         D4 0 b DR\nC1 p 0 470u\nRl p 0 100\nVc c 0 PULSE(0 1 1.5m 10u 10u 1 2)\n\
+        "V1 a b SIN(0 5 50 0 0 80)\nRs a a1 1m\nD1 a1 p DR\nD2 b p DR\nD3 0 a1 DR\n\
+         D4 0 b DR\nC1 p 0 47u\nRl p 0 100\nVc c 0 PULSE(0 1 1.5m 10u 10u 40u 100u)\n\
          V2 v 0 5\nR2 v q 1k\nS1 q 0 c 0 SH\n\
-         .model DR D(IS=1n N=1.8 RS=40m)\n.model SH SW(VT=.5 VH=.1 RON=1k)\n",
+         .model DR D(IS=1e-14 N=1)\n.model SH SW(VT=.5 VH=.1 RON=1k)\n",
     )
     .unwrap();
     let result = TransientAnalysis::new(3e-3, 20e-6).run(&circuit).unwrap();
     let q = circuit.get_node_index("q").unwrap() - 1;
-    for (&time, x) in result.time_points.iter().zip(&result.voltages).skip(1) {
-        // The control reaches VT + VH at 1.506 ms.
-        if (time - 1.506e-3).abs() > 1e-6 {
-            let expected = if time < 1.506e-3 { 5.0 } else { 2.5 };
+    let samples = result.time_points.iter().zip(&result.voltages);
+    for (&time, x) in samples.skip(1) {
+        // The control passes 0.6 V upwards and 0.4 V downwards.
+        let phase = (time - 1.5e-3).rem_euclid(100e-6);
+        let is_closed = time > 1.5e-3 && (6e-6..56e-6).contains(&phase);
+        if (phase - 6e-6).abs().min((phase - 56e-6).abs()) > 1e-6 {
+            let expected = if is_closed { 2.5 } else { 5.0 };
             assert!((x[q] - expected).abs() < 1e-3, "{time}: {}", x[q]);
         }
     }

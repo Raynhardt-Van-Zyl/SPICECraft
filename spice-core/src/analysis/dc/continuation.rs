@@ -154,12 +154,12 @@ where
         let stamp = &mut self.stamp;
         let mut latches = HashMap::new();
         // A switch that opens here can leave a node without a current path.
-        let settled =
-            self.analysis
-                .settle_latches(Accept::Settled, self.circuit, bias, |bias, previous| {
-                    latches.clone_from(&bias.switch_latches);
-                    stamp(bias, previous, 1.0)
-                });
+        let settled = self
+            .analysis
+            .settle_latches(self.circuit, bias, |bias, previous| {
+                latches.clone_from(&bias.switch_latches);
+                stamp(bias, previous, 1.0)
+            });
         let bias = match settled {
             Ok(bias) => bias,
             Err(error) => {
