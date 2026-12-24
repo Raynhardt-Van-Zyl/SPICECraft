@@ -210,39 +210,66 @@ pub(crate) fn locate_refusal(input: &str, error: SpicError) -> SpicError {
     let (SpicError::Circuit(text) | SpicError::Parse(text)) = &error else {
         return error;
     };
-    let is_line = text.contains("transmission lines (T and O cards)");
-    let is_call = text.contains("unsupported function 'TABLE'")
-        || text.contains("invalid behavioral source expression") && table_call(text).is_some();
-    if !is_line && !is_call {
+    const LINE: &str = "': transmission lines (T and O cards)";
+    let path = text
+        .split_once(LINE)
+        .map(|(path, _)| path.trim_start_matches('\''));
+    // The error quotes the expression.
+    let call = table_call(text)
+        .and_then(|call| call.split(['\'', '}']).next())
+        .filter(|_| {
+            text.contains("unsupported function 'TABLE'")
+                || text.contains("expected a finite scalar or parameter expression")
+                || text.contains("invalid behavioral source expression")
+        });
+    if path.is_none() && call.is_none() {
         return error;
     }
     // The error names a path such as X1.T7, and a warning the card alone.
-    let path = text.split('\'').nth(1).unwrap_or_default();
-    let name = path.rsplit('.').next().unwrap_or_default();
-    let card = format!("'{name}': transmission lines").to_ascii_uppercase();
-    let mut lines: Vec<usize> = warnings(input, "line")
+    let is_same = |message: &str| match path {
+        Some(path) => message.split_once(LINE).is_some_and(|(start, _)| {
+            let name = start.rsplit_once(": '").map_or(start, |(_, name)| name);
+            let name = name.strip_prefix('\'').unwrap_or(name);
+            let above = path.len().checked_sub(name.len());
+            above.is_some_and(|above| {
+                path.get(above..)
+                    .is_some_and(|end| end.eq_ignore_ascii_case(name))
+                    && (above == 0 || path[..above].ends_with('.'))
+            })
+        }),
+        None => message.contains("the function table() is not supported"),
+    };
+    let warnings = warnings(input, "line");
+    let mut lines: Vec<usize> = warnings
         .iter()
-        .filter_map(|warning| {
-            let (line, message) = warning.strip_prefix("line:")?.split_once(": ")?;
-            let is_same = if is_line {
-                message.to_ascii_uppercase().contains(&card)
-            } else {
-                message.contains("the function table() is not supported")
-            };
-            line.parse().ok().filter(|_| is_same)
-        })
+        .filter_map(|warning| warning.strip_prefix("line:")?.split_once(": "))
+        .filter(|(_, message)| is_same(message))
+        .filter_map(|(line, _)| line.parse().ok())
         .collect();
+    // The checks do not see a call without braces.
+    if let Some(call) = call {
+        let is_quoted = |line: &str| line.contains(call) && !line.trim_start().starts_with('*');
+        let found = input
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| is_quoted(line));
+        lines.extend(found.map(|(index, _)| index + 1));
+    }
     lines.sort_unstable();
     lines.dedup();
-    let place = match lines[..] {
-        [] => return error,
-        [line] => format!("line {line}"),
-        [first, second] => format!("lines {first} and {second}"),
-        [first, second, ..] => {
-            format!("lines {first}, {second} and {} more", lines.len() - 2)
-        }
+    const SHOWN: usize = 10;
+    let mut names: Vec<_> = lines.iter().take(SHOWN).map(usize::to_string).collect();
+    let last = match lines.len() {
+        0 => return error,
+        1..=SHOWN => names.pop().unwrap_or_default(),
+        all => format!("{} more", all - SHOWN),
     };
-    let note = if is_line {
+    let place = if names.is_empty() {
+        format!("line {last}")
+    } else {
+        format!("lines {} and {last}", names.join(", "))
+    };
+    let note = if path.is_some() {
         format!("{text} ({place})")
     } else {
         format!("{text}. The function table() is not supported ({place})")

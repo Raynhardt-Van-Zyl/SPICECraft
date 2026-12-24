@@ -243,7 +243,36 @@ fn a_refusal_in_the_default_mode_lists_the_lines() {
             "'T1'",
             "(lines 3 and 6)",
         ),
-        (format!("{LOSSLESS}\n").repeat(4), "'T1'", "(lines 3, 4 and 2 more)"),
+        (
+            format!("{LOSSLESS}\n").repeat(3),
+            "'T1'",
+            "(lines 3, 4 and 5)",
+        ),
+        (
+            format!("{LOSSLESS}\n").repeat(12),
+            "'T1'",
+            "(lines 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 and 2 more)",
+        ),
+        // A name can hold a dot or an apostrophe. T12 is another card.
+        (
+            "T1.T2 a 0 b 0 50 1n\nT12 a 0 b 0 50 1n".to_owned(),
+            "'T1.T2'",
+            "(line 3)",
+        ),
+        (
+            "X1 a b c\n.subckt c a b\nT12 a 0 b 0 50 1n\nT'2 a 0 b 0 50 1n\n.ends"
+                .to_owned(),
+            "'X1.T12'",
+            "(line 5)",
+        ),
+        ("T'2 a 0 b 0 50 1n".to_owned(), "'T'2'", "(line 3)"),
+        ("R2 a 0 {table(1,0,0,1,1)}".to_owned(), "'R2'", "(line 3)"),
+        // Strict import does not see a call without braces.
+        (
+            "* table(1,1,1)\nR2 a 0 table(1,1,1)\nR3 a 0 {table(1,2,1)}".to_owned(),
+            "'R2'",
+            "(lines 4 and 5)",
+        ),
         (
             ".subckt c a\nR1 a 0 {table(1,1,1)}\n.ends\nR2 a 0 {table(1,1,1)}".to_owned(),
             "'R2'",
