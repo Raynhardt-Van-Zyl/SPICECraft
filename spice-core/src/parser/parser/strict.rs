@@ -359,7 +359,7 @@ fn review(
                 }
             }
             _ => {
-                in_control = problems.collect && keyword.starts_with(".CONTROL");
+                in_control = keyword.starts_with(".CONTROL");
                 problems.add(card.error(format!("unsupported directive '{name}'")))?;
             }
         }
