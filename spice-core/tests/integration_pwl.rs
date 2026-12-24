@@ -1,10 +1,59 @@
 use spice_core::{
     analysis::TransientAnalysis,
     circuit::elements::SourceWaveform,
-    engine::{compute_transient_measurement_value, TransientMeasurementKind},
-    parser::parse_netlist,
+    engine::{compute_transient_measurement_value, SimulationSession, TransientMeasurementKind},
+    parser::{netlist_warnings, parse_netlist},
     solver::IntegrationMethod,
 };
+
+#[test]
+fn strict_import_asks_for_the_points_in_order_of_time() {
+    // ngspice 44.2 warns and follows the order of the card. The parser sorts.
+    let deck = |card: &str| format!("* t\n.param t=1u\n{card}\nR1 a 0 1k\n.tran 1u 3u\n");
+    for (card, time, before) in [
+        ("V1 a 0 PWL(0 0 2u 2 1u 1 3u 0)", "1u", "2u"),
+        ("I1 0 a DC 1 AC 1 pwl (0, 0, 2u, 2, {t}, 1)", "{t}", "2u"),
+        ("V1 a 0 PWL(0 0 {2 * t} 2 1.9u 1)", "1.9u", "{2 * t}"),
+        ("V1 a 0 PWL(1u 0 1u 1 -2u 1)", "-2u", "1u"),
+        (
+            "X1 a c\n.subckt c p\nV1 p 0 PWL(2u 0 1u 1)\n.ends",
+            "1u",
+            "2u",
+        ),
+        // The value of `d` belongs to the caller, both other times are known.
+        (
+            "X1 a c d=1u\n.subckt c p d=0\nV1 p 0 PWL(2u 0 {d} 1 1u 1)\n.ends",
+            "1u",
+            "2u",
+        ),
+    ] {
+        let deck = deck(card);
+        let line = 3 + card
+            .lines()
+            .position(|line| line.to_uppercase().contains("PWL"))
+            .unwrap();
+        let message = format!("the PWL time '{time}' is before '{before}', sort the points");
+        let error = SimulationSession::from_netlist_strict(&deck, "t.cir").err();
+        let error = error.expect(card).to_string();
+        assert!(error.contains(&format!("t.cir:{line}: ")), "{error}");
+        assert!(error.contains(&message), "{error}");
+        SimulationSession::from_netlist(&deck).unwrap();
+        let warnings = netlist_warnings(&deck, "t.cir");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains(&message), "{warnings:?}");
+    }
+    for card in [
+        // Two points at one time are a jump.
+        "V1 a 0 PWL(0 0 1u 1 1u 5 2u 5)",
+        "V1 a 0 PWL(-1u 3 0 2 {t} 1)",
+        // Only the values decrease.
+        "V1 a 0 PWL(0 3 1u 2 2u 1)",
+        // The global `t` hides behind the parameter of the definition.
+        "X1 a c\n.subckt c p t=3u\nV1 p 0 PWL(2u 0 {t} 1)\n.ends",
+    ] {
+        SimulationSession::from_netlist_strict(&deck(card), "t").expect(card);
+    }
+}
 
 #[test]
 fn initial_current_ramp_delivers_the_integral_of_the_drive() {

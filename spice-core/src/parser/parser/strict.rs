@@ -834,6 +834,18 @@ impl Card<'_> {
             };
         }
         let (index, allowed): (usize, &[&str]) = match component {
+            VoltageSource | CurrentSource => {
+                // The caller may give another value to a parameter.
+                let (values, unknown) = (self.device_values(&component, &fields), HashMap::new());
+                let params = if deferred { &unknown } else { params };
+                let Some((time, before)) = NetlistParser::decreasing_pwl_time(values, params)
+                else {
+                    return Ok(());
+                };
+                let message =
+                    format!("the PWL time '{time}' is before '{before}', sort the points");
+                return Err(self.field_error(time, message));
+            }
             Resistor if fields.len() > 4 => {
                 // Use the assembler's disambiguation for spaced expressions
                 // and either order of the value and model. Retry an unknown

@@ -2022,7 +2022,9 @@ A negative base with an odd whole exponent keeps its sign: `(-2)^3` is −8, but
   voltage expression. The `Rise` and `Fall` variants return crossing coordinates.
   `MeasureType::Delay` accepts two `analysis::measure::TimingEvent` values.
 - Explicit DC and AC drives can coexist with SIN, PULSE or PWL waveforms. An explicit
-  DC value takes precedence over the waveform's implicit bias. Malformed independent
+  DC value takes precedence over the waveform's implicit bias. The points of a `PWL`
+  waveform belong in the order of time. The default mode sorts them, ngspice keeps the
+  order of the card, and strict import refuses a time before the last. Malformed independent
   sources now propagate errors through top-level and subcircuit assembly.
 - Global parameter assignments, passive values and controlled-source gains
   must be finite, complete expressions. A missing or malformed operand
