@@ -9,7 +9,7 @@ results correct errors of the time steps and of operating points. No option rest
 
 - A capacitor current or an inductor voltage no longer alternates after a corner of a `PULSE` or `PWL` source. `.MEAS RMS` of a current of 1 A gave 1156 A, now 1.000 A. ([#147](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/147), [#201](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/201))
 - A `PULSE` edge without a duration is a jump in every circuit. In a circuit without a capacitor or inductor, `.MEAS` 0.1 µs before such an edge gave 0.27 V, now 1 V. ([#200](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/200))
-- An operating point with a MOSFET or JFET at its threshold could be volts wrong. With a `PMOS(VTO=-1 KP=100)` behind a diode and a bipolar transistor a node had 1.953 V, now 0.780 V. A few such circuits now stop with an error instead. ([#213](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/213))
+- An operating point with a MOSFET or JFET at its threshold could be volts wrong. With a `PMOS(VTO=-1 KP=100)` behind a diode and a bipolar transistor a node had 1.953 V, now 0.780 V. A few such circuits now stop with an error, and a few can still be wrong. ([#213](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/213))
 
 ### Corrected faults
 
