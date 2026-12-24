@@ -454,11 +454,10 @@ reads as 5 Ω between `in` and `series`.
   `Resistor in series 5` adds a resistor. A line with too few words is a title too, even
   if it names a model or ground. After its name, a diode needs two nodes and a model, a
   BJT three nodes and a model, a MOSFET four nodes and a model, a JFET three nodes and a
-  switch three words. A switch line that has these but lacks a control is a title only if it
-  names no model and no ground. Otherwise it is an error, with one exception: `S1 in out SX`
-  with a declared model `SX` is a switch that is always closed. Unclear nodes in a longer
-  line that names a model or ground are an error, and so are grouped nodes, as in
-  `S1 (in,out) (c,0) SX`.
+  switch three words. `S1 in out SX` with a declared model `SX` is a switch that is always
+  closed. Other lines with a missing switch control, unclear nodes or grouped nodes, such as
+  `S1 (in,out) (c,0) SX`, are an error or a title. Write a
+  title with `.TITLE` above the card to avoid the guess.
 - Transmission lines (`T` and `O` cards) are not supported. The default mode reads the
   first line as one, and reports an error, in three cases: its second and fourth nodes are
   ground, a `T` card sets `Z0` or `TD` or an `O` card sets `LEN`, or only unsigned values
