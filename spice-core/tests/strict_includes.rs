@@ -357,12 +357,12 @@ fn definitions_and_the_deck_end_stay_within_one_source() {
         (
             ".inc p",
             ".if (1)",
-            "p:1: unsupported directive '.if' in strict mode (included from bench.cir:1)",
+            "p:1: unsupported directive '.if' (included from bench.cir:1)",
         ),
         (
             ".inc p",
             ".control\n.endc",
-            "p:1: unsupported directive '.control' in strict mode (included from bench.cir:1)",
+            "p:1: unsupported directive '.control' (included from bench.cir:1)",
         ),
     ] {
         assert_eq!(refusal(deck, &sources(&[("p", part)])), expected);
