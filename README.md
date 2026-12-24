@@ -75,13 +75,11 @@ The first letter of a card selects the device.
 | `S`, `W` | Switch controlled by a voltage or a current | `SW` and `CSW` with a [hold band](ANALYSES.md#switch-hysteresis) |
 | `X` | [Subcircuit](#subcircuits) call | Definition name after the nodes, then optional parameters |
 
-Transmission lines (`T` and `O`) are not usable, although strict import still
-accepts them. BSIM and other MOSFET levels
-above 1, `VDMOS` models and digital parts are not supported. Vendor models
-often need one of these or a model parameter that is not supported. Run a new
-deck with `--strict`. It names the line of an undeclared model or of an
-unsupported model parameter. The [dialect matrix](DIALECT.md) shows the
-tested forms.
+Transmission lines (`T` and `O`), BSIM and other MOSFET levels above 1, `VDMOS`
+models and digital parts are not supported. Vendor models often need one of
+these or a model parameter that is not supported. Run a new deck with
+`--strict`. It names the line of an undeclared model or of an unsupported model
+parameter. The [dialect matrix](DIALECT.md) shows the tested forms.
 
 ## Check a deck before simulation
 
@@ -453,9 +451,17 @@ reads as 5 Ω between `in` and `series`.
 - The default mode guesses. It takes an unknown word or a missing or impossible value as
   a title. A diode, transistor or switch is also a title if its name has no number, none
   of its nodes is ground and its model is neither declared nor a type name such as `NPN`.
-  `Resistor in series 5` adds a resistor. A line too short for a card is a title too, even
-  if it names a model or ground. Unclear nodes in a longer line that names one of these are
-  an error, and so are grouped nodes, as in `S1 (in,out) (c,0) SX`.
+  `Resistor in series 5` adds a resistor. A line with too few words is a title too, even
+  if it names a model or ground. After its name, a diode needs two nodes and a model, a
+  BJT three nodes and a model, a MOSFET four nodes and a model, a JFET three nodes and a
+  switch three words. `S1 in out SX` with a declared model `SX` is a switch that is always
+  closed. Other lines with a missing switch control, unclear nodes or grouped nodes, such as
+  `S1 (in,out) (c,0) SX`, are an error or a title. Write a
+  title with `.TITLE` above the card to avoid the guess.
+- Transmission lines (`T` and `O` cards) are not supported. The default mode reads the
+  first line as one, and reports an error, in three cases: its second and fourth nodes are
+  ground, a `T` card sets `Z0` or `TD` or an `O` card sets `LEN`, or only unsigned values
+  follow the four nodes and there are at least two. Otherwise the line is a title.
 
 Start a continuation line with `+` to split a long model, source or directive.
 For example, the [turn-off deck](spice-core/examples/bjt_turnoff.cir) uses
