@@ -1291,10 +1291,10 @@ subject to the controller bounds.
 A run that needs more accepted steps than the limit stops with an error. Shorten the run,
 or raise the limit with `--tran-max-steps N` or
 [`SimulationSession::set_transient_max_steps`](spice-core/tests/transient_step_limit.rs).
-The limit also bounds the number of source events. A run keeps each saved step in memory.
-Use `--tran-probe` or `SimulationSession::visit_transient` for long runs. A larger `TSTEP`
-does not always reduce the number of steps, because the error check, the source corners
-and the sine sources limit them too.
+The limit also bounds the number of source events. A run keeps each source event and each
+saved step in memory. For the steps, use `--tran-probe` or
+`SimulationSession::visit_transient`. A larger `TSTEP` does not always reduce the number of
+steps, because the error check, the source corners and the sine sources limit them too.
 
 An active sine drive limits each interval to 1/16 of a cycle and to
 `sqrt(8 × reltol) / hypot(2πf, α)`, where `α` is the damping rate in s⁻¹.

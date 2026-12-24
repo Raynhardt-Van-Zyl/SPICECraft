@@ -14,9 +14,8 @@ use crate::{Result, SpicError};
 use nalgebra::DVector;
 use std::{collections::HashMap, f64::consts::TAU, ops::ControlFlow};
 
-// The initial state at t=0 does not count as an accepted step.
 /// Accepted steps after which a run stops with an error, unless a session
-/// sets another limit.
+/// sets another limit. The initial state at t=0 does not count as a step.
 pub(crate) const DEFAULT_MAX_STEPS: usize = 100_000;
 
 /// What a user can do about a run that needs too many steps.

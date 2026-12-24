@@ -1,5 +1,8 @@
 use spice_core::{
-    engine::{AnalysisRequest, RunOutput, SimulationSession},
+    engine::{
+        AnalysisRequest, RunOutput, SimulationSession, TransientMeasurementKind,
+        TransientMeasurementRequest,
+    },
     SpicError,
 };
 use std::{
@@ -90,10 +93,21 @@ fn every_transient_request_of_a_session_uses_the_limit() {
         num_harmonics: 3,
         window_type: spice_core::analysis::WindowType::None,
     };
-    session.set_transient_max_steps(Some(20)).unwrap();
-    assert!(is_limit(session.run(fourier.clone()).unwrap_err()));
-    session.set_transient_max_steps(None).unwrap();
-    assert!(session.run(fourier).is_ok());
+    let measurements = AnalysisRequest::TransientMeasurements {
+        time_step: 1e-6,
+        stop_time: 200e-6,
+        measurements: vec![TransientMeasurementRequest {
+            name: "peak".into(),
+            kind: TransientMeasurementKind::Max,
+            node: "out".into(),
+        }],
+    };
+    for request in [fourier, measurements] {
+        session.set_transient_max_steps(Some(20)).unwrap();
+        assert!(is_limit(session.run(request.clone()).unwrap_err()));
+        session.set_transient_max_steps(None).unwrap();
+        session.run(request).unwrap();
+    }
     assert_eq!(steps(&mut session), count);
 }
 
@@ -117,8 +131,10 @@ fn source_events_follow_the_limit() {
         assert!(error.contains(message), "{error}");
         assert!(error.contains("120 step limit. Shorten the run"), "{error}");
         assert!(output.stdout.is_empty());
-        let output = cli(&["--tran-max-steps", "150000"], &deck);
-        assert!(output.status.success(), "{}", text(&output.stderr));
+        for limit in ["150000", &usize::MAX.to_string()] {
+            let output = cli(&["--tran-max-steps", limit], &deck);
+            assert!(output.status.success(), "{}", text(&output.stderr));
+        }
     }
 }
 
@@ -133,6 +149,21 @@ fn the_option_accepts_reports_and_refuses_wrong_values() {
         assert!(text(&output.stderr).contains("10 step limit"));
     }
     let flag = "--tran-max-steps";
+    let startup = format!("{RC}.tran 1u 200u UIC\n");
+    let output = cli(&[flag, "50000"], &startup);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let trials = [
+        flag,
+        "5",
+        "--monte-carlo",
+        "out",
+        "--runs",
+        "3",
+        "--seed",
+        "1",
+        "--tolerance",
+        ".1",
+    ];
     for (args, message) in [
         (&[flag, "0"][..], "positive integer"),
         (&[flag, "-5"], "positive integer"),
@@ -141,6 +172,7 @@ fn the_option_accepts_reports_and_refuses_wrong_values() {
         (&[flag, ""], "positive integer"),
         (&[flag, "5", flag, "6"], "duplicate"),
         (&[flag, "5", "--ac-probe", "V(out)"], "cannot be combined"),
+        (&trials, "--tran-max-steps cannot be combined"),
     ] {
         let output = cli(args, &tran);
         assert!(!output.status.success());
