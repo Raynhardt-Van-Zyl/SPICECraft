@@ -334,12 +334,11 @@ impl<'a> ModelRegistry<'a> {
             }
         }
         let series = SeriesResistance::new(resistances);
-        let plain = base.is_plain();
-        if plain && series.is_zero() {
+        if base.is_plain() && series.is_zero() {
             return Ok(Box::new(bjt));
         }
         let element = GummelPoon::new(bjt, base, series);
-        if !plain && !Bipolar::from(&element).valid_temperature_model() {
+        if !Bipolar::from(&element).valid_temperature_model() {
             return Err(SpicError::Circuit(format!(
                 "BJT knee currents or leakage out of range in model '{model_name}'"
             )));

@@ -683,7 +683,7 @@ mod real_parity;
 mod tests {
     use super::super::matrix::{solve_ac_shortcut, solve_ac_verified};
     use super::*;
-    use crate::solver::SparseSolver;
+    use crate::{solver::SparseSolver, stamping::IntrinsicNodes};
 
     #[test]
     fn refinement_retains_a_tiny_residual_across_entry_permutations() {
@@ -910,6 +910,65 @@ mod tests {
         let accepts =
             |i| ac_residual_is_rounding(&equations, &candidate([1e30, 0., -1e27, i]), &settled);
         assert!(accepts(1e-13) && !accepts(1e-11));
+    }
+
+    #[test]
+    fn a_private_voltage_does_not_count_as_a_current() {
+        // V1 drives node 1. A private node divides 1 V between two 1 kOhm
+        // resistors, so 0.5 mA is the largest current. V2 holds node 2 at
+        // 0 V behind an idle diode. The unknowns are the public voltages,
+        // the private voltage and both source currents.
+        const ENTRIES: [(usize, usize, f64); 11] = [
+            (0, 0, 1e-3),
+            (0, 2, -1e-3),
+            (2, 0, -1e-3),
+            (2, 2, 2e-3),
+            (0, 1, -1e-32),
+            (1, 0, -1e-32),
+            (1, 1, 1e-32),
+            (0, 3, 1.),
+            (1, 4, 1.),
+            (3, 0, 1.),
+            (4, 1, 1.),
+        ];
+        let mut private = IntrinsicNodes::new(3);
+        private.add(0, [1, 0, 0], [true, false, false]);
+        let mut real = EquationSystem::new(2);
+        real.reserve_intrinsic_nodes(private.clone());
+        let mut complex = ComplexEquationSystem::new(2);
+        complex.reserve_intrinsic_nodes(private);
+        for name in ["V1", "V2"] {
+            assert_eq!(
+                real.register_branch_current(name),
+                complex.register_branch_current(name)
+            );
+        }
+        for (row, column, value) in ENTRIES {
+            real.add_matrix(row, column, value);
+            complex.add_matrix(row, column, value.into());
+        }
+        real.add_rhs(3, 1.);
+        complex.add_rhs(3, 1.0.into());
+        // 5 ε of the largest current is 5.6e-19 A. Next to 0.5 V, taken for
+        // 0.5 A, an error 1000 times larger would pass.
+        for (idle, expected) in [(4e-19, true), (1e-18, false), (4e-16, false)] {
+            let x = DVector::from_row_slice(&[1., 0., 0.5, -5e-4, idle]);
+            assert!(verify(&real, &x).is_err());
+            let settled = DVector::zeros(5);
+            assert_eq!(
+                residual_is_rounding(&real, &x, &settled),
+                expected,
+                "{idle}"
+            );
+            let x = x.map(Complex64::from);
+            let settled = settled.map(Complex64::from);
+            assert!(verify_ac(&complex, &x).is_err());
+            assert_eq!(
+                ac_residual_is_rounding(&complex, &x, &settled),
+                expected,
+                "{idle}"
+            );
+        }
     }
 
     #[test]

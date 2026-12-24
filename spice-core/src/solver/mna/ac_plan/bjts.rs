@@ -7,6 +7,8 @@ use crate::{
 };
 use std::{f64::consts::TAU, fmt::Write};
 
+use super::super::real_residual::ac_residual_is_rounding;
+
 fn load(deck: &str, padding: usize) -> Circuit {
     let mut deck = deck.to_owned();
     for i in 0..padding {
@@ -135,6 +137,34 @@ fn series_resistances_put_the_charges_on_private_nodes() {
     // One unknown fewer keeps the dense path.
     let state = bias(&small);
     assert!(AcPlan::compile_with_bias(&small, Some(&state)).is_none());
+}
+
+#[test]
+fn compiled_residuals_do_not_take_private_voltages_for_currents() {
+    // The base behind RB is at 1 V, and no current exceeds 1.1 mA. The idle
+    // source keeps its node at 0 V and has no current.
+    let circuit = load(
+        "Vb b 0 AC 1\nQ1 0 b 0 R\nVidle z 0 0\n.model R NPN(RB=90 CJE=15p)\n\
+         Rb b 0 1k\nCb b 0 1p\n",
+        96,
+    );
+    let state = bias(&circuit);
+    let plan = AcPlan::compile_with_bias(&circuit, Some(&state)).unwrap();
+    let settled = DVector::zeros(plan.equations.num_nodes);
+    let exact = plan.solve(1e6, &mut SparseSolver::default()).unwrap();
+    let values = plan.coefficients(1e6).unwrap();
+    let point = Point {
+        plan: &plan,
+        values: &values,
+    };
+    let idle = plan.equations.branch_current_index("vidle").unwrap();
+    // 101 ε of 1 mA is 2.2e-17 A.
+    for (current, expected) in [(1e-17, true), (1e-16, false), (1e-14, false)] {
+        let mut x = exact.clone();
+        x[idle] = current.into();
+        let accepted = ac_residual_is_rounding(&point, &x, &settled);
+        assert_eq!(accepted, expected, "{current}");
+    }
 }
 
 #[test]

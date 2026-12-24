@@ -2,13 +2,18 @@ use num_complex::Complex64 as C;
 use spice_core::{
     analysis::{
         noise::{KB, Q},
-        ACAnalysis, DCAnalysis, NoiseAnalysis, NoiseType, TransientAnalysis, TransientStartup,
+        ACAnalysis, DCAnalysis, DistoResult, NoiseAnalysis, NoiseType, TransientAnalysis,
+        TransientStartup,
     },
+    circuit::{elements::ElementState, Circuit},
     engine::{AnalysisRequest, RunOutput, SimulationSession},
     export::write_csv,
-    parser::parse_netlist,
+    netlist::assemble_document,
+    parser::{parse_netlist, parse_netlist_document},
+    solver::{MNAMatrix, MNAMatrixComplex},
+    stamping::{ComplexEquationSystem, EquationSystem},
 };
-use std::ops::ControlFlow::Continue;
+use std::{collections::HashMap, ops::ControlFlow::Continue};
 
 const POLARITIES: [(&str, f64); 2] = [("NPN", 1.), ("PNP", -1.)];
 const VT: f64 = KB * 300.15 / Q;
@@ -249,46 +254,231 @@ fn every_analysis_agrees_with_resistors_outside_the_transistor() {
     }
 }
 
+fn distortion(deck: &str, reference: &str) -> Result<Vec<DistoResult>, String> {
+    let mut session = SimulationSession::from_netlist(deck).unwrap();
+    let mut request = AnalysisRequest::infer_from_specs(session.analyses());
+    let AnalysisRequest::DistortionSweep(sweep) = &mut request else {
+        panic!("expected distortion sweep")
+    };
+    sweep.reference_signal = Some(reference.into());
+    match session.run(request) {
+        Ok(RunOutput::Distortion { results, .. }) => Ok(results),
+        Ok(_) => panic!("expected distortion"),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 #[test]
 fn distortion_agrees_with_resistors_outside_the_transistor() {
     for (kind, s) in [("NPN", ""), ("PNP", "-")] {
-        // The reference is the first node, so the collector comes first.
-        let rest = format!(
-            "RL c cc 1k\nVcc cc 0 {s}5\nRS b in 1k\nVin in 0 {s}0.75 DISTOF1 1m\n\
-             .DISTO DEC 1 1k 100MEG"
-        );
-        let decks = pair(kind, CHARGE, ["c", "b", "0"], &rest).map(|deck| {
-            let mut session = SimulationSession::from_netlist(&deck).unwrap();
-            let mut request = AnalysisRequest::infer_from_specs(session.analyses());
-            let AnalysisRequest::DistortionSweep(sweep) = &mut request else {
-                panic!("expected distortion sweep")
-            };
-            sweep.reference_signal = Some("c".into());
-            let RunOutput::Distortion { results, .. } = session.run(request).unwrap() else {
-                panic!("expected distortion")
-            };
-            results
-        });
-        assert_eq!(decks[0].len(), 6);
-        for (inside, outside) in decks[0].iter().zip(&decks[1]) {
-            for (a, b) in [
-                (
-                    inside.second_harmonic_amplitude,
-                    outside.second_harmonic_amplitude,
-                ),
-                (
-                    inside.third_harmonic_amplitude,
-                    outside.third_harmonic_amplitude,
-                ),
-            ] {
-                assert!(b > 0.);
-                close(kind, a, b, 0., 1e-5);
+        for (pins, load) in [
+            (["c", "b", "0"], format!("RL c cc 1k\nVcc cc 0 {s}5\n")),
+            // A diode connection joins two pins, but no private nodes.
+            (["b", "b", "0"], String::new()),
+        ] {
+            let rest =
+                format!("{load}RS b in 1k\nVin in 0 {s}0.75 DISTOF1 1m\n.DISTO DEC 1 1k 100MEG");
+            let [inside, outside] =
+                pair(kind, CHARGE, pins, &rest).map(|deck| distortion(&deck, pins[0]).unwrap());
+            assert_eq!(inside.len(), 6);
+            for (inside, outside) in inside.iter().zip(&outside) {
+                for (a, b) in [
+                    (
+                        inside.second_harmonic_amplitude,
+                        outside.second_harmonic_amplitude,
+                    ),
+                    (
+                        inside.third_harmonic_amplitude,
+                        outside.third_harmonic_amplitude,
+                    ),
+                ] {
+                    assert!(b > 0.);
+                    close(&format!("{kind} {pins:?}"), a, b, 0., 1e-5);
+                }
             }
         }
     }
     let rest = "RL c 0 1k\nVin b 0 0.75 DISTOF1 1m\n.DISTO DEC 1 1k 1k";
     let error = csv(&pair("NPN", KNEE, ["c", "b", "0"], rest)[0]).unwrap_err();
     assert!(error.contains("knee currents or leakage"), "{error}");
+}
+
+#[test]
+fn a_resistance_separates_the_junctions_of_a_diode_connected_transistor() {
+    // At zero bias the transit charge law changes its form. VAF makes the
+    // charge depend on Vbc, except where a wire keeps Vbc at zero. Any
+    // resistance at the joined pins lets Vbc follow the signal.
+    let run = |q: &str| {
+        let deck = format!("Vin a 0 0 DISTOF1 1m\n{q}\n.DISTO DEC 1 1k 1k\n");
+        distortion(&deck, "a")
+    };
+    let card = "IS=1e-15 BF=100 VAF=20 TF=1n";
+    run(&format!("Q1 a a 0 Q\n.MODEL Q NPN({card})")).unwrap();
+    for deck in [
+        format!("Q1 a a 0 Q\n.MODEL Q NPN({card} RC=10)"),
+        format!("Q1 a a 0 Q\n.MODEL Q NPN({card} RB=10)"),
+        format!("Q1 c a 0 Q\nR1 a c 10\n.MODEL Q NPN({card})"),
+    ] {
+        let error = run(&deck).unwrap_err();
+        assert!(error.contains("VBE = 0"), "{error} in {deck}");
+    }
+}
+
+#[test]
+fn damped_newton_trials_move_the_private_nodes_with_the_public_ones() {
+    // The switch loads the collector when the input crosses -1 V. The next
+    // steps converge only if the average of two trials is the same mixture
+    // of public and private voltages.
+    let card = "IS=83.79f BF=185.4 BR=9.317 CJE=1.159p CJC=4.656p TF=113.2p TR=5.432n \
+        IKF=76.37m ISE=9.832f NE=1.768 XTB=1.5";
+    let rest = "Vcc cc 0 -6.49\nVin in 0 PULSE(0 -2 5n 1n 1n 40n 100n)\nRS in b 2k\n\
+        RL cc c 1k\nS1 c z in 0 SM\nRZ z 0 1k\n.MODEL SM SW(VT=-1 RON=1 ROFF=1MEG)\n\
+        .TRAN 0.1n 200n";
+    compare(&[
+        format!("* Inside\nQ1 c b 0 QA\n.MODEL QA PNP({card} RB=2349 RC=51.63 RE=4.432)\n{rest}\n.END\n"),
+        format!(
+            "* Outside\nQ1 ci bi ei QA\nRBX b bi 2349\nRCX c ci 51.63\nREX 0 ei 4.432\n\
+             .MODEL QA PNP({card})\n{rest}\n.END\n"
+        ),
+    ]);
+}
+
+#[test]
+fn stamps_without_a_saved_bias_contain_the_resistances() {
+    // Both forms start every transistor at the same default junction bias.
+    for (kind, s) in [("NPN", ""), ("PNP", "-")] {
+        for card in [CHARGE, KNEE] {
+            let rest = format!("Vin in 0 {s}.7 AC 1\nRS in b 1k\nVcc cc 0 {s}3\nRL cc c 1k");
+            let decks = pair(kind, card, ["c", "b", "0"], &rest);
+            let [inside, outside] = decks.map(|deck| parse_netlist(&deck).unwrap());
+            let nodes = ["b", "c"];
+            let static_voltages = |circuit: &Circuit| {
+                let x = MNAMatrix::stamp_dc(circuit).solve_dc().unwrap();
+                nodes.map(|name| x[circuit.get_node_index(name).unwrap() - 1])
+            };
+            for (a, b) in static_voltages(&inside)
+                .into_iter()
+                .zip(static_voltages(&outside))
+            {
+                close(kind, a, b, 0., 1e-6);
+            }
+            for omega in [0., 1e6, 1e9, 1e11] {
+                let response = |circuit: &Circuit| {
+                    let x = MNAMatrixComplex::stamp_ac(circuit, omega).solve_ac();
+                    let x = x.unwrap();
+                    nodes.map(|name| x[circuit.get_node_index(name).unwrap() - 1])
+                };
+                for (a, b) in response(&inside).into_iter().zip(response(&outside)) {
+                    assert!(
+                        (a - b).norm() < 1e-6 * b.norm(),
+                        "{kind} {omega}: {a} vs {b}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The transistor in one deck and the transistor with resistors in another,
+/// with the unknown of the first deck for each unknown of the second one.
+fn standalone(kind: &str, card: &str, resistances: [f64; 3]) -> ([Circuit; 2], Vec<usize>) {
+    let mut fields = String::new();
+    let mut resistors = String::new();
+    let mut pins = String::new();
+    let mut unknown = HashMap::from([("c".to_owned(), 0), ("b".into(), 1), ("e".into(), 2)]);
+    // Private unknowns follow in the order collector, base and emitter.
+    for (pin, ohms) in ["c", "b", "e"].into_iter().zip(resistances) {
+        if ohms == 0. {
+            pins += &format!(" {pin}");
+            continue;
+        }
+        fields += &format!(" R{pin}={ohms}");
+        resistors += &format!("R{pin} {pin} {pin}i {ohms}\n");
+        pins += &format!(" {pin}i");
+        unknown.insert(format!("{pin}i"), unknown.len());
+    }
+    let inside = format!("Q1 c b e Q\n.MODEL Q {kind}({card}{fields})\n");
+    let outside = format!("{resistors}Q1{pins} Q\n.MODEL Q {kind}({card})\n");
+    let circuits = [inside, outside].map(|deck| parse_netlist(&deck).unwrap());
+    let mut order = vec![usize::MAX; unknown.len()];
+    for (name, index) in unknown {
+        order[circuits[1].get_node_index(&name).unwrap() - 1] = index;
+    }
+    (circuits, order)
+}
+
+#[test]
+fn an_element_stamped_on_its_own_adds_the_unknowns_behind_its_resistances() {
+    for (kind, sign) in POLARITIES {
+        for card in [CHARGE, KNEE] {
+            for resistances in [[20., 200., 5.], [0., 200., 0.], [20., 0., 5.]] {
+                let ([inside, outside], order) = standalone(kind, card, resistances);
+                let bias = |circuit: &Circuit| {
+                    let mut state = ElementState::new();
+                    // The resistors carry no current at the last voltages.
+                    for (name, volts) in [("c", 0.3), ("b", 0.8), ("e", 0.1)] {
+                        for name in [name.to_owned(), format!("{name}i")] {
+                            if let Some(node) = circuit.get_node_index(&name) {
+                                state.node_voltages.insert(node, sign * volts);
+                            }
+                        }
+                    }
+                    state
+                };
+                let states = [bias(&inside), bias(&outside)];
+                for transient in [false, true] {
+                    let stamp = |circuit: &Circuit, state: &ElementState| {
+                        let mut eq = EquationSystem::new(circuit.node_count() - 1);
+                        for element in circuit.elements() {
+                            if transient {
+                                element.stamp_transient(&mut eq, 1e-10, state);
+                            } else {
+                                element.stamp_dc(&mut eq);
+                            }
+                        }
+                        eq
+                    };
+                    let own = stamp(&inside, &states[0]);
+                    let other = stamp(&outside, &states[1]);
+                    assert_eq!(own.num_nodes, order.len());
+                    for (row, &own_row) in order.iter().enumerate() {
+                        assert_eq!(own.rhs[own_row], other.rhs[row]);
+                        for (column, &own_column) in order.iter().enumerate() {
+                            let entry = |eq: &EquationSystem, at| {
+                                eq.matrix_entries.get(&at).copied().unwrap_or(0.)
+                            };
+                            assert_eq!(
+                                entry(&own, (own_row, own_column)),
+                                entry(&other, (row, column)),
+                                "{kind} {resistances:?} {transient} ({row}, {column})"
+                            );
+                        }
+                    }
+                }
+                let stamp = |circuit: &Circuit| {
+                    let mut eq = ComplexEquationSystem::new(circuit.node_count() - 1);
+                    for element in circuit.elements() {
+                        element.stamp_ac(&mut eq, 1e10);
+                    }
+                    eq
+                };
+                let (own, other) = (stamp(&inside), stamp(&outside));
+                assert_eq!(own.num_nodes, order.len());
+                for (row, &own_row) in order.iter().enumerate() {
+                    for (column, &own_column) in order.iter().enumerate() {
+                        let entry = |eq: &ComplexEquationSystem, at| {
+                            eq.matrix_entries.get(&at).copied().unwrap_or_default()
+                        };
+                        assert_eq!(
+                            entry(&own, (own_row, own_column)),
+                            entry(&other, (row, column)),
+                            "{kind} {resistances:?} AC ({row}, {column})"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -646,6 +836,14 @@ fn negative_resistances_are_refused_with_the_field_name() {
             let expected = format!("BJT {field} must be finite and nonnegative");
             assert!(error.contains(&expected), "{error}");
         }
+        // The parser reads no infinity, but a program can set one.
+        let mut document = parse_netlist_document(&deck.replace("=-1", "=1")).unwrap();
+        for value in document.models[0].parameters.values_mut() {
+            *value = f64::INFINITY;
+        }
+        let error = assemble_document(&document).err().unwrap().to_string();
+        let expected = format!("BJT {field} must be finite and nonnegative");
+        assert!(error.contains(&expected), "{error}");
     }
 }
 
