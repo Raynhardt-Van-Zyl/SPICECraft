@@ -282,16 +282,16 @@ fn a_node_that_rounding_moves_does_not_stop_the_start() {
             check(resistance, &circuit, nodes);
         }
     }
-    // The search keeps the switch as it is before the start: open above 4 V
-    // only after it was closed, and closed from 6 V.
-    let switched = blocking_stack(
-        "0.01",
-        "RZ cc z 1k\nS1 z 0 cc 0 SM\n.model SM SW(VT=5 VH=1 RON=1 ROFF=1g)\n",
-    );
-    let circuit = parse_netlist(&switched).unwrap();
-    let nodes = DCAnalysis::new().run(&circuit).unwrap();
-    check("switch", &circuit, &nodes);
-    assert!((voltage(&circuit, &nodes, "z") - 9. / 1001.).abs() < 1e-6);
+    // Each search must keep the switch closed, as it starts.
+    let switch = "RZ cc z 1k\nS1 z 0 cc 0 SM\n.model SM SW(VT=5 VH=1 RON=1 ROFF=1g)\n";
+    let circuit = parse_netlist(&blocking_stack("0.01", switch)).unwrap();
+    let trace = TransientAnalysis::new(2e-9, 1e-9)
+        .run_window_with_startup(&circuit, 0., None, TransientStartup::OperatingPoint)
+        .unwrap();
+    for nodes in &trace.voltages {
+        check("switch", &circuit, nodes);
+        assert!((voltage(&circuit, nodes, "z") - 9. / 1001.).abs() < 1e-6);
+    }
 }
 
 #[test]
