@@ -1,6 +1,7 @@
 //! Bounded continuation to a bias that the ordinary Newton iteration
 //! misses. Every stage solves a modified circuit from the device biases of
-//! the last one. Only a solution of the original equations is returned.
+//! the last one. Only a solution of the original equations is returned, at
+//! worst one that rounding keeps moving.
 use super::{
     Accept, Bias, Circuit, DCAnalysis, DVector, ElementState, HashMap, Iteration, MNAMatrix,
     VoltageSource, UNSETTLED,
@@ -112,6 +113,22 @@ where
                 let bias = self.raise_sources()?;
                 self.accept(bias)
             })
+            .or_else(|| {
+                let bias = self.solve_despite_rounding()?;
+                self.accept(bias)
+            })
+    }
+
+    /// Rounding can move a node that only leakage holds in every trial, so
+    /// that no stage settles. Repeat the ordinary solve and take a trial that
+    /// solves the circuit although it does not settle.
+    fn solve_despite_rounding(&mut self) -> Option<Bias> {
+        let (initial, stamp) = (self.initial.clone(), &mut self.stamp);
+        self.analysis
+            .solve_held(Accept::Solved, self.circuit, initial, |bias, previous| {
+                stamp(bias, previous, 1.0)
+            })
+            .ok()
     }
 
     fn solve(&mut self, seed: &ElementState, stage: Stage) -> Option<Bias> {

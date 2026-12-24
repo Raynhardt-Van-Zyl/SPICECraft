@@ -252,6 +252,38 @@ fn a_transient_start_recovers_from_a_singular_iteration() {
     }
 }
 
+/// Two blocking transistors leave the node between them on leakage. The
+/// current through a small resistance beside them has a larger rounding.
+fn blocking_stack(resistance: &str, tail: &str) -> String {
+    format!(
+        "Vcc cc 0 9\nVb b 0 2.5\nQ1 c 0 0 QA\nR1 x c {resistance}\n\
+         Q2 q b x QA\nR2 o q {resistance}\nRL cc o 1k\n\
+         .model QA NPN(IS=1f BF=100)\n{tail}"
+    )
+}
+
+#[test]
+fn a_node_that_rounding_moves_does_not_stop_the_start() {
+    let check = |label: &str, circuit: &Circuit, nodes: &nalgebra::DVector<f64>| {
+        // Only picoamperes flow, so nothing drops at the load. The middle
+        // stays about one junction voltage below the base of Q2.
+        let [x, o] = ["x", "o"].map(|name| voltage(circuit, nodes, name));
+        assert!((o - 9.).abs() < 1e-6, "{label}: {o}");
+        assert!((2.1..2.5).contains(&x), "{label}: {x}");
+    };
+    let circuit = parse_netlist(&blocking_stack("0.01", "")).unwrap();
+    check("bias", &circuit, &DCAnalysis::new().run(&circuit).unwrap());
+    for resistance in ["0.01", "0.1", "1"] {
+        let circuit = parse_netlist(&blocking_stack(resistance, "")).unwrap();
+        let trace = TransientAnalysis::new(20e-9, 1e-9)
+            .run_window_with_startup(&circuit, 0., None, TransientStartup::OperatingPoint)
+            .unwrap_or_else(|error| panic!("{resistance}: {error}"));
+        for nodes in &trace.voltages {
+            check(resistance, &circuit, nodes);
+        }
+    }
+}
+
 #[test]
 fn source_stepping_stays_within_the_full_drive() {
     // The last switch closes just below full drive and leaves no solution there.
