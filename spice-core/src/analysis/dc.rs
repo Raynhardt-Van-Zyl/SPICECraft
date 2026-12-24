@@ -774,7 +774,7 @@ fn require_sense_branch(bias: &ElementState, source: &str, switch: &str) -> Resu
         return Ok(());
     }
     Err(SpicError::Analysis(format!(
-        "unknown sense branch '{source}' for switch '{switch}'"
+        "switch '{switch}' references unknown sense branch '{source}'"
     )))
 }
 

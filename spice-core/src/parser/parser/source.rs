@@ -485,7 +485,7 @@ pub(super) fn quoted_parts(message: &str) -> Vec<(Option<&str>, &str)> {
 
 /// Places of a text in a card. Fields are quoted with single spaces and
 /// sometimes in upper case, so compare neither.
-fn occurrences(card: &str, quoted: &str) -> Vec<std::ops::Range<usize>> {
+pub(super) fn occurrences(card: &str, quoted: &str) -> Vec<std::ops::Range<usize>> {
     let letters = |text: &str| -> Vec<(usize, char)> {
         let all = text.char_indices().filter(|(_, c)| !c.is_whitespace());
         all.map(|(at, c)| (at, c.to_ascii_uppercase())).collect()

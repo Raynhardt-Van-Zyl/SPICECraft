@@ -1,7 +1,10 @@
 use super::{finite_value, parameter_names, trial_error};
 use crate::{
     expression::{EvalContext, Expr},
-    netlist::{ComponentKind, ComponentPayload, ComponentSpec},
+    netlist::{
+        fault::{Checked, Fault, Place},
+        ComponentKind, ComponentPayload, ComponentSpec,
+    },
     parser::NetlistParser,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -90,8 +93,10 @@ impl FetBinding {
         &self,
         context: &EvalContext,
         overrides: &mut HashMap<usize, ComponentPayload>,
-    ) -> crate::Result<()> {
-        let payload = self.payload(|expr| finite_value(expr, context))?;
+    ) -> Checked<()> {
+        let payload = self
+            .payload(|expr| finite_value(expr, context))
+            .map_err(|error| Fault::from(error).at(|| Some(Place::Component(self.index))))?;
         overrides.insert(self.index, payload);
         Ok(())
     }

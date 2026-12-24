@@ -335,6 +335,9 @@ impl SimulationSession {
                 ".STEP PARAM supports DC operating-point analysis only".into(),
             ));
         }
+        prepared
+            .validate_target(&step.name)
+            .map_err(|error| self.locate_step(error))?;
         let result = ParamSweepAnalysis::new().sweep_step_with_executor(
             prepared,
             step,
@@ -501,18 +504,40 @@ impl SimulationSession {
         self.run(inferred)
     }
 
-    /// Say which card of the deck the analysis could not use.
+    /// Say which card of the deck a run could not use.
     pub(crate) fn locate(&self, error: SpicError) -> SpicError {
-        match &self.prepared_origin {
-            Some(origin) => origin.netlist.locate_run(error),
+        // A changed circuit can fail where the deck is right.
+        let origin = self.prepared_origin.as_ref();
+        let Some(origin) = origin.filter(|origin| origin.circuit_matches) else {
+            return error;
+        };
+        // A sweep takes the place of the analysis card.
+        let analysis = self.step_card().or_else(|| {
+            self.analyses.iter().position(|spec| {
+                !matches!(spec, AnalysisSpec::Measure(_) | AnalysisSpec::Fourier(_))
+            })
+        });
+        origin.netlist.locate_run(analysis, error)
+    }
+
+    /// The last `.STEP` card. If there are more, it is one too many.
+    fn step_card(&self) -> Option<usize> {
+        let mut specs = self.analyses.iter();
+        specs.rposition(|spec| matches!(spec, AnalysisSpec::Step(_)))
+    }
+
+    /// Point at the card of a sweep whose request is wrong.
+    fn locate_step(&self, error: SpicError) -> SpicError {
+        match self.step_card() {
+            Some(card) => self.locate_analysis(card, error),
             None => error,
         }
     }
 
-    /// Point at a directive that could not be evaluated.
-    fn locate_directive(&self, text: &str, error: SpicError) -> SpicError {
+    /// Point at the card of an analysis or a report by its position.
+    fn locate_analysis(&self, analysis: usize, error: SpicError) -> SpicError {
         match &self.prepared_origin {
-            Some(origin) => origin.netlist.locate_directive(text, error),
+            Some(origin) => origin.netlist.locate_analysis(analysis, error),
             None => error,
         }
     }

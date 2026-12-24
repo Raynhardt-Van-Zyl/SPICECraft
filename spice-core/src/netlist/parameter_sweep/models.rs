@@ -5,7 +5,10 @@ use super::{
     NetlistParser,
 };
 use crate::{
-    netlist::{ignored_threshold_sign, ModelSpec},
+    netlist::{
+        fault::{Checked, Fault, Place},
+        ignored_threshold_sign, ModelSpec,
+    },
     SpicError,
 };
 use std::collections::{HashMap, HashSet};
@@ -20,9 +23,10 @@ impl ModelBindings {
         document: &NetlistDocument,
         context: &EvalContext,
         targets: &mut HashSet<String>,
-    ) -> Result<Self, String> {
+    ) -> Checked<Self> {
         let mut users: HashMap<String, Vec<&ComponentPayload>> = HashMap::new();
-        for component in &document.components {
+        let mut first_users = HashMap::new();
+        for (index, component) in document.components.iter().enumerate() {
             let name = match &component.payload {
                 ComponentPayload::TemperatureResistor(spec) => spec.model.as_ref(),
                 ComponentPayload::Diode { model }
@@ -35,6 +39,7 @@ impl ModelBindings {
                 _ => None,
             };
             if let Some(name) = name {
+                first_users.entry(name.to_uppercase()).or_insert(index);
                 users
                     .entry(name.to_uppercase())
                     .or_default()
@@ -48,7 +53,7 @@ impl ModelBindings {
                 continue;
             };
             let expressions = NetlistParser::model_expressions(&model.source_line, context)
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| failure(error.to_string()).in_model(&model.name, ""))?;
             for (key, expression) in expressions {
                 let mut names = HashSet::new();
                 parameter_names(&expression, &mut names);
@@ -56,21 +61,23 @@ impl ModelBindings {
                     continue;
                 }
                 if finite_value(&expression, context).as_ref() != model.parameters.get(&key) {
-                    return Err(format!(
+                    let message = format!(
                         "parameter sweep cannot reproduce .MODEL '{}' parameter '{key}'",
                         model.name
-                    ));
+                    );
+                    return Err(failure(message).in_model(&model.name, &key));
                 }
-                if active_parameter(model, &key, &instances)? {
+                let is_active = active_parameter(model, &key, &instances)
+                    .map_err(|message| failure(message).in_model(&model.name, &key))?;
+                if is_active {
                     targets.extend(names);
                 }
                 assignments.push((index, key, expression));
             }
         }
         if let Some(name) = users.keys().min() {
-            return Err(format!(
-                "parameter sweep requires a declared .MODEL for '{name}'"
-            ));
+            let message = format!("parameter sweep requires a declared .MODEL for '{name}'");
+            return Err(failure(message).at(|| Some(Place::Component(*first_users.get(name)?))));
         }
         Ok(Self { assignments })
     }
@@ -80,7 +87,7 @@ impl ModelBindings {
         &self,
         nominal: &[ModelSpec],
         context: &EvalContext,
-    ) -> crate::Result<Option<Vec<ModelSpec>>> {
+    ) -> Checked<Option<Vec<ModelSpec>>> {
         if self.assignments.is_empty() {
             return Ok(None);
         }
@@ -88,19 +95,21 @@ impl ModelBindings {
         for (index, key, expression) in &self.assignments {
             let model = &mut models[*index];
             let value = finite_value(expression, context).ok_or_else(|| {
-                SpicError::Analysis(format!(
+                failure(format!(
                     "parameter sweep .MODEL '{}' parameter '{key}' has no finite result",
                     model.name
                 ))
+                .in_model(&model.name, key)
             })?;
             let switch = ["SW", "CSW"]
                 .iter()
                 .any(|kind| model.kind.eq_ignore_ascii_case(kind));
             if switch && value < 0. && matches!(key.as_str(), "RON" | "ROFF") {
-                return Err(SpicError::Analysis(format!(
+                return Err(failure(format!(
                     "parameter sweep .MODEL '{}' {key} must not be negative, got {value}",
                     model.name
-                )));
+                ))
+                .in_model(&model.name, key));
             }
             model.parameters.insert(key.clone(), value);
         }
@@ -110,15 +119,20 @@ impl ModelBindings {
                 continue;
             }
             if let Some((key, value)) = ignored_threshold_sign(&model.kind, &model.parameters) {
-                return Err(SpicError::Analysis(format!(
+                return Err(failure(format!(
                     "parameter sweep .MODEL '{}' {key}={value} makes the {} a depletion device, \
                      which is not supported",
                     model.name, model.kind
-                )));
+                ))
+                .in_model(&model.name, key));
             }
         }
         Ok(Some(models))
     }
+}
+
+fn failure(message: String) -> Fault {
+    SpicError::Analysis(message).into()
 }
 
 // A dependency on an ignored key, a shadowed alias or a field overridden by

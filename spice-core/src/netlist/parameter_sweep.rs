@@ -11,13 +11,16 @@ use models::ModelBindings;
 
 use super::{
     assembler::{assemble_checked, assemble_with_trial, behavioral::BehavioralSignal},
-    fault::Fault,
+    fault::{Checked, Fault, Place},
     AssemblyResult, ComponentKind, ComponentPayload, ControlSpec, NetlistDocument, ResistorSpec,
     SwitchControlSpec,
 };
 use crate::{
     expression::{affine::uses_circuit_references, EvalContext, Expr},
-    parser::{parser::origin::Origin, NetlistParser},
+    parser::{
+        parser::{origin::Origin, source::message_of},
+        NetlistParser,
+    },
     Result, SpicError,
 };
 use std::collections::{HashMap, HashSet};
@@ -45,7 +48,12 @@ impl PreparedNetlist {
         temperature_operand: Option<String>,
     ) -> Self {
         let bindings = declarations.and_then(|declarations| {
-            Bindings::compile(&document, declarations, temperature_operand.as_deref())
+            Bindings::compile(&document, declarations, temperature_operand.as_deref()).map_err(
+                |fault| match fault.place.is_some() || fault.model.is_some() {
+                    true => message_of(&origin.locate(&document, fault)),
+                    false => message_of(&fault.error),
+                },
+            )
         });
         Self {
             document,
@@ -61,14 +69,14 @@ impl PreparedNetlist {
         self.origin.locate(&self.document, fault)
     }
 
-    /// Say which card a run could not use.
-    pub(crate) fn locate_run(&self, error: SpicError) -> SpicError {
-        self.origin.locate_run(&self.document, error)
+    /// Say which card the run of this analysis could not use.
+    pub(crate) fn locate_run(&self, analysis: Option<usize>, error: SpicError) -> SpicError {
+        self.origin.locate_run(&self.document, analysis, error)
     }
 
-    /// Point at a directive that could not be evaluated.
-    pub(crate) fn locate_directive(&self, text: &str, error: SpicError) -> SpicError {
-        self.origin.locate_directive(text, error)
+    /// Point at the card of an analysis or a report.
+    pub(crate) fn locate_analysis(&self, analysis: usize, error: SpicError) -> SpicError {
+        self.origin.locate_analysis(analysis, error)
     }
 
     pub(crate) fn assemble(&self) -> Result<AssemblyResult> {
@@ -113,9 +121,23 @@ impl PreparedNetlist {
             )));
         }
 
+        self.assemble_bound(bindings, name, value)
+            .map_err(|fault| self.locate(fault))
+    }
+
+    fn assemble_bound(
+        &self,
+        bindings: &Bindings,
+        name: &str,
+        value: f64,
+    ) -> Checked<AssemblyResult> {
         let context = bindings
             .globals
             .trial_context(&self.document, name, value)?;
+        let trial_error = |index: usize, error: &str| {
+            let error = trial_error(&self.document.components[index].name, error);
+            Fault::from(error).at(|| Some(Place::Component(index)))
+        };
         let temperature_c = bindings
             .temperature
             .as_ref()
@@ -123,9 +145,10 @@ impl PreparedNetlist {
                 finite_value(expr, &context)
                     .filter(|&c| c > -273.15)
                     .ok_or_else(|| {
-                        SpicError::Analysis(
-                            "parameter sweep .TEMP must be finite and above absolute zero".into(),
-                        )
+                        let message =
+                            "parameter sweep .TEMP must be finite and above absolute zero";
+                        Fault::from(SpicError::Analysis(message.into()))
+                            .at(|| Some(Place::Temperature))
                     })
             })
             .transpose()?;
@@ -133,16 +156,15 @@ impl PreparedNetlist {
         let mut overrides = HashMap::new();
         for (index, expression, initial) in &bindings.passives {
             let component = &self.document.components[*index];
-            let value = finite_value(expression, &context).ok_or_else(|| {
-                trial_error(&component.name, "passive value has no finite result")
-            })?;
+            let value = finite_value(expression, &context)
+                .ok_or_else(|| trial_error(*index, "passive value has no finite result"))?;
             if component.kind == ComponentKind::Resistor {
                 if value == 0.0 {
-                    return Err(trial_error(&component.name, "resistance must not be zero"));
+                    return Err(trial_error(*index, "resistance must not be zero"));
                 }
             } else if value < 0.0 {
                 return Err(trial_error(
-                    &component.name,
+                    *index,
                     "capacitance or inductance must be nonnegative",
                 ));
             }
@@ -150,7 +172,7 @@ impl PreparedNetlist {
                 .as_ref()
                 .map(|ic| {
                     finite_value(ic, &context)
-                        .ok_or_else(|| trial_error(&component.name, "IC has no finite result"))
+                        .ok_or_else(|| trial_error(*index, "IC has no finite result"))
                 })
                 .transpose()?;
             let payload = match initial {
@@ -164,14 +186,14 @@ impl PreparedNetlist {
         }
 
         for binding in &bindings.resistors {
-            let name = &self.document.components[binding.index].name;
+            let index = binding.index;
             let evaluate = |expr: &Expr| {
                 finite_value(expr, &context)
-                    .ok_or_else(|| trial_error(name, "resistor expression has no finite result"))
+                    .ok_or_else(|| trial_error(index, "resistor expression has no finite result"))
             };
             let value = evaluate(&binding.value)?;
             if value == 0.0 {
-                return Err(trial_error(name, "resistance must not be zero"));
+                return Err(trial_error(index, "resistance must not be zero"));
             }
             overrides.insert(
                 binding.index,
@@ -186,14 +208,13 @@ impl PreparedNetlist {
 
         for (index, expression) in &bindings.drives {
             let component = &self.document.components[*index];
-            let value = finite_value(expression, &context).ok_or_else(|| {
-                trial_error(&component.name, "source value or gain has no finite result")
-            })?;
+            let value = finite_value(expression, &context)
+                .ok_or_else(|| trial_error(*index, "source value or gain has no finite result"))?;
             let mut payload = component.payload.clone();
             match &mut payload {
                 ComponentPayload::IndependentSource { signal } => signal.dc_value = value,
                 ComponentPayload::ControlledSource { gain, .. } => *gain = value,
-                _ => return Err(trial_error(&component.name, "invalid source binding")),
+                _ => return Err(trial_error(*index, "invalid source binding")),
             }
             overrides.insert(*index, payload);
         }
@@ -204,15 +225,14 @@ impl PreparedNetlist {
 
         let mut behavioral = HashMap::new();
         for (index, signal) in &bindings.behavioral {
-            let name = &self.document.components[*index].name;
             let expression = signal_expression(signal)?;
             expression
                 .validate_behavioral(&context.params)
-                .map_err(|error| trial_error(name, &error))?;
+                .map_err(|error| trial_error(*index, &error))?;
             if !uses_circuit_references(expression) && finite_value(expression, &context).is_none()
             {
                 return Err(trial_error(
-                    name,
+                    *index,
                     "behavioral expression has no finite DC result",
                 ));
             }
@@ -226,7 +246,7 @@ impl PreparedNetlist {
             overrides,
             behavioral,
         };
-        assemble_with_trial(&self.document, Some(&values)).map_err(|fault| self.locate(fault))
+        assemble_with_trial(&self.document, Some(&values))
     }
 
     fn target_bindings(&self, name: &str) -> Result<&Bindings> {
@@ -284,13 +304,33 @@ impl Bindings {
         document: &NetlistDocument,
         declarations: Vec<Vec<String>>,
         temperature_operand: Option<&str>,
+    ) -> Checked<Self> {
+        let mut place = None;
+        let mut bindings =
+            Self::compile_operands(document, declarations, temperature_operand, &mut place)
+                .map_err(|error| Fault::from(SpicError::Analysis(error)).at(|| place))?;
+        let context = EvalContext {
+            params: document.parameters.scalars.clone(),
+            ..EvalContext::default()
+        };
+        bindings.models = ModelBindings::compile(document, &context, &mut bindings.targets)?;
+        bindings.globals.include_dependencies(&mut bindings.targets);
+        Ok(bindings)
+    }
+
+    /// Keep `place` at the card that an error would be about.
+    fn compile_operands(
+        document: &NetlistDocument,
+        declarations: Vec<Vec<String>>,
+        temperature_operand: Option<&str>,
+        place: &mut Option<Place>,
     ) -> std::result::Result<Self, String> {
         if !document.subcircuits.is_empty() {
             return Err("parameter sweep does not support subcircuits".into());
         }
 
         let mut bindings = Self {
-            globals: GlobalBindings::compile(document, declarations)?,
+            globals: GlobalBindings::compile(document, declarations, place)?,
             ..Self::default()
         };
         let context = EvalContext {
@@ -298,6 +338,7 @@ impl Bindings {
             ..EvalContext::default()
         };
         if let Some(operand) = temperature_operand {
+            *place = Some(Place::Temperature);
             let expression = NetlistParser::constant_expression(operand)
                 .map_err(|error| format!("parameter sweep .TEMP: {error}"))?;
             if expression.evaluate_constant(&context).ok() != document.temperature_c {
@@ -307,6 +348,7 @@ impl Bindings {
             bindings.temperature = Some(expression);
         }
         for (index, component) in document.components.iter().enumerate() {
+            *place = Some(Place::Component(index));
             let fields = fields_before_comment(&component.raw_fields);
             let unsupported = || {
                 format!(
@@ -453,8 +495,6 @@ impl Bindings {
                 _ => return Err(unsupported()),
             }
         }
-        bindings.models = ModelBindings::compile(document, &context, &mut bindings.targets)?;
-        bindings.globals.include_dependencies(&mut bindings.targets);
         Ok(bindings)
     }
 }

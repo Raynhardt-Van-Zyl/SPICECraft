@@ -351,6 +351,291 @@ fn a_report_or_analysis_that_fails_names_its_card() {
     }
 }
 
+/// The card at fault starts with `>`. The other cards are right, but many of
+/// them contain the same names: a node or a parameter can have the name of a
+/// device, and reports, start voltages and sweeps name both.
+const RUN_FAILURES: &[(&str, &str)] = &[
+    // A device refers to a missing one.
+    (
+        "'H1' references unknown branch",
+        "V1 a 0 1\n>H1 b 0 VX 1\nR1 b 0 1\n.tran 1u 1m\n.meas tran x max I(H1)\n\
+         .meas tran y max V(b)\n.ic V(b)=0",
+    ),
+    (
+        "'H1' references unknown branch",
+        "V1 a 0 1\n.ac dec 1 1 10\n.meas ac x max VM(H1)\n>H1 H1 0 VX 1\nR1 H1 0 1",
+    ),
+    (
+        "'H1' references unknown branch",
+        "V1 a 0 1\n>H1 b 0 VX 1\nR1 b 0 1\n.ic V(b)=1\n.op",
+    ),
+    (
+        "'F1' references unknown branch",
+        "V1 a 0 1\n.tf V(F1) V1\n>F1 F1 0 VX 1\nR1 F1 a 1",
+    ),
+    (
+        "'F1' references unknown branch",
+        "V1 a 0 1\n.param f1=1\n.step param f1 1 2 1\n>F1 b 0 VX 1\nR1 b a {f1}",
+    ),
+    (
+        "'W1' references unknown sense branch",
+        "V1 a 0 1\nR1 a b 1\n>W1 b 0 R1 Sx\n.model Sx CSW(IT=1 RON=1)\n.tran 1u 1m\n\
+         .meas tran x max V(b)\n.meas tran y max I(W1)",
+    ),
+    (
+        "'B1': non-affine",
+        "V1 a 0 1\n>B1 b 0 V=V(a)*V(a)\nR1 b 0 1\n.tran 1u 1m\n.meas tran x max I(B1)",
+    ),
+    (
+        "'B1': voltage reference V(q)",
+        "V1 a 0 1\n>B1 b 0 V=V(q)\nR1 b 0 1\n.dc V1 0 1 1\n.meas dc x max I(B1)",
+    ),
+    (
+        "'B1': current reference I(Vq)",
+        "V1 a 0 1\nR1 b 0 1\n>B1 b 0 V=I(Vq)\n.tran 1u 1m\n.four 1k V(b)",
+    ),
+    (
+        "'X1.H1' requires",
+        "V1 a 0 1\nX1 b s\nR1 b 0 1\n.tran 1u 1m\n.meas tran x max I(X1.H1)\n.subckt s p\n\
+         >H1 p 0 VX 1\n.ends",
+    ),
+    // Start voltages.
+    (
+        "expected 2 V, got 1 V",
+        "V1 a 0 1\nR1 a b 1k\nC1 b 0 1n\n.meas tran x max V(a)\n.tran 1u 1m\n>.ic V(a)=2",
+    ),
+    (
+        "expected 2 V, got 1 V",
+        "V1 a 0 1\nR1 a b 1k\nC1 b 0 1n\n.ic V(a)=1\n.tran 1u 1m\n>.ic V(b)=0 V(A)=2",
+    ),
+    (
+        "invalid .IC",
+        "V1 a 0 1\nR1 a 0 1k\n.ic V(0)=0\n>.ic V(0)=1",
+    ),
+    (
+        "UIC voltage for 'C1'",
+        "V1 C1 0 1\n>C1 C1 0 1n IC=3\n.tran 1u 1m uic\n.meas tran x max V(C1)\n.ic V(C1)=1",
+    ),
+    // The request is wrong, not the device that it names.
+    (
+        "must be an independent",
+        "V1 a 0 1\nR1 a C1 1\nC1 C1 0 1n\n.ic V(C1)=0\n>.dc C1 0 1 1\n.meas dc x max V(C1)",
+    ),
+    (
+        "'Vq' not found",
+        "V1 a 0 1\nR1 a b 1\nR2 b 0 1\n>.dc Vq 0 1 1\n.meas dc x max I(V1)",
+    ),
+    (
+        "element 'R1'",
+        "V1 a 0 1\nR1 a b 1\nR2 b 0 1\n>.dc R1 0 1 1\n.meas dc x max I(V1)",
+    ),
+    (
+        "resistor 'R1'",
+        "V1 a 0 1\nR1 a b 1\nR2 b 0 1\n>.dc V1 0 1 1 R1 -1 1 1",
+    ),
+    ("'R1'", "V1 a 0 1\nR1 a b 1\nR2 b 0 1\n>.tf V(b) R1"),
+    ("'R1'", "V1 a 0 1\nR1 a b 1\nR2 b 0 1\n>.tf I(R1) V1"),
+    (
+        "'q'",
+        "V1 a 0 1\nR1 a b 1\nR2 b 0 1\n.ic V(b)=0\n>.tf V(b,q) V1",
+    ),
+    (
+        "'R1'",
+        "V1 a 0 AC 1\nR1 a b 1\nR2 b 0 1\n>.noise V(b) R1 dec 1 1 10",
+    ),
+    (
+        "'q'",
+        "V1 a 0 AC 1\nR1 a b 1\nR2 b 0 1\n>.noise V(q) V1 dec 1 1 10",
+    ),
+    ("'q'", "V1 a 0 1\nR1 a b 1\nR2 b 0 1\n>.sens V(q)"),
+    ("'R1'", "V1 a 0 1\nR1 a b 1\nR2 b 0 1\n>.sens I(R1)"),
+    ("'q'", "V1 a 0 1\nR1 a b 1\nR2 b 0 1\n>.pz a 0 q 0 vol pz"),
+    (".SENS requires one", "Vsense a 0 1\nR1 a 0 1\n>.sens foo"),
+    // The output node of an analysis has the name of the device at fault.
+    (
+        "resistor 'R1'",
+        "V1 a 0 AC 1\n>R1 a R1 -1\nR2 R1 0 3\n.noise V(R1) V1 dec 1 1 10",
+    ),
+    (
+        "source 'B1'",
+        "V1 a 0 1\nR1 a B1 1\n>B1 B1 0 V=V(a)*V(a)\n.pz a 0 B1 0 vol pz",
+    ),
+    (
+        "source 'B1'",
+        "V1 a 0 1 DISTOF1 1\nR1 a B1 1\n>B1 B1 0 I=V(a)*V(a)\n.disto dec 1 1 10\n\
+         .print disto V(B1)",
+    ),
+    (
+        "'q'",
+        "V1 a 0 1 DISTOF1 1\nR1 a 0 1\n.disto dec 1 1 10\n>.print disto V(q)",
+    ),
+    (
+        "distortion reference",
+        "V1 a 0 1 DISTOF1 1\nR1 a 0 1\nR2 r2 0 1\n.disto dec 1 1 10\n>.print disto V(r2)",
+    ),
+    // The analysis asks for too many steps.
+    (
+        "sine V1",
+        "V1 V1 0 SIN(0 1 1k)\nR1 V1 0 1\n.ic V(V1)=0\n.temp 30\n>.tran 1u 1k\n\
+         .meas tran x max I(V1)",
+    ),
+    (
+        "pulse V1",
+        "V1 V1 0 PULSE(0 1 0 1n 1n 1u 2u)\nR1 V1 0 1\n.ic V(V1)=0\n>.tran 1u 1k\n\
+         .four 1k V(V1)",
+    ),
+    // Temperatures.
+    (
+        "absolute zero",
+        "V1 a 0 1\nD1 a 0 Dx\n.model Dx D(N=1)\n.temp 30\n.meas dc x max I(V1)\n\
+         >.dc temp -280 0 280",
+    ),
+    (
+        "out of range",
+        "V1 a 0 1\nD1 a 0 Dx\n.model Dx D(N=1)\n.ic V(a)=0\n>.step temp -272 0 272",
+    ),
+    (
+        "out of range",
+        "V1 a 0 1\nD1 a 0 Dx\n.model Dx D(N=1)\n>.dc V1 0 1 1 temp -272 0 272",
+    ),
+    (
+        ".TEMP",
+        "V1 a 0 1\nR1 a 0 {t+400}\n.param t=1\n>.temp {t}\n.step param t 1 -300 -301",
+    ),
+    // Sweeps of a parameter with the name of a device.
+    (
+        "'R1': resistance",
+        "V1 a 0 1\n.param r1=1\n>R1 a 0 {r1}\n.step param r1 1 0 -1\n.ic V(a)=0",
+    ),
+    (
+        "source 'I1'",
+        "V1 a 0 1\n.param v1=1\nR1 a 0 {v1}\nR2 b 0 1\n>I1 b 0 {v1} AC 1\n.step param v1 1 2 1",
+    ),
+    (
+        "'R1' is not declared",
+        "V1 a 0 1\n.param q=1\nR1 a 0 {q}\n>.step param R1 1 2 1",
+    ),
+    (
+        "'R1' is not used",
+        "V1 a 0 1\n.param r1=1\nR1 a 0 1\n>.step param R1 1 2 1",
+    ),
+    (
+        "repeated .PARAM 'R'",
+        "V1 a 0 1\n.param r=1k\n.param s=1\n>.param r=2k\nR1 a 0 {r}\n.step param r 1 2 1",
+    ),
+    (
+        "found '.TRAN'",
+        "V1 a 0 1\n.param r=1k\nR1 a 0 {r}\n>.tran 1u 1m\n.step param r 1 2 1",
+    ),
+    (
+        "increment must advance",
+        "V1 a 0 1\n.param r=1k\nR1 a 0 {r}\n.op\n>.step param r 1 2 -1",
+    ),
+    (
+        "only one .STEP",
+        "V1 a 0 1\n.param r=1k\nR1 a 0 {r}\n.step param r 1 2 1\n>.step param r 1 3 1",
+    ),
+    (
+        "only one .STEP",
+        "V1 a 0 1\nR1 a 0 1\n.step temp 1 2 1\n>.step temp 1 3 1",
+    ),
+    (
+        "supports DC",
+        "V1 a 0 1\nR1 a 0 1\n.tran 1u 1m\n>.step temp 1 3 1",
+    ),
+    (
+        "only one .STEP",
+        "V1 a 0 1\nR1 a 0 1\n.step V1 1 2 1\n>.step temp 1 3 1",
+    ),
+    (
+        "unsupported .STEP",
+        "V1 a 0 1\nR1 a 0 1\n.op\n>.step V1 1 3 1",
+    ),
+    // Reports.
+    (
+        "current for 'r1' at sample",
+        "V1 a 0 1\nR1 a 0 1\n.tran 1u 1m\n.meas tran y max V(a)\n>.meas tran x max I(R1)",
+    ),
+    (
+        "current for 'r1' at sample",
+        "V1 a 0 1\nR1 a 0 1\n.dc V1 0 1 1\n.meas dc y max I(V1)\n>.meas dc x find I(R1) at=1",
+    ),
+    (
+        "current for 'r1' at AC sample",
+        "V1 a 0 AC 1\nR1 a 0 1\n.ac dec 1 1 10\n.meas ac y max VM(a)\n>.meas ac x max IM(R1)",
+    ),
+    (
+        "'q'",
+        "V1 a 0 1\nR1 a 0 1\n.tran 1u 1m\n.meas tran y max V(a)\n>.meas tran x max V(a,q)",
+    ),
+    (
+        "one .FOUR",
+        "V1 a 0 1\nR1 a 0 1\n.tran 1u 1m\n.four 1k V(a)\n>.four 1k V(a)",
+    ),
+    (
+        "one .TRAN",
+        "V1 a 0 1\nR1 a 0 1\n.dc V1 0 1 1\n>.four 1k V(a)",
+    ),
+    (
+        "cannot combine",
+        "V1 a 0 1\nR1 a 0 1\n.tran 1u 1m\n.four 1k V(a)\n>.meas tran x max V(a)",
+    ),
+    (
+        ".MEAS requires one",
+        "V1 a 0 1\nR1 a 0 1\n.tf V(a) V1\n>.meas tran x max V(a)",
+    ),
+    (
+        "'b'",
+        "V1 a 0 1\nR1 a 0 1\n.tran 1u 1m\n.ic V(a)=1\n>.four 1k V(b)",
+    ),
+];
+
+#[test]
+fn an_innocent_card_with_the_same_name_is_not_blamed() {
+    let mut wrong = String::new();
+    for (text, cards) in RUN_FAILURES {
+        let line = 2 + cards
+            .lines()
+            .position(|card| card.starts_with('>'))
+            .unwrap();
+        let deck = format!("* t\n{}\n.end\n", cards.replacen('>', "", 1));
+        for strict in [true, false] {
+            let found = failure(&deck, strict).map_or("no error".into(), message);
+            if line_of(&found, DECK).map(|(line, _)| line) != Some(line) || !found.contains(text) {
+                wrong += &format!("expected line {line} and '{text}', got '{found}'\n{deck}\n");
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// Then only the text of the error helps.
+#[test]
+fn an_error_that_leads_to_no_single_card_has_no_line() {
+    // The default mode accepts two devices with one name.
+    let deck = "V1 a 0 1\nC1 a 0 1n IC=1\nC1 a 0 1n IC=3\n.tran 1u 1m uic\n";
+    assert_eq!(
+        message(failure(deck, false).unwrap()),
+        "inconsistent .TRAN UIC voltage for 'C1': expected 3 V, got 1 V"
+    );
+    // Here the second one is too many.
+    let deck = "V1 a 0 1\nV1 b 0 1\nR1 a b 1\n.op\n";
+    assert_eq!(
+        message(failure(deck, false).unwrap()),
+        "bench.cir:2: ambiguous branch current for duplicate device 'V1'"
+    );
+    // The deck is right, but not the circuit that it became.
+    let deck = "V1 a 0 1\nC1 a 0 1n IC=1\n.tran 1u 1m uic\n";
+    let mut session = SimulationSession::from_netlist_strict(deck, DECK).unwrap();
+    let mut other = SimulationSession::from_netlist("C1 a 0 1n IC=3\n").unwrap();
+    let elements = session.circuit_mut().elements_mut();
+    elements.append(other.circuit_mut().elements_mut());
+    assert_eq!(
+        message(session.run(AnalysisRequest::Infer).err().unwrap()),
+        "inconsistent .TRAN UIC voltage for 'C1': expected 3 V, got 1 V"
+    );
+}
+
 /// The writers with probes run the analysis card on their own.
 #[test]
 fn a_probe_writer_names_the_card_but_not_for_a_wrong_probe() {
@@ -498,6 +783,12 @@ fn an_included_card_names_its_source_and_every_caller() {
             "lib/cell.inc:6: subcircuit node name 'X1.b' collides with a top-level node \
              (included from lib/top.inc:3, bench.cir:3)",
         ),
+        // Only the run finds this one. The deck measures the device.
+        (
+            ".subckt cell p\nR1 p 0 1\n.ends\nH1 b 0\n+ VX 1\nR1 b 0 1\n",
+            "lib/cell.inc:5: controlled source 'H1' references unknown branch 'VX' \
+             (included from lib/top.inc:3, bench.cir:3)",
+        ),
         // ANALYSES.md shows this text.
         (
             ".subckt cell p\n\n\nI1 p 0 EXP(0 1)\n.ends\n",
@@ -505,7 +796,8 @@ fn an_included_card_names_its_source_and_every_caller() {
              waveform 'EXP', use SIN, PULSE or PWL (included from lib/top.inc:3, bench.cir:3)",
         ),
     ] {
-        let deck = "V1 a 0 1\nX1 a cell\n.include lib/top.inc\n.op\n";
+        let deck = "V1 a 0 1\nX1 a cell\n.include lib/top.inc\n.tran 1u 1m\n\
+                    .meas tran x max I(H1)\n.meas tran y max V(b)\n";
         let actual = refused(deck, &[library, ("lib/cell.inc", cell)]);
         assert_eq!(actual, expected);
     }

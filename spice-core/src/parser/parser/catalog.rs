@@ -27,6 +27,7 @@ pub(crate) struct NetlistCatalog {
     pub(crate) models: Vec<ModelSpec>,
     pub(crate) parameter_declarations: std::result::Result<Vec<Vec<String>>, String>,
     pub(crate) step_directives: Vec<Vec<String>>,
+    /// Why the analyses of the deck do not allow a parameter sweep.
     pub(crate) incompatible_step_analysis: Option<String>,
     pub(super) malformed_analysis: Option<String>,
     pub(super) origin: Origin,
@@ -112,12 +113,6 @@ impl<'a> NetlistParser<'a> {
                     self.source.authored_line(index)
                 )));
             }
-            let is_kept = directive.is_some_and(|name| {
-                matches!(name, ".IC" | ".TEMP") || Self::is_analysis_directive(name)
-            });
-            if is_kept && !in_control && !in_subckt {
-                origin.directives.push((index, trimmed.to_owned()));
-            }
             if !in_control && directive == Some(".IC") {
                 if in_subckt {
                     return Err(SpicError::Parse(".IC must be a top-level directive".into()));
@@ -140,6 +135,7 @@ impl<'a> NetlistParser<'a> {
                     ));
                 };
                 temperature = Some((index, *operand));
+                origin.temperature = Some((index, trimmed.to_owned()));
                 continue;
             }
             let non_dc_analysis = sweep_keyword.filter(|keyword| {
@@ -166,7 +162,14 @@ impl<'a> NetlistParser<'a> {
                 }
             }
             if incompatible_step_analysis.is_none() {
-                incompatible_step_analysis = non_dc_analysis.map(str::to_owned);
+                incompatible_step_analysis = non_dc_analysis.map(|keyword| {
+                    self.locate_message(
+                        index,
+                        format!(
+                            ".STEP PARAM supports DC operating-point analysis only (found '{keyword}')"
+                        ),
+                    )
+                });
             }
 
             if keyword == Some(".PARAM") {
@@ -213,6 +216,7 @@ impl<'a> NetlistParser<'a> {
                         ));
                     }
                     disto_output = Some((index, node.to_owned()));
+                    origin.disto_output = Some((index, trimmed.to_owned()));
                     continue;
                 }
             }
@@ -274,6 +278,7 @@ impl<'a> NetlistParser<'a> {
             match Self::parse_analysis_directive(trimmed, &params) {
                 Ok(Some(directive)) => {
                     analyses.push(directive);
+                    origin.analyses.push((index, trimmed.to_owned()));
                     continue;
                 }
                 Err(SpicError::Parse(message))
@@ -475,7 +480,12 @@ impl<'a> NetlistParser<'a> {
         let mut initial_voltages = Vec::new();
         for (index, line) in initial_conditions {
             *card = Some(index);
-            Self::parse_initial_voltages(line, &params, &mut initial_voltages)?;
+            let mut offsets = Vec::new();
+            Self::parse_initial_voltages(line, &params, &mut initial_voltages, &mut offsets)?;
+            let position = origin.initial_cards.len();
+            origin.initial_cards.push((index, line.to_owned()));
+            let entries = offsets.into_iter().map(|offset| (position, offset));
+            origin.initial_voltages.extend(entries);
         }
         Ok(NetlistCatalog {
             params,
@@ -496,7 +506,7 @@ impl<'a> NetlistParser<'a> {
     }
 
     /// Locate an error that only matters for some analyses.
-    fn locate_message(&self, card: usize, message: String) -> String {
+    pub(super) fn locate_message(&self, card: usize, message: String) -> String {
         message_of(&self.locate(card, None, SpicError::Parse(message)))
     }
 }

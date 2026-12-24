@@ -137,7 +137,7 @@ impl TransferFunctionAnalysis {
         };
         if !gain.is_finite() || !output_impedance.is_finite() {
             return Err(SpicError::Analysis(format!(
-                "Non-finite transfer result at '{output_node}'"
+                "Non-finite transfer result at output '{output_node}'"
             )));
         }
         Ok(TFResult {

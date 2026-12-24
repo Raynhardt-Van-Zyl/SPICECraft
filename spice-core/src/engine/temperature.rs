@@ -15,6 +15,11 @@ impl SimulationSession {
         let Some(line) = steps.next() else {
             return Ok(None);
         };
+        if steps.next().is_some() {
+            return Err(SpicError::Analysis(
+                "only one .STEP directive is supported".into(),
+            ));
+        }
         let mut words = line.split_whitespace();
         if !words
             .next()
@@ -27,11 +32,6 @@ impl SimulationSession {
                 "unsupported .STEP directive: {line}"
             )));
         }
-        if steps.next().is_some() {
-            return Err(SpicError::Analysis(
-                "only one .STEP directive is supported".into(),
-            ));
-        }
         if self
             .analyses
             .iter()
@@ -42,7 +42,8 @@ impl SimulationSession {
             ));
         }
 
-        let (start, stop, values) = temperature_grid(words)?;
+        let (start, stop, values) =
+            temperature_grid(words).map_err(|error| self.locate_step(error))?;
         let (circuit, parallel) = self.private_trial_inputs();
         let result = ParamSweepAnalysis::new().sweep_temperature_grid(
             circuit,

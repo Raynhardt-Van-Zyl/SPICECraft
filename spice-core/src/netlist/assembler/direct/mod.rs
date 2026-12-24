@@ -414,8 +414,10 @@ pub(super) fn assemble_typed_document(
             return Some(Err(Fault::from(error).at(|| Some(Place::Temperature))));
         }
     }
-    if let Err(error) = circuit.set_initial_voltages(&document.initial_voltages) {
-        return Some(Err(Fault::from(error).at(|| Some(Place::InitialConditions))));
+    if let Err((entry, error)) = circuit.replace_initial_voltages(&document.initial_voltages) {
+        return Some(Err(
+            Fault::from(error).at(|| Some(Place::InitialVoltage(entry)))
+        ));
     }
 
     circuit.set_parameters(params.clone());

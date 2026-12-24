@@ -6,14 +6,18 @@ use crate::{circuit::ElementState, parser::NetlistParser, Result, SpicError};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
-pub(crate) struct BranchTraces(BTreeMap<String, Vec<f64>>);
+pub(crate) struct BranchTraces {
+    traces: BTreeMap<String, Vec<f64>>,
+    /// The branch whose current could not be recorded.
+    failed: Option<String>,
+}
 
 impl BranchTraces {
-    pub(crate) fn requested(measurements: &[Measurement]) -> Self {
+    pub(crate) fn requested<'m>(measurements: impl IntoIterator<Item = &'m Measurement>) -> Self {
         let mut traces = Self::default();
         let mut add = |expr: &str| {
             if let Some(name) = NetlistParser::current_probe(expr.trim()) {
-                traces.0.entry(name.to_ascii_lowercase()).or_default();
+                traces.traces.entry(name.to_ascii_lowercase()).or_default();
             }
         };
         for m in measurements {
@@ -51,12 +55,24 @@ impl BranchTraces {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.traces.is_empty()
+    }
+
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.traces.contains_key(name)
+    }
+
+    pub(crate) fn failed(&self) -> Option<&str> {
+        self.failed.as_deref()
     }
 
     pub(crate) fn record(&mut self, state: &ElementState) -> Result<()> {
-        for (name, values) in &mut self.0 {
-            let value = state.branch_currents.get(name).ok_or_else(|| {
+        for (name, values) in &mut self.traces {
+            let value = state.branch_currents.get(name).copied();
+            if !value.is_some_and(f64::is_finite) {
+                self.failed = Some(name.clone());
+            }
+            let value = value.ok_or_else(|| {
                 SpicError::Analysis(format!(
                     "missing branch current for '{name}' at sample {}",
                     values.len()
@@ -68,13 +84,13 @@ impl BranchTraces {
                     values.len()
                 )));
             }
-            values.push(*value);
+            values.push(value);
         }
         Ok(())
     }
 
     pub(super) fn trace(&self, name: &str) -> Result<Vec<f64>> {
-        self.0
+        self.traces
             .get(name)
             .cloned()
             .ok_or_else(|| SpicError::Analysis(format!("no recorded current for branch '{name}'")))

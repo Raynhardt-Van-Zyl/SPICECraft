@@ -14,7 +14,10 @@ pub(crate) enum Place {
         /// Path of the device or call that needed the card.
         instance: Option<String>,
     },
-    InitialConditions,
+    /// An `.IC` voltage by its position in the document.
+    InitialVoltage(usize),
+    /// The last `.PARAM` card that sets this name.
+    Parameter(String),
     Temperature,
     /// The first top-level device that uses a name which the message quotes.
     UserOfQuoted,
@@ -37,6 +40,12 @@ impl Fault {
         if self.place.is_none() {
             self.place = place().map(Box::new);
         }
+        self
+    }
+
+    /// Name the parameter of a model that is at fault.
+    pub(crate) fn in_model(mut self, name: &str, key: &str) -> Self {
+        self.model = Some((name.to_owned(), key.to_owned()));
         self
     }
 }

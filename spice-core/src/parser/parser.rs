@@ -9,7 +9,7 @@ pub(crate) mod origin;
 mod polynomial;
 mod prepass;
 mod resistors;
-mod source;
+pub(crate) mod source;
 mod sources;
 pub(super) mod strict;
 pub(crate) mod types;
@@ -133,14 +133,20 @@ impl<'a> NetlistParser<'a> {
 
     fn prepare_catalog(&self, mut catalog: catalog::NetlistCatalog) -> Result<PreparedNetlist> {
         let declarations = std::mem::replace(&mut catalog.parameter_declarations, Ok(Vec::new()));
-        let step = Self::prepare_parameter_step(&catalog.step_directives).and_then(|step| {
-            match (&step, &catalog.incompatible_step_analysis) {
-                (Some(_), Some(keyword)) => Err(format!(
-                    ".STEP PARAM supports DC operating-point analysis only (found '{keyword}')"
-                )),
+        let step = Self::prepare_parameter_step(&catalog.step_directives)
+            .map_err(|message| {
+                // Of two cards, the second one is too many.
+                let mut steps = catalog.analyses.iter();
+                let last = steps.rposition(|a| matches!(a, AnalysisDirective::Step(_)));
+                match last.and_then(|last| catalog.origin.analyses.get(last)) {
+                    Some((card, _)) => self.locate_message(*card, message),
+                    None => message,
+                }
+            })
+            .and_then(|step| match &catalog.incompatible_step_analysis {
+                Some(message) if step.is_some() => Err(message.clone()),
                 _ => Ok(step),
-            }
-        });
+            });
         // A prepared parameter deck can still solve its nominal circuit. Preserve
         // its analysis diagnostic even when the original source is discarded.
         let malformed_analysis = catalog.malformed_analysis.take();
@@ -151,9 +157,6 @@ impl<'a> NetlistParser<'a> {
             }
         }
         let (document, origin) = self.build_document(catalog)?;
-        let step = step.map_err(|message| {
-            source::message_of(&origin.locate_run(&document, SpicError::Analysis(message)))
-        });
         Ok(PreparedNetlist::from_parsed(
             document,
             origin,
