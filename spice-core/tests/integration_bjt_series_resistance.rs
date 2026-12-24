@@ -739,6 +739,32 @@ fn the_step_size_follows_a_charge_that_no_public_node_shows() {
 }
 
 #[test]
+fn a_node_between_blocked_transistors_does_not_stop_a_transient() {
+    // Only leakage holds the node between the transistors. The rounding of
+    // the current through a small resistance moves it in every trial.
+    for resistance in ["RC=0.1", "RC=1", "RC=10", "RE=0.1", "RE=1", "RE=10"] {
+        for bias in [1., 2.5, 6.] {
+            let rows = csv(&format!(
+                "* t\nVcc cc 0 9\nVb b 0 {bias}\nVin a 0 PULSE(0 0.7 10n 2n 2n 20n 1)\nRb a i 1k\n\
+                 Q1 x i 0 QA\nQ2 o b x QA\nRL cc o 1k\n\
+                 .MODEL QA NPN(IS=1f BF=100 CJE=1p CJC=1p {resistance})\n.TRAN 1n 60n\n"
+            ))
+            .unwrap();
+            let output = rows[0].iter().position(|name| name == "o (V)").unwrap();
+            let at = |time: f64| {
+                let mut rows = rows[1..].iter();
+                let row = rows.find(|row| row[0].parse::<f64>().unwrap() >= time);
+                row.unwrap()[output].parse::<f64>().unwrap()
+            };
+            let label = format!("{resistance} {bias}");
+            close(&label, at(9e-9), 9., 1e-6, 0.);
+            assert!(at(30e-9) < 8.9, "{label}: {}", at(30e-9));
+            close(&label, at(60e-9), 9., 0.05, 0.);
+        }
+    }
+}
+
+#[test]
 fn private_nodes_never_appear_in_names_counts_or_states() {
     let circuit = parse_netlist(
         "Vb b 0 .8\nVc c 0 3\nQ1 c b 0 QX\n.MODEL QX NPN(RB=100 RC=10 RE=1 CJE=1p TF=1n)\n",

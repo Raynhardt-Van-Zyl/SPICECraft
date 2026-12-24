@@ -24,6 +24,8 @@ pub(crate) struct IntegrationHistory {
     flooded: std::collections::HashSet<CapacitorKey>,
     /// Use backward Euler for one step while such a junction discharges.
     damped: bool,
+    /// The conjugates are estimates just after a source corner.
+    corner: bool,
     inductors: std::collections::HashMap<String, Sample>,
 }
 
@@ -107,6 +109,32 @@ impl IntegrationHistory {
             .fold(0.0, f64::max)
     }
 
+    /// Leave a source corner with rates estimated on its right side. Rates of
+    /// the left side would alternate from step to step in a trapezoidal run,
+    /// and a Gear step would mix the two slopes. Keep the accepted values.
+    /// `far` is twice as far from the corner as `near`. Extrapolating a ramp
+    /// back to the corner keeps its charge exact.
+    pub fn take_rates(&mut self, near: &Self, far: &Self) {
+        let at_corner = |near: &Sample, far: &Sample| 2.0 * near.conjugate - far.conjugate;
+        for (key, sample) in &mut self.capacitors {
+            if let (Some(near), Some(far)) = (near.capacitors.get(key), far.capacitors.get(key)) {
+                sample.conjugate = at_corner(near, far);
+            }
+        }
+        for (name, sample) in &mut self.inductors {
+            if let (Some(near), Some(far)) = (near.inductors.get(name), far.inductors.get(name)) {
+                sample.conjugate = at_corner(near, far);
+            }
+        }
+        // Use the trapezoidal formula for the next step, also in a Gear run.
+        self.corner = true;
+    }
+
+    pub fn accept_step(&mut self, dt: f64) {
+        self.previous_step = Some(dt);
+        self.corner = false;
+    }
+
     fn step_method(&self) -> IntegrationMethod {
         if self.damped {
             IntegrationMethod::BackwardEuler
@@ -120,7 +148,10 @@ impl IntegrationHistory {
         // Begin with backward Euler because neither a derivative nor a second
         // sample exists at t = 0. Restart Gear on excessive step growth to
         // keep its parasitic root r²/(1+2r) strictly inside the unit circle.
+        // The older sample is on the other side of a corner, so Gear needs the
+        // trapezoidal formula with the estimated rate there.
         let (slope, offset) = match (self.step_method(), self.previous_step) {
+            (IntegrationMethod::Gear, Some(_)) if self.corner => (2.0 * base, old.conjugate),
             (IntegrationMethod::Trapezoidal, Some(_)) => (2.0 * base, old.conjugate),
             (IntegrationMethod::Gear, Some(h)) if dt / h <= 2.0 => {
                 let ratio = dt / h;

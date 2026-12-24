@@ -354,6 +354,30 @@ pub(super) fn correction_rhs(
     Some(rhs)
 }
 
+/// Like [`correction_rhs`], but zero where a few roundings of the terms explain
+/// what is left of an equation. `None` if they reach 1 uA or 1 uV: such a trial
+/// has absurd conductances, and its last digits decide where the charge goes.
+pub(super) fn beyond_rounding(
+    equations: &EquationSystem,
+    solution: &DVector<f64>,
+) -> Option<DVector<f64>> {
+    const ROUNDINGS: f64 = 8.0 * f64::EPSILON;
+    let terms = in_column_order(equations.sparse_entries());
+    let rows = residual_rows(equations, solution, terms).ok()?;
+    let mut rhs = DVector::zeros(rows.len());
+    for (value, row) in rhs.iter_mut().zip(rows) {
+        let rounding = ROUNDINGS * row.magnitude;
+        // The terms are scaled by a power of two.
+        if rounding > 1e-6 * 2f64.powi(row.exponent.saturating_neg()) {
+            return None;
+        }
+        if (row.sum + row.correction).abs() > rounding {
+            *value = row.rounded()?;
+        }
+    }
+    Some(rhs)
+}
+
 // For ordinary scales we can postpone each row's exact power-of-two shift
 // until after summation. Bound solution and RHS exponents to [-400, 400]
 // and the sum of the two operand exponents of every product to [-900, 400].
