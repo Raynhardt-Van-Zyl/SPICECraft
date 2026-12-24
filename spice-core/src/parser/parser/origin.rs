@@ -23,6 +23,8 @@ pub(crate) struct Origin {
     pub(super) models: Vec<usize>,
     /// The cards that the document does not keep as they are.
     pub(super) directives: Vec<(usize, String)>,
+    /// The `.PARAM` cards.
+    pub(super) parameters: Vec<(usize, String)>,
 }
 
 #[derive(Debug, Default)]
@@ -40,6 +42,7 @@ impl Origin {
             definitions: Vec::new(),
             models: Vec::new(),
             directives: Vec::new(),
+            parameters: Vec::new(),
         }
     }
 
@@ -59,7 +62,8 @@ impl Origin {
         }
         match place.and_then(|place| self.card(document, place, &error)) {
             Some(card) => self.source.locate(&card, None, error),
-            None => error,
+            // Such as a deck without devices.
+            None => self.source.in_deck(error),
         }
     }
 
@@ -70,12 +74,7 @@ impl Origin {
         error: &SpicError,
     ) -> Option<CardText<'a>> {
         match place {
-            Place::Component(index) => Some(CardText {
-                card: *self.components.get(*index)?,
-                text: &document.components.get(*index)?.source_line,
-                scope: None,
-                instance: None,
-            }),
+            Place::Component(index) => self.component(document, *index),
             Place::Definition {
                 name,
                 card,
@@ -102,7 +101,20 @@ impl Origin {
                 quoted.or_else(|| cards().next())
             }
             Place::Temperature => self.cards(&[".TEMP"]).next(),
+            Place::UserOfQuoted => {
+                let index = user_of_quoted(document, &message_of(error))?;
+                self.component(document, index)
+            }
         }
+    }
+
+    fn component<'a>(&self, document: &'a NetlistDocument, index: usize) -> Option<CardText<'a>> {
+        Some(CardText {
+            card: *self.components.get(index)?,
+            text: &document.components.get(index)?.source_line,
+            scope: None,
+            instance: None,
+        })
     }
 
     fn model_card<'a>(
@@ -161,20 +173,62 @@ impl Origin {
                 | SpicError::Analysis(_)
                 | SpicError::NodeNotFound(_)
         );
-        if !is_run_error || self.source.is_located(&message) {
+        if !is_run_error || self.source.is_located(&error) {
             return error;
         }
         let cards = || self.cards(&[]);
-        let quoted = cards().find(|card| contains_field(card.text, &message));
-        if let Some(card) = quoted.or_else(|| cards().find(names_directive)) {
-            return self.source.locate(&card, None, error);
+        let quoted = quoted_parts(&message);
+        let names = || quoted.iter().map(|(_, name)| *name);
+        let quotes = |card: &CardText<'_>| contains_field(card.text, &message);
+        let model = || {
+            let is_model = words.contains(&".MODEL");
+            names()
+                .filter(|_| is_model)
+                .find_map(|name| self.model_card(document, None, name))
+        };
+        // A device may have the name of a parameter.
+        let parameter = || {
+            let is_parameter = words.contains(&".PARAM");
+            let parameters = self.parameters.iter().filter(|_| is_parameter);
+            parameters.map(directive).find(quotes)
+        };
+        let user = || self.component(document, user_of_quoted(document, &message)?);
+        let request = parameter().or_else(|| cards().find(quotes));
+        if request.is_none() {
+            let device = names().find_map(|path| device_place(document, path));
+            if device.is_some() {
+                return self.locate(document, Fault::from(error).at(|| device));
+            }
         }
-        let devices = quoted_parts(&message);
-        let place = devices
-            .into_iter()
-            .find_map(|(_, path)| device_place(document, path));
-        let fault = Fault::from(error).at(|| place);
-        self.locate(document, fault)
+        let card = request
+            .or_else(model)
+            .or_else(|| cards().find(names_directive))
+            .or_else(user)
+            // The message names nothing in the deck, so point at the request.
+            .or_else(|| self.running_card());
+        match card {
+            Some(card) => self.source.locate(&card, None, error),
+            None => error,
+        }
+    }
+
+    /// Say that a directive could not be evaluated. Of two equal cards, the
+    /// second one is too many.
+    pub(crate) fn locate_directive(&self, text: &str, error: SpicError) -> SpicError {
+        match self.cards(&[]).filter(|card| card.text == text).last() {
+            Some(card) => self.source.locate(&card, None, error),
+            None => error,
+        }
+    }
+
+    /// The analysis that an inferred run executes. Errors of `.STEP` name it.
+    fn running_card(&self) -> Option<CardText<'_>> {
+        let is_request = |card: &CardText<'_>| {
+            let other = [".IC", ".TEMP", ".MEAS", ".MEASURE", ".FOUR"];
+            let keyword = keyword(card.text);
+            !other.iter().any(|name| name.eq_ignore_ascii_case(keyword))
+        };
+        self.cards(&[]).find(is_request)
     }
 
     /// The directives with one of these keywords, or all.
@@ -185,12 +239,16 @@ impl Origin {
                 let keyword = keyword(text);
                 keywords.is_empty() || keywords.iter().any(|k| k.eq_ignore_ascii_case(keyword))
             })
-            .map(|(card, text)| CardText {
-                card: *card,
-                text,
-                scope: None,
-                instance: None,
-            })
+            .map(directive)
+    }
+}
+
+fn directive((card, text): &(usize, String)) -> CardText<'_> {
+    CardText {
+        card: *card,
+        text,
+        scope: None,
+        instance: None,
     }
 }
 
@@ -203,6 +261,13 @@ fn definition_index(document: &NetlistDocument, name: &str) -> Option<usize> {
     // If two definitions share a name, the second one is the mistake.
     let mut definitions = document.subcircuits.iter();
     definitions.rposition(|spec| spec.name.eq_ignore_ascii_case(name))
+}
+
+fn user_of_quoted(document: &NetlistDocument, message: &str) -> Option<usize> {
+    document.components.iter().position(|component| {
+        let fields = component.raw_fields.get(1..).unwrap_or_default();
+        contains_field(&fields.join(" "), message)
+    })
 }
 
 /// The card of a device from its flattened name. A name may contain a dot.

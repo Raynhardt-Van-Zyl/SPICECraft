@@ -176,11 +176,17 @@ impl<'a> NetlistParser<'a> {
                     continue;
                 }
                 let operands = Self::parse_param_line(trimmed, &mut params)?;
+                origin.parameters.push((index, trimmed.to_owned()));
                 if let Ok(declarations) = &mut parameter_declarations {
                     if in_control {
                         parameter_declarations = Err(self.locate_message(
                             index,
                             "parameter sweeps do not support .PARAM inside .CONTROL".into(),
+                        ));
+                    } else if operands.is_empty() {
+                        parameter_declarations = Err(self.locate_message(
+                            index,
+                            "parameter sweep requires a value in each .PARAM declaration".into(),
                         ));
                     } else {
                         declarations.push(operands);

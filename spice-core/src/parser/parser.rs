@@ -300,7 +300,7 @@ fn open_definition<'l>(lines: &'l [Cow<'_, str>]) -> Option<&'l str> {
     for line in lines.iter().filter(|line| line.starts_with('.')) {
         let words = NetlistParser::split_line_before_comment(line);
         let keyword = words[0].to_ascii_uppercase();
-        if keyword == ".SUBCKT" && open.is_none() {
+        if keyword == ".SUBCKT" {
             open = words.get(1).copied();
         } else if keyword == ".ENDS" || keyword == ".ENDE" {
             open = None;

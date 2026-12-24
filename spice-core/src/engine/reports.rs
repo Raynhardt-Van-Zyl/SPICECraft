@@ -48,7 +48,8 @@ impl SimulationSession {
         for spec in &self.analyses {
             match spec {
                 Measure(line) => {
-                    let measurement = Measurement::from_directive(line)?;
+                    let measurement = Measurement::from_directive(line)
+                        .map_err(|error| self.locate_directive(line, error))?;
                     if measurement.analysis_type != kind {
                         return Err(SpicError::Analysis(format!(
                             ".MEAS '{}' does not match the selected analysis",
@@ -63,16 +64,19 @@ impl SimulationSession {
                             "one .FOUR requires one .TRAN analysis".into(),
                         ));
                     }
-                    fourier = Some(parse_fourier_directive(line).ok_or_else(|| {
+                    let request = parse_fourier_directive(line).ok_or_else(|| {
                         SpicError::Parse(
                             "expected .FOUR <frequency> V(node) or V(positive,negative)".into(),
                         )
-                    })?);
+                    })?;
+                    fourier = Some((line.clone(), request));
                 }
                 _ => {}
             }
         }
-        measurements.validate_names(kind)?;
+        measurements
+            .validate_names(kind)
+            .map_err(|failed| self.locate_measurement(failed))?;
         if fourier.is_some() && !measurements.measurements.is_empty() {
             return Err(SpicError::Analysis(
                 "cannot combine .MEAS and .FOUR in one report".into(),
@@ -80,27 +84,30 @@ impl SimulationSession {
         }
 
         let mut currents = BranchTraces::requested(&measurements.measurements);
-        let results = match self.run_recording(request, &mut currents)? {
+        let output = self.run_recording(request, &mut currents)?;
+        let circuit = Some(&self.circuit);
+        let results = match output {
             RunOutput::DcSweep { result, .. } => {
-                measurements.evaluate(Some(&self.circuit), Samples::Dc(&result, &currents))?
+                measurements.evaluate(circuit, Samples::Dc(&result, &currents))
             }
-            RunOutput::Ac { results, .. } => {
-                measurements.evaluate_ac_with_circuit(&self.circuit, &results)?
-            }
+            RunOutput::Ac { results, .. } => measurements.evaluate(circuit, Samples::ac(&results)),
             RunOutput::Transient {
                 result,
                 time_step,
                 stop_time,
                 ..
             } => {
-                if let Some((node, frequency, count)) = fourier {
-                    let signal =
-                        super::transient_node_trace(&self.circuit, &result.voltages, &node)?;
+                if let Some((line, (node, frequency, count))) = fourier {
                     let sample_count = result.time_points.len();
-                    let result = FourierAnalysis::new(frequency)
-                        .num_harmonics(count)
-                        .signal_name(&node)
-                        .try_run_with_signal(&result.time_points, &signal)?;
+                    let result =
+                        super::transient_node_trace(&self.circuit, &result.voltages, &node)
+                            .and_then(|signal| {
+                                FourierAnalysis::new(frequency)
+                                    .num_harmonics(count)
+                                    .signal_name(&node)
+                                    .try_run_with_signal(&result.time_points, &signal)
+                            })
+                            .map_err(|error| self.locate_directive(&line, error))?;
                     return Ok(Some(RunOutput::Fourier {
                         node,
                         time_step,
@@ -109,14 +116,26 @@ impl SimulationSession {
                         result,
                     }));
                 }
-                measurements
-                    .evaluate(Some(&self.circuit), Samples::Transient(&result, &currents))?
+                measurements.evaluate(circuit, Samples::Transient(&result, &currents))
             }
             _ => unreachable!("the report request was validated as a DC, AC or transient plot"),
-        };
+        }
+        .map_err(|failed| self.locate_measurement(failed))?;
         Ok(Some(RunOutput::Measurements {
             analysis: kind,
             results,
         }))
+    }
+
+    /// Point at the card of a measurement that failed.
+    fn locate_measurement(&self, (index, error): (usize, SpicError)) -> SpicError {
+        let mut lines = self.analyses.iter().filter_map(|spec| match spec {
+            AnalysisSpec::Measure(line) => Some(line),
+            _ => None,
+        });
+        match lines.nth(index) {
+            Some(line) => self.locate_directive(line, error),
+            None => error,
+        }
     }
 }

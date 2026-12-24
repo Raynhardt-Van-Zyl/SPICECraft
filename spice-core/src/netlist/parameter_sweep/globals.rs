@@ -18,9 +18,6 @@ impl GlobalBindings {
         let mut derived = Vec::new();
         let mut context = EvalContext::default();
         for line in declarations {
-            if line.is_empty() {
-                return Err("parameter sweep requires a value in each .PARAM declaration".into());
-            }
             for assignment in line {
                 let (name, operand) = assignment.split_once('=').ok_or_else(|| {
                     format!("parameter sweep does not support .PARAM operand '{assignment}'")

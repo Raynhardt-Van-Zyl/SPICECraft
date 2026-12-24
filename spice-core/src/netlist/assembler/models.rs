@@ -73,30 +73,42 @@ impl<'a> ModelRegistry<'a> {
         let Some(model) = model.and_then(|name| self.lookup(name)) else {
             return Err(fault);
         };
-        let is_valid_with = |keep: &dyn Fn(&str) -> bool| {
+        let is_valid_without = |wrong: &[&String]| {
             let mut trial = model.clone();
-            trial.parameters.retain(|key, _| keep(key));
+            trial.parameters.retain(|key, _| !wrong.contains(&key));
             device(&self.with_locals(std::slice::from_ref(&trial))).is_ok()
         };
-        let mut keys: Vec<_> = model.parameters.keys().collect();
-        keys.sort_unstable();
-        keys.retain(|wrong| is_valid_with(&|key| key != *wrong));
-        if let Some(key) = keys.first() {
-            if let SpicError::Circuit(message) = &mut fault.error {
-                let values: Vec<_> = keys
+        let mut all: Vec<_> = model.parameters.keys().collect();
+        all.sort_unstable();
+        let mut wrong = all.clone();
+        wrong.retain(|key| is_valid_without(&[key]));
+        let mut choice = " or ";
+        if wrong.is_empty() && is_valid_without(&all) {
+            // Several are wrong. Put back each one that does no harm.
+            choice = " and ";
+            wrong = all;
+            let mut next = 0;
+            while next < wrong.len() {
+                let key = wrong.remove(next);
+                if !is_valid_without(&wrong) {
+                    wrong.insert(next, key);
+                    next += 1;
+                }
+            }
+        }
+        if let SpicError::Circuit(message) = &mut fault.error {
+            // The message may be about one of them.
+            let named = message
+                .split(|c: char| !c.is_alphanumeric())
+                .find_map(|word| wrong.iter().find(|key| key.as_str() == word));
+            if let Some(key) = named.or(wrong.first()) {
+                fault.model = Some((model.name.clone(), key.to_string()));
+                let values: Vec<_> = wrong
                     .iter()
                     .map(|key| format!("{key}={}", model.parameters[*key]))
                     .collect();
-                message.push_str(&format!(", check {}", values.join(" or ")));
+                message.push_str(&format!(", check {}", values.join(choice)));
             }
-            fault.model = Some((model.name.clone(), key.to_string()));
-        } else if is_valid_with(&|_| false) {
-            // Several are wrong. The message may name the first of them.
-            let message = fault.error.to_string();
-            let mut words = message.split(|c: char| !c.is_alphanumeric());
-            let key = words.find(|word| model.parameters.contains_key(*word));
-            let key = key.unwrap_or_default().to_owned();
-            fault.model = Some((model.name.clone(), key));
         }
         Err(fault)
     }

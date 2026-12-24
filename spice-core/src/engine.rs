@@ -502,9 +502,17 @@ impl SimulationSession {
     }
 
     /// Say which card of the deck the analysis could not use.
-    fn locate(&self, error: SpicError) -> SpicError {
+    pub(crate) fn locate(&self, error: SpicError) -> SpicError {
         match &self.prepared_origin {
             Some(origin) => origin.netlist.locate_run(error),
+            None => error,
+        }
+    }
+
+    /// Point at a directive that could not be evaluated.
+    fn locate_directive(&self, text: &str, error: SpicError) -> SpicError {
+        match &self.prepared_origin {
+            Some(origin) => origin.netlist.locate_directive(text, error),
             None => error,
         }
     }

@@ -401,7 +401,7 @@ pub(super) fn assemble_typed_document(
     // Subcircuit creation uses the circuit's interner directly. This map records the
     // separate set of names requested by native top-level devices, in either source order.
     if let Err(err) = scope_names.check_native_nodes(node_map.keys()) {
-        return Some(Err(err.into()));
+        return Some(Err(Fault::from(err).at(|| Some(Place::UserOfQuoted))));
     }
 
     // A legacy-only card must not hide an invalid typed device or hierarchy.

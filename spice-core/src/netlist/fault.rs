@@ -16,6 +16,8 @@ pub(crate) enum Place {
     },
     InitialConditions,
     Temperature,
+    /// The first top-level device that uses a name which the message quotes.
+    UserOfQuoted,
 }
 
 /// The result of a pass that knows which card it reads.

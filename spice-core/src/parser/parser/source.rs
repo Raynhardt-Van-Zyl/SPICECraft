@@ -1,7 +1,7 @@
 //! Where each card of a deck was written. The import passes name a card by
 //! its position. Only this module turns that into a source, a line and a field.
 use super::{lines, node_fields::split_card, NetlistParser};
-use crate::{netlist::ComponentKind, SpicError};
+use crate::{analysis::measure::Projection, netlist::ComponentKind, SpicError};
 use std::borrow::Cow;
 
 // One occurrence of a source. Including a text twice gives two frames.
@@ -216,8 +216,11 @@ impl Source {
 
     /// Checks that know the exact field add its place before the error
     /// leaves their pass.
-    pub(super) fn is_located(&self, message: &str) -> bool {
-        self.map.is_located(message)
+    pub(super) fn is_located(&self, error: &SpicError) -> bool {
+        match error {
+            SpicError::NodeNotFound(text) => self.map.is_located(text),
+            _ => self.map.is_located(&message_of(error)),
+        }
     }
 
     /// The first line of a card in the expanded text.
@@ -246,6 +249,15 @@ impl Source {
         )
     }
 
+    /// Name the deck in an error that is about no single card.
+    pub(super) fn in_deck(&self, error: SpicError) -> SpicError {
+        let label = &self.map.frames[0].label;
+        with_message(error, |message| match label.as_str() {
+            "" => message,
+            _ => format!("{label}: {message}"),
+        })
+    }
+
     /// Add the source, the line and the field to an error that has none.
     pub(super) fn locate(
         &self,
@@ -253,16 +265,18 @@ impl Source {
         offset: Option<usize>,
         error: SpicError,
     ) -> SpicError {
+        if self.is_located(&error) {
+            return error;
+        }
         with_message(error, |mut message| {
-            if self.is_located(&message) {
-                return message;
-            }
             let (frame, line) = self.map.locate(self.first_line(card.card));
             if self.map.names_line(frame, line, &message) {
                 return message;
             }
             let found = Quoted::find(card, &message);
-            if !found.names_card && !message.contains(statement(card.text)) {
+            // Behind several sentences the card would be hard to place.
+            let is_long = message.contains(". ");
+            if !found.names_card && !is_long && !message.contains(statement(card.text)) {
                 message.push_str(&format!(" in '{}'", shortened(card.text)));
             }
             let instance = card.instance.filter(|path| !message.contains(path));
@@ -411,9 +425,19 @@ impl Quoted {
                 field = first.or(found.last()).cloned();
             }
         }
+        let assigned = || {
+            let mut keys = message
+                .split_whitespace()
+                .filter_map(|word| word.split_once('='))
+                .filter(|(key, _)| !key.is_empty());
+            keys.find_map(|(key, _)| assignment_offset(statement, key))
+        };
         Self {
             names_card: names_card || field.is_some(),
-            offset: field.map_or(0, |field| field.start),
+            offset: field
+                .map(|field| field.start)
+                .or_else(assigned)
+                .unwrap_or(0),
         }
     }
 }
@@ -425,17 +449,16 @@ pub(super) fn contains_field(card: &str, message: &str) -> bool {
         .any(|(_, quoted)| !occurrences(statement(card), quoted).is_empty())
 }
 
-/// The texts between quotes, and the names in `V(name)` and `I(name)`. In
-/// `W='1x'` the text has the key W.
+/// The texts between quotes, and the names in probes such as `V(name)` and
+/// `VDB(name)`. In `W='1x'` the text has the key W.
 pub(super) fn quoted_parts(message: &str) -> Vec<(Option<&str>, &str)> {
     let mut parts = Vec::new();
     let mut rest = message;
     while let Some(at) = rest.find(['\'', '(']) {
         let (before, tail) = (&rest[..at], &rest[at + 1..]);
         if rest[at..].starts_with('(') {
-            let is_probe = before
-                .strip_suffix(['V', 'I'])
-                .is_some_and(|before| before.ends_with(' '));
+            let function = before.rsplit(char::is_whitespace).next();
+            let is_probe = function.and_then(Projection::parse).is_some();
             let name = tail.split_once(')').map(|(name, _)| name);
             parts.extend(name.filter(|_| is_probe).map(|name| (None, name)));
             rest = tail;

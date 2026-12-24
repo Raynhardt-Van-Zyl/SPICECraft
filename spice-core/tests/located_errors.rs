@@ -1,6 +1,7 @@
 //! Every import error names the source, the line and the wrong field.
 use spice_core::{
     engine::{AnalysisRequest, SimulationSession},
+    export::{write_ac_probe_csv, write_transient_probe_csv},
     parser::IncludeSources,
     SpicError,
 };
@@ -133,11 +134,254 @@ fn the_wrong_field_is_named_with_its_line() {
             ".STEP increment must be a finite, representable decimal literal with at most 1024 \
              bytes, got '1,0'",
         ),
+        // Node and value are spelled alike, but only the value is wrong.
+        (
+            "R1 foo 0\n+ foo",
+            5,
+            "invalid passive value 'foo' for 'R1': unknown global parameter 'FOO'",
+        ),
+        (".ic V(a)=1\n.ic V(q)=2", 5, "unknown .IC node 'q'"),
+        (
+            "R1 a 0\n+ '1/0'",
+            5,
+            "invalid passive value ''1/0'' for 'R1': constant expression has no finite value",
+        ),
+        // A comment line is no card of the definition.
+        (
+            "X1 a s\n.subckt s p\n; note\nR1 p 0 1\nR2 p 0 foo\n.ends",
+            8,
+            ".SUBCKT s: component 'X1.R2': Parse error: invalid passive value 'foo' for 'R2': \
+             unknown global parameter 'FOO'",
+        ),
+        // No call uses this definition.
+        (
+            ".subckt s p\nR2 p 0 1\nR1 (p 0 1\n.ends",
+            6,
+            ".SUBCKT s: invalid field '(p' on 'R1', write nodes as 'a b', '(a b)' or 'a,b' and \
+             then a space",
+        ),
+        (
+            "X1 a s\n.subckt s p\nR1 p 0 1\nB1 q 0 V=1+\n+ V(zz)\n.ends",
+            8,
+            ".SUBCKT s: behavioral source 'X1.B1': voltage reference V(X1.zz) names an unknown \
+             node",
+        ),
+        // Several parameters of one model are wrong.
+        (
+            "D1 a 0 Dx\n.model Dx D(RS=-1 N=2\n+ IS=-1)",
+            6,
+            "invalid diode parameters in model 'Dx' for 'D1', check IS=-1 and RS=-1",
+        ),
+        (
+            "Q1 a a 0 Qx\n.model Qx NPN(BF=-1\n+ CJE=-1)",
+            6,
+            "BJT CJE must be finite and nonnegative in model 'QX', check BF=-1 and CJE=-1",
+        ),
+        // A node of the instance X1 has the same name.
+        (
+            "X1 a s\n.subckt s p\nR1 p b 1\nR2 b 0 1\n.ends\nR1 a\n+ X1.b 1k",
+            10,
+            "subcircuit node name 'X1.b' collides with a top-level node",
+        ),
+        (
+            "E1 c 0 a\n+ x1.B 2\nR1 c 0 1\nX1 a s\n.subckt s p\nR1 p b 1\nR2 b 0 1\n.ends",
+            5,
+            "subcircuit node name 'x1.B' collides with a top-level node",
+        ),
+        (
+            "X1 a s\nX2\n+ X1.b s\n.subckt s p\nR1 p b 1\nR2 b 0 1\n.ends",
+            6,
+            "subcircuit node name 'X1.b' collides with a top-level node",
+        ),
+        (
+            ".step temp 50\n+ -300 -50",
+            5,
+            ".STEP TEMP '-300' must be finite and above absolute zero",
+        ),
+        (
+            ".step temp list 50\n+ -300",
+            5,
+            ".STEP TEMP '-300' must be finite and above absolute zero",
+        ),
     ] {
         for message in refused(&format!("{base}{cards}\n.end\n")) {
             assert_eq!(message, format!("{DECK}:{line}: {detail}"), "{cards}");
         }
     }
+}
+
+/// The two modes have different texts for these.
+#[test]
+fn the_second_of_two_equal_names_is_reported() {
+    let base = "* t\nV1 a 0 1\nR9 a 0 1k\n";
+    for (cards, line, name) in [
+        (
+            "X1 a s r=1\n+ r=1\n.subckt s p r=1\nR1 p 0 {r}\n.ends",
+            5,
+            "'r' is set twice",
+        ),
+        // The local model makes the import read the parameters early.
+        (
+            "X1 a s\n.subckt s p\n.param q=1\n+ q=2\nD1 p 0 Dx\n.model Dx D(N=1)\n.ends",
+            7,
+            "is declared twice",
+        ),
+        (
+            "X1 a s\n.subckt s p\nR1 p 0 1\n.ends\n.subckt s p\nR1 p 0 1\n.ends",
+            8,
+            "'s'",
+        ),
+        ("D1 a 0 Dx\n.model Dx D(N=1)\n.model Dx D(IS=-1)", 6, "'Dx'"),
+    ] {
+        for message in refused(&format!("{base}{cards}\n.end\n")) {
+            assert!(
+                message.starts_with(&format!("{DECK}:{line}: ")) && message.contains(name),
+                "{message}\n{cards}"
+            );
+        }
+    }
+
+    // Strict import refuses the missing model before.
+    let short = format!("{base}D1 a 0\n");
+    assert_eq!(
+        message(failure(&short, false).unwrap()),
+        "bench.cir:4: 'D1' expects at least 4 fields, got 3"
+    );
+}
+
+/// Some fields are only wrong for the result of a run.
+#[test]
+fn a_report_or_analysis_that_fails_names_its_card() {
+    let base = "* t\nV1 a 0 SIN(0 1 1k) AC 1\nR9 a b 1k\nC9 b 0 1n\n";
+    for (cards, line, detail) in [
+        (".tran 10u 2m\n.four 1k V(q)", 6, "'q'"),
+        (
+            ".tran 10u 100u\n.four 1k V(b)",
+            6,
+            "Fourier analysis requires at least one complete fundamental cycle in '.four 1k V(b)'",
+        ),
+        (
+            ".tran 10u 2m\n.meas tran x max V(b)\n.meas tran y max V(b)\n+ from=1 to=2",
+            8,
+            "FROM=1 and TO=2 must define an increasing interval within the recorded interval [0, \
+             0.002] in '.meas tran y max V(b) from=1 to=2'",
+        ),
+        (
+            ".tran 10u 2m\n.meas tran x max V(b)\n.meas tran x min V(b)",
+            7,
+            "duplicate .MEAS name 'x'",
+        ),
+        (
+            ".tran 10u 2m\n.meas tran x max V(b)\n.meas tran x max V(b)",
+            7,
+            "duplicate .MEAS name 'x'",
+        ),
+        (
+            ".tran 10u 2m\n.meas tran x max V(b)\n.meas ac y max V(b)",
+            7,
+            ".MEAS 'y' does not match the selected analysis",
+        ),
+        (
+            ".ac dec 1 1 10\n.meas ac x when\n+ VDB(b)=-9",
+            7,
+            "WHEN VDB(b)=-9 CROSS=1 not found in the recorded interval",
+        ),
+        (
+            ".ac dec 1 1 10\n.meas ac x max VDB(b)\n.meas ac y max\n+ VDB(q)",
+            8,
+            "'q'",
+        ),
+        // The run has no better name for the fault than its own card.
+        (
+            ".dc temp 0 -300 -300",
+            5,
+            "temperature must be finite and above absolute zero (-273.15 °C) in '.dc temp 0 \
+             -300 -300'",
+        ),
+        (
+            ".tran 1u 1k",
+            5,
+            "transient sine V1 cannot be resolved within the 100000 step limit. Shorten the run, \
+             or raise the limit with --tran-max-steps (in Rust with \
+             SimulationSession::set_transient_max_steps)",
+        ),
+        // The device has the wrong value, not the analysis that found it.
+        (
+            ".tran 10u 2m uic\nC1 a 0 1n\n+ IC=3",
+            6,
+            "inconsistent .TRAN UIC voltage for 'C1': expected 3 V, got 0 V",
+        ),
+    ] {
+        for message in refused(&format!("{base}{cards}\n.end\n")) {
+            assert_eq!(message, format!("{DECK}:{line}: {detail}"), "{cards}");
+        }
+    }
+
+    // The default mode has its own model for a missing one, but cannot sweep it.
+    let deck = "V1 a 0 1\nR1 a 0 {r}\nD1 a 0\n+ DY\n.param r=1\n.step param r 1 2 1\n";
+    assert_eq!(
+        message(failure(deck, false).unwrap()),
+        "bench.cir:4: parameter sweep requires a declared .MODEL for 'DY'"
+    );
+    // The parameter is at fault, not the device or the other card with its name.
+    for (cards, line, detail) in [
+        (
+            ".param q={1/r1}\n.step param r1 1 -1 -1",
+            4,
+            "parameter sweep .PARAM 'Q' has no finite result at R1=0",
+        ),
+        (
+            ".param\n.step param r1 1 2 1",
+            4,
+            "parameter sweep requires a value in each .PARAM declaration in '.param'",
+        ),
+    ] {
+        for message in refused(&format!("V1 a 0 1\n.param r1=1\nR1 a 0 {{r1}}\n{cards}\n")) {
+            assert_eq!(message, format!("{DECK}:{line}: {detail}"));
+        }
+    }
+    // The model card is at fault, not the device that uses it.
+    let deck = "V1 a 0 1\nD1 a 0 Dx\n.model Dx D(IS=1p\n+ N={1/r})\n.param r=1\n\
+                .step param r 1 -1 -1\n";
+    for message in refused(deck) {
+        assert_eq!(
+            message,
+            "bench.cir:4: parameter sweep .MODEL 'Dx' parameter 'N' has no finite result"
+        );
+    }
+}
+
+/// The writers with probes run the analysis card on their own.
+#[test]
+fn a_probe_writer_names_the_card_but_not_for_a_wrong_probe() {
+    let failed = |cards: &str, probe: &str| {
+        let deck = format!("V1 a 0 1\nC1 a 0 1n\n+ IC=3\n{cards}\n");
+        let session = SimulationSession::from_netlist_strict(&deck, DECK).unwrap();
+        let mut output = Vec::new();
+        let result = match cards.starts_with(".ac") {
+            true => write_ac_probe_csv(&mut output, &session, &[probe]),
+            false => write_transient_probe_csv(&mut output, &session, &[probe]),
+        };
+        result.unwrap_err().to_string()
+    };
+    assert_eq!(
+        failed(".tran 1u 1m uic", "V(a)"),
+        "Analysis error: bench.cir:2: inconsistent .TRAN UIC voltage for 'C1': expected 3 V, got 1 V"
+    );
+    // Without an AC source the node is at 0 V. The probe is not in the deck.
+    assert_eq!(
+        failed(".ac dec 1 1 10", "VDB(a)"),
+        "Analysis error: zero voltage has no finite dB level or defined phase at AC sample 0"
+    );
+}
+
+#[test]
+fn a_deck_without_devices_is_named() {
+    for message in refused("* t\n.op\n.end\n") {
+        assert_eq!(message, "bench.cir: netlist contains no components");
+    }
+    let error = SimulationSession::from_netlist("* t\n.op\n").err().unwrap();
+    assert_eq!(message(error), "netlist contains no components");
 }
 
 #[test]
@@ -249,6 +493,17 @@ fn an_included_card_names_its_source_and_every_caller() {
             "lib/cell.inc:2: invalid .PARAM y='z': unknown global parameter 'Z' \
              (included from lib/top.inc:3, bench.cir:3)",
         ),
+        (
+            ".subckt cell p\nR1 p b 1k\nR2 b 0 1k\n.ends\nR1 a\n+ X1.b 1k\n",
+            "lib/cell.inc:6: subcircuit node name 'X1.b' collides with a top-level node \
+             (included from lib/top.inc:3, bench.cir:3)",
+        ),
+        // ANALYSES.md shows this text.
+        (
+            ".subckt cell p\n\n\nI1 p 0 EXP(0 1)\n.ends\n",
+            "lib/cell.inc:4: .SUBCKT cell: subcircuit element 'X1.I1': Parse error: unsupported \
+             waveform 'EXP', use SIN, PULSE or PWL (included from lib/top.inc:3, bench.cir:3)",
+        ),
     ] {
         let deck = "V1 a 0 1\nX1 a cell\n.include lib/top.inc\n.op\n";
         let actual = refused(deck, &[library, ("lib/cell.inc", cell)]);
@@ -281,6 +536,37 @@ fn a_deck_without_a_name_gives_the_line() {
     );
 }
 
+/// Forms that no deck of DIALECT.md combines: a private node of a call beside
+/// devices of the deck, and reports that depend on the result.
+const MORE_DECKS: [&str; 3] = [
+    "V1 a 0 1
+R1 a c 1k
+E1 e 0 c 0 2
+R2 e 0 1k
+X1 c s r=1k
+.subckt s p r=1
+R1 p b {r}
+R2 b 0 1k
+.ends
+.tran 1m 2m
+.meas tran x max V(c) from=1m to=2m
+.meas tran y find V(c) at=1m
+",
+    "V1 a 0 SIN(0 1 1k) AC 1
+R1 a c 1k
+C1 c 0 1u
+.ac dec 5 10 1k
+.meas ac x when VDB(c)=-3
+.meas ac y max VM(c) from=10 to=1k
+",
+    "V1 a 0 1
+R1 a c 1k TC=0.001
+D1 c 0 Dx
+.model Dx D(IS=1p N=1)
+.step temp -20 50 10
+",
+];
+
 /// Damage each field of each card in the decks that DIALECT.md runs.
 #[test]
 fn every_damaged_field_of_the_dialect_decks_has_a_file_and_a_line() {
@@ -291,11 +577,14 @@ fn every_damaged_field_of_the_dialect_decks_has_a_file_and_a_line() {
         .filter(|path| path.extension().is_some_and(|end| end == "cir"))
         .collect();
     decks.sort();
+    let decks = decks
+        .iter()
+        .map(|path| (false, fs::read_to_string(path).unwrap()))
+        .chain(MORE_DECKS.map(|deck| (true, deck.to_owned())));
     let mut tried = BTreeSet::new();
     let mut located = [0, 0];
     let mut accepted = [0, 0];
-    for path in decks {
-        let text = fs::read_to_string(&path).unwrap();
+    for (is_more, text) in decks {
         let text = text.trim_start_matches('\u{feff}');
         if text.contains("* REJECT ") {
             continue;
@@ -335,10 +624,12 @@ fn every_damaged_field_of_the_dialect_decks_has_a_file_and_a_line() {
                     Some("@"),
                     Some("-1"),
                     Some("0"),
+                    Some("-300"),
+                    Some("X1.b"),
                     None,
                 ] {
                     // One card of each kind and shape is enough.
-                    let shape = (kind.clone(), field, fields.len(), new);
+                    let shape = (is_more, kind.clone(), field, fields.len(), new);
                     if old == &new.unwrap_or_default() || !tried.insert(shape) {
                         continue;
                     }
@@ -379,7 +670,7 @@ fn every_damaged_field_of_the_dialect_decks_has_a_file_and_a_line() {
                         );
                         if (first..=last).contains(&line)
                             && detail.contains(&format!("'{wrong}'"))
-                            && ["1,000", "@"].contains(&wrong)
+                            && ["1,000", "@", "-300", "X1.b"].contains(&wrong)
                         {
                             assert_eq!(line, first + field, "'{message}'\n{deck}");
                         }

@@ -66,6 +66,11 @@ impl PreparedNetlist {
         self.origin.locate_run(&self.document, error)
     }
 
+    /// Point at a directive that could not be evaluated.
+    pub(crate) fn locate_directive(&self, text: &str, error: SpicError) -> SpicError {
+        self.origin.locate_directive(text, error)
+    }
+
     pub(crate) fn assemble(&self) -> Result<AssemblyResult> {
         assemble_checked(&self.document).map_err(|fault| self.locate(fault))
     }

@@ -21,6 +21,14 @@ fn inferred_request(session: &SimulationSession) -> io::Result<AnalysisRequest> 
     Ok(AnalysisRequest::infer_from_specs(session.analyses()))
 }
 
+/// Point at the card behind a failed run. A probe has no card.
+fn visit_error(session: &SimulationSession, error: SpicError, is_probe: bool) -> io::Error {
+    io::Error::other(match is_probe {
+        true => error,
+        false => session.locate(error),
+    })
+}
+
 /// Stream selected measurements from a session with exactly one AC sweep.
 ///
 /// Supply one or more voltage or branch-current expressions in output order,
@@ -35,13 +43,14 @@ pub fn write_ac_probe_csv(
 ) -> io::Result<()> {
     let request = inferred_request(session)?;
     let mut rows = ProbeRows::new(session, expressions, Mode::Ac)?;
+    let mut is_probe = false;
     let _ = session
         .visit_ac(request, |point| {
-            rows.write(writer, point.frequency, |probe, index| {
-                probe.read_ac(&point, index)
-            })
+            let read = |probe: &SampleProbe<'_>, index| probe.read_ac(&point, index);
+            rows.write(writer, point.frequency, read)
+                .inspect_err(|_| is_probe = true)
         })
-        .map_err(io::Error::other)?;
+        .map_err(|error| visit_error(session, error, is_probe))?;
     rows.finish(writer)
 }
 
@@ -76,13 +85,14 @@ pub fn write_transient_probe_csv_with_counts(
     *counts = TransientStepCounts::default();
     let request = inferred_request(session)?;
     let mut rows = ProbeRows::new(session, expressions, Mode::Transient)?;
+    let mut is_probe = false;
     let _ = session
         .visit_transient_with_counts(request, counts, |point| {
-            rows.write(writer, point.time, |probe, index| {
-                probe.read_transient(point, index)
-            })
+            let read = |probe: &SampleProbe<'_>, index| probe.read_transient(point, index);
+            rows.write(writer, point.time, read)
+                .inspect_err(|_| is_probe = true)
         })
-        .map_err(io::Error::other)?;
+        .map_err(|error| visit_error(session, error, is_probe))?;
     rows.finish(writer)
 }
 
@@ -132,7 +142,7 @@ pub fn write_transient_csv_with_counts(
             index += 1;
             Ok(ControlFlow::Continue(()))
         })
-        .map_err(io::Error::other)?;
+        .map_err(|error| visit_error(session, error, false))?;
     output?;
     writer.flush()
 }
