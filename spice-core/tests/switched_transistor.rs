@@ -207,24 +207,18 @@ fn the_saved_window_can_start_and_end_beside_an_edge() {
 fn a_pulse_without_a_solution_is_not_skipped() {
     // The closed switch pulls its own control voltage below the threshold, so the circuit has no
     // solution near the top of the pulse.
-    for (model, pulse, run, message) in [
-        ("", ".1n .1n .2n", "1u 20u", "Convergence failed"),
-        ("", "1p 1p 1p", "5n 1u", "Convergence failed"),
-        (
-            "VH=.5",
-            "1n 1n 0",
-            "1u 20u",
-            "do not settle in a consistent state",
-        ),
-        (
-            "VH=.5",
-            "200n 100n 100n",
-            "5n 1u",
-            "do not settle in a consistent state",
-        ),
+    let failed = "Convergence failed";
+    let unsettled = "do not settle in a consistent state";
+    for (model, peak, pulse, run, message) in [
+        ("", 4.0, ".1n .1n .2n", "1u 20u", failed),
+        ("", 4.0, "1p 1p 1p", "5n 1u", failed),
+        ("VH=.5", 4.0, "1n 1n 0", "1u 20u", unsettled),
+        ("VH=.5", 4.0, "200n 100n 100n", "5n 1u", unsettled),
+        // Without a solution for only 0.04 ps.
+        ("VH=.5", 2.503, ".1n .1n 0", "5n 1u", unsettled),
     ] {
         let deck = format!(
-            "V1 r 0 PULSE(0 4 500n {pulse} 1)\nR1 r a 1k\nS1 a 0 a 0 SM\nC1 r 0 1p\n\
+            "V1 r 0 PULSE(0 {peak} 500n {pulse} 1)\nR1 r a 1k\nS1 a 0 a 0 SM\nC1 r 0 1p\n\
              .model SM SW(VT=2 RON=1 ROFF=1meg {model})\n.tran {run}\n"
         );
         let mut session = SimulationSession::from_netlist(&deck).unwrap();
