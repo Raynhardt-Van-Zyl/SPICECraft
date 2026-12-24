@@ -270,6 +270,34 @@ impl<'a> TrialPoints<'a> {
         })
     }
 
+    /// Move the trial points of `state` to one more solution, without a record
+    /// of it. Tell whether all reached it, or `None` if a source has no value.
+    pub(crate) fn follow_ahead(
+        &self,
+        solution: &DVector<f64>,
+        state: &mut ElementState,
+    ) -> Option<bool> {
+        let Some(names) = &self.names else {
+            return Some(true);
+        };
+        let largest = solution.amax();
+        let mut reached = true;
+        for source in &self.sources {
+            let old = trial_point(&source.model, names, source.id, state);
+            let solved = source.read(solution);
+            let before = source.model.at(&old).ok()?;
+            let after = source.model.at(&solved).ok()?;
+            // See `follow`.
+            if before.conditions != after.conditions && rounded(&old, &solved, largest) {
+                continue;
+            }
+            let next = source.limit((&old, &before), &solved);
+            reached &= next == solved;
+            state.behavioral_points.insert(source.id, next);
+        }
+        Some(reached)
+    }
+
     /// The source that has no value at the solution to which the run settles.
     pub(crate) fn dead_end(&self) -> Option<SpicError> {
         self.sources
