@@ -1843,8 +1843,10 @@ its exact derivatives. The [DC tests](spice-core/tests/integration_nonlinear_sou
 | `&& \|\| !` | 1 or 0. `&&` applies before `\|\|`, and `!` before a comparison |
 | `c ? x : y`, `if(c,x,y)` | Only the selected branch is evaluated, so it can guard a quotient |
 
-These forms work in B sources only. A `.PARAM` or a value in braces on another card refuses
-conditions, `sgn` and `limit`. Some functions differ between the modes of ngspice 44.2:
+Arithmetic, `if(c,x,y)`, `min`, `max` and the functions in the second and third rows also work in
+`.PARAM` and in braces on other cards. Comparisons, `&&`, `||`, `!`, `c ? x : y`, `sgn` and
+`limit` work in B sources only and are refused there. Some functions differ between the modes of
+ngspice 44.2:
 
 - `if()` exists only in its PSPICE mode (`set ngbehavior=psa`). `limit()` gives 0 without a message
   in its default mode. SPICECraft uses the PSPICE meaning of both. For a deck that must run in
@@ -1870,7 +1872,14 @@ none and ends in a convergence error. With several solutions the result depends 
 another simulator may find another one. Each point of a `.DC` sweep starts these sources from
 zero and not from the point before. A sweep of a comparator with hysteresis can therefore report
 the unstable solution between its two states. A slow transient ramp with a capacitor at the output
-follows the states.
+follows the states, but the minimum step must be shorter than the time in which the output leaves
+a state. The default minimum is `TSTEP / 1000`. If a run stops with an error at such a jump, lower
+the minimum with `--tran-min-step`. With a ramp of 6 V/ms and `TSTEP` = 10 µs,
+`V=limit(100*(V(a)+0.4*V(o)),-5,5)` behind 1 kΩ and 100 pF needs less than the default of 10 ns.
+With `--tran-min-step 1e-14` its output changes near `V(a)` = 1.95 V and −1.95 V.
+
+A source whose loop gain is exactly 1 when all voltages are zero, such as
+`V=tanh(V(o)+V(a))` at its own output `o`, stops with `Singular matrix`, although it has a solution.
 
 In a transient run with a capacitor or an inductor, the solver finds the time of each jump of a
 condition or of `sgn`, as it does for [switches](#switch-hysteresis), and restarts the integration
