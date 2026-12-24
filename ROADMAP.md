@@ -42,7 +42,9 @@ Correct results and clear errors come first, then features, then speed.
 | [v1.0](#v10--qualified-simulation-platform) | [Qualified simulation platform](https://github.com/Raynhardt-Van-Zyl/SPICECraft/milestone/7) | Move a named workflow from ngspice with published evidence | [#42](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/42) |
 | [Later](#later--parallel-hardware-and-parked-ideas) | [Parallel hardware and parked ideas](https://github.com/Raynhardt-Van-Zyl/SPICECraft/milestone/18) | Nothing is promised here | [#40](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/40) |
 
-The first link goes to the exit checks below, the second to the open issues. v0.2 brings
+The first link goes to the exit checks below, the second to the open issues. `main` holds the
+earliest open version. Each later one has its own branch, such as `version/v0.3`, see
+[Choose the branch](CONTRIBUTING.md#choose-the-branch). v0.2 brings
 the first 20 external decks. Their results can change the order of v0.3 to v0.7.
 
 ## Starting point
@@ -56,8 +58,6 @@ has been migrated yet.
 
 A full review on 23 December 2026 found these limits on `main`:
 
-- The default mode ignores some cards and fields without a message. See
-  [v0.0.2](#v002--strict-import-and-multicore-baseline).
 - The transient step control has no local error estimate for each storage
   element. Small signals need an explicit maximum step.
 - After a source ramp, a capacitor current or an inductor voltage can alternate
@@ -65,7 +65,7 @@ A full review on 23 December 2026 found these limits on `main`:
   [v0.0.3](#v003--correct-waveforms-and-statistics).
 - Strict import refuses many vendor model cards, for example bipolar RB, RC and
   RE, MOSFET LEVEL above 1 and VDMOS. The default mode ignores some of these
-  fields without a message.
+  fields and prints a warning.
 - Behavioral sources must be linear in the circuit voltages and currents.
 - Newton iterations in DC and nonlinear transient analysis repeat the symbolic
   factorization.
@@ -174,7 +174,7 @@ or an error that names the card. The default mode says what it ignored.
 This release also ships all other work on `main` since v0.0.1. The closed milestones
 named "Before v0.0.2" hold most of the issues behind it.
 
-**Still open.** The default mode must report every card and field that it ignores. The release also needs
+**Still open.** The release needs
 [corrected pages](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/144), a change
 log, a list of supported devices and a list of known differences from ngspice 44.2.
 

@@ -17,6 +17,8 @@ mod polynomial;
 mod sens_outputs;
 #[path = "ngspice_reference/several_analyses.rs"]
 mod several_analyses;
+#[path = "ngspice_reference/source_corners.rs"]
+mod source_corners;
 #[path = "ngspice_reference/subcircuit_parameters.rs"]
 mod subcircuit_parameters;
 #[path = "ngspice_reference/switches.rs"]
@@ -536,6 +538,15 @@ fn compare_measures<const N: usize>(
     kind: AnalysisKind,
     queries: [&str; N],
 ) -> [f64; N] {
+    compare_measures_within(deck, kind, queries, 2e-6)
+}
+
+fn compare_measures_within<const N: usize>(
+    deck: &str,
+    kind: AnalysisKind,
+    queries: [&str; N],
+    limit: f64,
+) -> [f64; N] {
     let actual = measure_sweep(deck, kind, queries);
     // Control commands retain named scalar vectors for inspection. In AC
     // ngspice uses VM for the magnitude that SPICECraft also accepts as V.
@@ -551,7 +562,7 @@ fn compare_measures<const N: usize>(
     let probes: [String; N] = std::array::from_fn(|i| format!("m{i}"));
     let reference = ngspice(deck, &commands, probes);
     for (i, query) in queries.iter().enumerate() {
-        compare(query, actual[i], reference[i], 0., 2e-6);
+        compare(query, actual[i], reference[i], 0., limit);
     }
     actual
 }

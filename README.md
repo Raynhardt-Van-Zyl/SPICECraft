@@ -28,7 +28,10 @@ printf 'V1 in 0 9\nR1 in out 1k\nR2 out 0 2k\n.OP\n' | cargo run --locked --quie
 
 The divider gives approximately 9 V at `in` and 6 V at `out`. The command writes a
 header and numeric rows to standard output. Errors go to standard error with a
-nonzero exit status. Run `cargo build --locked --release --bin spicecraft` to build
+nonzero exit status. Without `--strict`, the command also prints a line that starts with
+`spicecraft: warning:` for each card, field or option that it ignores or guesses, and
+still runs. [`netlist_warnings`](spice-core/tests/netlist_warnings.rs) returns the same
+list in Rust. Run `cargo build --locked --release --bin spicecraft` to build
 `target/release/spicecraft` for repeated use.
 
 The command runs the analyses of the deck. It supports `.OP`
@@ -462,6 +465,7 @@ reads as 5 Ω between `in` and `series`.
 - The default mode guesses. It takes an unknown word or a missing or impossible value as
   a title. A diode, transistor or switch is also a title if its name has no number, none
   of its nodes is ground and its model is neither declared nor a type name such as `NPN`.
+  It warns about such a title only if a number follows a letter in the first word.
   `Resistor in series 5` adds a resistor. A line with too few words is a title too, even
   if it names a model or ground. After its name, a diode needs two nodes and a model, a
   BJT three nodes and a model, a MOSFET four nodes and a model, a JFET three nodes and a

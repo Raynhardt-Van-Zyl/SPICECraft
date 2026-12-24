@@ -232,9 +232,11 @@ fn sparse_switches_keep_their_nonlinear_iterations() {
         // iterations at each control edge, with its own Newton matrices.
         assert_eq!(symbolic, numeric);
         assert!(numeric > 5);
-        assert_eq!(trace.time_points, [0., 1., 2., 3., 4., 5.]);
-        for (i, volts) in trace.voltages.iter().enumerate().skip(1) {
-            let resistance = if (2..4).contains(&i) { 1. } else { 1e6 };
+        // Each ideal edge has a sample just before it.
+        let times = [0., 1., 1.999999, 2., 3., 3.999999, 4., 5.];
+        assert_eq!(trace.time_points, times);
+        for (time, volts) in times.iter().zip(&trace.voltages).skip(1) {
+            let resistance = if (2. ..4.).contains(time) { 1. } else { 1e6 };
             assert!((volts[out] - 5000. / (1000. + resistance)).abs() < 1e-8);
         }
     }

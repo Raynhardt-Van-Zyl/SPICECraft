@@ -89,9 +89,13 @@ fn voltage_and_current_switches_change_at_the_control_edge() {
         let mut analysis = TransientAnalysis::new(2.0, 1.0);
         analysis.timestep_controller.min_timestep = 1.0;
         let trace = analysis.run(&circuit).unwrap();
-        assert_eq!(trace.time_points, [0.0, 1.0, 2.0]);
-        assert!((trace.voltages[1][out] - 5.0 * 1000.0 / 1001.0).abs() < 1e-8);
-        assert!((trace.voltages[2][out] - 5.0 * 1000.0 / 1_001_000.0).abs() < 1e-8);
+        // Each edge has a sample just before it, with the switch still in
+        // its former state.
+        assert_eq!(trace.time_points, [0.0, 0.999999, 1.0, 1.999999, 2.0]);
+        let (closed, open) = (5.0 * 1000.0 / 1001.0, 5.0 * 1000.0 / 1_001_000.0);
+        for (volts, exact) in trace.voltages[1..].iter().zip([open, closed, closed, open]) {
+            assert!((volts[out] - exact).abs() < 1e-8, "{} {exact}", volts[out]);
+        }
     }
 }
 
