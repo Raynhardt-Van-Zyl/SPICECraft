@@ -212,12 +212,15 @@ fn compare(decks: &[String; 2]) {
                 let turn = (value - expected).rem_euclid(360.);
                 assert!(turn.min(360. - turn) < 1e-4, "{name} in {}", decks[0]);
             } else {
+                // Rounding of the bias in its last digit moves these zeros by up to
+                // 13 ppm, with either form. It differs between platforms.
+                let relative = if row[0] == "zero" { 5e-5 } else { 1e-6 };
                 close(
                     &format!("{name} in {}", decks[0]),
                     value,
                     expected,
                     2e-7,
-                    1e-6,
+                    relative,
                 );
             }
         }
