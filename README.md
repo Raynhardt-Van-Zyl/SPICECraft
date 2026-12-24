@@ -106,7 +106,7 @@ braces.
 | `B` | `B1 p n V=expression` or `I=expression` |
 
 - One `V` or `I` card can have a DC value, an `AC` clause, a `DISTOF1` clause and one waveform.
-- `POLY` sources must be [linear](ANALYSES.md#parser-and-rust-api-notes).
+- `POLY` sources must be [linear](ANALYSES.md#polyn-sources).
 - An expression of a `B` source can use `V(a)`, `V(a,b)`, `I(source)`, `TIME` and
   parameters in [nonlinear functions and conditions](ANALYSES.md#behavioral-sources), as in
   `V(a)>1 ? V(a)^2 : 0`. These include `sin`, `cos`, `tan`, `atan`, `sinh`, `cosh`, `tanh`,
@@ -512,7 +512,7 @@ Ib 0 base PWL(0 {drive} 100n {drive}
 Real DC matrix solves check the residual of each stamped equation. If factorization produces
 a finite solution that fails this check, the kernel can retry with exact power-of-two row
 scaling. A solution must pass against the original equations, apart from
-[rounding noise](ANALYSES.md#ac-and-noise). A large residual identifies the failing
+[rounding noise](ANALYSES.md#residual-checks). A large residual identifies the failing
 equation in the solver error.
 
 ## Node names
@@ -558,7 +558,7 @@ sample of `V(in)`. In AC analysis, a time-independent expression contributes its
 the complex equations. The DC offset affects bias only. A gain that changes with
 `TIME` has no stationary AC response and raises an error.
 
-E, F, G and H sources also accept the [linear `POLY(n)` form](ANALYSES.md) found in
+E, F, G and H sources also accept the [linear `POLY(n)` form](ANALYSES.md#polyn-sources) found in
 many operational amplifier macromodels.
 
 For long transients, Rust clients can [visit accepted samples](ANALYSES.md#incremental-transient-results)
