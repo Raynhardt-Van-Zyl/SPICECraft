@@ -800,8 +800,8 @@ their rounding through `RE` keeps the node voltages from settling. Very sharp so
 switch. A resistor outside the emitter has the same effect.
 
 An operating point or the start of a transient run can stop with `Convergence failed`
-if a MOSFET near its threshold is in the same circuit as such a transistor. Resistors
-outside the transistor have the same effect.
+if a MOSFET near its threshold, or a node that only leakage currents hold, is in the
+same circuit as such a transistor. Resistors outside the transistor have the same effect.
 
 In a circuit from a netlist, a transistor with such a resistance is not a `BJT`
 element for `downcast_ref::<BJT>()`.

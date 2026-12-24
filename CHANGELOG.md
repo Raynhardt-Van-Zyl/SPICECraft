@@ -6,7 +6,7 @@ These changes come after those of the [next section](#v003-not-released).
 
 ### Changed results
 
-- `RB`, `RC` and `RE` of a bipolar transistor have an effect. Before, the default mode ignored them and strict mode refused them. A collector had 0.023 V, now 2.117 V. With `RE`, a transient run can rarely stop with an error where it finished before. With a MOSFET near its threshold in the same circuit, an operating point or the start of a transient run can stop with "Convergence failed", as with resistors outside the model. ([#164](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/164))
+- `RB`, `RC` and `RE` of a bipolar transistor have an effect. Before, the default mode ignored them and strict mode refused them. A collector had 0.023 V, now 2.117 V. With `RE`, a transient run can rarely stop with an error where it finished before. With a MOSFET near its threshold or a node that only leakage currents hold in the same circuit, an operating point or the start of a transient run can stop with "Convergence failed", as with resistors outside the model. ([#164](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/164))
 
 ## v0.0.3, not released
 
