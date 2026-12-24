@@ -1,6 +1,7 @@
 //! Several analyses of one deck on the command line. Each table must equal
 //! the output for a deck with only that analysis, byte for byte.
 use std::{
+    fs::File,
     io::Write,
     process::{Command, Output, Stdio},
 };
@@ -85,6 +86,16 @@ fn probes_and_step_counts_apply_to_the_analyses_of_their_type() {
         assert_eq!(text(output.stdout), joined(4, &tables));
     }
 
+    // The windings start with a mode of 0.1 µs, so a lower minimum step adds rows.
+    let windings = "* Windings\nV1 in 0 1\nR1 in p 1k\nL1 p 0 1m\nR2 s 0 1k\nL2 s 0 1m\n\
+                    K1 L1 L2 .9999\n.tran 20n 2u uic\n";
+    let args = ["--tran-min-step", "1e-13"];
+    let transient = text(cli(&args, windings).stdout);
+    assert!(transient.lines().count() > text(cli(&[], windings).stdout).lines().count());
+    let output = text(cli(&args, &format!("{windings}.op\n")).stdout);
+    let expected = format!("# analysis 1 of 2 (.TRAN)\n{transient}\n# analysis 2 of 2 (.OP)\n");
+    assert!(output.starts_with(&expected), "{output}");
+
     // Two transients have one line of counts each.
     let cards = [".tran 20n 1u", ".op", ".tran 10n 1u"];
     let args = ["--tran-stats", "--tran-probe", "V(out)"];
@@ -106,15 +117,14 @@ fn probes_and_step_counts_apply_to_the_analyses_of_their_type() {
 
 #[test]
 fn a_failed_analysis_is_named_and_the_later_ones_still_run() {
-    let failing = ".tf V(missing) V1";
-    let alone = cli(&[], &format!("{CIRCUIT}{failing}\n"));
+    let alone = cli(&[], &format!("{CIRCUIT}{FAILING}\n"));
     assert_eq!(alone.status.code(), Some(1));
     let reason = text(alone.stderr);
     let reason = reason.strip_prefix("spicecraft: ").unwrap();
     // The first table has no empty line before it, wherever it comes from.
     for position in 0..3 {
         let mut cards = vec![(".op", ".OP"), (".ac lin 2 1k 2k", ".AC")];
-        cards.insert(position, (failing, ".TF"));
+        cards.insert(position, (FAILING, ".TF"));
         let deck: Vec<_> = cards.iter().map(|(card, _)| *card).collect();
         let output = cli(&["--strict"], &format!("{CIRCUIT}{}\n", deck.join("\n")));
         assert_eq!(output.status.code(), Some(1));
@@ -128,7 +138,7 @@ fn a_failed_analysis_is_named_and_the_later_ones_still_run() {
         );
         let tables: Vec<_> = (1..)
             .zip(cards)
-            .filter(|(_, (card, _))| *card != failing)
+            .filter(|(_, (card, _))| *card != FAILING)
             .map(|(number, (card, name))| (number, name, table(&[], card)))
             .collect();
         assert_eq!(text(output.stdout), joined(3, &tables));
@@ -153,6 +163,98 @@ fn a_late_failure_keeps_complete_rows_and_a_separate_next_table() {
         "# analysis 1 of 2 (.AC)\nFrequency (Hz),V(n) (V)\n1e0,1e0\n1e1,1e0"
     );
     assert!(bias.starts_with("# analysis 2 of 2 (.OP)\nn,x\n1e0,"));
+}
+
+const FAILING: &str = ".tf V(missing) V1";
+// The first table fails at its last flush, the second one while it grows.
+const LOST_TABLES: [&str; 2] = [".op", ".ac lin 2000 1 1Meg"];
+
+/// The command reads its whole deck before it writes, so both ends are closed
+/// by then.
+fn cli_with_closed_output(deck: &str, closes_errors: bool) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spicecraft"))
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    if closes_errors {
+        drop(child.stderr.take());
+    }
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(deck.as_bytes()).unwrap();
+    drop(stdin);
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn a_reader_that_leaves_early_stops_the_deck_without_an_error() {
+    for table in LOST_TABLES {
+        let deck = format!("{CIRCUIT}{table}\n{FAILING}\n");
+        let output = cli_with_closed_output(&deck, false);
+        // The later analysis would name its failure.
+        assert_eq!(text(output.stderr), "", "{table}");
+        assert_eq!(output.status.code(), Some(0), "{table}");
+    }
+}
+
+#[test]
+fn a_reader_that_leaves_early_does_not_hide_an_earlier_failure() {
+    for table in LOST_TABLES {
+        let deck = format!("{CIRCUIT}{FAILING}\n{table}\n{FAILING}\n");
+        let output = cli_with_closed_output(&deck, false);
+        assert_eq!(output.status.code(), Some(1), "{table}");
+        let error = text(output.stderr);
+        let lines: Vec<_> = error.lines().collect();
+        assert_eq!(lines.len(), 2, "{error}");
+        assert!(lines[0].starts_with("spicecraft: analysis 1 of 3 (.TF): "));
+        assert_eq!(lines[1], "spicecraft: 1 of 3 analyses failed");
+
+        // The status is all that is left if standard error is closed too.
+        let output = cli_with_closed_output(&deck, true);
+        assert_eq!(output.status.code(), Some(1), "{table}");
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn an_output_that_cannot_be_written_is_an_error_beside_a_failed_analysis() {
+    // Every write fails, as on a full disk.
+    let refusing = || {
+        if cfg!(windows) {
+            File::open(env!("CARGO_BIN_EXE_spicecraft")).unwrap()
+        } else {
+            File::options().write(true).open("/dev/full").unwrap()
+        }
+    };
+    for table in LOST_TABLES {
+        for first in [None, Some(FAILING)] {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_spicecraft"))
+                .arg("-")
+                .stdin(Stdio::piped())
+                .stdout(refusing())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            let first_card = first.unwrap_or("*");
+            write!(stdin, "{CIRCUIT}{first_card}\n{table}\n{FAILING}\n").unwrap();
+            drop(stdin);
+            let output = child.wait_with_output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{table}");
+            let error = text(output.stderr);
+            assert!(error.contains("os error"), "{error}");
+            let failed = if first.is_some() { 1 } else { 0 };
+            assert_eq!(error.matches("(.TF)").count(), failed, "{error}");
+            assert_eq!(error.lines().count(), 1 + 2 * failed, "{error}");
+            assert_eq!(
+                error.ends_with("spicecraft: 1 of 3 analyses failed\n"),
+                first.is_some()
+            );
+        }
+    }
 }
 
 #[test]

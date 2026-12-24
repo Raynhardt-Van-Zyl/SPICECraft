@@ -37,6 +37,7 @@ A deck with several analyses gives one table for each, in the order of the
 cards. A line such as '# analysis 2 of 3 (.AC)' precedes each table and an
 empty line separates them. A failed analysis has a message on standard error
 and no complete table. The later ones still run and the exit status is 1.
+If the output cannot be written, the command stops at that table.
 
 Use --strict to reject unsupported directives, missing models and unsupported
 model parameters with source line numbers. Strict mode stops at .END. It
@@ -89,7 +90,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("spicecraft: {error}");
+            print_error(error);
             ExitCode::FAILURE
         }
     }
@@ -306,6 +307,12 @@ impl<'a> Request<'a> {
     }
 }
 
+/// Name a problem on standard error. If that is closed too, the exit status
+/// must still show the failure, so this does not panic as `eprintln!` would.
+fn print_error(problem: impl std::fmt::Display) {
+    let _ = writeln!(io::stderr(), "spicecraft: {problem}");
+}
+
 fn worker_count(arg: &OsStr) -> Option<usize> {
     let digits = arg.to_str()?;
     if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -385,6 +392,9 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
             "the command does not execute .CONTROL blocks",
         ));
     }
+    session
+        .set_sweep_workers(request.workers)
+        .map_err(io::Error::other)?;
     if request.study.is_none() {
         let analyses = session.deck_analyses().map_err(io::Error::other)?;
         if analyses.len() > 1 {
@@ -401,9 +411,6 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
             .set_transient_min_step(Some(minimum))
             .map_err(io::Error::other)?;
     }
-    session
-        .set_sweep_workers(request.workers)
-        .map_err(io::Error::other)?;
     if let Some(study) = request.study {
         if !matches!(session.analyses(), [] | [AnalysisSpec::OperatingPoint]) {
             return Err(io::Error::other(
@@ -451,7 +458,6 @@ fn simulate_all(
     }
     session
         .set_transient_min_step(request.tran_min_step)
-        .and_then(|()| session.set_sweep_workers(request.workers))
         .map_err(io::Error::other)?;
     let mut failures = 0;
     let mut has_table = false;
@@ -472,19 +478,25 @@ fn simulate_all(
                     return Ok(ControlFlow::Break(()));
                 }
                 failures += 1;
-                eprintln!("spicecraft: {analysis}: {error}");
+                print_error(format_args!("{analysis}: {error}"));
             }
             Ok(ControlFlow::Continue(()))
         })
         .map_err(io::Error::other)?;
-    output?;
-    if failures > 0 {
-        let count = analyses.len();
-        return Err(io::Error::other(format!(
-            "{failures} of {count} analyses failed"
-        )));
+    if failures == 0 {
+        return output;
     }
-    Ok(())
+    // A reader that closes the output early must not hide a failed analysis.
+    // Any other output error is a second problem.
+    if let Err(error) = output {
+        if error.kind() != io::ErrorKind::BrokenPipe {
+            print_error(error);
+        }
+    }
+    let count = analyses.len();
+    Err(io::Error::other(format!(
+        "{failures} of {count} analyses failed"
+    )))
 }
 
 /// Puts the title before the first byte of a table, so that an analysis that
