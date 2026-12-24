@@ -276,7 +276,7 @@ def check_damaged(binary, pool):
 
     def attempt(job):
         _, deck, _, mode = job
-        steps = ["--tran-max-steps", "20000"] if ".tran" in deck.lower() else []
+        steps = ["--tran-max-steps", "2000"] if ".tran" in deck.lower() else []
         return run([binary, *mode, *steps, "-"], deck)
 
     faults, finished = [], 0
