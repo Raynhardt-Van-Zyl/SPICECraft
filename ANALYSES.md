@@ -780,7 +780,8 @@ towards the 512 unknowns of `.PZ`.
   of `4kT/R` in A²/Hz between its terminals.
 - The transient step size also follows the voltages at the private nodes.
 - With `UIC`, an `.IC` voltage between two terminals sets the junction behind
-  the resistances.
+  the resistances. More than about 1 V in forward direction can stop the run, as without
+  resistances. A resistor of 10 Ω outside the base helps, `RB` does not.
 - A value below 1 µΩ counts as zero. Rounding of the node voltages would
   otherwise hide the currents.
 
@@ -791,13 +792,6 @@ differences of the junction currents and charges, and compare DC, `.TF`,
 that has three resistors outside. They also cover stamps without a saved bias
 and joined terminals. [Comparisons with ngspice](NGSPICE.md#bjt-terminal-resistances)
 cover bias, temperature, admittance, noise and switching.
-
-A transistor with `RE` can stop with `transient solve failed` when a
-threshold switch changes in the same circuit, even far away from the
-transistor. This is rare: 1 of 60 random circuits did. The first step after the
-change is then so short that the junction charges give very large currents, and
-their rounding through `RE` keeps the node voltages from settling. Very sharp source edges can do the same without a
-switch. A resistor outside the emitter has the same effect.
 
 An operating point or the start of a transient run can stop with `Convergence failed`
 if a MOSFET near its threshold, or a node that only leakage currents hold, is in the
@@ -1417,7 +1411,8 @@ and a current-driven unstable circuit.
 The dense solver supports up to 512 unknowns. It rejects transmission lines,
 BSIM3, VDMOS, nonlinear magnetic cores and time-dependent behavioral gains.
 Rank decisions and cancellation of common roots are numerical. Ill-conditioned
-or identically zero transfers may return an error.
+or identically zero transfers may return an error. In a test with 300 random amplifiers of
+one to three bipolar transistors, 89 stopped with an error, and 113 with `RB`, `RC` and `RE`.
 
 ### Single-tone distortion
 

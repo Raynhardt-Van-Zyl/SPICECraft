@@ -278,9 +278,11 @@ stands in the way.
 **Goal.** You can use common vendor cards for diodes, bipolar transistors, JFETs and small
 MOSFETs without editing them.
 
-**On `main`.** Diode breakdown, bipolar base charge with leakage and knee currents,
-constant bipolar terminal resistances, and scoped models and parameters in
-subcircuits. A TL07x amplifier macromodel and a power MOSFET macromodel [agree with ngspice](NGSPICE.md#dc-recovery).
+**On `main`.** Diode breakdown, bipolar base charge with leakage and knee currents, and
+scoped models and parameters in subcircuits. A TL07x amplifier
+macromodel and a power MOSFET macromodel [agree with ngspice](NGSPICE.md#dc-recovery).
+
+**On `version/v0.3`.** Constant bipolar terminal resistances.
 
 **Work.**
 
