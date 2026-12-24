@@ -114,7 +114,7 @@ in the default mode:
 ```text
 bench.cir:4: invalid passive value '1,000' for 'R1': expected a finite scalar or parameter expression
 bench.cir:7: .SUBCKT cell: BJT CJE must be finite and nonnegative in model 'Qx', check CJE=-1 (instance X1.Q1)
-parts/z.inc:4: .SUBCKT cell: unsupported waveform 'EXP', use SIN, PULSE or PWL (included from bench.cir:3)
+parts/z.inc:4: .SUBCKT cell: subcircuit element 'X1.I1': Parse error: unsupported waveform 'EXP', use SIN, PULSE or PWL (included from bench.cir:3)
 ```
 
 - The line is the one that contains the wrong field, also on a `+` line. If a card writes
@@ -123,19 +123,25 @@ parts/z.inc:4: .SUBCKT cell: unsupported waveform 'EXP', use SIN, PULSE or PWL (
   the values of a call matter.
 - A model that a device cannot use is reported at the `.MODEL` card if one parameter
   explains the failure. `check IS=-1` names a parameter without which the device is valid.
+  `check IS=-1 and RS=-1` names several parameters that must all change.
 - If two cards disagree, such as a call and a definition with another number of pins, the
   line is that of the card that uses the other one.
-- An analysis that runs from the cards of the deck reports a wrong source or node at its card.
+- An analysis that runs from the cards of the deck reports a wrong source, node or value at its card,
+  and a measurement that fails at its `.MEAS` card. If the message names neither a field nor a
+  device, such as a reached step limit, the line is that of the analysis card.
   A request from Rust, or a probe option of the command, has no card, so its error has no line.
+- A deck without devices has no wrong line. Its error gives only the source.
 - A failure to converge, a singular matrix and other solver errors describe the
   whole circuit and have no line.
 
 `SimulationSession::from_netlist_named` and `parser::parse_prepared_netlist_named` take the
 name of the source for the default mode. Without a name, as in `from_netlist`, an error starts with
 `line 4:`, unless its text has the line already. The kind of an error, such as
-`SpicError::Circuit`, is the same as before.
+`SpicError::Circuit`, is the same as before. `SpicError::NodeNotFound` used to hold only the name of
+the node. After a run of the cards of a deck it holds the place too, as in `line 4: 'out'`. After
+an explicit request it still holds only the name.
 [Tests](spice-core/tests/located_errors.rs) damage each field of each kind of card in the decks of the
-[dialect matrix](DIALECT.md) and check the line.
+[dialect matrix](DIALECT.md) and in a few decks with other combinations, and check the line.
 
 ### Subcircuit parameters
 
