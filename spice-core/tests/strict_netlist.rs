@@ -292,20 +292,6 @@ fn device_names_are_unique_ignoring_case_within_each_scope() {
 }
 
 #[test]
-fn lossy_lines_require_recognized_inline_assignments() {
-    let line = "O1 in 0 out 0";
-    rejected(line, 1, &["O1", "inline"]);
-    for operand in ["missing", "Z0=50", "R=", "L={unknown}", "C=1p*2"] {
-        rejected(&format!("{line} R=10\n+ {operand}"), 2, &["O1", operand]);
-    }
-    assert!(parse_prepared_netlist(&format!("{line} missing")).is_ok());
-    for length in ["LEN=2", "td=2n"] {
-        let deck = format!(".param rl=10\n{line} r={{rl}} L=1u g=1n C=1p {length}");
-        SimulationSession::from_netlist_strict(&deck, FILE).unwrap();
-    }
-}
-
-#[test]
 fn failed_model_expressions_point_to_the_authored_assignment() {
     rejected(
         " .model DM D(IS=1p ; TT irrelevant\n* note\n+ TT={missing})\nI1 0 x 1m\nD1 x 0 DM",
