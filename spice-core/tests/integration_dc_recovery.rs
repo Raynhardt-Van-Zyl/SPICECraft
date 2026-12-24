@@ -391,3 +391,23 @@ fn a_small_step_at_a_mosfet_threshold_is_no_bias() {
         }
     }
 }
+
+/// With a large gain the overdrive needs many more halvings to reach the leakage.
+#[test]
+fn a_small_step_at_the_threshold_of_a_power_mosfet_is_no_bias() {
+    const QN: &str = ".model QN NPN(IS=1f BF=100)\n";
+    for (exact, cards) in [
+        (3.955759, "Vcc cc 0 5\nVb b 0 4.17\nD0 x0 cc DX\nR0 x0 y0 1m\nQ1 x b y0 QN\nR1 x y1 1\nM2 y1 b cc cc MP\n.model MP PMOS(VTO=-2 KP=1000)\n.model DX D(IS=1n N=1.5)\n"),
+        (0.780718, "Vcc cc 0 3.3\nVb b 0 .953\nD0 cc x0 DX\nR0 x0 y0 .1\nQ1 x b y0 QN\nR1 x y1 .01\nM2 0 b y1 y1 MP W=100u L=100u\n.model MP PMOS(VTO=-1 KP=100)\n.model DX D(IS=10f)\n"),
+        (1.804063, "Vcc cc 0 3.3\nVb b 0 1.998\nD0 cc x0 DX\nR0 x0 y0 .01\nQ1 x b y0 QN\nR1 x y1 .1\nM2 0 b y1 y1 MP W=100u L=100u\n.model MP PMOS(VTO=-2 KP=200)\n.model DX D(IS=1f)\n"),
+    ] {
+        let circuit = parse_netlist(&format!("{cards}{QN}")).unwrap();
+        let trace = TransientAnalysis::new(1e-9, 1e-9)
+            .run_window_with_startup(&circuit, 0., None, TransientStartup::OperatingPoint)
+            .unwrap();
+        for nodes in &trace.voltages {
+            let x = voltage(&circuit, nodes, "x");
+            assert!((x - exact).abs() < 1e-3, "{x}\n{cards}");
+        }
+    }
+}

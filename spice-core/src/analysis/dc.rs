@@ -169,7 +169,8 @@ const CHECKED_ERROR: f64 = 5e-5;
 /// The same with the part that rounding explains, for [`Accept::Exact`].
 const WHOLE_ERROR: f64 = 1e-3;
 /// The Newton steps that must stay this close to a trial for [`Accept::Exact`].
-const STEPS_AHEAD: usize = 10;
+/// So many halvings take any overdrive of a MOSFET below its leakage.
+const STEPS_AHEAD: usize = 100;
 
 /// How one Newton run treats its trials.
 struct Iteration<'a> {
