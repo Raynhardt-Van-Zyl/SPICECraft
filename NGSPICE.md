@@ -226,8 +226,9 @@ a small signal, are in the [known wrong results](CHANGELOG.md#known-wrong-result
 
 - **Negative number raised to an odd power.** SPICECraft keeps the sign. ngspice uses the
   magnitude, also in B sources, unless its LTspice mode is on. If the base is negative and
-  the power contains a circuit quantity, SPICECraft stops with an error
-  ([rules](ANALYSES.md#behavioral-sources)). SPICECraft: −8 V. ngspice: 8 V.
+  the power contains a circuit quantity, SPICECraft stops with an error, except for the
+  constant power 1, where `x^1` is `x` ([rules](ANALYSES.md#behavioral-sources)).
+  SPICECraft: −8 V. ngspice: 8 V.
 
   ```spice
   V1 a 0 {(-2)^3}
