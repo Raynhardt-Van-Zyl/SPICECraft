@@ -300,6 +300,39 @@ D1 c 0 DM
     assert_eq!(warnings, expected, "{warnings:#?}");
 }
 
+/// The same bad field in another definition or model is another fault.
+#[test]
+fn a_field_is_named_for_each_definition_and_model() {
+    let deck = "* t
+V1 a 0 1
+X1 a c
+X2 a d
+X3 a d v=2
+.subckt c p v=1
+Q1 p p 0 QM
+.model QM NPN(RB={v})
+.ends
+.subckt d p v=1
+Q1 p p 0 QM
+Q2 p p 0 QN
+.model QM NPN(RB={v})
+.model QN NPN(RB={v})
+.ends
+";
+    let expected = [
+        ("8: .SUBCKT c: .MODEL 'QM'", "X1"),
+        ("13: .SUBCKT d: .MODEL 'QM'", "X2"),
+        ("14: .SUBCKT d: .MODEL 'QN'", "X2"),
+    ]
+    .map(|(place, call)| {
+        format!("a:{place}: unsupported NPN model parameter 'RB' (instance {call})")
+    });
+    let mut warnings = netlist_warnings(deck, "a");
+    // The order of the models of one definition is not fixed here.
+    warnings.sort_by_key(|text| expected.iter().position(|wanted| wanted == text));
+    assert_eq!(warnings, expected, "{warnings:#?}");
+}
+
 #[test]
 fn every_call_with_a_floating_ground_pin_is_named() {
     let deck = "* t
