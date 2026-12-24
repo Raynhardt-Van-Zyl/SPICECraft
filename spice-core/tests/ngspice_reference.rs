@@ -13,6 +13,8 @@ mod meas_current;
 mod mos_body;
 #[path = "ngspice_reference/polynomial.rs"]
 mod polynomial;
+#[path = "ngspice_reference/raw_files.rs"]
+mod raw_files;
 #[path = "ngspice_reference/sens_outputs.rs"]
 mod sens_outputs;
 #[path = "ngspice_reference/several_analyses.rs"]
@@ -79,6 +81,8 @@ fn ngspice_output(input: &str, analysis: &str) -> std::process::Output {
     let mut child = Command::new(env::var_os("NGSPICE").unwrap_or_else(|| "ngspice".into()))
         .args(["-n", "-b"])
         .env("LC_ALL", "C")
+        // Relative names of result files start here.
+        .current_dir(env!("CARGO_TARGET_TMPDIR"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
