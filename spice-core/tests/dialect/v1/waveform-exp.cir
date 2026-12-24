@@ -1,0 +1,6 @@
+* An unknown waveform is named
+V1 a 0 EXP(0 1 1u 1u)
+R1 a 0 1k
+.tran 1u 10u
+.end
+* REJECT 2 V1 EXP waveform

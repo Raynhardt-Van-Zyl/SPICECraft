@@ -1,0 +1,7 @@
+* A comma is no part of a number
+V1 a 0 6
+R1 a 0
++ 1,000
+.op
+.end
+* REJECT 4 R1 1,000 value
