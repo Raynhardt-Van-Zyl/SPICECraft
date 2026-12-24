@@ -651,22 +651,29 @@ impl DCAnalysis {
         Some(state)
     }
 
-    /// The overdrive of each channel within [`WHOLE_ERROR`] of its threshold.
+    /// The overdrive at each channel end within [`WHOLE_ERROR`] of its threshold.
     fn threshold_channels(circuit: &Circuit, state: &ElementState) -> Vec<(usize, f64)> {
-        let elements = circuit.elements().iter().enumerate();
-        let channels = elements.filter_map(|(id, element)| {
+        let mut channels = Vec::new();
+        for (id, element) in circuit.elements().iter().enumerate() {
             let device = element.as_any();
-            if let Some(mosfet) = device.downcast_ref::<Mosfet>() {
-                let at = state.mosfet_state(id)?;
-                Some((id, mosfet.channel_bias(at.vgs, at.vds, at.vbs).overdrive))
+            let ends = if let Some(mosfet) = device.downcast_ref::<Mosfet>() {
+                state.mosfet_state(id).map(|at| {
+                    let channel = mosfet.channel_bias(at.vgs, at.vds, at.vbs);
+                    [channel.overdrive, channel.overdrive - channel.drain]
+                })
+            } else if let Some(jfet) = device.downcast_ref::<JFET>() {
+                let at = state.fet_junction_biases.get(&id);
+                at.map(|&at| jfet.overdrives(at))
             } else {
-                let at = state.fet_junction_biases.get(&id)?;
-                Some((id, device.downcast_ref::<JFET>()?.overdrive(*at)))
+                None
+            };
+            for (end, overdrive) in ends.into_iter().flatten().enumerate() {
+                if overdrive.abs() < WHOLE_ERROR {
+                    channels.push((2 * id + end, overdrive));
+                }
             }
-        });
+        }
         channels
-            .filter(|(_, overdrive)| overdrive.abs() < WHOLE_ERROR)
-            .collect()
     }
 
     /// A FET that has just turned on halves its overdrive in each step, so a
