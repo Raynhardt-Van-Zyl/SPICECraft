@@ -670,6 +670,57 @@ fn long_pulse_trains_and_sampled_sources_stay_within_the_step_limit() {
     }
 }
 
+#[test]
+fn a_delayed_sine_does_not_leave_a_ringing_current() {
+    let circuit = parse_netlist("V1 a 0 SIN(0 1 1k 10u)\nC1 a 0 1u\n").unwrap();
+    let (samples, _) = run(&circuit, "a", [1e-6, 200e-6], None, METHODS[0]);
+    for sample in samples.iter().filter(|sample| sample.time > 12e-6) {
+        let exact = -1e-6 * TAU * 1e3 * (TAU * 1e3 * (sample.time - 10e-6)).cos();
+        let error = sample.current - exact;
+        assert!(error.abs() < 2e-5, "{}: {error}", sample.time);
+    }
+}
+
+#[test]
+fn points_after_the_stop_time_are_no_corners() {
+    // Too many corners switch the estimates off.
+    let late: String = (0..26_000)
+        .map(|i| format!("{}u {} ", 100 + i, i % 2))
+        .collect();
+    let deck = format!("V1 a 0 PWL(0 0 10u 0 10.01u 1 {late})\nC1 a 0 1u\n");
+    let circuit = parse_netlist(&deck).unwrap();
+    let (samples, _) = run(&circuit, "a", [1e-6, 50e-6], None, METHODS[0]);
+    for sample in samples.iter().filter(|sample| sample.time > 11e-6) {
+        let error = sample.current * 89.99 - 1.0;
+        assert!(error.abs() < 1e-3, "{}: {}", sample.time, sample.current);
+    }
+}
+
+#[test]
+fn a_switch_right_before_a_corner_keeps_its_short_steps() {
+    // The step from before the switch must not return at the corner of VF.
+    let circuit = parse_netlist(
+        "V2 v 0 5\nR1 v b 101\n\
+         VC c 0 PWL(0 0 1u 0 1.5u .1 1.486307037e-05 .1 1.486407037e-05 5)\n\
+         S1 b o c 0 SX\nC1 o 0 1p\nR3 o 0 100meg\n\
+         VF f 0 PWL(0 1 1.48635745495e-05 1 4.45907236485e-05 1)\nRF f 0 1k\n\
+         .model SX SW(VT=2.5 RON=1 ROFF=100g)\n",
+    )
+    .unwrap();
+    let (samples, _) = run(&circuit, "o", [6.058e-6, 2.97271e-5], None, METHODS[0]);
+    let closed = 1.486307037e-5 + 1e-9 * (2.5 - 0.1) / (5.0 - 0.1);
+    let tau = 102.0 * 1e-12;
+    for part in [0.5, 1.0, 2.0, 3.0, 5.0, 10.0] {
+        let time = closed + part * tau;
+        let next = samples.iter().position(|sample| sample.time >= time);
+        let [a, b] = [&samples[next.unwrap() - 1], &samples[next.unwrap()]];
+        let share = (time - a.time) / (b.time - a.time);
+        let voltage = a.voltage + (b.voltage - a.voltage) * share;
+        let exact = 5.0 * (1.0 - f64::exp(-part));
+        assert!((voltage - exact).abs() < 0.25, "{part}: {voltage} {exact}");
+    }
+}
+
 /// Evenly sampled flat points before an edge do not make it a smooth waveform.
 #[test]
 fn an_edge_after_a_sampled_plateau_keeps_its_charge_at_any_step() {
