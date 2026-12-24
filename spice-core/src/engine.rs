@@ -35,7 +35,7 @@ use crate::{
     export::{CsvExporter, RawFileWriter},
     netlist::{assemble_document, AnalysisSpec, AssemblyResult, NetlistDocument, PreparedNetlist},
     parser::{
-        parse_prepared_netlist, parse_prepared_netlist_named, parse_prepared_netlist_strict,
+        locate_refusal, parse_prepared_netlist_named, parse_prepared_netlist_strict,
         parse_prepared_netlist_strict_with_includes, ControlBlock, IncludeSources, ParsedNetlist,
     },
     Result, SpicError,
@@ -60,13 +60,15 @@ struct PreparedOrigin {
 
 impl SimulationSession {
     pub fn from_netlist(netlist_text: &str) -> Result<Self> {
-        Self::from_prepared(parse_prepared_netlist(netlist_text)?)
+        Self::from_netlist_named(netlist_text, "")
     }
 
     /// Like [`Self::from_netlist`], and start each error of the import with
     /// the name of the source and the line. Pass a display path or a label.
     pub fn from_netlist_named(netlist_text: &str, source_name: &str) -> Result<Self> {
-        Self::from_prepared(parse_prepared_netlist_named(netlist_text, source_name)?)
+        parse_prepared_netlist_named(netlist_text, source_name)
+            .and_then(Self::from_prepared)
+            .map_err(|error| locate_refusal(netlist_text, source_name, error))
     }
 
     /// Apply [strict input checks](crate::parser::parse_prepared_netlist_strict)
@@ -1049,6 +1051,7 @@ fn is_authored_parameter_step(spec: &AnalysisSpec) -> bool {
 #[cfg(test)]
 mod sweep_eligibility_tests {
     use super::*;
+    use crate::parser::parse_prepared_netlist;
     use crate::parser::{parse_netlist_document, parse_netlist_full};
 
     const DIVIDER: &str =

@@ -1,6 +1,7 @@
 //! Bounded continuation to a bias that the ordinary Newton iteration
 //! misses. Every stage solves a modified circuit from the device biases of
-//! the last one. Only a solution of the original equations is returned.
+//! the last one. Only a solution of the original equations is returned, at
+//! worst a trial that rounding keeps moving and that Newton steps stay near.
 use super::{
     Accept, Bias, Circuit, DCAnalysis, DVector, ElementState, HashMap, Iteration, MNAMatrix,
     VoltageSource, UNSETTLED,
@@ -112,6 +113,22 @@ where
                 let bias = self.raise_sources()?;
                 self.accept(bias)
             })
+            .or_else(|| {
+                let bias = self.solve_despite_rounding()?;
+                self.accept(bias)
+            })
+    }
+
+    /// Rounding can move a node that only leakage holds in every trial, so
+    /// that no stage settles. Repeat the ordinary solve and take a trial close
+    /// to the solution.
+    fn solve_despite_rounding(&mut self) -> Option<Bias> {
+        let (initial, stamp) = (self.initial.clone(), &mut self.stamp);
+        self.analysis
+            .solve_held(Accept::Exact, self.circuit, initial, |bias, previous| {
+                stamp(bias, previous, 1.0)
+            })
+            .ok()
     }
 
     fn solve(&mut self, seed: &ElementState, stage: Stage) -> Option<Bias> {
@@ -297,7 +314,7 @@ fn add_shunts(matrix: &mut MNAMatrix, circuit: &Circuit, conductance: f64) {
 /// solve at the present element values, so after a failed sweep or trial it
 /// describes the nominal circuit. It names the node voltage with the largest
 /// change in the last iteration of the ordinary solve that failed, the elements
-/// at that node and how far each recovery method got. It also names a node whose voltage was
+/// at that node and how far shunt and source stepping got. It also names a node whose voltage was
 /// refused because only the node shunts carry its current. The result is
 /// `None` if this circuit has an operating point, or fails for another reason.
 pub fn convergence_failure(circuit: &Circuit) -> Option<String> {

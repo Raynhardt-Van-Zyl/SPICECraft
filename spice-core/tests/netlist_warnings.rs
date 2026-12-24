@@ -392,6 +392,39 @@ R1 p GND 1k
     assert!(warnings[1].starts_with(&format!("a:5: subcircuit instance 'X2' {start} 'a'")));
 }
 
+/// Without parameters, a card without a name also stops the default mode.
+#[test]
+fn a_model_card_without_a_name_keeps_its_line() {
+    let rest = "D1 a 0 DX\nR1 a 0 1\n.op\n";
+    for (body, place) in [
+        (".model\n", "t:3: "),
+        (".model\n.model DX D(IS=1n)\n", "t:3: "),
+        (".subckt c a\n.model ; todo\n.ends\n", "t:4: .SUBCKT c: "),
+    ] {
+        let deck = format!("* t\nV1 a 0 1\n{body}{rest}");
+        let message = ".MODEL needs a name and device type";
+        assert!(SimulationSession::from_netlist(&deck).is_err());
+        let warnings = netlist_warnings(&deck, "t");
+        assert_eq!(warnings[0], format!("{place}{message}"));
+        // Then the import stops at the same card.
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[1].starts_with(&warnings[0]), "{warnings:?}");
+    }
+    // The default mode also reads the models of a control block.
+    for (before, after) in [
+        ("", ""),
+        (".model DX D(IS=1n)\n", ""),
+        ("", ".model DX D\n"),
+    ] {
+        let block = format!("{before}.control\n.model\n.endc\n{after}");
+        let deck = format!("* t\nV1 a 0 1\n{block}{rest}");
+        let warnings = netlist_warnings(&deck, "t");
+        let line = 1 + deck.lines().position(|line| line == ".model").unwrap();
+        let expected = format!("t:{line}: .MODEL needs a name and device type: '.model'");
+        assert_eq!(warnings.last().unwrap(), &expected);
+    }
+}
+
 /// A check must not end with the first problem that it finds.
 #[test]
 fn the_checks_continue_after_each_problem() {

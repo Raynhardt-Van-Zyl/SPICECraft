@@ -1,0 +1,16 @@
+Astable multivibrator with two transistors
+Vcc vcc 0 5
+Rc1 vcc c1 1k
+Rc2 vcc c2 1k
+Rb1 vcc b1 47k
+Rb2 vcc b2 47k
+C1 c1 b2 10n
+C2 c2 b1 10n
+Q1 c1 b1 0 QN
+Q2 c2 b2 0 QN
+.model QN NPN(IS=1e-14 BF=100 CJE=5p CJC=3p TF=0.4n)
+.ic V(c1)=0.1 V(c2)=5 V(b1)=0.7 V(b2)=-3
+.tran 1u 2.5m UIC
+.meas tran period TRIG V(c1) VAL=2.5 RISE=2 TARG V(c1) VAL=2.5 RISE=3
+.end
+* CHECK period 1e-2

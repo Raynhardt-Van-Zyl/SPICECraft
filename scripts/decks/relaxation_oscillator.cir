@@ -1,0 +1,14 @@
+Relaxation oscillator with a threshold switch
+V1 vcc 0 10
+R1 vcc c 10k
+C1 c 0 10n
+S1 c d c 0 SX
+R2 d 0 100
+.model SX SW(RON=1 ROFF=1g VT=4 VH=2)
+.ic V(c)=0
+.tran 1u 1m UIC
+.meas tran period TRIG V(c) VAL=5 RISE=2 TARG V(c) VAL=5 RISE=6
+.meas tran top MAX V(c)
+.end
+* CHECK period 1e-2
+* CHECK top 1e-2

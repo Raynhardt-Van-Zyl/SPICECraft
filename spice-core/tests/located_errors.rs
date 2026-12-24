@@ -662,6 +662,28 @@ fn an_error_that_leads_to_no_single_card_has_no_line() {
     );
 }
 
+/// A named deck gets the list of further refused cards too.
+#[test]
+fn every_refused_card_of_one_name_is_listed_after_the_first() {
+    let deck = "V1 a 0 1\nT1 a 0 b 0 50 1n\nR1 b 0 1\n.subckt s a b\nT1 a 0 b 0 50 1n\n.ends\n";
+    assert_eq!(
+        message(failure(deck, false).unwrap()),
+        "bench.cir:2: 'T1': transmission lines (T and O cards) are not supported (lines 2 and 5)"
+    );
+}
+
+#[test]
+fn a_reached_step_limit_is_at_the_analysis_card() {
+    let deck = "V1 a 0 1\nR1 a 0 1\n.ic V(a)=1\n.temp 30\n.tran 1u 1m\n.meas tran x max I(V1)\n";
+    let mut session = SimulationSession::from_netlist_strict(deck, DECK).unwrap();
+    session.set_transient_max_steps(Some(3)).unwrap();
+    let error = message(session.run(AnalysisRequest::Infer).err().unwrap());
+    assert!(
+        error.starts_with("bench.cir:5: transient reached the 3 step limit"),
+        "{error}"
+    );
+}
+
 /// The writers with probes run the analysis card on their own.
 #[test]
 fn a_probe_writer_names_the_card_but_not_for_a_wrong_probe() {
