@@ -4,6 +4,7 @@
 //! sources meet. The charge gives currents there whose rounding moves the voltages by more than
 //! the tolerance.
 use spice_core::engine::{AnalysisRequest, RunOutput, SimulationSession};
+use std::ops::ControlFlow::Continue;
 
 const CARDS: [&str; 2] = [
     "IS=1.8E-14 BF=400 VAF=80 IKF=.1 ISE=5E-14 NE=1.46 BR=35.5 CJE=1.3E-11 CJC=4E-12 TF=6.4E-10 TR=5.07E-8",
@@ -120,4 +121,34 @@ fn very_short_steps_at_source_edges_do_not_stop_a_saturated_transistor() {
             assert!(mean < 1e-3, "{edge} {card}: {mean} V");
         }
     }
+}
+
+#[test]
+fn a_capacitor_current_does_not_alternate_after_an_ideal_edge_that_joins_another() {
+    let deck = format!(
+        "Vcc vcc 0 9\nVin in 0 PULSE(0 5 120n 0 0 250n 1u)\nVg g 0 PULSE(0 5 370n 0 0 200n 1u)\n\
+         CG g 0 1n\nRG g b 10k\nRB in b 1k\nRL vcc c 470\nQ1 c1 b1 e1 QX\nRB1 b b1 1\n\
+         RC1 c c1 .3\nRE1 e1 0 .5\n.model QX NPN({})\n.tran 5n 380n\n",
+        CARDS[0]
+    );
+    let session = SimulationSession::from_netlist(&deck).unwrap();
+    let request = AnalysisRequest::infer_from_specs(session.analyses());
+    let mut currents = Vec::new();
+    let flow = session
+        .visit_transient(request, |sample| {
+            // The edge itself needs an impulse.
+            if (370.00001e-9..371e-9).contains(&sample.time) {
+                currents.push(sample.branch_currents["vg"]);
+            }
+            Ok(Continue(()))
+        })
+        .unwrap();
+    assert!(flow.is_continue());
+    assert!(currents.len() > 5, "{currents:?}");
+    let turns = currents
+        .windows(3)
+        .map(|i| [i[1] - i[0], i[2] - i[1]])
+        .filter(|[a, b]| a * b < 0.0 && a.abs().min(b.abs()) > 5e-6)
+        .count();
+    assert!(turns < 3, "{currents:?}");
 }
