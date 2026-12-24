@@ -86,6 +86,10 @@ fn a_title_that_starts_with_t_or_o_is_not_a_line() {
         "Tuned amplifier with a 50 ohm Z0 match",
         "T1 a c b d 50",
         "T1 0 a 0 b 50",
+        "T1 a c b d -50 1n",
+        "T1 a c b d 50 -1n",
+        "T1 a c b d LEN=1",
+        "O1 a c b d Z0=50",
     ] {
         let deck = format!("{title}\n{rest}");
         let session = SimulationSession::from_netlist(&deck).unwrap();
