@@ -84,11 +84,15 @@ pub(super) fn tangent_line<'a>(
 ) -> Result<AffineExpression<'a>, String> {
     let model = Nonlinear::new(source.expression, source.params, time);
     let point = trial_point(&model, names, id, state);
+    let is_silent = state.behavioral_points.get(&id).is_some_and(Vec::is_empty);
     let mut line = AffineExpression {
         constant: 0.0,
         coefficients: BTreeMap::new(),
         references: model.references.iter().copied().collect(),
     };
+    if is_silent && !point.is_empty() {
+        return Ok(line);
+    }
     let tangent = match model.at(&point) {
         Ok(tangent) => tangent,
         Err(Fault::Domain(_)) if is_trial => return Ok(line),
@@ -141,6 +145,15 @@ fn newton_sources(circuit: &Circuit) -> impl Iterator<Item = (usize, BehavioralS
         .enumerate()
         .filter_map(|(id, element)| Some((id, BehavioralSource::read(element.as_ref())?)))
         .filter(|(_, source)| needs_newton(source.expression, source.params))
+}
+
+/// Let the nonlinear sources contribute nothing to the next equations, like a
+/// source without a value. Tell whether there is one.
+pub(crate) fn silence(circuit: &Circuit, state: &mut ElementState) -> bool {
+    for (id, _) in newton_sources(circuit) {
+        state.behavioral_points.insert(id, Vec::new());
+    }
+    !state.behavioral_points.is_empty()
 }
 
 struct Tracked<'a> {

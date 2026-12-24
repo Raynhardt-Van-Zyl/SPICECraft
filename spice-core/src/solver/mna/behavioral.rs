@@ -1,6 +1,6 @@
 mod newton;
 
-pub(crate) use newton::{is_nonlinear_source, require_slopes, JumpDetector, TrialPoints};
+pub(crate) use newton::{is_nonlinear_source, require_slopes, silence, JumpDetector, TrialPoints};
 
 use crate::{
     circuit::{

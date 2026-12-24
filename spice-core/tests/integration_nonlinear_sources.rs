@@ -464,6 +464,15 @@ fn a_small_newton_step_is_no_proof_of_a_solution() {
 }
 
 #[test]
+fn an_amplifier_between_its_limits_reaches_the_only_solution() {
+    // From zero, the trials alternate between -5 V and -200/39 V.
+    for a in [1.96, 2.0, 2.05, -1.96, -2.05] {
+        let deck = format!("V1 a 0 {a}\nB1 o 0 V=limit(100*(V(a)+0.4*V(o)),-5,5)\nR1 o 0 1k\n");
+        close(operating_point(&deck).unwrap()("o"), 5f64.copysign(a), 1e-9);
+    }
+}
+
+#[test]
 fn slopes_belong_to_the_solution_and_not_to_a_limited_trial() {
     // The exponential is too small to change V(o), but its limit still holds
     // the trial of V(b) back when all node voltages have settled.

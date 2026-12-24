@@ -464,7 +464,7 @@ the minimum with `--tran-min-step`. With a ramp of 6 V/ms and `TSTEP` = 10 µs,
 With `--tran-min-step 1e-14` its output changes near `V(a)` = 1.95 V and −1.95 V.
 
 A source whose loop gain is exactly 1 when all voltages are zero, such as
-`V=tanh(V(o)+V(a))` at its own output `o`, stops with `Singular matrix`, although it has a solution.
+`V=tanh(V(o))+V(a)` at its own output `o`, stops with `Singular matrix`, although it has a solution.
 
 In a transient run with a capacitor or an inductor, the solver finds the time of each jump of a
 condition or of `sgn`, as it does for [switches](#switch-hysteresis), and restarts the integration
@@ -2100,6 +2100,8 @@ all transistors amplify at the usual start, and their gains multiply beyond the
    switch conducts, other nodes can be volts away.
 4. Source stepping runs again and starts with all nodes at zero, where no bipolar
    transistor amplifies.
+5. With nonlinear [behavioral sources](#behavioral-sources), the ordinary iteration starts
+   once more at the voltages that the circuit has without them.
 
 A circuit with several solutions, such as a latch, can end in any of them, also in the
 unstable one between its two states.
@@ -2113,7 +2115,7 @@ there. Every DC sweep point, trial and transient start is recovered by itself.
 Its result does not depend on its neighbors, except for the switch states that
 a `.DC` sweep carries along. Transient Newton trials and an iteration budget below
 200 do not trigger a search, nor does a first matrix that cannot be solved in a circuit
-without semiconductors or switches. Biases that converge without help are unchanged.
+without semiconductors, switches or nonlinear behavioral sources. Biases that converge without help are unchanged.
 
 A recovered bias is also refused if it exists only because of the solver's 1 pS
 node shunts. This applies to a node more than 1 kV beyond the sum of all
