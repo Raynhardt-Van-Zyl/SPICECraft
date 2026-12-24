@@ -613,7 +613,7 @@ impl DCAnalysis {
                         &solution,
                         &state,
                         &mut stamp,
-                    ) != Some(false);
+                    );
                 if is_done {
                     return Ok((solution, state));
                 }
@@ -663,7 +663,7 @@ impl DCAnalysis {
             if equations.node_solution(&step).amax() > WHOLE_ERROR {
                 return None;
             }
-            if Self::stays(accept, circuit, mna, &nodes, &state, stamp) != Some(true) {
+            if !Self::stays(accept, circuit, mna, &nodes, &state, stamp) {
                 return None;
             }
         }
@@ -690,7 +690,7 @@ impl DCAnalysis {
 
     /// A FET that has just turned on halves its overdrive in each step, so a
     /// small step can also begin a way of volts. Follow it from `nodes` and
-    /// tell whether the steps stay near, or `None` if one has no solution.
+    /// tell whether all steps have a solution near these.
     fn stays(
         accept: Accept,
         circuit: &Circuit,
@@ -698,7 +698,7 @@ impl DCAnalysis {
         nodes: &DVector<f64>,
         state: &ElementState,
         stamp: &mut impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
-    ) -> Option<bool> {
+    ) -> bool {
         let is_exact = accept == Accept::Exact;
         let reach = if is_exact { WHOLE_ERROR } else { LEFT };
         let mut ahead = state.clone();
@@ -708,10 +708,13 @@ impl DCAnalysis {
             if !is_exact && channels.is_empty() {
                 break;
             }
-            let next = stamp(&ahead, Some(nodes)).ok()?.solve_dc().ok()?;
+            let next = stamp(&ahead, Some(nodes)).and_then(|mut mna| mna.solve_dc());
+            let Ok(next) = next else {
+                return false;
+            };
             let next = mna.node_solution(&next);
             if (&next - nodes).amax() > reach {
-                return Some(false);
+                return false;
             }
             set_node_bias(&mut ahead, &next);
             Self::update_device_state(circuit, &next, &mut ahead);
@@ -723,7 +726,7 @@ impl DCAnalysis {
                 break;
             }
         }
-        Some(true)
+        true
     }
 
     fn node_voltage(solution: &DVector<f64>, node_idx: usize) -> f64 {
