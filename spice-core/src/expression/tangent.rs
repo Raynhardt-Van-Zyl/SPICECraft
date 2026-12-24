@@ -357,9 +357,14 @@ fn unsupported(name: &str) -> Fault {
 const ZERO_BASE: f64 = 1e-6;
 
 /// ngspice 44.2 takes the magnitude of a negative base or keeps its sign,
-/// depending on its mode. Both agree for an even whole exponent only.
+/// depending on its mode. Both agree for an even whole exponent only. A constant
+/// exponent of 1 keeps the sign, as in the LTspice mode.
 fn power(base: Dual, exponent: Dual) -> Result<Dual> {
     let (x, y) = (base.value, exponent.value);
+    if exponent.is_constant() && y == 1.0 {
+        // This is the base itself, with its sign, as in a linear source.
+        return Ok(base);
+    }
     let whole = exponent.is_constant() && y.fract() == 0.0;
     if base.is_constant() && exponent.is_constant() {
         let value = x.powf(y);
