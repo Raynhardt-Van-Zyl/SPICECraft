@@ -1,0 +1,22 @@
+Common emitter amplifier, gain and bandwidth
+Vcc vcc 0 12
+Vs s 0 AC 1
+Rs s i 600
+C1 i b 1u
+R1 vcc b 47k
+R2 b 0 10k
+Rc vcc c 3.3k
+Re e 0 1k
+Ce e 0 47u
+Q1 c b e QN
+C2 c o 1u
+Rl o 0 10k
+.model QN NPN(IS=1.4e-14 BF=250 VAF=80 CJE=12p CJC=4p TF=0.5n TR=50n IKF=0.1)
+.ac dec 20 10 100meg
+.meas ac gain MAX VDB(o)
+.meas ac mid FIND VP(o) AT=10k
+.meas ac high WHEN VDB(o)=38 FALL=1
+.end
+* CHECK gain 1e-3
+* CHECK mid 1e-3
+* CHECK high 1e-2

@@ -1,0 +1,14 @@
+RC low pass driven by a logic pulse
+V1 in 0 PULSE(0 3.3 1u 20n 20n 4u 10u)
+R1 in out 1k
+C1 out 0 1n
+.tran 20n 30u
+.meas tran high MAX V(out)
+.meas tran mean AVG V(out) FROM=10u TO=30u
+.meas tran ripple RMS I(V1) FROM=10u TO=30u
+.meas tran rise TRIG V(out) VAL=0.33 RISE=2 TARG V(out) VAL=2.97 RISE=2
+.end
+* CHECK high 1e-3
+* CHECK mean 1e-3
+* CHECK ripple 5e-3
+* CHECK rise 5e-3
