@@ -186,8 +186,9 @@ impl<'a> Request<'a> {
             .split(|&b| b == b'=')
             .next()
             .unwrap_or_default();
+        let takes_nothing = |option: &str| usage(format_args!("{option} takes no other arguments"));
         if let Some(alone @ ("-h" | "--help" | "--version")) = input.to_str() {
-            return Err(usage(format_args!("{alone} takes no other arguments")));
+            return Err(takes_nothing(alone));
         }
         if matches!(
             flag,
@@ -293,6 +294,7 @@ impl<'a> Request<'a> {
                         )
                     })?);
                 }
+                Some(alone @ ("-h" | "--help" | "--version")) => return Err(takes_nothing(alone)),
                 Some(flag @ ("--strict" | "--tran-stats" | "--workers")) => {
                     return Err(format!("spicecraft: duplicate option {flag}"));
                 }

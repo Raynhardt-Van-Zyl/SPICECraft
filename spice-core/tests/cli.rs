@@ -117,6 +117,14 @@ fn help_and_usage_do_not_run_a_simulation() {
             "--workers requires a value before the file",
         ),
         (&["--strict", "--help"], "--help takes no other arguments"),
+        (
+            &["--version", "deck.cir"],
+            "--version takes no other arguments",
+        ),
+        (
+            &["--strict", "-h", "deck.cir"],
+            "-h takes no other arguments",
+        ),
     ] {
         let bad = command().args(args).output().unwrap();
         assert_eq!(bad.status.code(), Some(2), "{args:?}");
