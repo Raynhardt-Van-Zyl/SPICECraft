@@ -97,6 +97,62 @@ fn a_clamped_macromodel_with_high_loop_gain_is_biased() {
     }
 }
 
+/// Inverters in series, each with 4.7 kOhm at its base and 1 kOhm at its collector.
+/// At the usual start all transistors amplify, so the first matrix has a gain
+/// that grows with every stage.
+fn inverters(stages: usize) -> String {
+    let mut deck = String::from("Vcc cc 0 5\nVin c0 0 0\n.model QN NPN(IS=1f BF=400)\n");
+    for i in 1..=stages {
+        let input = i - 1;
+        deck += &format!("RB{i} c{input} b{i} 4.7k\nRL{i} cc c{i} 1k\nQ{i} c{i} b{i} 0 QN\n");
+    }
+    deck
+}
+
+/// Check the currents of each stage from the node voltages alone.
+fn check_inverters(circuit: &Circuit, nodes: &nalgebra::DVector<f64>, stages: usize) {
+    const VT: f64 = 1.380649e-23 * 300.15 / 1.602176634e-19;
+    let v = |name: String| voltage(circuit, nodes, &name);
+    let base = |i: usize| (v(format!("c{}", i - 1)) - v(format!("b{i}"))) / 4.7e3;
+    for i in 1..=stages {
+        let [c, b] = ["c", "b"].map(|node| v(format!("{node}{i}")));
+        let [forward, reverse] = [b, b - c].map(|v| 1e-15 * (v / VT).exp_m1());
+        let next = if i < stages { base(i + 1) } else { 0. };
+        let (ic, ib) = (forward - 2. * reverse, forward / 400. + reverse);
+        for (into, out) in [((5. - c) / 1e3, ic + next), (base(i), ib)] {
+            assert!((into - out).abs() < 1e-9, "{stages} {i}: {into:e} {out:e}");
+        }
+    }
+}
+
+#[test]
+fn a_chain_whose_first_matrix_cannot_be_solved_is_biased() {
+    for stages in [15, 22, 30] {
+        let circuit = parse_netlist(&inverters(stages)).unwrap();
+        check_inverters(&circuit, &DCAnalysis::new().run(&circuit).unwrap(), stages);
+        let mut dc = DCAnalysis::new();
+        dc.newton.max_iterations -= 1;
+        // Without a search the first solve still gives its own error.
+        assert!(matches!(
+            dc.run(&circuit),
+            Err(SpicError::Solver(_) | SpicError::SingularMatrix)
+        ));
+        let trace = TransientAnalysis::new(2e-9, 1e-9)
+            .run_window_with_startup(&circuit, 0., None, TransientStartup::OperatingPoint)
+            .unwrap();
+        check_inverters(&circuit, &trace.voltages[0], stages);
+    }
+}
+
+#[test]
+fn a_search_does_not_hide_a_loop_of_voltage_sources() {
+    for source in ["V2 cc 0 5", "V2 cc 0 4", "E2 cc 0 cc 0 1"] {
+        let circuit = parse_netlist(&format!("{}{source}\n", inverters(3))).unwrap();
+        let result = DCAnalysis::new().run(&circuit);
+        assert!(matches!(result, Err(SpicError::SingularMatrix)), "{source}");
+    }
+}
+
 #[test]
 fn a_transient_starts_from_the_recovered_bias() {
     let deck = FOLLOWER.replace("VP ip 0 2.5", "VP ip 0 PULSE(2 2.1 1u 10n 10n 5u 20u)");

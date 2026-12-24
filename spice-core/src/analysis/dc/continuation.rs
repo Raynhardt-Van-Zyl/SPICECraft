@@ -6,7 +6,7 @@ use super::{
     Accept, Bias, Circuit, DCAnalysis, DVector, ElementState, HashMap, Iteration, MNAMatrix,
     VoltageSource, UNSETTLED,
 };
-use crate::circuit::Latches;
+use crate::circuit::{elements::uses_nonlinear_bias, Latches};
 use crate::stamping::EquationSystem;
 use crate::{Result, SpicError};
 use std::fmt::Write;
@@ -45,11 +45,15 @@ pub(super) struct Progress {
     unsettled: Option<&'static str>,
 }
 
-pub(super) fn can_recover(error: &SpicError) -> bool {
+/// Tell whether a search can help. In a chain of amplifiers that all start in
+/// their active region, the gains multiply until not even the first matrix can
+/// be solved. Without a device that depends on its bias, no other start helps.
+pub(super) fn can_recover(error: &SpicError, circuit: &Circuit, advanced: bool) -> bool {
+    let mut elements = circuit.elements().iter();
     matches!(
         error,
         SpicError::ConvergenceFailed { .. } | SpicError::SingularMatrix | SpicError::Solver(_)
-    )
+    ) && (advanced || elements.any(|e| uses_nonlinear_bias(e.as_ref())))
 }
 
 /// `stamp` linearizes the circuit with its independent sources scaled by

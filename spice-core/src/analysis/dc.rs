@@ -293,7 +293,7 @@ impl DCAnalysis {
             result => result,
         };
         match result {
-            Err(e) if advanced && continuation::can_recover(&e) => {
+            Err(e) if continuation::can_recover(&e, circuit, advanced) => {
                 continuation::recover(self, circuit, &initial, progress, |bias, _, drive| {
                     Ok(stamp_driven(circuit, bias, drive))
                 })
@@ -320,7 +320,7 @@ impl DCAnalysis {
             stamp(bias, previous, 1.0)
         });
         match result {
-            Err(e) if advanced && continuation::can_recover(&e) => {
+            Err(e) if continuation::can_recover(&e, circuit, advanced) => {
                 continuation::recover(self, circuit, initial, &mut Progress::default(), stamp)
                     .ok_or(e)
             }
