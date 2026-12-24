@@ -658,3 +658,23 @@ fn bias_dependent_base_resistance_stays_refused_in_strict_input() {
         assert!(error.contains(field), "{error}");
     }
 }
+
+#[test]
+fn a_private_base_shares_the_startup_charge_of_both_junctions() {
+    // Uncharged junctions of 30 pF and 10 pF divide the collector step of
+    // 1 V. The private base starts at 0.25 V and settles at 0.3 V over RB.
+    let circuit = parse_netlist(
+        "Vb b 0 .3\nVc c 0 1\nQ1 c b 0 QX\n\
+         .MODEL QX NPN(IS=1e-30 RB=1k CJE=30p MJE=0 CJC=10p MJC=0)\n",
+    )
+    .unwrap();
+    let startup = TransientStartup::UseInitialConditions;
+    let _ = TransientAnalysis::new(100e-9, 0.5e-9)
+        .visit_window(&circuit, 0., Some(0.5e-9), startup, |sample| {
+            let expected = 0.05 / 1000. * (-sample.time / 40e-9).exp();
+            let actual = -sample.branch_currents["vb"];
+            close(&format!("{:e}", sample.time), actual, expected, 1e-8, 0.);
+            Ok(Continue(()))
+        })
+        .unwrap();
+}
