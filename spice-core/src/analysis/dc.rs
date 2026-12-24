@@ -158,10 +158,8 @@ pub(super) enum Accept {
     Solved,
 }
 
-/// Every tenth trial from this one is checked for [`Accept::Solved`].
+/// The trials from this one are checked for [`Accept::Solved`].
 const FIRST_CHECK: usize = 100;
-/// The largest move of a node in such a trial.
-const CHECKED_MOVE: f64 = 1e-2;
 /// The largest remaining Newton step, for each volt of the highest node.
 const CHECKED_ERROR: f64 = 1e-5;
 
@@ -202,6 +200,13 @@ impl Default for DCAnalysis {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn set_node_bias(state: &mut ElementState, voltages: &DVector<f64>) {
+    state.node_voltages.clear();
+    state.node_voltages.insert(0, 0.0);
+    let voltages = voltages.iter().enumerate().map(|(i, &v)| (i + 1, v));
+    state.node_voltages.extend(voltages);
 }
 
 impl DCAnalysis {
@@ -500,13 +505,6 @@ impl DCAnalysis {
             .elements()
             .iter()
             .any(|e| e.element_type() == ElementType::JFET);
-        let set_node_bias = |state: &mut ElementState, voltages: &DVector<f64>| {
-            state.node_voltages.clear();
-            state.node_voltages.insert(0, 0.0);
-            state
-                .node_voltages
-                .extend(voltages.iter().enumerate().map(|(i, &v)| (i + 1, v)));
-        };
         let mut previous: Option<DVector<f64>> = None;
         let mut reverse_limited = false;
 
@@ -521,18 +519,10 @@ impl DCAnalysis {
                     .zip(prev.iter())
                     .map(|(a, b)| (a - b).abs())
                     .fold(0.0, f64::max);
-                if accept == Accept::Solved
-                    && iteration >= FIRST_CHECK
-                    && iteration.is_multiple_of(10)
-                    && max_delta <= CHECKED_MOVE
-                {
-                    let mut trial = state.clone();
-                    if has_switches || has_jfet {
-                        set_node_bias(&mut trial, &solution);
-                    }
-                    trial.branch_currents = mna.branch_current_solution(&solved_full);
-                    if Self::solves(circuit, &solved_full, &solution, &mut trial, &mut stamp) {
-                        return Ok((solution, trial));
+                if accept == Accept::Solved && iteration >= FIRST_CHECK {
+                    let trial = Self::solved(circuit, &mna, &solved_full, &state, &mut stamp);
+                    if let Some(state) = trial {
+                        return Ok((solution, state));
                     }
                 }
                 // Damp only intermediate trials. The accepted node voltages
@@ -598,31 +588,32 @@ impl DCAnalysis {
         })
     }
 
-    /// Whether `solved` leaves almost no Newton step, apart from the part that
-    /// rounding explains. Its nodes and currents are in `state`, which also
-    /// gets its device voltages.
-    fn solves(
+    /// Return the state at `full`, the nodes and currents that `mna` gave, if
+    /// almost no Newton step remains there. The part of the step that rounding
+    /// explains does not count.
+    fn solved(
         circuit: &Circuit,
-        solved: &DVector<f64>,
-        nodes: &DVector<f64>,
-        state: &mut ElementState,
+        mna: &MNAMatrix,
+        full: &DVector<f64>,
+        state: &ElementState,
         stamp: &mut impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
-    ) -> bool {
-        if nodes.amax() > continuation::supply_limit(circuit, nodes) {
-            return false;
+    ) -> Option<ElementState> {
+        let nodes = mna.node_solution(full);
+        if nodes.amax() > continuation::supply_limit(circuit, &nodes) {
+            return None;
         }
-        Self::update_device_state(circuit, nodes, state);
+        let mut state = state.clone();
+        state.branch_currents = mna.branch_current_solution(full);
+        set_node_bias(&mut state, &nodes);
+        Self::update_device_state(circuit, &nodes, &mut state);
         // No device may still limit its voltage.
-        if Self::update_device_state(circuit, nodes, state) != (0.0, false) {
-            return false;
+        if Self::update_device_state(circuit, &nodes, &mut state) != (0.0, false) {
+            return None;
         }
-        let Ok(mut equations) = stamp(state, Some(nodes)) else {
-            return false;
-        };
+        let mut equations = stamp(&state, Some(&nodes)).ok()?;
+        let step = equations.remaining_step(full)?;
         let limit = CHECKED_ERROR * nodes.amax().max(1.0);
-        equations
-            .remaining_step(solved)
-            .is_some_and(|step| equations.node_solution(&step).amax() <= limit)
+        (equations.node_solution(&step).amax() <= limit).then_some(state)
     }
 
     fn node_voltage(solution: &DVector<f64>, node_idx: usize) -> f64 {
@@ -1093,6 +1084,77 @@ mod tests {
     use crate::{circuit::elements::VT, parser::parse_netlist};
 
     const THERMAL: &str = "V1 x 0 2\nR1 x 0 1k TC1=.01\n.TEMP 42\n";
+
+    const STAMP: fn(&ElementState, &Circuit) -> Result<MNAMatrix> =
+        |state, circuit| Ok(MNAMatrix::stamp_operating_point(circuit, state));
+
+    #[test]
+    fn a_solved_trial_leaves_almost_no_newton_step() {
+        for (deck, node, error) in [
+            (
+                "V1 a 0 0.5\nR1 a b 1k\nD1 b 0 D\n.model D D(IS=1f)\n",
+                1,
+                1e-5,
+            ),
+            (
+                "V1 a 0 1k\nR1 a b 1k\nD1 b 0 D\n.model D D(IS=1f)\n",
+                1,
+                1e-2,
+            ),
+            (
+                "V1 a 0 5\nR1 a d 1k\nV2 g 0 -1\nJ1 d g 0 J\n.model J NJF(VTO=-2 BETA=1m)\n",
+                2,
+                5e-5,
+            ),
+            (
+                "V1 a 0 5\nR1 a b 1k\nS1 b 0 a 0 S\n.model S SW(VT=1 RON=1 ROFF=1g)\n",
+                1,
+                5e-5,
+            ),
+        ] {
+            let circuit = parse_netlist(deck).unwrap();
+            let (nodes, bias) = DCAnalysis::new()
+                .solve_bias(&circuit, ElementState::default(), |state, _| {
+                    STAMP(state, &circuit)
+                })
+                .unwrap();
+            let mut matrix = STAMP(&bias, &circuit).unwrap();
+            let full = matrix.solve_dc().unwrap();
+            // These two must come from the trial.
+            let mut before = bias.clone();
+            before.node_voltages.clear();
+            before.branch_currents.clear();
+            for part in [-2., -0.5, 0., 0.5, 2.] {
+                let mut trial = full.clone();
+                trial[node] += part * error;
+                let state =
+                    DCAnalysis::solved(&circuit, &matrix, &trial, &before, &mut |state, _| {
+                        STAMP(state, &circuit)
+                    });
+                assert_eq!(state.is_some(), f64::abs(part) < 1., "{deck}{part}");
+                if let Some(state) = state {
+                    assert_eq!(state.node_voltages[&0], 0., "{deck}");
+                    for (i, voltage) in nodes.iter().enumerate() {
+                        assert!((state.node_voltages[&(i + 1)] - voltage).abs() < error);
+                    }
+                    let current = state.branch_currents["v1"];
+                    let expected = -(nodes[0] - nodes[node]) / 1e3;
+                    assert!((current / expected - 1.).abs() < 1e-4, "{deck}{current}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_trial_with_a_limited_junction_is_not_solved() {
+        // The source sets every node, so only the current is wrong.
+        let circuit = parse_netlist("V1 a 0 5\nD1 a 0 D\n.model D D(IS=1f)\n").unwrap();
+        let state = ElementState::default();
+        let mut matrix = STAMP(&state, &circuit).unwrap();
+        let trial = matrix.solve_dc().unwrap();
+        let mut stamp = |state: &ElementState, _: Option<&DVector<f64>>| STAMP(state, &circuit);
+        assert!(DCAnalysis::solved(&circuit, &matrix, &trial, &state, &mut stamp).is_none());
+    }
 
     #[test]
     fn descending_sweep_records_one_converged_current_per_retained_voltage() {
