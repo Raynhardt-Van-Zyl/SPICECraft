@@ -1,8 +1,18 @@
-* Only the first analysis would run
-V1 in 0 1
+* Each analysis gives its own table
+V1 in 0 DC 6 AC 3
 R1 in out 1k
-C1 out 0 1u
+R2 out 0 2k
 .op
-.tran 1u 1m
+.dc V1 3 0 -3
+.ac lin 1 1k 1k
 .end
-* REJECT 6 .tran .op
+* CSV # analysis 1 of 3 (.OP)
+* CSV in,out
+* CSV 6,4
+* CSV # analysis 2 of 3 (.DC)
+* CSV Source (V1),in,out
+* CSV 3,3,2
+* CSV 0,0,0
+* CSV # analysis 3 of 3 (.AC)
+* CSV Frequency (Hz),in_mag (V),in_phase (deg),out_mag (V),out_phase (deg)
+* CSV 1000,3,0,2,0

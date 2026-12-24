@@ -364,16 +364,18 @@ impl<'a> NetlistParser<'a> {
             globals
         };
         if let Some(node) = disto_output {
-            let mut sweeps = analyses.iter_mut().filter_map(|analysis| match analysis {
-                AnalysisDirective::DistoSweep(sweep) => Some(sweep),
-                _ => None,
-            });
-            let (Some(sweep), None) = (sweeps.next(), sweeps.next()) else {
+            let mut has_sweep = false;
+            for analysis in &mut analyses {
+                if let AnalysisDirective::DistoSweep(sweep) = analysis {
+                    sweep.reference_signal = Some(node.clone());
+                    has_sweep = true;
+                }
+            }
+            if !has_sweep {
                 return Err(SpicError::Parse(
-                    ".PRINT DISTO requires exactly one .DISTO sweep".into(),
+                    ".PRINT DISTO requires a .DISTO sweep".into(),
                 ));
-            };
-            sweep.reference_signal = Some(node);
+            }
         }
         let temperature_c = temperature
             .map(|operand| {

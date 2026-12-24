@@ -31,14 +31,25 @@ header and numeric rows to standard output. Errors go to standard error with a
 nonzero exit status. Run `cargo build --locked --release --bin spicecraft` to build
 `target/release/spicecraft` for repeated use.
 
-The command runs the first analysis inferred by the engine. It supports `.OP`
+The command runs the analyses of the deck. It supports `.OP`
 (the default), `.DC`, `.AC`, `.TRAN`, `.TF`, `.NOISE`, `.PZ`, `.SENS`, `.DISTO` and DC sweeps with `.STEP PARAM`
 or `.STEP TEMP`.
-Use one analysis per input file. Strict mode refuses a second one, such as `.TRAN` beside
-`.OP`, while the default mode runs the first one. A `.STEP`, `.MEAS` or `.FOUR` card may accompany
-its analysis. Both modes refuse `.IF` and `.GLOBAL`. The command does not execute
-`.CONTROL` blocks.
+A `.STEP`, `.MEAS` or `.FOUR` card may accompany its analysis. Both modes refuse `.IF` and
+`.GLOBAL`. The command does not execute `.CONTROL` blocks.
 Add `.TEMP 85` to select an operating temperature of 85 °C for bias and thermal noise.
+
+A deck may contain several analyses. They run in the order of their cards, and each gives its
+own table below a title line.
+
+```sh
+printf 'V1 in 0 DC 9 AC 1\nR1 in out 1k\nC1 out 0 1n\n.OP\n.AC DEC 5 1k 1Meg\n.TRAN 10n 5u\n' | \
+  cargo run --locked --quiet --bin spicecraft -- -
+```
+
+The titles are `# analysis 1 of 3 (.OP)`, `# analysis 2 of 3 (.AC)` and `# analysis 3 of 3 (.TRAN)`,
+with an empty line between the tables. A failed analysis is named on standard error, the later
+ones still run and the exit status is 1. See
+[several analyses](ANALYSES.md#several-analyses-in-one-deck) for reports, probes and the Rust API.
 
 Run the [diode temperature sweep](spice-core/examples/diode_temperature.cir) to
 see the junction voltage fall from 0.692888 V at 27 °C to 0.596611 V at 85 °C.
@@ -173,8 +184,8 @@ target/release/spicecraft --strict --workers 4 \
   spice-core/examples/rc_lowpass.cir
 ```
 
-Use a deck with one `.AC` and no reports. A calculation error can leave
-earlier rows on standard output. Check the exit status before using a CSV
+The probes apply to each `.AC` of the deck, which must have no `.MEAS AC`. A
+calculation error can leave earlier rows on standard output. Check the exit status before using a CSV
 as a complete sweep. See [probe syntax and units](ANALYSES.md#selected-ac-columns)
 and the [memory comparison](benchmarks/README.md#selected-ac-probes).
 
@@ -195,9 +206,9 @@ printf 'V1 in 0 1\nR1 in out 1k\nC1 out 0 1n\n.TRAN 100n 3u UIC\n' | \
 ```
 
 Time is in seconds. The initial supply current is about −1 mA because
-the source delivers current. Use one `.TRAN` with no reports and keep AC
-probes in a separate run. Check the exit status before using the full
-trace. See [transient CSV](ANALYSES.md#selected-transient-columns) and the
+the source delivers current. The probes apply to each `.TRAN` of the deck, which
+must have no `.MEAS TRAN` or `.FOUR`. Keep AC probes in a separate run. Check
+the exit status before using the full trace. See [transient CSV](ANALYSES.md#selected-transient-columns) and the
 [long ramp comparison](benchmarks/README.md#transient-memory-and-current-balance).
 
 A plain `.TRAN` run keeps all samples in memory until it ends. On a long run,
@@ -205,7 +216,7 @@ use `--tran-stats` without probes to write the same columns as a stream.
 
 ### Inspect transient step counts
 
-Use `--tran-stats` with one `.TRAN` to check how much work the solver
+Use `--tran-stats` with a `.TRAN` to check how much work the solver
 performed, with or without probes. Here a short initial interval matters
 because the coupled windings have a 10 ns leakage mode.
 

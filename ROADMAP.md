@@ -300,8 +300,8 @@ macromodel and a power MOSFET macromodel [agree with ngspice](NGSPICE.md#dc-reco
 **Goal.** You can run ordinary ngspice decks, vendor library files and KiCad exports with
 few or no edits.
 
-**On `main`.** The dialect matrix, supplied include files, hysteretic switches and linear
-`POLY` sources.
+**On `main`.** The dialect matrix, supplied include files, hysteretic switches, linear
+`POLY` sources and several analyses in one deck.
 
 **Work.**
 
@@ -310,7 +310,7 @@ few or no edits.
 - `.OPTIONS`, `.NODESET`, `.FUNC`, `.GLOBAL` and signal selection.
 - `.LIB` sections and conditional cards from supplied texts, with limits on size and
   depth.
-- Several analyses in one deck, and RAW output.
+- RAW output from the command line.
 - Decide if strict import becomes the default.
 
 `.CONTROL` blocks stay refused with a clear message.

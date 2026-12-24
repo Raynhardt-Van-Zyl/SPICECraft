@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 150 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,428 scalar
+The 151 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,437 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -36,6 +36,7 @@ control commands or output conventions.
 | Loaded diode `.SENS V(out)` against centered ngspice DC sweeps | 2 µV absolute on bias and 5 ppm relative on sensitivities |
 | Loaded ladder `.SENS V(a,b)` and `.SENS I(Vsense)`, 90 bias and sensitivity comparisons | 2 ppm relative |
 | Diode voltage and branch current sensitivity against centered ngspice DC sweeps | 10 ppm relative on bias and sensitivities |
+| Diode clamp deck with `.DC TEMP`, `.OP`, `.TRAN`, `.TF` and `.AC`, nine values from one run | 2 µV absolute on DC voltages, 20 µV on the final transient voltage, 10 ppm relative on gain, input resistance and AC components |
 | 0 to 1 V source sweep with 0.3 V steps | Larger of 1 pV and 1e−8 relative |
 | Divider `.DC R1` sweeps in both directions | Exact resistance grid and 1e−8 relative on voltage |
 | Divider with resistor temperature coefficients, 21 operating points and 24 nested sweep points | Exact inner grids and 1e−8 relative on voltage |

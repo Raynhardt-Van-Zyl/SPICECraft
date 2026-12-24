@@ -1,0 +1,10 @@
+* A step repeats one operating point only
+.param rt=1k
+V1 in 0 6
+R1 in out {rt}
+R2 out 0 1k
+.op
+.tran 1u 1m
+.step param rt 1k 2k 1k
+.end
+* REJECT 7 .STEP .tran .op
