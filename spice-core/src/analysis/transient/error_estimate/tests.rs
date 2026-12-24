@@ -46,7 +46,7 @@ impl<'a> Run<'a> {
     fn values(&self) -> Vec<f64> {
         let node = |id| TransientAnalysis::node_voltage(&self.solution, id);
         let elements = self.circuit.elements().iter().enumerate();
-        let value = |(id, element): (usize, &Box<dyn crate::circuit::Element>)| {
+        let values = elements.filter_map(|(id, element)| {
             let device = element.as_any();
             if let Some(c) = device.downcast_ref::<Capacitor>() {
                 Some(node(c.node_p) - node(c.node_n))
@@ -56,8 +56,8 @@ impl<'a> Run<'a> {
                 device.downcast_ref::<Diode>()?;
                 Some(self.state.integration.charge(CapacitorKey::Diode(id)).0)
             }
-        };
-        elements.filter_map(value).collect()
+        });
+        values.collect()
     }
 
     /// Give Gear an older sample on the exact curve through the last one.

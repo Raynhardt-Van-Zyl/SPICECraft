@@ -216,7 +216,7 @@ pub(super) fn jumps_at_zero(circuit: &Circuit) -> bool {
             } => Some(initial != pulsed),
             SourceWaveform::Pwl { points } => {
                 let mut knots = points.iter().filter(|knot| knot.0 == 0.0);
-                Some(knots.next()?.1 != knots.last()?.1)
+                Some(knots.next()?.1 != knots.next_back()?.1)
             }
             _ => None,
         }
