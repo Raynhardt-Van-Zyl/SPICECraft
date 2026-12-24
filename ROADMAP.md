@@ -66,7 +66,8 @@ A full review on 23 December 2026 found these limits on `main`:
 - Strict import refuses many vendor model cards, for example bipolar RB, RC and
   RE, MOSFET LEVEL above 1 and VDMOS. The default mode ignores some of these
   fields and prints a warning.
-- Behavioral sources must be linear in the circuit voltages and currents.
+- E and G sources have no `VALUE` or `TABLE` form, and `POLY` must be linear.
+  Write such a function as a [B source](ANALYSES.md#behavioral-sources).
 - Newton iterations in DC and nonlinear transient analysis repeat the symbolic
   factorization.
 

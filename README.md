@@ -70,7 +70,7 @@ The first letter of a card selects the device.
 | `K` | Coupled inductors | Two inductors per card |
 | `V`, `I` | Independent source | DC, AC, `SIN`, `PULSE` and `PWL`. No `EXP`, `SFFM` or `AM` |
 | `E`, `F`, `G`, `H` | Controlled source | Gain or linear `POLY(n)`. No `VALUE` or `TABLE` |
-| `B` | Behavioral source | `V=` or `I=`, linear in the circuit voltages and currents |
+| `B` | Behavioral source | `V=` or `I=` with [nonlinear functions and conditions](ANALYSES.md#behavioral-sources). No `table()` |
 | `D` | Diode | `D` with [charge](ANALYSES.md#diode-charge-and-reverse-recovery) and [breakdown](ANALYSES.md#reverse-diode-breakdown) |
 | `Q` | Bipolar transistor | `NPN` and `PNP`. No terminal resistances |
 | `J` | [JFET](ANALYSES.md#junction-field-effect-transistors) | `NJF` and `PJF`, level 1 only. No terminal resistances |
@@ -512,17 +512,17 @@ parameters. A separately defined child uses its own declarations and global
 models. The [temperature example](spice-core/tests/dialect/v1/local-shadow.cir)
 shows all three lookups in one circuit.
 
-Behavioral sources can use constants, `.PARAM` values, and affine voltage and current
+Behavioral sources can use constants, `.PARAM` values, and voltage and current
 references in DC operating points, source sweeps and transient analysis. For example, `BGAIN out 0 V={2*V(in)}`
 drives `out` to twice the voltage at `in`. `V(a,b)` is the voltage at `a` minus the voltage
 at `b`. `I(source)` uses the signed branch current of an independent voltage source,
 inductor, or behavioral voltage source. Scalar behavioral voltages keep their
 1 µΩ series resistance and expose the signed current in DC and transient
 analysis, and in AC for time-independent expressions. Subcircuits bind these references
-to their instance-local nodes and branches. Expressions with products of two circuit-dependent
-terms, such as `V(in)*V(in)`, report an error. In a transient analysis `TIME` is the
+to their instance-local nodes and branches. [Products, powers, functions and conditions](ANALYSES.md#behavioral-sources) of these
+references work too, as in `B2 out 0 V={V(in)>1 ? V(in)^2 : 0}`. In a transient analysis `TIME` is the
 trial time in seconds. A gain like `B1 out 0 V={(1+TIME)*V(in)}` uses the current
-sample of `V(in)`. In AC analysis, a time-independent affine expression contributes its gains to
+sample of `V(in)`. In AC analysis, a time-independent expression contributes its slopes at the bias to
 the complex equations. The DC offset affects bias only. A gain that changes with
 `TIME` has no stationary AC response and raises an error.
 

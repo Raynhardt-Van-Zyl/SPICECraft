@@ -1014,7 +1014,7 @@ and parameter sweeps of coupling coefficients remain unsupported.
 A sparse AC sweep with more than one point can compile its matrix layout
 once for built-in resistors, capacitors, inductors, disjoint winding pairs,
 diodes, BJTs, JFETs, MOS1 devices, independent sources, linear controlled
-sources and stationary affine behavioral sources. At least one device
+sources and stationary behavioral sources. At least one device
 must contribute a frequency-dependent term.
 The default threshold is 100 unknowns
 including independent and controlled voltage source currents, inductor
@@ -1067,7 +1067,7 @@ Programmatic F and H devices with unnamed resistive sensing use ordinary
 stamping. See the [controlled-source comparison](benchmarks/controlled_ac.md).
 
 For stationary behavioral sources the checked AC stamp resolves names and
-loads constant coefficients once. B voltage sources add a branch current.
+loads the slopes at the bias once. B voltage sources add a branch current.
 B current sources add no unknowns. Time-dependent expressions stay on the
 ordinary path, which rejects time mixed with live circuit references.
 See the [affine amplifier comparison](benchmarks/behavioral_ac.md).
@@ -1126,10 +1126,11 @@ The basic MOSFET model includes gate and body transconductance, drain output
 conductance and [gate overlap capacitances](#mosfet-gate-overlap).
 See the [AC tests](spice-core/tests/integration_ac_verification.rs).
 
-[Affine behavioral sources](spice-core/tests/integration_behavioral_ac.rs) contribute
-their linear coefficients to the AC matrix. DC offsets affect the bias but contribute
+[Behavioral sources](spice-core/tests/integration_behavioral_ac.rs) contribute
+their linear coefficients to the AC matrix, and [nonlinear ones](#behavioral-sources) their exact
+slopes at the bias. DC offsets affect the bias but contribute
 no AC drive. Signed current references support independent voltage sources, inductors,
-E and named H branches and stationary behavioral voltage sources. Ideal affine sources transfer
+E and named H branches and stationary behavioral voltage sources. Behavioral sources add no noise. They transfer
 noise and can change poles and zeros through feedback. Expressions combining time with
 live references are unsupported in AC.
 
@@ -1746,10 +1747,11 @@ In a circuit from a netlist, a transistor with one of the four currents is not a
 
 ### Behavioral sources and measurements
 
-[Affine behavioral sources](spice-core/tests/integration_behavioral_transient.rs)
+[Behavioral sources](spice-core/tests/integration_behavioral_transient.rs)
 can reference node voltages and branch currents during a trial, including feedback
 and time-dependent gains. Voltage branches include independent sources, inductors
 and behavioral voltage sources. A scalar behavioral voltage retains its 1 µΩ series resistance.
+[Nonlinear expressions](#behavioral-sources) can also jump in the middle of a run.
 
 [Transient measurements](spice-core/tests/integration_measurements.rs) weight
 each segment by its duration. The average integrates the straight line between
@@ -1820,6 +1822,60 @@ nonlinear magnetic cores, BSIM3, VDMOS, varying MOS body effect and FET
 region boundaries are unsupported. The legacy analysis `temperature` field must
 remain at its default. Set operating temperatures on the devices for consistent bias
 and derivatives.
+
+## Behavioral sources
+
+A `B` source with `V=` or `I=` can use products, quotients, powers, functions and conditions of
+node voltages, branch currents, parameters and `TIME`. A source that is linear in the circuit
+quantities enters the equations directly. Any other source takes part in the Newton iteration with
+its exact derivatives. The [DC tests](spice-core/tests/integration_nonlinear_sources.rs) and
+[transient tests](spice-core/tests/integration_nonlinear_transient.rs) compare with closed forms.
+
+| Form | Meaning |
+| --- | --- |
+| `+ - * / ^` | Usual order, and `-x^2` is `-(x^2)`. `**` is not accepted |
+| `exp ln log log10 sqrt abs` | `log` is the natural logarithm, as in ngspice |
+| `sin cos tan atan sinh cosh tanh` | Angles in radians |
+| `min max` | Two arguments |
+| `sgn(x)` | −1, 0 or 1. It is 0 at 0 |
+| `limit(x,a,b)` | `x` between the two bounds, in either order |
+| `> >= < <= == != <>` | 1 or 0. Write parentheses to compare the result again |
+| `&& \|\| !` | 1 or 0. `&&` applies before `\|\|`, and `!` before a comparison |
+| `c ? x : y`, `if(c,x,y)` | Only the selected branch is evaluated, so it can guard a quotient |
+
+These forms work in B sources only. A `.PARAM` or a value in braces on another card refuses
+conditions, `sgn` and `limit`. Some functions differ between the modes of ngspice 44.2:
+
+- `if()` exists only in its PSPICE mode (`set ngbehavior=psa`). `limit()` gives 0 without a message
+  in its default mode. SPICECraft uses the PSPICE meaning of both. For a deck that must run in
+  every mode, write `c ? x : y` and `min(max(x,a),b)`.
+- `pwr`, `pwrs` and `atan2` of circuit quantities are refused by name, because ngspice changes
+  the meaning with the mode or does not know the function. `table()` and unknown names
+  such as `u`, `uramp`, `asinh` and `temper` are refused too.
+- A negative base needs an even whole exponent. ngspice uses the magnitude of the base,
+  so `(-2)^3` is 8 there. SPICECraft stops with an error instead of choosing a sign. Write
+  `abs(x)^3` or `x*x*x`.
+
+A trial of the iteration may leave the domain of a function, for example with `ln(V(a))` while
+`V(a)` still starts at zero. The solver then moves the trial back. If the solution itself has no
+value, the analysis stops and names the source, the function and the argument. A solution where the
+slope is infinite, such as `sqrt(V(a))` at 0 V, is accepted in DC and transient analysis. AC, noise,
+pole-zero, `.TF` and `.SENS` refuse it.
+
+An expression can have several solutions, or none. `V={V(o)>1 ? 0 : 2}` at its own output `o` has
+none and ends in a convergence error. With several solutions the result depends on the start, and
+another simulator may find another one.
+
+In a transient run with a capacitor or an inductor, the solver finds the time of each jump of a
+condition or of `sgn`, as it does for [switches](#switch-hysteresis), and restarts the integration
+there. A corner without a jump, as in `max(V(a),0)`, needs no restart. Without storage a
+jump falls between two samples of the ordinary grid.
+
+| Analysis | Nonlinear B source |
+| --- | --- |
+| `.OP`, `.DC`, `.TRAN`, `.STEP` | Supported |
+| `.AC`, `.NOISE`, `.PZ`, `.TF`, `.SENS` | Exact slopes at the bias. The source adds no noise |
+| `.DISTO` | Refused with the name of the source |
 
 ## Netlist reports
 
