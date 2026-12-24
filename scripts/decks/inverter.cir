@@ -1,0 +1,14 @@
+CMOS inverter with a load capacitor
+Vdd vdd 0 5
+Vin in 0 PULSE(0 5 10n 2n 2n 40n 100n)
+M1 out in 0 0 MN W=10u L=1u
+M2 out in vdd vdd MP W=25u L=1u
+Cl out 0 0.2p
+.model MN NMOS(VTO=0.8 KP=60u LAMBDA=0.02 CGSO=0.3n CGDO=0.3n)
+.model MP PMOS(VTO=-0.9 KP=24u LAMBDA=0.03 CGSO=0.3n CGDO=0.3n)
+.tran 0.1n 100n
+.meas tran down TRIG V(in) VAL=2.5 RISE=1 TARG V(out) VAL=2.5 FALL=1
+.meas tran up TRIG V(in) VAL=2.5 FALL=1 TARG V(out) VAL=2.5 RISE=1
+.end
+* CHECK down 2e-2
+* CHECK up 2e-2

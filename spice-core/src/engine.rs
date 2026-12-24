@@ -37,7 +37,7 @@ use crate::{
     export::{CsvExporter, RawFileWriter},
     netlist::{assemble_document, AnalysisSpec, NetlistDocument, PreparedNetlist},
     parser::{
-        parse_prepared_netlist, parse_prepared_netlist_strict,
+        locate_refusal, parse_prepared_netlist, parse_prepared_netlist_strict,
         parse_prepared_netlist_strict_with_includes, ControlBlock, IncludeSources, ParsedNetlist,
     },
     Result, SpicError,
@@ -62,7 +62,9 @@ struct PreparedOrigin {
 
 impl SimulationSession {
     pub fn from_netlist(netlist_text: &str) -> Result<Self> {
-        Self::from_prepared(parse_prepared_netlist(netlist_text)?)
+        parse_prepared_netlist(netlist_text)
+            .and_then(Self::from_prepared)
+            .map_err(|error| locate_refusal(netlist_text, error))
     }
 
     /// Apply [strict input checks](crate::parser::parse_prepared_netlist_strict)

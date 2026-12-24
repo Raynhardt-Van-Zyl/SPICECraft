@@ -174,9 +174,11 @@ or an error that names the card. The default mode says what it ignored.
 This release also ships all other work on `main` since v0.0.1. The closed milestones
 named "Before v0.0.2" hold most of the issues behind it.
 
-**Still open.** The release needs
-[corrected pages](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/144), a change
-log, a list of supported devices and a list of known differences from ngspice 44.2.
+The [change log](CHANGELOG.md), the list of
+[supported devices](README.md#supported-devices) and the list of
+[known differences from ngspice 44.2](NGSPICE.md#known-differences) are on `main` too.
+
+**Still open.** The [release checks](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/146).
 
 **Exit checks.**
 
