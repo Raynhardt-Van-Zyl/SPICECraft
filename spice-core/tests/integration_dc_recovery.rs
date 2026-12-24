@@ -294,6 +294,29 @@ fn a_node_that_rounding_moves_does_not_stop_the_start() {
     }
 }
 
+/// The thresholds lie 0.02 mV above and below V(x), so the first trials can
+/// have the switch in the wrong state.
+#[test]
+fn the_steps_ahead_also_move_a_switch() {
+    for (resistance, threshold, exact) in
+        [("0.01", "2.282386", 9.), ("0.03", "2.282266", 9. / 1001.)]
+    {
+        let switch =
+            format!("RZ cc z 1k\nS1 z 0 x 0 SM\n.model SM SW(VT={threshold} VH=0 RON=1 ROFF=1g)\n");
+        let circuit = parse_netlist(&blocking_stack(resistance, &switch)).unwrap();
+        let trace = TransientAnalysis::new(1e-9, 1e-9).run_window_with_startup(
+            &circuit,
+            0.,
+            None,
+            TransientStartup::OperatingPoint,
+        );
+        for nodes in trace.iter().flat_map(|trace| &trace.voltages) {
+            let z = voltage(&circuit, nodes, "z");
+            assert!((z - exact).abs() < 1e-3, "{threshold}: {z}");
+        }
+    }
+}
+
 #[test]
 fn a_loop_that_amplifies_rounding_has_no_wrong_bias() {
     // V(g) must supply 3.42 pA to RL through Q1. The exact value is 3.6586 V.
