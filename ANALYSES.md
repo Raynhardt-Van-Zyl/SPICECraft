@@ -589,9 +589,11 @@ The [recovery example](spice-core/examples/diode_recovery.cir) compares two
 diodes with the same series resistance and zero-bias junction capacitance.
 
 - `CJO` (also `CJ0` or `CJ`) sets the zero-bias depletion capacitance in farads.
-  The model uses the graded junction law described below with potential
-  `VJ` or `PB` (default 1 V), grading coefficient `M` or `MJ` (default 0.5)
-  and forward continuation fraction `FC` (default 0.5).
+  The model uses the same
+  [graded junction law](#bipolar-junction-capacitance-and-transit-times) as a
+  bipolar junction, with potential `VJ` or `PB` (default 1 V), grading
+  coefficient `M` or `MJ` (default 0.5) and forward continuation fraction
+  `FC` (default 0.5).
 - `TT` specifies the transit time in seconds. Diffusion charge equals
   `TT × Ij`, where `Ij` is the intrinsic junction conduction current.
   Both `CJO` and `TT` default to zero. Temperature changes affect junction
@@ -688,8 +690,8 @@ in the [turn-off example](spice-core/examples/bjt_turnoff.cir).
 use analytical derivatives for both junctions. The reverse contribution
 differs from [ngspice 44.2](NGSPICE.md).
 
-Negative capacitances and nonzero
-legacy leakage factors `C2` and `C4` are rejected.
+Negative capacitances and nonzero legacy leakage factors `C2` and `C4`
+are rejected.
 
 ### Bipolar Early effect
 
@@ -1488,7 +1490,7 @@ The exact value is 0.63212 V. The deck gives 0.50000 V. With `.tran 1u 10u 0 1n`
 **Large signals use many steps.** A node that rings with an amplitude of 1 V needs about
 5,000 steps for each cycle, so this circuit reaches the limit of 100,000 steps after about 19
 cycles, at 118 µs. `TMAX` does not help there, because it cannot make steps longer. Raise
-the limit with [`--tran-max-steps`](#transient-step-statistics) or run a shorter time.
+the limit with [`--tran-max-steps`](#transient-and-spectral-analyses) or run a shorter time.
 
 ```spice
 I1 0 o PULSE(0 1m 0 1u 1u 1 2)
@@ -2573,8 +2575,9 @@ remain readable after cancellation and errors.
   Set the fields `cjo`, `vj`, `m`, `fc` and `tt` for junction storage.
   `Element::stamp_transient_operating_point` returns `Result<()>` so a
   failed device iteration can trigger a shorter retry.
-- Construct diodes with `Diode::new` or `Diode::with_params`. Source and temperature sweep voltage rows
-  contain only non-ground node voltages, in node order.
+- Construct diodes with `Diode::new` or `Diode::with_params`. Source and
+  temperature sweep voltage rows contain only non-ground node voltages, in
+  node order.
 - `MosfetModel` literals include `tnom` and `temperature_c` in °C, both defaulting
   to 27. Use `..MosfetModel::default()` for omitted fields. The `is`, `js`,
   `source_area` and `drain_area` fields control body currents. The assembler
