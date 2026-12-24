@@ -1,0 +1,18 @@
+* Buck converter at 200 kHz starts from 12 V towards 5 V
+Vin vin 0 12
+Vg g 0 PULSE(0 5 0 20n 20n 2.2u 5u)
+S1 vin sw g 0 SWP
+.model SWP SW(RON=50m ROFF=1meg VT=2.5 VH=0.5)
+D1 0 sw DS
+.model DS D(IS=1u N=1.05 RS=30m)
+L1 sw out 47u
+C1 out 0 22u
+Rl out 0 5
+.tran 50n 100u
+.meas tran vout FIND V(out) AT=99u
+.meas tran imax MAX I(L1)
+.meas tran mean AVG V(out) FROM=50u TO=100u
+.end
+* CHECK vout 1e-2
+* CHECK imax 1e-2
+* CHECK mean 1e-2

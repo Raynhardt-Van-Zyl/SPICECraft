@@ -1,0 +1,15 @@
+Sallen-Key low pass, 1 kHz
+Vin in 0 AC 1
+R1 in a 11.3k
+R2 a p 11.3k
+C1 a out 20n
+C2 p 0 10n
+E1 out 0 p out 200k
+.ac dec 40 10 100k
+.meas ac pass FIND VDB(out) AT=100
+.meas ac corner WHEN VDB(out)=-3 FALL=1
+.meas ac stop FIND VDB(out) AT=10k
+.end
+* CHECK pass 1e-3
+* CHECK corner 1e-3
+* CHECK stop 1e-3

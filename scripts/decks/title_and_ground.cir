@@ -1,0 +1,12 @@
+Two stage divider for the ADC input
+V1 supply GND 12
+R1 supply mid 10k
+R2 mid gnd 10k
+R3 mid out 4.7k
+R4 out GND 10k
+.dc V1 10 14 2
+.meas dc mid FIND V(mid) AT=12
+.meas dc out FIND V(out) AT=12
+.end
+* CHECK mid 1e-6
+* CHECK out 1e-6
