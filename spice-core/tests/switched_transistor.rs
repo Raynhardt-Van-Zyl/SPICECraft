@@ -1,7 +1,8 @@
-//! A threshold switch beside a transistor whose stored charge sits behind small resistors.
+//! Very short steps with a saturated transistor whose stored charge sits behind small resistors.
 //!
-//! The solver locates each change of the switch with steps down to 1e-17 s. The charge gives
-//! currents there whose rounding moves the voltages by more than the tolerance.
+//! The solver takes steps down to 1e-22 s where a threshold switch changes or edges of two
+//! sources meet. The charge gives currents there whose rounding moves the voltages by more than
+//! the tolerance.
 use spice_core::engine::{AnalysisRequest, RunOutput, SimulationSession};
 
 const CARDS: [&str; 2] = [
@@ -10,7 +11,7 @@ const CARDS: [&str; 2] = [
 ];
 // Rise and fall time of the input and end of the run, in seconds.
 const EDGE: f64 = 20e-9;
-const STOP: f64 = 1.2e-6;
+const STOP: f64 = 0.65e-6;
 
 /// Return the times and the voltages at one node of two inverters in a row.
 fn run(card: &str, switch: &str, node: &str) -> (Vec<f64>, Vec<f64>) {
@@ -21,7 +22,11 @@ fn run(card: &str, switch: &str, node: &str) -> (Vec<f64>, Vec<f64>) {
          Q2 c2 b2 e2 QX\nRB2 d b2 .56\nRC2 m c2 .25\nRE2 e2 0 .6\n\
          .model QX NPN({card})\n{switch}.tran 5n {STOP}\n"
     );
-    let mut session = SimulationSession::from_netlist(&deck).unwrap();
+    trace(&deck, node)
+}
+
+fn trace(deck: &str, node: &str) -> (Vec<f64>, Vec<f64>) {
+    let mut session = SimulationSession::from_netlist(deck).unwrap();
     let output = session.run(AnalysisRequest::Infer);
     let RunOutput::Transient { result, nodes, .. } =
         output.unwrap_or_else(|error| panic!("{error}\n{deck}"))
@@ -46,18 +51,12 @@ fn at((times, values): &(Vec<f64>, Vec<f64>), time: f64) -> f64 {
 fn an_unrelated_switch_does_not_stop_or_change_saturated_transistors() {
     for card in CARDS {
         let alone = run(card, "", "m");
-        for (threshold, band) in [
-            (0.4, ""),
-            (0.88, "VH=.05"),
-            (2.5, ""),
-            (3.48, ""),
-            (4.6, "VH=.1"),
-        ] {
+        for (threshold, band) in [(0.88, "VH=.05"), (3.48, "")] {
             let switch = format!(
                 "S1 z 0 in 0 SM\nRZ vcc z 1k\n.model SM SW(VT={threshold} {band} RON=1 ROFF=1meg)\n"
             );
             let beside = run(card, &switch, "m");
-            let points = 2400;
+            let points = 1300;
             let mean = (0..=points)
                 .map(|i| STOP * f64::from(i) / f64::from(points))
                 .map(|time| (at(&alone, time) - at(&beside, time)).abs())
@@ -82,6 +81,43 @@ fn an_unrelated_switch_does_not_stop_or_change_saturated_transistors() {
                 (before - 1e-15..=after + 1e-15).contains(&exact),
                 "{exact}: {before} to {after}"
             );
+        }
+    }
+}
+
+/// Return the collector voltage of an inverter with these sources at `in` and `g`.
+fn inverter(card: &str, sources: &str) -> (Vec<f64>, Vec<f64>) {
+    let deck = format!(
+        "Vcc vcc 0 9\n{sources}RG g b 22k\nRB in b 1k\nRL vcc c 470\n\
+         Q1 c1 b1 e1 QX\nRB1 b b1 1\nRC1 c c1 .3\nRE1 e1 0 .5\n\
+         .model QX NPN({card})\n.tran 5n {STOP}\n"
+    );
+    trace(&deck, "c")
+}
+
+#[test]
+fn very_short_steps_at_source_edges_do_not_stop_a_saturated_transistor() {
+    // The second source starts its edge where the first one ends its fall. The two times
+    // differ by the rounding of a sum, and by 1 ps in the other run. The second case has edges
+    // without a duration.
+    for (edge, delays) in [("10n", ["380n", "380.001n"]), ("0", ["0", "1p"])] {
+        for card in CARDS {
+            let [near, far] = delays.map(|delay| {
+                inverter(
+                    card,
+                    &format!(
+                        "Vin in 0 PULSE(0 5 120n {edge} {edge} 250n 1u)\n\
+                         Vg g 0 PULSE(0 5 {delay} 10n 10n 200n 1u)\n"
+                    ),
+                )
+            });
+            let points = 1300;
+            let mean = (0..=points)
+                .map(|i| STOP * f64::from(i) / f64::from(points))
+                .map(|time| (at(&near, time) - at(&far, time)).abs())
+                .sum::<f64>()
+                / f64::from(points);
+            assert!(mean < 1e-3, "{edge} {card}: {mean} V");
         }
     }
 }

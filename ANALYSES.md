@@ -2388,13 +2388,15 @@ the switch resistance can straddle an edge. The solver bisects the
 interval before committing device history. The target width is one
 millionth of the smaller of the initial step and the first detected
 interval, subject to a limit of 16 floating-point spacings at the edge.
-In such short steps, the charge of a saturated transistor can give currents whose
-rounding keeps the voltages from settling. The solver then tries steps that are
-eight times longer each, up to the minimum step, and locates the edge that much
-less exactly.
 An ideal pulse already has a separate left sample. The first step
 after the change uses backward Euler. Rejected trials count towards
 `--tran-stats` and never appear in the waveform.
+
+In very short steps, the charge of a saturated transistor can give currents whose
+rounding keeps the voltages from settling. If such a step fails, the solver tries steps
+that are eight times longer each, up to the minimum step. This locates a switching
+instant that much less exactly, and joins source edges that are closer together.
+A run that ends one rounding after an ideal edge can still stop with an error.
 
 On adaptive runs without an explicit maximum, the next few intervals
 can be shorter than the normal controller minimum. They grow with elapsed

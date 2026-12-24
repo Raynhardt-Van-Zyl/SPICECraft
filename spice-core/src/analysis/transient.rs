@@ -1118,6 +1118,13 @@ impl TransientAnalysis {
                             edge.end = edge.end.max(t + grown);
                             edge.resolution = edge.resolution.max(grown);
                         }
+                        // Edges of two sources that meet can differ by the
+                        // rounding of their times. Take them together.
+                        let table = &mut events;
+                        for times in [&mut table.breakpoints, &mut table.corners, &mut table.jumps]
+                        {
+                            times.delay(t, t + grown);
+                        }
                         roundoff = 0.0;
                         reduced = grown;
                         stuck = false;
