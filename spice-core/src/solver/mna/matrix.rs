@@ -461,6 +461,16 @@ impl MNAMatrix {
         })
     }
 
+    /// How far the equations still move `solution`, without the part that
+    /// rounding their terms explains.
+    pub(crate) fn remaining_step(&mut self, solution: &DVector<f64>) -> Option<DVector<f64>> {
+        let residual = real_residual::beyond_rounding(&self.eq, solution)?;
+        let rhs = std::mem::replace(&mut self.eq.rhs, residual);
+        let step = self.solve_dc();
+        self.eq.rhs = rhs;
+        step.ok()
+    }
+
     pub fn invalidate_sparse(&mut self) {
         if let Some(solver) = &mut self.sparse_solver {
             solver.invalidate();

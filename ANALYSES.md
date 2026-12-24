@@ -191,6 +191,15 @@ the solver accepts the operating point. A current switch compares `IT` with
 terminal. This is the direction that F and H sources and `.MEAS` use. Put a 0 V source in
 series with the branch to measure, with its positive terminal on the incoming side.
 
+Each solve of a transient step must settle to 1 nV. In a part of the circuit that hardly
+connects to ground, such as the winding of a blocking
+[bridge rectifier](spice-core/tests/integration_bridge_rectifier.rs), rounding can move
+the nodes by more than that in every iteration. If a step does not settle within 200
+iterations, it can use an earlier trial, from the 101st on, that no device limits.
+Without the part that rounding explains, the next Newton step from there must be below
+50 µV at every node. The printed voltages of such nodes contain this rounding. It can
+be larger than a small signal there.
+
 | Switch model | Parameters | Default |
 | --- | --- | --- |
 | `SW` for `S` elements | `RON`, `ROFF`, `VT` and `VH` in volts | 1 Ω, 1 TΩ, 0 V, 0 V |
