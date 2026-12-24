@@ -351,6 +351,24 @@ R1 p GND 1k
 }
 
 /// A check must not end with the first problem that it finds.
+/// Without parameters, a card without a name also stops the default mode.
+#[test]
+fn a_model_card_without_a_name_keeps_its_line() {
+    let rest = "D1 a 0 DX\nR1 a 0 1\n.op\n";
+    for (body, place) in [
+        (".model\n", "t:3: "),
+        (".model\n.model DX D(IS=1n)\n", "t:3: "),
+        (".subckt c a\n.model ; todo\n.ends\n", "t:4: .SUBCKT c: "),
+    ] {
+        let deck = format!("* t\nV1 a 0 1\n{body}{rest}");
+        let message = ".MODEL needs a name and device type";
+        assert!(SimulationSession::from_netlist(&deck).is_err());
+        let warnings = netlist_warnings(&deck, "t");
+        assert_eq!(warnings[0], format!("{place}{message}"));
+        assert!(warnings[1].starts_with(message), "{warnings:?}");
+    }
+}
+
 #[test]
 fn the_checks_continue_after_each_problem() {
     let cases: [(&str, &[&str]); 11] = [

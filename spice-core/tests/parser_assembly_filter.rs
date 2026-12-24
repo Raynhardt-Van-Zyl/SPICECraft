@@ -269,7 +269,7 @@ fn a_refusal_in_the_default_mode_lists_the_lines() {
         ("R2 a 0 {table(1,0,0,1,1)}".to_owned(), "'R2'", "(line 3)"),
         // Strict import does not see a call without braces.
         (
-            "* table(1,1,1)\nR2 a 0 table(1,1,1)\nR3 a 0 {table(1,2,1)}".to_owned(),
+            " * table(1,1,1)\nR2 a 0 table(1,1,1)\nR3 a 0 {table(1,2,1)}".to_owned(),
             "'R2'",
             "(lines 4 and 5)",
         ),
@@ -305,7 +305,8 @@ fn a_refusal_in_the_default_mode_lists_the_lines() {
         assert!(error.ends_with(&note), "{error}\n{card}");
     }
     // An error of a deck without such cards stays.
-    for card in ["R1 a 0 {nosuch}", "E1 b 0 VALUE={V(a)*V(a)}"] {
+    let bare_model = ".model\nR1 a 0 {table(1,1,1)}";
+    for card in ["R1 a 0 {nosuch}", "E1 b 0 VALUE={V(a)*V(a)}", bare_model] {
         let error = refusal(card).to_string();
         assert!(!error.contains("not supported (line"), "{error}");
     }

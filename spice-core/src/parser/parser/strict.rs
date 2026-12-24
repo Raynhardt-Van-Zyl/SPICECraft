@@ -215,6 +215,9 @@ pub(crate) fn locate_refusal(input: &str, error: SpicError) -> SpicError {
     let path = text
         .split_once(LINE)
         .map(|(path, _)| path.trim_start_matches('\''));
+    if path.is_none() && !input.to_ascii_uppercase().contains("TABLE") {
+        return error;
+    }
     // The error names a path such as X1.T7, and a warning the card alone.
     let is_same = |message: &str| match path {
         Some(path) => message.split_once(LINE).is_some_and(|(start, _)| {
@@ -240,7 +243,7 @@ pub(crate) fn locate_refusal(input: &str, error: SpicError) -> SpicError {
     let quoted = table_call(text).and_then(|call| call.split(['\'', '}']).next());
     if let (None, Some(call)) = (path, quoted) {
         let cards = input.lines().enumerate().filter(|(_, line)| {
-            !lines::is_comment(line)
+            !lines::is_comment(line.trim_start())
                 && lines::before_dollar(line)
                     .split(';')
                     .next()
@@ -310,6 +313,7 @@ fn review(
     let lines = parser.logical_lines()?;
     let mut scope = None;
     let mut models = Vec::new();
+    let mut is_nameless = false;
     let mut definitions: HashMap<String, Declared> = HashMap::new();
     let mut devices = Vec::new();
     let mut device_names = HashMap::new();
@@ -379,6 +383,7 @@ fn review(
             ".MODEL" => {
                 if card.is_bare() {
                     problems.add(card.error(".MODEL needs a name and device type"))?;
+                    is_nameless = true;
                     continue;
                 }
                 models.push(card);
@@ -471,7 +476,10 @@ fn review(
     let mut kinds = ModelKinds::new();
     let catalog = parser.collect_catalog_impl(true, |index, parsed| {
         let model = parsed.map_err(|(fragment, error)| match error {
-            SpicError::Parse(message) => models[index].field_error(fragment, message),
+            // A card without a name is reported above and is not in the table.
+            SpicError::Parse(message) if !is_nameless => {
+                models[index].field_error(fragment, message)
+            }
             other => other,
         })?;
         let Some(card) = models.get(index) else {
