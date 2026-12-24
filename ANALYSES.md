@@ -526,7 +526,7 @@ and a tolerance of 0.2 gives [3.2 V and
 These limits are exact only if the output always rises or always falls with each
 value, whatever the other values are. Otherwise a value between the ends, or another
 combination, can give a larger spread. In a balanced bridge, for example, the supply
-has no effect at the nominal values and stays at its lower end in both sets. A Monte
+has no effect at the nominal values, so the two sets can miss its worst end. A Monte
 Carlo study can show a larger spread, but it can also miss the limits.
 
 ### Incremental AC results
