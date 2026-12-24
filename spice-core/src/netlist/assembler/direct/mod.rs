@@ -4,7 +4,6 @@ mod nodes;
 mod semiconductors;
 mod subcircuits;
 mod switches;
-mod transmission;
 
 use self::{
     controlled::{
@@ -14,19 +13,18 @@ use self::{
     linear::{add_current_source, add_voltage_source},
     semiconductors::{add_bjt, add_diode, add_jfet, add_mosfet},
     switches::{add_current_controlled_switch, add_voltage_controlled_switch},
-    transmission::{add_lossless_transmission_line, add_lossy_transmission_line},
 };
 use super::{
     behavioral::assemble_behavioral_source, models::ModelRegistry, mutual::Couplings,
-    AssemblyResult,
+    unsupported_transmission_line, AssemblyResult,
 };
 use crate::{
     circuit::{elements::Resistor, Circuit},
     netlist::{
         parameter_sweep::TrialValues,
         subcircuit::{parameters::Scope, ComponentOrigin, ScopeNames, SubcircuitLibrary},
-        ComponentKind, ComponentPayload, ComponentSpec, ControlSpec, LossyLineParams,
-        NetlistDocument, SubcircuitPassiveKind as PassiveKind, SwitchControlSpec,
+        ComponentKind, ComponentPayload, ComponentSpec, ControlSpec, NetlistDocument,
+        SubcircuitPassiveKind as PassiveKind, SwitchControlSpec,
     },
     parser::NetlistParser,
     Result, SpicError,
@@ -291,44 +289,9 @@ pub(super) fn assemble_typed_document(
                 &component.pins,
                 payload,
             ),
-            (
-                ComponentKind::LosslessTransmissionLine,
-                ComponentPayload::TransmissionLine {
-                    characteristic_impedance: Some(characteristic_impedance),
-                    delay,
-                },
-            ) => add_lossless_transmission_line(
-                &mut circuit,
-                &mut node_map,
-                &component.name,
-                &component.pins,
-                *characteristic_impedance,
-                delay.unwrap_or(1e-9),
-            ),
-            (
-                ComponentKind::LossyTransmissionLine,
-                ComponentPayload::LossyTransmissionLine {
-                    resistance,
-                    inductance,
-                    conductance,
-                    capacitance,
-                    delay,
-                    length,
-                },
-            ) => add_lossy_transmission_line(
-                &mut circuit,
-                &mut node_map,
-                &component.name,
-                &component.pins,
-                LossyLineParams {
-                    resistance: *resistance,
-                    inductance: *inductance,
-                    conductance: *conductance,
-                    capacitance: *capacitance,
-                    delay: *delay,
-                    length: *length,
-                },
-            ),
+            (ComponentKind::LosslessTransmissionLine | ComponentKind::LossyTransmissionLine, _) => {
+                Err(unsupported_transmission_line(&component.name))
+            }
             (
                 ComponentKind::MutualInductor,
                 ComponentPayload::MutualInductor {
@@ -550,15 +513,9 @@ pub(super) fn supports_direct_assembly(
                     ComponentPayload::Jfet { .. } | ComponentPayload::ScaledJfet { .. }
                 )
                 | (
-                    ComponentKind::LosslessTransmissionLine,
-                    ComponentPayload::TransmissionLine {
-                        characteristic_impedance: Some(_),
-                        ..
-                    }
-                )
-                | (
-                    ComponentKind::LossyTransmissionLine,
-                    ComponentPayload::LossyTransmissionLine { .. }
+                    // Never assembled, but reported by name.
+                    ComponentKind::LosslessTransmissionLine | ComponentKind::LossyTransmissionLine,
+                    _
                 )
                 | (
                     ComponentKind::MutualInductor,
