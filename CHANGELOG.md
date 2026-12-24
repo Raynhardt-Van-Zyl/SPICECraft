@@ -2,8 +2,8 @@
 
 ## v0.0.3, not released
 
-These changes come after those of the [next section](#v002-not-released). They correct errors of the
-time steps, and no option restores the old values.
+These changes come after those of the [next section](#v002-not-released). The changed
+results correct errors of the time steps and of operating points. No option restores the old values.
 
 ### Changed results
 
