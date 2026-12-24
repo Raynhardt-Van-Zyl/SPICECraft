@@ -206,9 +206,12 @@ def random_tables(program, circuit, names):
             bias, signals = ([[float(value) for value in line.split()] for line in
                               Path(folder, file).read_text().splitlines()]
                              for file in ("op.dat", "ac.dat"))
-        except OSError:
+        except (OSError, ValueError):
             return None
-    if not bias or not signals:
+    # ngspice can stop at its time limit in the middle of a table.
+    if not bias or len(bias[0]) != len(names) + 1 or not signals:
+        return None
+    if any(len(row) != len(parts) + 1 for row in signals):
         return None
     return dict(zip(names, bias[0][1:])), signals
 
