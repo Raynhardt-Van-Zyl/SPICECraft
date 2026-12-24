@@ -79,6 +79,19 @@ fn a_current_through_its_own_exponential_settles_from_any_supply() {
 }
 
 #[test]
+fn a_current_across_an_ideal_supply_belongs_to_the_final_voltage() {
+    // No node moves by 1 uV while the exponent still climbs to its value.
+    for supply in [0.5, 0.7, 0.8] {
+        let deck = format!(
+            "V1 a 0 {supply}\nB1 a 0 I={{1e-14*(exp(V(a)/0.025)-1)}}\nH1 o 0 V1 1u\nR1 o 0 1k\n"
+        );
+        let v = operating_point(&deck).unwrap();
+        let expected = -1e-14 * f64::exp_m1(supply / 0.025) - GMIN * supply;
+        close(v("o") * 1e6 / expected, 1.0, 1e-6);
+    }
+}
+
+#[test]
 fn feedback_through_the_own_output_gives_the_closed_loop() {
     for (deck, expected) in [
         // An amplifier with a gain of 1e5 between two rails.
