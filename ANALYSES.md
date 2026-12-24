@@ -1966,6 +1966,8 @@ Read the numbers with care:
   An Euler or straight-line error needs two steps, the other errors three steps in a row
   without an Euler step. Steps in shorter parts are not checked. Neither is a step that ends in
   a jump or in which a switch changes.
+- A junction with almost no capacitance can have a very large ratio, because a small error of
+  its charge is then an error of many volts.
 - Branch currents between the samples are not checked, except those of inductors.
 - In a part of the circuit that hardly connects to ground, such as the winding of a blocking
   rectifier bridge, the voltages have rounding noise. The estimate reports that as an error too.
