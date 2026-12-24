@@ -190,11 +190,11 @@ fn transient_source_currents_recover_junction_charge_on_both_ramp_directions() {
                     // Recover each interval's mean current. In BDF2 the
                     // endpoint derivative extrapolates two secant slopes.
                     // Startup and excessive step growth use backward Euler.
-                    // Two steps after a source corner estimate the current on
+                    // Three steps after a source corner estimate the current on
                     // its right side from the charge of a half and a whole step.
                     let after_corner = [0.73e-6, 1.27e-6, 2.1e-6, 2.85e-6]
                         .iter()
-                        .any(|corner| (-1e-12..1.5e-7).contains(&(t[0] - corner)));
+                        .any(|corner| (-1e-12..2.5e-7).contains(&(t[0] - corner)));
                     let [u0, u1] = [0, 1].map(|n: usize| -sign * rows[n][col(node)]);
                     let mean = match method {
                         IntegrationMethod::BackwardEuler => i,

@@ -1326,29 +1326,30 @@ statistics](#transient-step-statistics) counts the private solves. Backward
 Euler runs need none.
 
 The sample at a corner still shows the current of the ramp that ends there, so an
-integral over the samples has an error of half the step that follows. The solver
-therefore starts with a short step and then takes the rest of the original step. The short
-step is at most a tenth of the original step and a hundredth of the edge. Here the edge is
-the shorter of the times to the corners before and after. If the original step is longer
-than a twentieth of the edge, the solver repeats the short step twice. A step longer than
-a twentieth of the edge gets no estimate. It starts from the currents of the last sample,
-because the trapezoidal formula then keeps the charge. In a trapezoidal run, the charge of
-an edge into a capacitor, read with `.MEAS INTEG`, is within about 1%, with or without a
-series resistance, even if TSTEP is far longer than the edge. In Gear and backward Euler
-runs it can be several times too large if the step is also far longer than the time
+integral over the samples has an error of half the step that follows. The solver therefore
+takes three short steps with estimates. A short step is at most a tenth of the usual step
+and a hundredth of the edge. Here the edge is the shorter of the times to the source points
+before and after. The next steps need no estimate. Each is twice as long as the last, until
+the usual length is reached. The trapezoidal formula then keeps the charge, and one of the
+steps is close to every time constant, so that no current is left to alternate. In a
+trapezoidal run, the charge of an edge into a capacitor, read with `.MEAS INTEG`, is within
+1%, with or without a series resistance, even if TSTEP is far longer than the edge. A small
+rest of up to 0.5% of the peak current can alternate after the edge. If the steps are long,
+a window that ends there can include half a step of it. In Gear and backward Euler runs the
+charge can be several times too large if the step is far longer than the edge and the time
 constant.
 
-The solver does not split the steps of a fixed grid. It also keeps the steps of a smooth,
-densely sampled `PWL` source. This applies from the eighth corner in a row that is within
-about two steps of the last one, if the next one is too and the value changes by at most
-3% of the range of the source from one to the next. All these steps use the estimates, so
-the currents are right, and the errors of an integral cancel from corner to corner.
+Points of a `PWL` source on a straight line are no corners. The total number of corners in
+a run sets how much work each gets:
 
-If the circuit has a time constant far below the step, the first sample after a
-corner can differ from the settled value by several percent of the change. The
-estimates also damp fast oscillations that the source does not drive, but only at
-corners. A `PWL` source with a point at nearly every step has a corner there each
-time, which can make the run up to about four times slower.
+| Corners | Steps after each corner |
+| --- | --- |
+| Up to 1,000 | Three short steps, then growing steps. This adds about 10 to 25 steps |
+| Up to 25,000 | One short step, then the rest of the usual step |
+| More | None. A capacitor current can alternate as described above |
+
+The solver adds no step to a fixed grid. The estimates also damp fast oscillations that the
+source does not drive, but only at corners.
 
 At an [ideal pulse edge](spice-core/tests/integration_transient_jumps.rs),
 the sample at the edge carries the new drive. Circuits with energy storage

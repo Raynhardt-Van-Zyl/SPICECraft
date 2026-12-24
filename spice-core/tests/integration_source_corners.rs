@@ -483,8 +483,8 @@ fn a_jump_spreads_its_impulse_over_a_whole_step() {
 fn a_corner_does_not_lengthen_the_steps_of_a_switch_or_a_sine() {
     // The gate stops rising just after it closes the switch. The capacitor
     // then charges through 1010 ohm beside 5 kohm.
-    let thresholds = [0.01, 0.03, 0.07, 0.12, 2.5, 4.9];
-    let steps = [1e-6, 3e-6, 10e-6];
+    let thresholds = [0., 0.01, 0.03, 0.07, 0.12, 2.5, 4.9];
+    let steps = [1e-6, 3e-6, 10e-6, 100e-6];
     for (step, threshold) in steps.iter().flat_map(|s| thresholds.map(|t| (*s, t))) {
         let circuit = parse_netlist(&format!(
             "V1 g 0 PULSE(0 5 5u 1n 1n 2u 200u)\nV2 v 0 5\nR1 v d 1k\nS1 d b g 0 SX\n\
@@ -616,6 +616,113 @@ fn a_junction_capacitance_follows_the_slope_on_both_sides_of_a_corner() {
             let exact = -1e-9 / (1. - middle).sqrt() * slope(&points, s.time);
             let error = (s.current - exact).abs();
             assert!(error < 4e-5, "{method:?}: {error} A at {} s", s.time);
+        }
+    }
+}
+
+/// Runs with more corners take fewer steps after each. The current must still
+/// follow the slope, and a run with very many corners must not slow down.
+#[test]
+fn long_pulse_trains_and_sampled_sources_stay_within_the_step_limit() {
+    // 1600 corners. The charging current is 50 mA for 200 ns in each 10 us.
+    let deck = "V1 a 0 PULSE(0 5 1u 100n 100n 4u 10u)\nC1 a 0 1n\n";
+    let circuit = parse_netlist(deck).unwrap();
+    for method in METHODS {
+        let (samples, counts) = run(&circuit, "a", [1e-6, 4e-3], None, method);
+        let square: f64 = samples
+            .windows(2)
+            .map(|w| {
+                let [a, b] = [w[0].current, w[1].current];
+                (a * a + a * b + b * b) / 3. * (w[1].time - w[0].time)
+            })
+            .sum();
+        let rms = (square / 4e-3).sqrt();
+        let exact = 0.05 * (0.2_f64 / 10.).sqrt();
+        assert!((rms / exact - 1.).abs() < 0.02, "{method:?}: {rms}");
+        assert_eq!(
+            counts.corner_solves,
+            if method == METHODS[0] || method == METHODS[1] {
+                3200
+            } else {
+                0
+            },
+            "{method:?}"
+        );
+    }
+
+    // A flat or straight part has points but no corners.
+    let table = |count: usize, value: &dyn Fn(usize) -> f64| -> String {
+        (0..count).map(|i| format!("{i}u {} ", value(i))).collect()
+    };
+    let deck =
+        |points: String| parse_netlist(&format!("V1 a 0 PWL({points})\nC1 a 0 1n\n")).unwrap();
+    let straight = deck(table(300, &|i| i as f64 * 1e-6));
+    let (_, counts) = run(&straight, "a", [1e-6, 299e-6], None, METHODS[0]);
+    assert_eq!((counts.accepted, counts.corner_solves), (299, 0));
+
+    // The sine is straight where it passes zero, so not each point is a corner.
+    for (count, solves, steps) in [(24_000, 47_248, 48_000), (26_000, 0, 26_000)] {
+        let sampled = deck(table(count, &|i| 0.01 * (i as f64 * TAU / 128.).sin()));
+        let stop = (count - 1) as f64 * 1e-6;
+        let (_, counts) = run(&sampled, "a", [1e-6, stop], None, METHODS[0]);
+        assert!(counts.accepted <= steps, "{counts:?}");
+        assert!(counts.corner_solves.abs_diff(solves) < 10, "{counts:?}");
+    }
+}
+
+/// Evenly sampled flat points before an edge do not make it a smooth waveform.
+#[test]
+fn an_edge_after_a_sampled_plateau_keeps_its_charge_at_any_step() {
+    let flat: String = (10..=30).map(|i| format!("{i}u 10 ")).collect();
+    let deck = |tail: &str| format!("V1 a 0 PWL(0 0 {flat} 31u 10.1 {tail})\nC1 b 0 1u\n");
+    for (deck, window) in [
+        (deck("60u 10.1") + "R1 a b 100m\n", [29.5e-6, 35e-6]),
+        (deck("32u 10.1 33u 10.1") + "R1 a b 1u\n", [29.5e-6, 31e-6]),
+        (deck("74u 10.1 75u 15.2") + "R1 a b 1u\n", [29.5e-6, 40e-6]),
+    ] {
+        let circuit = parse_netlist(&deck).unwrap();
+        for step in [1e-7, 1e-6, 2e-6, 5e-6, 3e-5] {
+            let (mut samples, _) = run(&circuit, "a", [step, 6e-5], None, METHODS[0]);
+            samples.retain(|s| s.time > window[0] && s.time < window[1] * (1. + 1e-9));
+            let ratio = charge(&samples) / -1e-7;
+            assert!((ratio - 1.).abs() < 0.01, "{step} {deck}: {ratio}");
+        }
+    }
+}
+
+/// A window can end on the plateau after an edge. The current must not
+/// alternate there, with any step and time constant.
+#[test]
+fn the_current_settles_on_the_plateau_after_an_edge() {
+    for (edge, ohms, farads) in [
+        (100e-9, 1e-3, 1e-6),
+        (10e-9, 0.1, 1e-9),
+        (10e-9, 1., 1e-9),
+        (10e-9, 100., 1e-9),
+        (1e-9, 0.1, 1e-9),
+        (1e-6, 5., 1e-9),
+    ] {
+        let circuit = parse_netlist(&format!(
+            "V1 a 0 PWL(0 0 3u 0 {:e} 1)\nR1 a b {ohms}\nC1 b 0 {farads}\n",
+            3e-6 + edge
+        ))
+        .unwrap();
+        let tau = ohms * farads;
+        for step in [edge, 1e-7, 1e-6, 1e-5] {
+            let (samples, _) = run(&circuit, "a", [step, 120e-6], None, METHODS[0]);
+            // Peak current of the edge.
+            let peak = farads / edge * (1. - (-edge / tau).exp());
+            let settled = samples.iter().filter(|s| s.time > 3e-6 + edge + 12. * tau);
+            for s in settled {
+                assert!(
+                    s.current.abs() < 5e-3 * peak,
+                    "{edge} {ohms} {farads} {step}: {} of {peak} A at {}",
+                    s.current,
+                    s.time
+                );
+            }
+            let ratio = charge(&samples) / -farads;
+            assert!((ratio - 1.).abs() < 0.01, "{edge} {ohms} {step}: {ratio}");
         }
     }
 }

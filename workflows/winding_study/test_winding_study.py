@@ -17,7 +17,8 @@ TRACE = """Time (s),V(p) (V),V(s) (V),I(L1) (A),I(L2) (A)
 """
 STATS = (
     "transient attempted=12 accepted=2 rejected=10 startup_rejections=10 "
-    "estimate_solves=20 unavailable_estimates=0 startup_at_minimum=true\n"
+    "estimate_solves=20 unavailable_estimates=0 startup_at_minimum=true "
+    "corner_solves=0\n"
 )
 
 

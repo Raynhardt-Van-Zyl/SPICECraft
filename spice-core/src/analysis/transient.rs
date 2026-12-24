@@ -29,6 +29,8 @@ struct SourceEvents<'a> {
     reactive: bool,
     switch_bracket: Option<SwitchBracket>,
     breakpoints: BreakpointTable,
+    // Breakpoints at which the slope of a source changes.
+    corners: BreakpointTable,
     // Right-continuous source jumps need a sample on each side in a
     // reactive circuit. Repeated PWL knots already sample the left limit.
     jumps: BreakpointTable,
@@ -325,6 +327,21 @@ impl SourceEvents<'_> {
             if left != group[group.len() - 1].1 {
                 let end = knots.peek().map_or(stop, |next| next[0].0.min(stop));
                 self.pwl_restarts.push((time, (end - time) * reltol));
+            }
+        }
+    }
+
+    /// Points on a straight line through their neighbours are no corners.
+    fn schedule_pwl_corners(&mut self, points: &[(f64, f64)], stop: f64) {
+        let slope = |i: usize| (points[i + 1].1 - points[i].1) / (points[i + 1].0 - points[i].0);
+        for (i, &(time, _)) in points.iter().enumerate() {
+            let left = if i > 0 { slope(i - 1) } else { 0.0 };
+            let right = if i + 1 < points.len() { slope(i) } else { 0.0 };
+            // A jump has an infinite slope or none, and counts as a corner.
+            let change = (right - left).abs();
+            let is_straight = change.is_finite() && change <= 1e-9 * (right.abs() + left.abs());
+            if !is_straight && time <= stop {
+                self.corners.add_breakpoint(time);
             }
         }
     }
@@ -691,15 +708,24 @@ impl TransientAnalysis {
         // constant between the first step and the usual one, so that no mode is
         // left to alternate.
         const CORNER_GROWTH: f64 = 2.0;
-        // Runs with more corners keep their steps, which could exceed the step
-        // limit otherwise.
-        const MAX_CORNERS: usize = MAX_STEPS / 100;
-        let follows_corners = events.reactive && events.breakpoints.len() <= MAX_CORNERS;
+        // Runs with many corners take only one short step after each, and those
+        // with very many none. They could exceed the step limit otherwise.
+        let corners = events.corners.len();
+        let (corner_steps, corner_growth) = if corners <= MAX_STEPS / 100 {
+            (CORNER_STEPS, CORNER_GROWTH)
+        } else if corners <= MAX_STEPS / 4 {
+            (1, f64::INFINITY)
+        } else {
+            (0, f64::INFINITY)
+        };
         let mut corner = 0;
         // Length of the segment before a corner that the next step leaves.
         let mut left_segment = None;
         // Length to which the steps after a corner grow back.
         let mut regrowth = None;
+        // The same length from there to the next source event. The clip at that
+        // event must not shorten the steps after it.
+        let mut resumed = None;
         while t < self.stop_time {
             if counts.accepted >= MAX_STEPS {
                 return Err(SpicError::Analysis(format!(
@@ -735,7 +761,7 @@ impl TransientAnalysis {
                     && step_ceiling > controller.min_timestep
                     && state.integration.previous_step.is_some()
                     && restart.is_none()
-                    && CORNER_GROWTH * short < end - t
+                    && 2.0 * short < end - t
                 {
                     regrowth = Some(dt);
                     dt = short;
@@ -918,31 +944,42 @@ impl TransientAnalysis {
                     };
                     // Grow back to the step before the corner. From the smallest
                     // step on, a request for shorter steps comes first.
-                    if let Some(whole) = regrowth.take() {
+                    let may_grow = step_dt < controller.min_timestep
+                        || suggested >= step_dt * (1.0 - f64::EPSILON.sqrt());
+                    resumed = resumed.filter(|_| may_grow);
+                    if let Some(whole) = resumed.take_if(|_| event == Some(t_next)) {
+                        dt = dt.max(whole);
+                    }
+                    if let Some(whole) = regrowth.take().filter(|_| may_grow) {
                         let grown = if corner > 1 {
                             step_dt
                         } else {
-                            CORNER_GROWTH * step_dt
+                            corner_growth * step_dt
                         };
-                        if step_dt < controller.min_timestep || suggested >= step_dt {
-                            if grown < whole {
-                                dt = grown;
-                                regrowth = Some(whole);
+                        if grown < whole {
+                            dt = grown;
+                            regrowth = Some(whole);
+                        } else {
+                            // A single short step leaves the rest of the usual one.
+                            dt = if corner_growth.is_finite() {
+                                whole
                             } else {
-                                dt = dt.max(clamp_step(whole));
-                            }
+                                whole - step_dt
+                            };
+                            resumed = Some(whole);
                         }
                     }
                     // Step growth on a flat plateau says nothing about the
                     // slope on the other side of a source corner. Resume at
                     // most at the initial step without growing a shorter retry.
-                    corner = if follows_corners && event == Some(t_next) {
-                        left_segment = Some(t_next - previous_event);
-                        regrowth = None;
-                        CORNER_STEPS
-                    } else {
-                        corner.saturating_sub(1)
-                    };
+                    corner =
+                        if corner_steps > 0 && events.corners.next_breakpoint(t) == Some(t_next) {
+                            left_segment = Some(t_next - previous_event);
+                            regrowth = None;
+                            corner_steps
+                        } else {
+                            corner.saturating_sub(1)
+                        };
                     if event == Some(t_next) {
                         previous_event = t_next;
                         dt = dt.min(clamp_step(self.time_step));
@@ -952,6 +989,7 @@ impl TransientAnalysis {
                     let edge = events.switch_bracket.take_if(|edge| edge.end == t);
                     if switched {
                         regrowth = None;
+                        resumed = None;
                     }
                     if switched && !events.reactive {
                         // Nothing decays after the edge without storage.
@@ -1280,6 +1318,14 @@ impl TransientAnalysis {
                 if reactive || latching {
                     events.schedule_jumps(waveform, &times);
                 }
+                if reactive {
+                    match waveform {
+                        SourceWaveform::Pwl { points } => {
+                            events.schedule_pwl_corners(points, self.stop_time)
+                        }
+                        _ => events.corners.add_breakpoints(&times),
+                    }
+                }
                 let bp = &mut events.breakpoints;
                 bp.add_breakpoints(&times);
                 if bp.len() > MAX_STEPS {
@@ -1294,6 +1340,7 @@ impl TransientAnalysis {
             }
         }
         events.breakpoints.finalize();
+        events.corners.finalize();
         events.jumps.finalize();
         events.pwl_restarts.sort_by(|a, b| b.0.total_cmp(&a.0));
         events.sines.finalize();
