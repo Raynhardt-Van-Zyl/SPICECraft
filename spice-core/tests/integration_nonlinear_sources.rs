@@ -420,6 +420,17 @@ fn small_signal_analyses_use_the_slope_at_the_bias() {
     let c = results[0].voltages[session.circuit().get_node_index("c").unwrap() - 1];
     let expected = 4.5 / num_complex::Complex64::new(1.0, pole);
     assert!((c - expected).norm() < 1e-8, "{c} vs {expected}");
+
+    // The slope of 2^V(b) by V(b) is 2 ln(2) at 1 V.
+    let mut session = SimulationSession::from_netlist(
+        "V1 a 0 2\nV2 b 0 DC 1 AC 1\nB1 o 0 V={V(a)^V(b)}\nR1 o 0 1k\n.ac lin 1 100 100\n",
+    )
+    .unwrap();
+    let RunOutput::Ac { results, .. } = session.run(AnalysisRequest::Infer).unwrap() else {
+        panic!("expected an AC sweep")
+    };
+    let o = results[0].voltages[session.circuit().get_node_index("o").unwrap() - 1];
+    close(o.re, 2.0 * 2f64.ln(), 1e-9);
 }
 
 #[test]

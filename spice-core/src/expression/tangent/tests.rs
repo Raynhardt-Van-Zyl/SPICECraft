@@ -161,6 +161,16 @@ fn an_infinite_slope_stays_visible() {
 }
 
 #[test]
+fn a_varying_exponent_of_one_is_no_first_power() {
+    // The base keeps its sign for a constant exponent only.
+    let error = at("V(a)^V(b)", &[-2.0, 1.0]);
+    assert!(matches!(error, Err(Fault::Domain(text)) if text.contains("negative base")));
+    let tangent = at("V(a)^V(b)", &[2.0, 1.0]).unwrap();
+    assert_eq!(tangent.value, 2.0);
+    assert_eq!(tangent.slopes, [1.0, 2.0 * 2f64.ln()]);
+}
+
+#[test]
 fn a_tiny_negative_base_is_zero_for_odd_powers_only() {
     let tangent = at("V(a)^3", &[-1e-9]).unwrap();
     assert!(tangent.value.abs() < 1e-26 && tangent.slopes[0] >= 0.0);
