@@ -278,7 +278,7 @@ pub(crate) fn expression_control<'a>(fields: &[&'a str]) -> Option<&'a str> {
 }
 
 pub(crate) fn expression_message(owner: &str, control: &str) -> String {
-    format!("unsupported expression '{control}' on '{owner}', use a linear B source")
+    format!("unsupported expression '{control}' on '{owner}', use a B source")
 }
 
 impl NetlistParser<'_> {
