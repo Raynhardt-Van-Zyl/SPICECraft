@@ -227,7 +227,7 @@ impl SimulationSession {
             let default = analysis.timestep_controller.min_timestep;
             if minimum > default {
                 return Err(SpicError::Analysis(format!(
-                    "transient minimum step {minimum:e} s exceeds the default {default:e} s for a requested step of {step:e} s"
+                    "transient minimum step {minimum:e} s exceeds the default {default:e} s for a requested step of {step:e} s. Lower --tran-min-step (in Rust SimulationSession::set_transient_min_step)"
                 )));
             }
             analysis.timestep_controller.min_timestep = minimum;
@@ -250,7 +250,10 @@ impl SimulationSession {
         seed: u64,
     ) -> Result<SeededMonteCarloResult> {
         let (circuit, parallel) = self.private_trial_inputs();
-        analysis.run_seeded_with_executor(circuit, output_node, limit, seed, parallel)
+        analysis
+            .run_seeded_with_executor(circuit, output_node, limit, seed, parallel)
+            // The study is not on a card, but the device at fault is.
+            .map_err(|error| self.locate_run(None, error))
     }
 
     // Private trials may rebuild only the exact circuit the session owns.
@@ -508,18 +511,21 @@ impl SimulationSession {
 
     /// Say which card of the deck a run could not use.
     pub(crate) fn locate(&self, error: SpicError) -> SpicError {
-        // A changed circuit can fail where the deck is right.
-        let origin = self.prepared_origin.as_ref();
-        let Some(origin) = origin.filter(|origin| origin.circuit_matches) else {
-            return error;
-        };
         // A sweep takes the place of the analysis card.
         let analysis = self.step_card().or_else(|| {
             self.analyses.iter().position(|spec| {
                 !matches!(spec, AnalysisSpec::Measure(_) | AnalysisSpec::Fourier(_))
             })
         });
-        origin.netlist.locate_run(analysis, error)
+        self.locate_run(analysis, error)
+    }
+
+    fn locate_run(&self, analysis: Option<usize>, error: SpicError) -> SpicError {
+        // A changed circuit can fail where the deck is right.
+        match &self.prepared_origin {
+            Some(origin) if origin.circuit_matches => origin.netlist.locate_run(analysis, error),
+            _ => error,
+        }
     }
 
     /// The last `.STEP` card. If there are more, it is one too many.
