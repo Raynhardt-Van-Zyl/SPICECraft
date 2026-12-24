@@ -15,7 +15,7 @@ use spice_core::{
         write_transient_probe_csv_with_counts,
     },
     netlist::AnalysisSpec,
-    parser::IncludeSources,
+    parser::{netlist_warnings, IncludeSources},
     SpicError,
 };
 use std::{
@@ -30,9 +30,9 @@ use std::{
 const HELP: &str = "\
 Usage: spicecraft [--strict] [--workers N] [--ac-probe EXPR]... <netlist.cir | ->
        spicecraft [--strict] [--workers N] [--tran-min-step SECONDS]
-                  [--tran-stats] [--tran-probe EXPR]... <netlist.cir | ->
+                  [--tran-max-steps N] [--tran-stats] [--tran-probe EXPR]... <netlist.cir | ->
        spicecraft [--strict] [--workers N] [--tran-min-step SECONDS]
-                  --raw FILE <netlist.cir | ->
+                  [--tran-max-steps N] --raw FILE <netlist.cir | ->
        spicecraft [--strict] [--workers N] --monte-carlo NODE --runs N
                   --tolerance FRACTION --seed U64 [--upper-limit VOLTS] <netlist.cir | ->
        spicecraft --strict --include NAME=FILE [--include NAME=FILE]... [OPTIONS] <netlist.cir | ->
@@ -57,6 +57,9 @@ Monte Carlo options.
 Use --strict to reject unsupported directives, missing models and unsupported
 model parameters with source line numbers. Strict mode stops at .END. It
 rejects .CONTROL and any .INCLUDE without opening the file it names.
+Without --strict the command prints a warning to standard error for each
+input that it ignores or guesses, and runs the deck. It still refuses .IF,
+.GLOBAL and .CONTROL.
 
 Repeat --include NAME=FILE with --strict to supply the text for .INC and
 .INCLUDE cards. NAME is the path the deck uses, relative to the deck and
@@ -79,6 +82,8 @@ the requested TSTEP and maximum. Supply positive seconds such as 1e-13.
 Use --tran-stats to print step counts to stderr. Both options work with or
 without selected columns. These options apply to each .TRAN or .AC of the
 deck, which must have no reports. Use one probe mode at a time.
+Use --tran-max-steps N for long runs. A run stops with an error after N accepted
+steps (default 100000). It applies to each .TRAN, also with .MEAS or .FOUR.
 CSV rows stream in order. A late error can leave partial output.
 
 Supported analyses: .OP (default), .DC, .AC, .TRAN, .TF, .NOISE, .PZ, .SENS, .DISTO,
@@ -121,6 +126,7 @@ struct Request<'a> {
     tran_stats: bool,
     tran_min_step: Option<f64>,
     raw: Option<&'a OsStr>,
+    tran_max_steps: Option<usize>,
     study: Option<TrialStudy<'a>>,
 }
 
@@ -209,6 +215,7 @@ impl<'a> Request<'a> {
                     | b"--tran-probe"
                     | b"--tran-stats"
                     | b"--tran-min-step"
+                    | b"--tran-max-steps"
                     | b"--monte-carlo"
                     | b"--runs"
                     | b"--seed"
@@ -223,6 +230,7 @@ impl<'a> Request<'a> {
         let mut tran_probes = Vec::new();
         let mut tran_stats = false;
         let mut tran_min_step = None;
+        let mut tran_max_steps = None;
         let mut strict = false;
         let mut includes = Vec::new();
         let mut raw = None;
@@ -265,6 +273,19 @@ impl<'a> Request<'a> {
                         .filter(|value| value.is_finite() && *value > 0.)
                         .ok_or("spicecraft: --tran-min-step requires finite positive seconds")?;
                     tran_min_step = Some(seconds);
+                }
+                Some("--tran-max-steps") => {
+                    if tran_max_steps.is_some() {
+                        return Err("spicecraft: duplicate option --tran-max-steps".into());
+                    }
+                    let steps = options
+                        .next()
+                        .and_then(|arg| arg.to_str())
+                        .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .filter(|&steps| steps > 0)
+                        .ok_or("spicecraft: --tran-max-steps requires a positive integer")?;
+                    tran_max_steps = Some(steps);
                 }
                 Some(flag @ ("--ac-probe" | "--tran-probe")) => {
                     let expr = options
@@ -314,6 +335,12 @@ impl<'a> Request<'a> {
                     .into(),
             );
         }
+        if tran_max_steps.is_some() && (!ac_probes.is_empty() || trials.is_some()) {
+            return Err(
+                "spicecraft: --tran-max-steps cannot be combined with AC probes or Monte Carlo"
+                    .into(),
+            );
+        }
         if tran_stats && (!ac_probes.is_empty() || trials.is_some()) {
             return Err(
                 "spicecraft: --tran-stats cannot be combined with AC probes or Monte Carlo".into(),
@@ -344,6 +371,7 @@ impl<'a> Request<'a> {
             tran_stats,
             tran_min_step,
             raw,
+            tran_max_steps,
         })
     }
 }
@@ -419,7 +447,14 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
     } else if request.strict {
         SimulationSession::from_netlist_strict(&text, &source_name)
     } else {
-        SimulationSession::from_netlist(&text)
+        let session = SimulationSession::from_netlist(&text);
+        if session.is_ok() {
+            for warning in netlist_warnings(&text, &source_name) {
+                // A closed standard error must not stop the run.
+                let _ = writeln!(io::stderr(), "spicecraft: warning: {warning}");
+            }
+        }
+        session
     }
     .map_err(io::Error::other)?;
     if session.circuit().node_count() <= 1 {
@@ -445,7 +480,7 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
             return simulate_all(&request, &analyses, &mut session, writer);
         }
     }
-    set_minimum_step(&request, &mut session)?;
+    set_step_limits(&request, &mut session)?;
     if let Some(study) = request.study {
         if !matches!(session.analyses(), [] | [AnalysisSpec::OperatingPoint]) {
             return Err(io::Error::other(
@@ -461,14 +496,28 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
 }
 
 /// Apply `--tran-min-step` to a deck with one analysis.
-fn set_minimum_step(request: &Request<'_>, session: &mut SimulationSession) -> io::Result<()> {
+fn set_step_limits(request: &Request<'_>, session: &mut SimulationSession) -> io::Result<()> {
     if request.tran_min_step.is_some() && !is_plain_transient(session.analyses()) {
         return Err(io::Error::other(
             "--tran-min-step requires one .TRAN analysis and no reports or sweeps",
         ));
     }
+    let is_transient = session.analyses().iter().any(|analysis| {
+        matches!(
+            analysis,
+            AnalysisSpec::Transient { .. }
+                | AnalysisSpec::TransientWindow { .. }
+                | AnalysisSpec::TransientUic { .. }
+        )
+    });
+    if request.tran_max_steps.is_some() && !is_transient {
+        return Err(io::Error::other(
+            "--tran-max-steps requires a .TRAN analysis",
+        ));
+    }
     session
         .set_transient_min_step(request.tran_min_step)
+        .and_then(|()| session.set_transient_max_steps(request.tran_max_steps))
         .map_err(io::Error::other)
 }
 
@@ -502,8 +551,14 @@ fn apply_options(
             )));
         }
     }
+    if request.tran_max_steps.is_some() && !analyses.iter().any(|a| a.directive() == ".TRAN") {
+        return Err(io::Error::other(
+            "--tran-max-steps requires a .TRAN analysis",
+        ));
+    }
     session
         .set_transient_min_step(request.tran_min_step)
+        .and_then(|()| session.set_transient_max_steps(request.tran_max_steps))
         .map_err(io::Error::other)
 }
 
@@ -525,7 +580,7 @@ fn simulate_raw(
         })?;
     }
     if is_only {
-        set_minimum_step(request, session)?;
+        set_step_limits(request, session)?;
     } else {
         apply_options(request, analyses, session)?;
     }
@@ -700,7 +755,8 @@ fn write_step_counts(writer: &mut impl Write, counts: &TransientStepCounts) -> i
     writeln!(
         writer,
         "transient attempted={} accepted={} rejected={} startup_rejections={} \
-         estimate_solves={} unavailable_estimates={} startup_at_minimum={}",
+         estimate_solves={} unavailable_estimates={} startup_at_minimum={} \
+         corner_solves={}",
         counts.attempted,
         counts.accepted,
         counts.rejected(),
@@ -708,5 +764,6 @@ fn write_step_counts(writer: &mut impl Write, counts: &TransientStepCounts) -> i
         counts.estimate_solves,
         counts.unavailable_estimates,
         counts.startup_at_minimum,
+        counts.corner_solves,
     )
 }

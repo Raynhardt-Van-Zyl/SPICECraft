@@ -79,8 +79,11 @@ fn excessive_periodic_breakpoints_fail_before_entering_the_time_loop() {
 fn sub_femtosecond_pulse_edge_is_not_skipped_by_absolute_tolerance() {
     let circuit = parse_netlist("V1 in 0 PULSE(0 5 1e-16 0 0 2e-16 1e-14)\nR1 in 0 1k\n").unwrap();
     let result = TransientAnalysis::new(1e-15, 1e-15).run(&circuit).unwrap();
-    assert_eq!(result.time_points[1], 1e-16);
-    assert!((result.voltages[1][0] - 5.0).abs() < 1e-9);
+    // The sample before the edge still has the initial value.
+    assert!(result.time_points[1] < 1e-16);
+    assert!(result.voltages[1][0].abs() < 1e-9);
+    assert_eq!(result.time_points[2], 1e-16);
+    assert!((result.voltages[2][0] - 5.0).abs() < 1e-9);
     assert_eq!(result.time_points.last(), Some(&1e-15));
 }
 

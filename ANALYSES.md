@@ -52,10 +52,15 @@ deck, so a refusal never reaches the CLI's CSV writer.
 
 These checks cover input structure and model binding. Passing them does
 not certify all device options or numerical accuracy. The compatibility
-entry points keep the legacy behavior, including skipping unknown directives
-other than `.IF`, `.ELSEIF`, `.ELSE`, `.ENDIF` and `.GLOBAL`,
-allowing generic models in some cases, ignoring some model fields, and
-processing cards after `.END` (one third of a volt at `y` above).
+entry points skip unknown directives other than `.IF`, `.ELSEIF`, `.ELSE`, `.ENDIF` and
+`.GLOBAL`. They allow generic models in some cases, ignore some model fields and read cards
+after `.END` (one third of a volt at `y` above).
+[`parser::netlist_warnings`](spice-core/tests/netlist_warnings.rs) lists every reason why
+strict import refuses such a deck, and the command prints them as warnings. The list has one
+entry per card, field or option, with its line. It leaves out a line
+that the default mode and ngspice both read as the title, such as `VDD vdd 5` on line 1,
+unless a number follows a letter in its first word. The list does not change a result. No
+function that imports a deck prints or returns it by itself.
 Neither mode loads external netlists.
 
 ### Supplied includes
@@ -268,6 +273,15 @@ the solver accepts the operating point. A current switch compares `IT` with
 `I(V)` of its sensing source, which is positive when current enters the source's positive
 terminal. This is the direction that F and H sources and `.MEAS` use. Put a 0 V source in
 series with the branch to measure, with its positive terminal on the incoming side.
+
+Each solve of a transient step must settle to 1 nV. In a part of the circuit that hardly
+connects to ground, such as the winding of a blocking
+[bridge rectifier](spice-core/tests/integration_bridge_rectifier.rs), rounding can move
+the nodes by more than that in every iteration. If a step does not settle within 200
+iterations, it can use an earlier trial, from the 101st on, that no device limits.
+Without the part that rounding explains, the next Newton step from there must be below
+50 µV at every node. The printed voltages of such nodes contain this rounding. It can
+be larger than a small signal there.
 
 | Switch model | Parameters | Default |
 | --- | --- | --- |
@@ -841,7 +855,7 @@ The Level 1 model covers enhancement devices. `VTO` is zero or positive for an
 NMOS and zero or negative for a PMOS. The device equations use its magnitude,
 so they cannot describe a depletion device, which conducts at zero gate
 voltage. Strict import refuses the other sign and names the model line. If a
-subcircuit call sets the value, the message names the instance instead. `VT0` is
+subcircuit call sets the value, the message names the instance too. `VT0` is
 the same parameter. ngspice uses the last of the two, and strict import refuses both.
 Compatibility import still reads the magnitude. A parameter sweep that moves a
 valid threshold through zero is an error in both modes.
@@ -1032,8 +1046,8 @@ term `TT × Ij` includes reverse conduction. Noise includes ordinary shot
 and series thermal noise. Avalanche multiplication noise, breakdown
 temperature coefficients and diode area or multiplicity scaling are
 outside this model. Strict input rejects unsupported fields such as
-`TCV` and extra instance options. Compatibility input can silently ignore
-them. The qualified cases cover only the listed model subset.
+`TCV` and extra instance options. Compatibility input ignores them and
+[lists a warning](spice-core/tests/netlist_warnings.rs) for each. The qualified cases cover only the listed model subset.
 
 ## Diode charge and reverse recovery
 
@@ -1331,6 +1345,7 @@ status. A request that fails validation before integration has no counts.
 | `estimate_solves` | Additional private half steps attempted during startup |
 | `unavailable_estimates` | Optional estimates that could not be evaluated |
 | `startup_at_minimum` | The adaptive startup check accepted its first interval at or below the minimum step without a half-step check on that interval |
+| `corner_solves` | Private solves for the rates just after a [source corner](#source-corners) |
 
 The time-zero point adds no steps. Private estimates produce no rows and
 do not advance the accepted clock. A minimum-step flag indicates that
@@ -1366,8 +1381,15 @@ A transient run must reach its requested stop time. It allows 100,000 accepted s
 after the initial sample and up to 32 retries per step. A failed solve must make a
 strictly smaller retry possible. The requested step initializes the adaptive
 controller. A source corner limits the next step to at most the initial step,
-subject to the controller bounds. A run that would exceed the step budget
-returns an error.
+subject to the controller bounds.
+
+A run that needs more accepted steps than the limit stops with an error. Shorten the run,
+or raise the limit with `--tran-max-steps N` or
+[`SimulationSession::set_transient_max_steps`](spice-core/tests/transient_step_limit.rs).
+The limit also bounds the number of source events. A run keeps each source event and each
+saved step in memory. For the steps, use `--tran-probe` or
+`SimulationSession::visit_transient`. A larger `TSTEP` does not always reduce the number of
+steps, because the error check, the source corners and the sine sources limit them too.
 
 An active sine drive limits each interval to 1/16 of a cycle and to
 `sqrt(8 × reltol) / hypot(2πf, α)`, where `α` is the damping rate in s⁻¹.
@@ -1407,12 +1429,57 @@ edge, even when the ramp starts at zero or ends beyond the stop time.
 Flat parts of the waveform have no ramp cap. Long trains of fast pulses
 can require many steps and remain subject to the run's step budget.
 
+### Source corners
+
+At a corner of a `PULSE` or `PWL` source, or where a delayed `SIN` source
+starts, the slope changes at once. So do the
+currents of capacitors and the voltages of inductors that follow the source.
+A trapezoidal step that starts from the old current would alternate around the
+new one from step to step. For the [first steps after a
+corner](spice-core/tests/integration_source_corners.rs) the solver therefore
+estimates the new currents and voltages. It takes two private Euler steps, over
+half of the next step and over all of it, and extrapolates them back to the
+corner. These first steps use the trapezoidal formula, also in a Gear run, because
+BDF2 would mix the slopes on both sides. If an estimate fails, or right after a
+jump, the step uses backward Euler. `corner_solves` in the [step
+statistics](#transient-step-statistics) counts the private solves. Backward
+Euler runs need none.
+
+The sample at a corner still shows the current of the ramp that ends there, so an
+integral over the samples has an error of half the step that follows. The solver therefore
+starts with a short step. It is at most a tenth of the usual step and a hundredth of the
+edge. Here the edge is the shorter of the times to the source points before and after. Each
+further step is twice as long as the last, until the usual length is reached. Only the first
+three use estimates. After them the trapezoidal formula keeps the charge, and one of the
+steps is close to every time constant, so that no current is left to alternate. In a
+trapezoidal run, the charge of an edge into a capacitor, read with `.MEAS INTEG`, is within
+1%, with or without a series resistance, even if TSTEP is far longer than the edge. A small
+rest of up to 0.5% of the peak current can alternate after the edge. If the steps are long,
+a window that ends there can include half a step of it. In Gear and backward Euler runs the
+charge can be several times too large if the step is far longer than the edge and the time
+constant.
+
+Points of a `PWL` source on a straight line are no corners. The total number of corners in
+a run sets how much work each gets:
+
+| Corners | Steps after each corner |
+| --- | --- |
+| Up to 1,000 | A short step, then growing steps. This adds about 10 to 25 steps |
+| Up to 25,000 | One short step, then the usual steps |
+| More | The usual steps. A capacitor current can alternate as described above |
+
+The solver adds no step to a fixed grid. The estimates also damp fast oscillations that the
+source does not drive, but only at corners.
+
 At an [ideal pulse edge](spice-core/tests/integration_transient_jumps.rs),
-the sample at the edge carries the new drive. Circuits with energy storage
-also take a sample just before the edge to limit spurious charging over the
-previous interval. The separation targets one millionth of the smaller of
-the initial step and the adjacent event intervals, subject to floating-point
-resolution. Integration restarts with backward Euler after the jump.
+the sample at the edge carries the new drive. A sample just before the edge
+keeps the old drive. It limits spurious charging over the previous interval,
+and `.MEAS` finds an edge without a duration there. An edge at time 0 has no such
+sample. Each of these samples counts as a step for the step limit. If the step over
+the edge fails, the solver tries again from the sample before both. The
+separation targets one millionth of the smaller of the initial step and the adjacent
+event intervals, subject to floating-point resolution. Integration restarts with
+backward Euler after the jump.
 
 For a circuit with storage and a threshold switch, a trial that changes
 the switch resistance can straddle an edge. The solver bisects the
@@ -1543,7 +1610,8 @@ including zero node voltages in the first sample.
 including mutual inductance. The first step uses backward Euler. Subsequent steps
 use trapezoidal integration by default, or the chosen backward Euler or Gear
 method. Gear uses variable-step BDF2 and restarts with backward Euler after step
-growth above 2×. The [integration tests](spice-core/tests/integration_methods.rs)
+growth above 2×. The first steps after a [source corner](#source-corners) use the
+trapezoidal formula instead. The [integration tests](spice-core/tests/integration_methods.rs)
 check step-size changes, coupled windings, rejected steps and convergence order.
 
 With `UIC`, a capacitor can force a junction far into conduction. A
@@ -1581,7 +1649,8 @@ and `rejected()` gives the difference. A callback that cancels or fails still
 sees a committed sample. A failed solve before commitment counts as rejected.
 `startup_rejections` identifies the subset caused by the passive error check.
 `estimate_solves` counts every private half-step solve attempted separately.
-An unavailable estimate increments `unavailable_estimates`. The counts
+An unavailable estimate increments `unavailable_estimates`. `corner_solves`
+counts the private solves after [source corners](#source-corners). The counts
 remain readable after cancellation and errors.
 
 For [several storage elements](spice-core/tests/coupled_startup.rs), the
@@ -2155,6 +2224,11 @@ evaluate to finite constants using the netlist parameters.
 Some forms [depend on the simulator](spice-core/tests/integration_power_signs.rs), and
 strict import asks for parentheses:
 
+- `2*-x+1` gives `2*x-1` in ngspice parameters and `2*(-x)+1` in its B sources and in
+  compatibility import. ngspice refuses `2*-x` alone. A minus before a name, brackets or a
+  call needs parentheses there, as in `2*(-x)+1`. A number needs none, as in `2*-3+x`.
+- `--x+1` gives `-x-1` in ngspice parameters and `x+1` in compatibility import. Two signs
+  with a minus before an operand always need parentheses, as in `-(-x)+1`.
 - `2^3^2` gives 64 in ngspice. Compatibility import reads `2^(3^2)`, or 512.
 - `2*-3^2` gives 18 in ngspice parameters and −18 in its B sources. Compatibility import
   gives the same results. With a name, brackets or a call, as in `2*-x^2`, ngspice
@@ -2162,7 +2236,7 @@ strict import asks for parentheses:
 - `--2^2` gives −4 in ngspice parameters and 4 in compatibility import. `+-2^2` gives 4 in
   ngspice parameters and −4 in compatibility import.
 
-Strict import accepts the last two forms only on a B card.
+On a B card, strict import accepts all these forms except the chain `2^3^2`.
 A negative base with an odd whole exponent keeps its sign: `(-2)^3` is −8, but 8 in ngspice.
 
 - `NetlistDocument::initial_voltages` preserves ordered `.IC` assignments.
@@ -2183,7 +2257,9 @@ A negative base with an odd whole exponent keeps its sign: `(-2)^3` is −8, but
   voltage expression. The `Rise` and `Fall` variants return crossing coordinates.
   `MeasureType::Delay` accepts two `analysis::measure::TimingEvent` values.
 - Explicit DC and AC drives can coexist with SIN, PULSE or PWL waveforms. An explicit
-  DC value takes precedence over the waveform's implicit bias. Malformed independent
+  DC value takes precedence over the waveform's implicit bias. The points of a `PWL`
+  waveform belong in the order of time. The default mode sorts them, ngspice keeps the
+  order of the card, and strict import refuses a time before the last. Malformed independent
   sources now propagate errors through top-level and subcircuit assembly.
 - Global parameter assignments, passive values and controlled-source gains
   must be finite, complete expressions. A missing or malformed operand

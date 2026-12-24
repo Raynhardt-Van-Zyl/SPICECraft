@@ -134,3 +134,16 @@ fn malformed_options_and_analysis_mismatches_do_not_claim_any_work() {
             .contains("attempted="));
     }
 }
+
+#[test]
+fn corner_solves_have_their_own_counter() {
+    // Two solves on each of three short steps after each of two corners.
+    let output = cli(
+        &["--tran-stats"],
+        "V1 a 0 PWL(0 0 10u 0 20u 1 100u 1)\nC1 a 0 1n\n.tran 1u 100u",
+    );
+    assert!(output.status.success(), "{output:?}");
+    let counters = report(&output);
+    assert_eq!(counters["corner_solves"], "12");
+    assert_eq!(counters["estimate_solves"], "0");
+}

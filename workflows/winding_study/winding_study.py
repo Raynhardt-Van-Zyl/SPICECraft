@@ -22,7 +22,7 @@ PROBES = ("V(p)", "V(s)", "I(L1)", "I(L2)")
 HEADER = ["Time (s)", "V(p) (V)", "V(s) (V)", "I(L1) (A)", "I(L2) (A)"]
 COUNTERS = (
     "attempted", "accepted", "rejected", "startup_rejections",
-    "estimate_solves", "unavailable_estimates",
+    "estimate_solves", "unavailable_estimates", "corner_solves",
 )
 R, L = 1000.0, 1e-3
 Y = 1 / R + 1e-12  # Include the node shunt in both terminations.

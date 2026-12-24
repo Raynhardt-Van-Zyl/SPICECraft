@@ -18,7 +18,6 @@ use crate::{
 use include::SourceMap;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::rc::Rc;
 
 // A scope borrows its name from the opening .SUBCKT card. None is global.
 type ModelKinds<'a> = HashMap<Option<&'a str>, HashMap<String, String>>;
@@ -75,6 +74,14 @@ impl Card<'_> {
         )
     }
 
+    /// Whether this is the .MODEL card behind a model of an instance.
+    fn is_model(&self, instance: &InstanceScope<'_>, name: &str) -> bool {
+        let own = NetlistParser::split_card_before_comment(self.text);
+        self.scope
+            .is_some_and(|scope| scope.eq_ignore_ascii_case(&instance.definition.name))
+            && own.get(1).is_some_and(|own| own.eq_ignore_ascii_case(name))
+    }
+
     /// Look for a name outside its possible use as a parameter too. That
     /// only delays a report until an instance is built.
     fn mentions(&self, names: &HashSet<String>) -> bool {
@@ -123,6 +130,38 @@ impl Card<'_> {
     }
 }
 
+/// Strict import fails at the first problem. The default mode collects them all.
+#[derive(Default)]
+struct Problems {
+    collect: bool,
+    found: Vec<SpicError>,
+}
+
+impl Problems {
+    fn add(&mut self, error: SpicError) -> Result<()> {
+        if !self.collect {
+            return Err(error);
+        }
+        self.found.push(error);
+        Ok(())
+    }
+
+    fn check(&mut self, result: Result<()>) -> Result<()> {
+        result.or_else(|error| self.add(error))
+    }
+
+    fn has(&self, message: &str) -> bool {
+        self.found.iter().any(|error| error.to_string() == message)
+    }
+}
+
+fn in_instance(error: SpicError, path: &str) -> SpicError {
+    match error {
+        SpicError::Parse(message) => SpicError::Parse(format!("{message} (instance {path})")),
+        other => other,
+    }
+}
+
 // Bound the source *before* continuation handling, parameter/model collection,
 // or the source replay path. Even malformed trailing input is outside the deck.
 fn deck(input: &str) -> &str {
@@ -146,7 +185,34 @@ pub(in crate::parser) fn prepare(
     label: &str,
     includes: Option<&IncludeSources>,
 ) -> Result<PreparedNetlist> {
-    let input = deck(lines::without_byte_order_mark(input));
+    review(input, label, includes, &mut Problems::default())
+}
+
+/// Every reason why strict import refuses a deck that the default mode reads.
+pub(in crate::parser) fn warnings(input: &str, label: &str) -> Vec<String> {
+    let mut problems = Problems {
+        collect: true,
+        ..Problems::default()
+    };
+    // An error here also stops the default mode, or no later check can run.
+    let failure = review(input, label, None, &mut problems).err();
+    let all = problems.found.into_iter().chain(failure);
+    all.map(|error| match error {
+        SpicError::Parse(message) => message,
+        other => other.to_string(),
+    })
+    .collect()
+}
+
+fn review(
+    input: &str,
+    label: &str,
+    includes: Option<&IncludeSources>,
+    problems: &mut Problems,
+) -> Result<PreparedNetlist> {
+    let input = lines::without_byte_order_mark(input);
+    // The default mode reads on after .END.
+    let input = if problems.collect { input } else { deck(input) };
     let first_authored = input.lines().position(|line| !line.trim().is_empty());
     let (input, sources) = match includes {
         Some(includes) => {
@@ -181,6 +247,8 @@ pub(in crate::parser) fn prepare(
     let mut analysis: Option<(&str, usize)> = None;
     let mut second_analysis = None;
     let mut has_step = false;
+    let mut in_control = false;
+    let mut after_end = false;
     for (index, (raw, location)) in lines.iter().zip(&locations).enumerate() {
         let text = raw.split_once(';').map_or(raw.as_ref(), |(s, _)| s);
         let mut parts = text.split_whitespace();
@@ -194,28 +262,42 @@ pub(in crate::parser) fn prepare(
             location,
             scope,
         };
+        let keyword = name.to_ascii_uppercase();
+        if after_end {
+            after_end = false;
+            problems.add(card.error("the default mode reads the cards after .END"))?;
+        }
+        if in_control {
+            // Report the block once, not each command in it.
+            in_control = !keyword.starts_with(".ENDC");
+            if keyword == ".MODEL" && !card.is_bare() {
+                // The default mode reads this card.
+                models.push(card);
+            }
+            continue;
+        }
         if !name.starts_with('.') {
             // The scope is borrowed from the opening .SUBCKT card, so
             // repeated instances share one definition and one name table.
             if let Some(first) = device_names.insert((scope, name.to_uppercase()), location.first) {
-                return Err(card.error(format!(
+                problems.add(card.error(format!(
                     "duplicate device '{name}' first declared {}",
                     sources.reference(first, location.first)
-                )));
+                )))?;
             }
             devices.push((index, card));
             continue;
         }
-        let keyword = name.to_ascii_uppercase();
-        card.check_values(card.directive_values(&keyword), true)?;
+        problems.check(card.check_values(card.directive_values(&keyword), true))?;
         match keyword.as_str() {
             ".ENDS" | ".ENDE" => {
                 let Some(open) = scope else {
-                    return Err(card.error(format!("unmatched '{name}'")));
+                    problems.add(card.error(format!("unmatched '{name}'")))?;
+                    continue;
                 };
                 if let Some(close) = parts.next() {
                     if !close.eq_ignore_ascii_case(open) || parts.next().is_some() {
-                        return Err(card.error(format!("mismatched '{text}'")));
+                        problems.add(card.error(format!("mismatched '{text}'")))?;
                     }
                 }
                 let opened = definitions[&open.to_uppercase()].line;
@@ -228,57 +310,68 @@ pub(in crate::parser) fn prepare(
                 scope = None;
             }
             ".MODEL" => {
-                if parts.next().is_none() {
-                    return Err(card.error(".MODEL needs a name and device type"));
+                if card.is_bare() {
+                    problems.add(card.error(".MODEL needs a name and device type"))?;
+                    continue;
                 }
                 models.push(card);
             }
             ".PARAM" if scope.is_some() => {
                 let owner = scope.map(str::to_uppercase).unwrap_or_default();
                 if let (Some(first), Some(owner)) = (parts.next(), definitions.get_mut(&owner)) {
-                    card.parameters(first, ".PARAM", |name| owner.declare(name, false))?;
+                    let checked =
+                        card.parameters(first, ".PARAM", |name| owner.declare(name, false));
+                    problems.check(checked)?;
                 }
             }
             _ if scope.is_some() => {
-                return Err(card.error(format!(
-                    "unsupported directive '{name}' inside a subcircuit"
-                )));
+                let message = format!("unsupported directive '{name}' inside a subcircuit");
+                problems.add(card.error(message))?;
             }
             ".SUBCKT" => {
-                let sub = parts
-                    .next()
-                    .ok_or_else(|| card.error("missing .SUBCKT name"))?;
+                let Some(sub) = parts.next() else {
+                    problems.add(card.error("missing .SUBCKT name"))?;
+                    continue;
+                };
                 let fields: Vec<&str> = parts.collect();
                 let count = NetlistParser::port_count(&fields);
                 if let Err(node) = node_fields::split_ports(&fields[..count]) {
                     let message = node_fields::grouping_message(&format!(".SUBCKT {sub}"), node);
-                    return Err(card.field_error(node, message));
+                    problems.add(card.field_error(node, message))?;
                 }
                 let mut declared = Declared {
                     line: location.first,
                     parameters: HashMap::new(),
                 };
                 if let Some(first) = fields.get(count) {
-                    card.parameters(first, "parameter", |name| declared.declare(name, true))?;
+                    let checked =
+                        card.parameters(first, "parameter", |name| declared.declare(name, true));
+                    problems.check(checked)?;
                 }
                 if definitions.insert(sub.to_uppercase(), declared).is_some() {
-                    return Err(card.error(format!("duplicate .SUBCKT '{sub}'")));
+                    problems.add(card.error(format!("duplicate .SUBCKT '{sub}'")))?;
                 }
                 scope = Some(sub);
             }
-            ".END" if parts.next().is_none() => {}
+            ".END" if parts.next().is_none() => after_end = problems.collect,
             ".TITLE" | ".PARAM" | ".IC" | ".TEMP" => {}
             ".PRINT"
                 if parts
                     .next()
                     .is_some_and(|p| p.eq_ignore_ascii_case("DISTO")) => {}
             ".INC" | ".INCLUDE" | ".LIB" => {
-                return Err(card.error(format!(
+                problems.add(card.error(format!(
                     "external file access disabled for '{}'",
                     text.trim()
-                )));
+                )))?;
             }
             _ if !keyword.starts_with("..") && NetlistParser::is_analysis_directive(name) => {
+                if keyword == ".OP" {
+                    if let Some(extra) = parts.next() {
+                        let message = format!("unsupported operand '{extra}' on '{name}'");
+                        problems.add(card.field_error(extra, message))?;
+                    }
+                }
                 match keyword.as_str() {
                     ".STEP" => has_step = true,
                     // These cards belong to another analysis.
@@ -297,19 +390,22 @@ pub(in crate::parser) fn prepare(
                 }
                 // A step repeats one operating point and no other analysis.
                 if has_step {
-                    if let Some(error) = second_analysis {
-                        return Err(error);
+                    if let Some(error) = second_analysis.take() {
+                        problems.add(error)?;
                     }
                 }
             }
-            _ => return Err(card.error(format!("unsupported directive '{name}' in strict mode"))),
+            _ => {
+                in_control = keyword.starts_with(".CONTROL");
+                problems.add(card.error(format!("unsupported directive '{name}'")))?;
+            }
         }
     }
     if let Some(sub) = scope {
-        return Err(sources.error(
+        problems.add(sources.error(
             definitions[&sub.to_uppercase()].line,
             format_args!(".SUBCKT {sub} missing .ENDS"),
-        ));
+        ))?;
     }
 
     // Keep the source of each model through evaluation of forward parameter
@@ -317,28 +413,25 @@ pub(in crate::parser) fn prepare(
     // in parameter sweeps, so reject them above before indexing this table.
     let mut kinds = ModelKinds::new();
     let catalog = parser.collect_catalog_impl(true, |index, parsed| {
-        let card = &models[index];
-        let model = parsed.map_err(|(fragment, e)| match e {
-            SpicError::Parse(message) => card.field_error(fragment, message),
+        let model = parsed.map_err(|(fragment, error)| match error {
+            SpicError::Parse(message) => models[index].field_error(fragment, message),
             other => other,
         })?;
+        let Some(card) = models.get(index) else {
+            return Ok(model);
+        };
         let key = model.name.to_uppercase();
         let scope = kinds.entry(card.scope).or_default();
         if scope.insert(key, model.kind.to_ascii_uppercase()).is_some() {
-            return Err(card.error(format!("duplicate .MODEL '{}'", model.name)));
+            problems.add(card.error(format!("duplicate .MODEL '{}'", model.name)))?;
         }
         // Values that use a parameter are missing until an instance binds
         // them. Then check combinations with the values of each call.
         let complete = NetlistParser::parameterized_model(&model.source_line)?
             .iter()
             .all(|(key, _)| model.parameters.contains_key(key));
-        let checked = if complete {
-            model_fields::validate(&model.kind, &model.parameters)
-        } else {
-            model_fields::validate_fields(&model.kind, &model.parameters)
-        };
-        if let Err((token, reason)) = checked {
-            return Err(card.model_error(&model.name, &token, &reason));
+        for (token, reason) in model_fields::problems(&model.kind, &model.parameters, complete) {
+            problems.add(card.model_error(&model.name, &token, &reason))?;
         }
         Ok(model)
     })?;
@@ -354,6 +447,7 @@ pub(in crate::parser) fn prepare(
         .flat_map(|definition| definition.parameters.keys().cloned())
         .collect();
     let first = super::first_line(lines);
+    let mut paths = HashMap::new();
     for (index, card) in &devices {
         let is_first = first == Some(*index);
         // Only the line that ngspice takes as the title, no included card.
@@ -363,27 +457,60 @@ pub(in crate::parser) fn prepare(
         // Grouped nodes have a message of their own on the first line.
         let is_grouped = is_first && card.has_unclear_nodes();
         let may_be_a_title = is_title_line && card.may_be_a_title(&devices);
-        if !is_grouped && (*index < start || may_be_a_title) {
-            return Err(card.error(format!(
-                "ambiguous first card '{}', use .TITLE for a title",
-                card.text.trim()
-            )));
+        let is_title = *index < start;
+        // `Low pass filter` and `555 timer` need no warning on the first line,
+        // but `D1 clamp test` may be a card.
+        let name = card.text.trim_start();
+        let is_word = name.starts_with(|c: char| c.is_ascii_digit())
+            || !name
+                .split_whitespace()
+                .next()
+                .is_some_and(|name| name.contains(|c: char| c.is_ascii_digit()));
+        let is_plain = problems.collect && is_title && is_title_line && is_word;
+        if !is_grouped && !is_plain && (is_title || may_be_a_title) {
+            problems.add(card.ambiguous_first_line(is_title, problems.collect))?;
         }
-        card.validate_device(is_first, &kinds, &definitions, &catalog.params, &declared)
-            .map_err(|mut error| {
-                if let (Some(scope), SpicError::Parse(message)) = (card.scope, &mut error) {
-                    if let Some(path) = instance_path(scope, &devices) {
-                        let device = card.text.split_whitespace().next().unwrap_or_default();
-                        message.push_str(&format!(" (instance {path}.{device})"));
-                    }
+        if is_title {
+            continue;
+        }
+        let mut own = Problems {
+            collect: problems.collect,
+            ..Problems::default()
+        };
+        let checked = card.validate_device(
+            is_first,
+            &kinds,
+            &definitions,
+            &catalog.params,
+            &declared,
+            &mut own,
+        );
+        for mut error in own.found.into_iter().chain(checked.err()) {
+            if let Some(scope) = card.scope {
+                let path = paths
+                    .entry(scope)
+                    .or_insert_with(|| instance_path(scope, &devices));
+                if let Some(path) = path {
+                    let device = card.text.split_whitespace().next().unwrap_or_default();
+                    error = in_instance(error, &format!("{path}.{device}"));
                 }
-                error
-            })?;
+            }
+            problems.add(error)?;
+        }
     }
     let prepared = parser.prepare_catalog(catalog)?;
-    review_ground_pins(prepared.document(), &devices)?;
+    let pins = review_ground_pins(prepared.document(), &devices, problems);
+    problems.check(pins)?;
     if !declared.is_empty() {
-        review_instance_models(prepared.document())?;
+        let bound = review_instance_models(prepared.document(), &models, problems);
+        // Both reviews expand the subcircuits. Name a failure only once.
+        let expands = bound.is_ok();
+        problems.check(bound)?;
+        if expands {
+            let sources =
+                review_instance_sources(prepared.document(), &devices, &declared, problems);
+            problems.check(sources)?;
+        }
     }
     Ok(prepared.into_strict())
 }
@@ -398,45 +525,103 @@ impl Declared {
 }
 
 /// A call can give a local model values that its defaults do not have.
-fn review_instance_models(document: &NetlistDocument) -> Result<()> {
+fn review_instance_models(
+    document: &NetlistDocument,
+    cards: &[Card<'_>],
+    problems: &mut Problems,
+) -> Result<()> {
     let library = SubcircuitLibrary::from_specs(&document.subcircuits)?;
     let mut parameters = Scope::new(document.parameters.scalars.clone());
     let mut names = ScopeNames::default();
+    let mut reported = HashSet::new();
     for component in &document.components {
         if component.kind != ComponentKind::SubcircuitInstance {
             continue;
         }
-        // Keep the last models alive. A freed list can give its address to the
-        // models of the next call, which would then look reviewed.
-        let mut reviewed: Option<Rc<_>> = None;
-        library.expand_instance(component, &mut parameters, &mut names, |scope, _, _| {
-            let Some(models) = scope.models.clone() else {
-                return Ok(());
-            };
-            if reviewed
-                .as_ref()
-                .is_some_and(|last| Rc::ptr_eq(last, &models))
-            {
-                return Ok(());
-            }
-            reviewed = Some(Rc::clone(&models));
-            for model in models.iter() {
-                if let Err((_, reason)) = model_fields::validate(&model.kind, &model.parameters) {
-                    return Err(SpicError::Parse(format!(
-                        "model '{}': {reason}",
-                        scope.element_name(&model.name)
-                    )));
+        let review = |scope: &InstanceScope| {
+            for model in scope.models.iter().flat_map(|models| models.iter()) {
+                for (key, reason) in model_fields::problems(&model.kind, &model.parameters, true) {
+                    // Name each field once, also if the definition did.
+                    let definition = scope.definition.name.clone();
+                    if !reported.insert((definition, model.name.clone(), key.clone())) {
+                        continue;
+                    }
+                    let card = cards.iter().find(|card| card.is_model(scope, &model.name));
+                    let error = match card {
+                        Some(card) => card.model_error(&model.name, &key, &reason),
+                        None => SpicError::Parse(format!(".MODEL '{}': {reason}", model.name)),
+                    };
+                    if !problems.has(&error.to_string()) {
+                        let path = scope.element_name("");
+                        problems.add(in_instance(error, path.trim_end_matches('.')))?;
+                    }
                 }
             }
+            Ok(())
+        };
+        library.walk_instance(component, &mut parameters, &mut names, review, |_, _, _| {
             Ok(())
         })?;
     }
     Ok(())
 }
 
+/// A call can give a local source times that its defaults do not have.
+fn review_instance_sources(
+    document: &NetlistDocument,
+    devices: &[(usize, Card<'_>)],
+    declared: &HashSet<String>,
+    problems: &mut Problems,
+) -> Result<()> {
+    let cards = devices.iter().map(|(_, card)| card);
+    let cards: HashMap<_, _> = cards
+        .filter(|card| card.text.to_ascii_uppercase().contains("PWL") && card.mentions(declared))
+        .filter_map(|card| {
+            let name = card.text.split_whitespace().next()?;
+            Some(((card.scope?.to_uppercase(), name.to_uppercase()), card))
+        })
+        .collect();
+    if cards.is_empty() {
+        return Ok(());
+    }
+    let library = SubcircuitLibrary::from_specs(&document.subcircuits)?;
+    let mut parameters = Scope::new(document.parameters.scalars.clone());
+    let mut names = ScopeNames::default();
+    let mut reported = HashSet::new();
+    for component in &document.components {
+        if component.kind != ComponentKind::SubcircuitInstance {
+            continue;
+        }
+        library.expand_instance(
+            component,
+            &mut parameters,
+            &mut names,
+            |scope, parameters, element| {
+                let definition = scope.definition.name.to_uppercase();
+                let key = (definition, element.name.to_uppercase());
+                let Some(card) = cards.get(&key) else {
+                    return Ok(());
+                };
+                match card.check_pwl_order(parameters.values()) {
+                    // Name each card once.
+                    Err(error) if reported.insert(key) => {
+                        problems.add(in_instance(error, &scope.element_name(&element.name)))
+                    }
+                    _ => Ok(()),
+                }
+            },
+        )?;
+    }
+    Ok(())
+}
+
 /// A pin called GND means node 0 in ngspice. Accept it only if both readings
 /// agree, so every call has to tie it to ground.
-fn review_ground_pins(document: &NetlistDocument, devices: &[(usize, Card<'_>)]) -> Result<()> {
+fn review_ground_pins(
+    document: &NetlistDocument,
+    devices: &[(usize, Card<'_>)],
+    problems: &mut Problems,
+) -> Result<()> {
     let is_pin = |node: &String| node.eq_ignore_ascii_case("GND");
     let has_pin = |definition: &SubcircuitSpec| definition.external_nodes.iter().any(is_pin);
     if !document.subcircuits.iter().any(has_pin) {
@@ -459,7 +644,7 @@ fn review_ground_pins(document: &NetlistDocument, devices: &[(usize, Card<'_>)])
                 "subcircuit instance '{path}' connects its pin 'GND' to '{net}', use node 0 or \
                  rename the pin"
             );
-            Err(match instance_card(path, devices) {
+            problems.add(match instance_card(path, devices) {
                 Some(card) => card.error(message),
                 None => SpicError::Parse(message),
             })
@@ -564,6 +749,11 @@ fn has_ground(fields: &[&str]) -> bool {
 }
 
 impl Card<'_> {
+    /// Whether nothing follows the first word.
+    fn is_bare(&self) -> bool {
+        NetlistParser::split_line_before_comment(self.text).len() < 2
+    }
+
     fn has_unclear_nodes(&self) -> bool {
         let fields = NetlistParser::split_line_before_comment(self.text);
         node_fields::device_fields(&fields, true, true).is_err()
@@ -620,6 +810,33 @@ impl Card<'_> {
         !used && !has_ground(&fields)
     }
 
+    /// The default mode guesses, so say how it read the line.
+    fn ambiguous_first_line(&self, is_title: bool, guessed: bool) -> SpicError {
+        let text = self.text.trim();
+        self.error(match (guessed, is_title) {
+            (false, _) => format!("ambiguous first card '{text}', use .TITLE for a title"),
+            (true, true) => format!("'{text}' is read as the title, not as a card"),
+            (true, false) => {
+                format!("'{text}' is read as a card, start a title with .TITLE or '*'")
+            }
+        })
+    }
+
+    fn check_pwl_order(&self, params: &HashMap<String, f64>) -> Result<()> {
+        let fields = NetlistParser::split_line(self.text);
+        let fields = node_fields::device_fields(&fields, self.scope.is_none(), false)
+            .map_err(|(field, message)| self.field_error(field, message))?;
+        let values = self.device_values(&ComponentKind::VoltageSource, &fields);
+        match NetlistParser::decreasing_pwl_time(values, params) {
+            Some((time, before)) => {
+                let message =
+                    format!("the PWL time '{time}' is before '{before}', sort the points");
+                Err(self.field_error(time, message))
+            }
+            None => Ok(()),
+        }
+    }
+
     /// Refuse forms that the parser reads differently from ngspice or not at all.
     /// ngspice gives a sign after an operator its usual meaning only in a B source.
     fn check_values(&self, values: &str, is_constant: bool) -> Result<()> {
@@ -627,11 +844,11 @@ impl Card<'_> {
             return Err(self.field_error(call, "the function table() is not supported"));
         }
         let hidden = crate::decimal::hide_probes(values);
-        if let Some(power) = crate::expression::unclear_power(&hidden, is_constant) {
-            let start = hidden.substr_range(power).map_or(0, |range| range.start);
-            let power = &values[start..start + power.len()];
-            let message = format!("unclear power '{power}', add parentheses to show the order");
-            return Err(self.field_error(power, message));
+        if let Some((kind, part)) = crate::expression::unclear_order(&hidden, is_constant) {
+            let start = hidden.substr_range(part).map_or(0, |range| range.start);
+            let part = &values[start..start + part.len()];
+            let message = format!("unclear {kind} '{part}', add parentheses to show the order");
+            return Err(self.field_error(part, message));
         }
         let Some(literal) = crate::decimal::atto_literal(values) else {
             return Ok(());
@@ -702,6 +919,7 @@ impl Card<'_> {
         definitions: &HashMap<String, Declared>,
         params: &HashMap<String, f64>,
         declared: &HashSet<String>,
+        problems: &mut Problems,
     ) -> Result<()> {
         use ComponentKind::*;
         let fields = NetlistParser::split_line(self.text);
@@ -710,7 +928,7 @@ impl Card<'_> {
         let name = fields[0];
         let component = ComponentKind::from_designator(name);
         let is_constant = component != ComponentKind::BehavioralSource;
-        self.check_values(self.device_values(&component, &fields), is_constant)?;
+        problems.check(self.check_values(self.device_values(&component, &fields), is_constant))?;
         // A value may need a parameter of the definition or of its caller.
         // Then leave the card to the assembly of each instance, which
         // reports the instance path.
@@ -730,6 +948,7 @@ impl Card<'_> {
             };
         }
         let (index, allowed): (usize, &[&str]) = match component {
+            VoltageSource | CurrentSource if !deferred => return self.check_pwl_order(params),
             Resistor if fields.len() > 4 => {
                 // Use the assembler's disambiguation for spaced expressions
                 // and either order of the value and model. Retry an unknown
@@ -756,7 +975,12 @@ impl Card<'_> {
                 return self.validate_model(name, token, lookup(&model), &["R", "RES"]);
             }
             Diode => (3, &["D", "DIODE"]),
-            Bjt => (if fields.len() == 6 { 5 } else { 4 }, &["NPN", "PNP"]),
+            // `Q1 c b 0 QM 2` has an option after the model, no fourth node.
+            Bjt => {
+                let declared = |i: usize| fields.get(i).is_some_and(|m| lookup(m).is_some());
+                let has_substrate = declared(5) || fields.len() == 6 && !declared(4);
+                (if has_substrate { 5 } else { 4 }, &["NPN", "PNP"])
+            }
             Mosfet => (5, &["NMOS", "PMOS"]),
             Jfet => {
                 let names = if has_area_placeholder(&fields) { 5 } else { 4 };
@@ -776,9 +1000,11 @@ impl Card<'_> {
                     return Err(self.error(format!("'{name}' has no subcircuit name")));
                 };
                 let Some(definition) = definitions.get(&sub.to_uppercase()) else {
-                    return Err(
-                        self.error(format!("'{name}' references undefined subcircuit '{sub}'"))
-                    );
+                    let mut message = format!("'{name}' references undefined subcircuit '{sub}'");
+                    if definitions.contains_key(&operands[0].to_uppercase()) {
+                        message.push_str(&format!(", '{}' must follow the nodes", operands[0]));
+                    }
+                    return Err(self.error(message));
                 };
                 let mut set = HashSet::new();
                 return overrides.first().map_or(Ok(()), |first| {
@@ -805,36 +1031,51 @@ impl Card<'_> {
             Diode | Bjt | VoltageControlledSwitch | CurrentControlledSwitch
         ) {
             let is_switch = matches!(component, VoltageControlledSwitch | CurrentControlledSwitch);
-            let mut options = fields[index + 1..].iter();
-            let first = options.next().filter(|option| {
-                !is_switch
-                    || !(option.eq_ignore_ascii_case("ON") || option.eq_ignore_ascii_case("OFF"))
-            });
-            if let Some(option) = first.or_else(|| options.next()) {
-                return Err(self.error(format!("unsupported option '{option}' on '{name}'")));
+            let is_state = |option: &str| {
+                option.eq_ignore_ascii_case("ON") || option.eq_ignore_ascii_case("OFF")
+            };
+            // The default mode finds the model of a transistor by its position:
+            // the last word, or inside a definition the one after the substrate.
+            let last = fields.len() - 1;
+            let used = if self.scope.is_some() { 5 } else { last };
+            for (position, option) in fields.iter().enumerate().skip(index + 1) {
+                if position > index + 1 || !is_switch || !is_state(option) {
+                    let mut message = format!("unsupported option '{option}' on '{name}'");
+                    if component == Bjt && position == used {
+                        message.push_str(&format!(
+                            ", the default mode reads it as the model instead of '{model}'"
+                        ));
+                    }
+                    problems.add(self.error(message))?;
+                }
             }
         }
-        self.validate_model(name, model, lookup(model), allowed)?;
+        problems.check(self.validate_model(name, model, lookup(model), allowed))?;
         if component == Mosfet {
-            self.validate_mosfet_options(name, &fields[index + 1..])?;
+            self.validate_mosfet_options(name, &fields[index + 1..], problems)?;
         }
         Ok(())
     }
 
-    fn validate_mosfet_options(&self, name: &str, operands: &[&str]) -> Result<()> {
+    fn validate_mosfet_options(
+        &self,
+        name: &str,
+        operands: &[&str],
+        problems: &mut Problems,
+    ) -> Result<()> {
         let first = operands.first();
         let start = first.and_then(|first| self.text.substr_range(first));
         let start = start.map_or(self.text.len(), |range| range.start);
-        let option = NetlistParser::unsupported_mosfet_option(name, &self.text[start..]);
-        match option {
-            Ok(None) => Ok(()),
-            Ok(Some((offset, option))) => {
-                let message = format!("unsupported option '{option}' on '{name}'");
-                Err(self.at(start + offset, message))
-            }
-            Err(SpicError::Parse(message)) => Err(self.error(message)),
-            Err(error) => Err(error),
+        let options = NetlistParser::unsupported_mosfet_options(name, &self.text[start..]);
+        let options = options.map_err(|error| match error {
+            SpicError::Parse(message) => self.error(message),
+            other => other,
+        })?;
+        for (offset, option) in options {
+            let message = format!("unsupported option '{option}' on '{name}'");
+            problems.add(self.at(start + offset, message))?;
         }
+        Ok(())
     }
 
     fn validate_model(

@@ -610,6 +610,24 @@ fn reports_and_unsuited_options_fail_before_anything_runs() {
             "spicecraft: --tran-min-step needs .TRAN",
         ),
         (
+            "--tran-max-steps 9",
+            ".op",
+            1,
+            "spicecraft: --tran-max-steps requires a .TRAN",
+        ),
+        (
+            "--tran-max-steps 9",
+            ".tran 1n 1u",
+            1,
+            "spicecraft: Analysis error: transient sine V1 cannot be resolved within the 9 step",
+        ),
+        (
+            "--tran-max-steps 9",
+            ".op\n.op",
+            1,
+            "spicecraft: --tran-max-steps requires a .TRAN",
+        ),
+        (
             "--ac-probe V(Out)",
             ".ac lin 1 1 1",
             2,
