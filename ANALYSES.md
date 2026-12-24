@@ -2394,8 +2394,10 @@ after the change uses backward Euler. Rejected trials count towards
 
 In very short steps, the charge of a saturated transistor can give currents whose
 rounding keeps the voltages from settling. If such a step fails, the solver tries steps
-that are eight times longer each, up to the minimum step. This locates a switching
-instant that much less exactly, and joins source edges that are closer together.
+that are eight times longer each, up to the minimum step or 1 ps, whichever is shorter.
+This locates a switching instant that much less exactly, and joins source edges that are
+closer together. If the circuit has no solution during a pulse shorter than about 1 ps,
+the run can pass that pulse without an error.
 The first and the last sample keep the requested times.
 
 On adaptive runs without an explicit maximum, the next few intervals

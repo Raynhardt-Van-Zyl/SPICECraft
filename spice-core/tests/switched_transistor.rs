@@ -204,19 +204,32 @@ fn the_saved_window_can_start_and_end_beside_an_edge() {
 }
 
 #[test]
-fn a_switch_without_a_consistent_state_is_still_named() {
-    // The closed switch pulls its own control voltage below the threshold.
-    for delay in 100..110 {
+fn a_pulse_without_a_solution_is_not_skipped() {
+    // The closed switch pulls its own control voltage below the threshold, so the circuit has no
+    // solution near the top of the pulse.
+    for (model, pulse, run, message) in [
+        ("", ".1n .1n .2n", "1u 20u", "Convergence failed"),
+        ("", "1p 1p 1p", "5n 1u", "Convergence failed"),
+        (
+            "VH=.5",
+            "1n 1n 0",
+            "1u 20u",
+            "do not settle in a consistent state",
+        ),
+        (
+            "VH=.5",
+            "200n 100n 100n",
+            "5n 1u",
+            "do not settle in a consistent state",
+        ),
+    ] {
         let deck = format!(
-            "V1 r 0 PULSE(0 5 {delay}n 100n 100n 100n 1u)\nR1 r a 1k\nS1 a 0 a 0 SM\n\
-             .model SM SW(VT=2 VH=.5 RON=1 ROFF=1meg)\n.tran 5n 1u\n"
+            "V1 r 0 PULSE(0 4 500n {pulse} 1)\nR1 r a 1k\nS1 a 0 a 0 SM\nC1 r 0 1p\n\
+             .model SM SW(VT=2 RON=1 ROFF=1meg {model})\n.tran {run}\n"
         );
         let mut session = SimulationSession::from_netlist(&deck).unwrap();
-        let error = session.run(AnalysisRequest::Infer).err().unwrap();
-        let text = error.to_string();
-        assert!(
-            text.contains("do not settle in a consistent state"),
-            "{text}"
-        );
+        let error = session.run(AnalysisRequest::Infer).err();
+        let error = error.unwrap_or_else(|| panic!("no error for {pulse}"));
+        assert!(error.to_string().contains(message), "{pulse}: {error}");
     }
 }

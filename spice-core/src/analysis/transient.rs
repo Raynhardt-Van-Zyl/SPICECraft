@@ -1,7 +1,10 @@
 mod startup;
 pub use startup::TransientStartup;
 
-use crate::analysis::{dc::Accept, DCAnalysis, TransientResult};
+use crate::analysis::{
+    dc::{Accept, UNSETTLED},
+    DCAnalysis, TransientResult,
+};
 use crate::circuit::elements::{
     junction_capacitors, uses_nonlinear_bias, Capacitor, CapacitorKey, CurrentSource, Diode,
     ElementState, ElementStateKey, ElementStateSlot, Inductor, MosfetState, SourceWaveform,
@@ -22,6 +25,9 @@ pub(crate) const DEFAULT_MAX_STEPS: usize = 100_000;
 const LIMIT_ADVICE: &str = "Shorten the run, or raise the limit with --tran-max-steps \
     (in Rust with SimulationSession::set_transient_max_steps)";
 const MAX_RETRIES: usize = 32;
+// Limit of the longer steps that follow a failed very short one, in seconds.
+// They pass source edges, and a pulse must not disappear in them.
+const LONGEST_DELAY: f64 = 1e-12;
 
 /// The step up to an ideal edge without the sample just before the edge.
 struct WholeStep {
@@ -1112,8 +1118,9 @@ impl TransientAnalysis {
                         reduced = step_dt;
                         stuck = false;
                     }
-                    let later = t + (8.0 * step_dt).min(clamp_step(0.0));
-                    if stuck && later > t_next {
+                    let later = t + (8.0 * step_dt).min(clamp_step(0.0)).min(LONGEST_DELAY);
+                    let unsettled = matches!(&e, SpicError::Solver(text) if text == UNSETTLED);
+                    if stuck && !unsettled && later > t_next {
                         // In a very short step, the charges give currents whose
                         // rounding can keep the voltages from settling. A longer
                         // step has smaller ones. Before a switch changes, that
