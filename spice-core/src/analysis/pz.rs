@@ -639,3 +639,21 @@ pub fn dc_gain(poles: &[C], zeros: &[C]) -> f64 {
         std::cmp::Ordering::Equal => (log_product(zeros) - log_product(poles)).exp(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_static_columns_with_entries_are_scaled() {
+        // Column 0 has storage. Columns 1 and 2 are static, and 2 is empty.
+        // Column 3 is so small that no finite factor lifts it to the first.
+        let mut g = DMatrix::from_row_slice(2, 4, &[3., 5e-7, 0., 1e-310, -7., 3e-7, 0., 0.]);
+        let e = DMatrix::from_row_slice(2, 4, &[1., 0., 0., 0., 0., 0., 0., 0.]);
+        scale_static_columns(&mut g, &e);
+        // 7 / 5e-7 is between 2^23 and 2^24.
+        let factor = 23f64.exp2();
+        let expected = [3., 5e-7 * factor, 0., 1e-310, -7., 3e-7 * factor, 0., 0.];
+        assert_eq!(g, DMatrix::from_row_slice(2, 4, &expected));
+    }
+}
