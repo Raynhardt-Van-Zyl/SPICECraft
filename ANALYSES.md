@@ -197,7 +197,7 @@ connects to ground, such as the winding of a blocking
 the nodes by more than that in every iteration. If a step does not settle within 200
 iterations, it can use an earlier trial, from the 101st on, that no device limits.
 Without the part that rounding explains, the next Newton step from there must be below
-10 µV at every node. The printed voltages of such nodes contain this rounding. It can
+50 µV at every node. The printed voltages of such nodes contain this rounding. It can
 be larger than a small signal there.
 
 | Switch model | Parameters | Default |

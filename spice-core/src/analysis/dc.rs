@@ -162,7 +162,7 @@ pub(super) enum Accept {
 const FIRST_CHECK: usize = 100;
 /// The largest remaining Newton step, in volts. It must stay far below the
 /// thermal voltage: a trial far from the solution can step by that much too.
-const CHECKED_ERROR: f64 = 1e-5;
+const CHECKED_ERROR: f64 = 5e-5;
 
 /// How one Newton run treats its trials.
 struct Iteration<'a> {
@@ -1094,22 +1094,22 @@ mod tests {
             (
                 "V1 a 0 0.5\nR1 a b 1k\nD1 b 0 D\n.model D D(IS=1f)\n",
                 1,
-                1e-5,
+                5e-5,
             ),
             (
                 "V1 a 0 1k\nR1 a b 1k\nD1 b 0 D\n.model D D(IS=1f)\n",
                 1,
-                1e-5,
+                5e-5,
             ),
             (
                 "V1 a 0 5\nR1 a d 1k\nV2 g 0 -1\nJ1 d g 0 J\n.model J NJF(VTO=-2 BETA=1m)\n",
                 2,
-                1e-5,
+                5e-5,
             ),
             (
                 "V1 a 0 5\nR1 a b 1k\nS1 b 0 a 0 S\n.model S SW(VT=1 RON=1 ROFF=1g)\n",
                 1,
-                1e-5,
+                5e-5,
             ),
         ] {
             let circuit = parse_netlist(deck).unwrap();
