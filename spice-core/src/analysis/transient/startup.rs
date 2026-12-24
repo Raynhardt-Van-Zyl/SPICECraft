@@ -238,7 +238,9 @@ fn independent_constraints<'a>(
     if !uic && circuit.initial_voltages().is_empty() {
         return Ok(constraints);
     }
-    let mut paths = voltage_paths::VoltagePaths::new(circuit, uic, matrix)?;
+    let intrinsic = circuit.intrinsic_nodes();
+    let nodes = circuit.node_count() + intrinsic.private_count();
+    let mut paths = voltage_paths::VoltagePaths::new(circuit, nodes, uic, matrix)?;
 
     // During ordinary startup the node clamp is present in the initial
     // bias equations only. The first integration step releases it.
@@ -289,7 +291,7 @@ fn independent_constraints<'a>(
         }
     }
     constraints.charge =
-        charge::ChargeBalance::compile(circuit, &mut paths, &mut constraints.voltages)?;
+        charge::ChargeBalance::compile(circuit, &intrinsic, &mut paths, &mut constraints.voltages)?;
     Ok(constraints)
 }
 

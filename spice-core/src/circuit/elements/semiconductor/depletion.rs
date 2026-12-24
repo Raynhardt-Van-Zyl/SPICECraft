@@ -110,7 +110,7 @@ impl JunctionBranch {
         }
     }
 
-    fn control_voltage(&self, state: &ElementState) -> f64 {
+    pub(super) fn control_voltage(&self, state: &ElementState) -> f64 {
         self.control_node().map_or(0.0, |collector| {
             let value = |node| state.node_voltages.get(&node).copied().unwrap_or_default();
             value(self.p) - value(collector)
@@ -159,17 +159,25 @@ impl JunctionBranch {
 
     // The legacy unindexed element API has only previous terminal voltages.
     pub fn stamp_euler(&self, eq: &mut EquationSystem, dt: f64, state: &ElementState) {
-        let voltage = self.voltage(state);
-        let control = self.control_voltage(state);
+        self.stamp_euler_at(eq, dt, self.voltage(state), self.control_voltage(state));
+    }
+
+    /// Step from a junction in equilibrium at the given voltages.
+    pub(super) fn stamp_euler_at(
+        &self,
+        eq: &mut EquationSystem,
+        dt: f64,
+        voltage: f64,
+        control: f64,
+    ) {
         let (_, c, cross) = self.linearize(voltage, control);
         let g = c / dt;
         let gm = cross / dt;
         self.stamp_companion(eq, g, gm, g.mul_add(voltage, gm * control));
     }
 
-    pub fn accept(&self, state: &mut ElementState, dt: f64) {
-        let voltage = self.voltage(state);
-        let (charge, _, _) = self.linearize(voltage, self.control_voltage(state));
+    pub fn accept(&self, state: &mut ElementState, dt: f64, voltage: f64, control: f64) {
+        let (charge, _, _) = self.linearize(voltage, control);
         let conducting = matches!(self.extra, Some(AdditionalCharge::Diffusion(_)))
             && self.model.polarity * voltage > CONDUCTING;
         state

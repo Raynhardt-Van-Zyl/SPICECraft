@@ -482,6 +482,7 @@ impl DCAnalysis {
             let mut mna = stamp(&state, previous.as_ref())?;
             let solved_full = mna.solve_dc()?;
             let mut solution = mna.node_solution(&solved_full);
+            let mut intrinsic = mna.eq.intrinsic_voltages(&solved_full);
             let mut max_delta = f64::INFINITY;
             if let Some(prev) = &previous {
                 max_delta = solution
@@ -497,6 +498,11 @@ impl DCAnalysis {
                 if averaged && iteration >= 4 && !reverse_limited && max_delta >= self.newton.vntol
                 {
                     solution = prev.zip_map(&solution, f64::midpoint);
+                    for (id, voltages) in &mut intrinsic {
+                        if let Some(previous) = state.intrinsic_voltages.get(id) {
+                            *voltages = std::array::from_fn(|i| previous[i].midpoint(voltages[i]));
+                        }
+                    }
                 }
             }
 
@@ -534,6 +540,7 @@ impl DCAnalysis {
                 set_node_bias(&mut state, &solution);
             }
 
+            state.intrinsic_voltages = intrinsic;
             let (state_delta, limited) = Self::update_device_state(circuit, &solution, &mut state);
             reverse_limited = limited;
 
@@ -669,9 +676,10 @@ impl DCAnalysis {
                 ElementType::BJT => {
                     if let Some(q) = Bipolar::of(element.as_ref()) {
                         let bjt = q.device;
-                        let vc = Self::node_voltage(solution, bjt.node_c);
-                        let vb = Self::node_voltage(solution, bjt.node_b);
-                        let ve = Self::node_voltage(solution, bjt.node_e);
+                        let intrinsic = state.intrinsic_voltages.get(&element_id).copied();
+                        let [vc, vb, ve] = intrinsic.unwrap_or_else(|| {
+                            q.nodes().map(|node| Self::node_voltage(solution, node))
+                        });
                         let raw_vbe = vb - ve;
                         let raw_vbc = vb - vc;
                         let previous = previous_bjt_states.get(&element_id);

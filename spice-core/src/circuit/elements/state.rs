@@ -54,6 +54,10 @@ pub struct ElementState {
     // is the MOSFET bulk or the JFET gate.
     pub(crate) fet_junction_biases: HashMap<usize, [f64; 2]>,
     bjt_states: HashMap<usize, BJTState>,
+    // Collector, base and emitter voltages behind the series resistances,
+    // from the same solve as the node voltages. Only for transistors that
+    // have such resistances.
+    pub(crate) intrinsic_voltages: HashMap<usize, [f64; 3]>,
     // On states of hysteretic switches by element. Missing entries use
     // the initial state of the switch.
     pub(crate) switch_latches: HashMap<usize, bool>,
@@ -89,6 +93,8 @@ impl MosfetState {
     }
 }
 
+/// Voltages at the junctions, behind any series resistances of the model,
+/// and the currents into the terminals.
 #[derive(Debug, Clone)]
 pub struct BJTState {
     pub vbe: f64,
@@ -124,6 +130,7 @@ impl ElementState {
             mosfet_states: HashMap::new(),
             fet_junction_biases: HashMap::new(),
             bjt_states: HashMap::new(),
+            intrinsic_voltages: HashMap::new(),
             switch_latches: HashMap::new(),
         }
     }
@@ -140,6 +147,7 @@ impl ElementState {
         self.integration = Default::default();
         self.clear_reactive_sample();
         self.clear_semiconductor_states();
+        self.intrinsic_voltages.clear();
     }
 
     // Clear the old reactive samples without discarding the nonlinear bias

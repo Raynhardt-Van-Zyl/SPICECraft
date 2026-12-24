@@ -10,7 +10,7 @@ use crate::circuit::elements::{
 use crate::circuit::{Circuit, CurrentControlledSwitch, Latches, VoltageControlledSwitch};
 use crate::solver::integration::BreakpointTable;
 use crate::solver::{mna::TransientWorkspace, IntegrationMethod, MNAMatrix, TimestepController};
-use crate::{Result, SpicError};
+use crate::{stamping::IntrinsicNodes, Result, SpicError};
 use nalgebra::DVector;
 use std::{collections::HashMap, f64::consts::TAU, ops::ControlFlow};
 
@@ -672,6 +672,11 @@ impl TransientAnalysis {
             return Ok(ControlFlow::Break(()));
         }
 
+        // The public nodes may hide the charging of a junction behind a series
+        // resistance. The step size must follow it as at any other node.
+        let private = circuit.intrinsic_nodes();
+        let mut voltages_old = Self::all_voltages(&private, &solution_old, &state);
+
         // A single sparse workspace serves full steps, retries and private
         // startup estimates. Each solve stamps and verifies its own system.
         // A numeric LU survives only for bit-identical coefficient tables.
@@ -818,7 +823,9 @@ impl TransientAnalysis {
                             continue;
                         }
                     }
-                    let error = controller.compute_error(&sol, &solution_old, step_dt);
+                    let voltages = Self::all_voltages(&private, &sol, &state);
+                    let error = controller.compute_error(&voltages, &voltages_old, step_dt);
+                    voltages_old = voltages;
                     // Only a genuine clip should change the controller's dt.
                     let interval = if reaches_boundary && !aligned {
                         step_dt
@@ -1078,6 +1085,7 @@ impl TransientAnalysis {
         adaptive_start: bool,
     ) -> Result<SourceEvents<'a>> {
         let latching = !Latches::of(circuit).is_empty();
+        let intrinsic = circuit.intrinsic_nodes();
         let mut events = SourceEvents {
             latching,
             ..SourceEvents::default()
@@ -1089,7 +1097,9 @@ impl TransientAnalysis {
                 || device
                     .downcast_ref::<Diode>()
                     .is_some_and(Diode::has_storage)
-                || junction_capacitors(element.as_ref(), id).next().is_some()
+                || junction_capacitors(element.as_ref(), id, intrinsic.of(id))
+                    .next()
+                    .is_some()
         });
         events.reactive = reactive;
         for element in circuit.elements() {
@@ -1194,6 +1204,21 @@ impl TransientAnalysis {
         }
     }
 
+    /// The public node voltages, then those behind the series resistances of
+    /// transistors. A zero start has not solved for the latter: also zero.
+    fn all_voltages(
+        nodes: &IntrinsicNodes,
+        public: &DVector<f64>,
+        state: &ElementState,
+    ) -> DVector<f64> {
+        let private = nodes.private_terminals().map(|(id, terminal, _)| {
+            let voltages = state.intrinsic_voltages.get(&id);
+            voltages.map_or(0.0, |voltages| voltages[terminal])
+        });
+        let count = public.len() + nodes.private_count();
+        DVector::from_iterator(count, public.iter().copied().chain(private))
+    }
+
     fn update_device_state(
         circuit: &Circuit,
         solution: &DVector<f64>,
@@ -1209,6 +1234,8 @@ impl TransientAnalysis {
                 .node_voltages
                 .insert(node_idx, Self::node_voltage(solution, node_idx));
         }
+        let intrinsic = circuit.intrinsic_nodes();
+        let voltages = Self::all_voltages(&intrinsic, solution, state);
 
         for (element_id, element) in circuit.elements().iter().enumerate() {
             if let Some(capacitor) = element.as_any().downcast_ref::<Capacitor>() {
@@ -1285,8 +1312,14 @@ impl TransientAnalysis {
                 };
                 state.set_mosfet_state(element_id, mosfet_state);
             } else {
-                for branch in junction_capacitors(element.as_ref(), element_id) {
-                    branch.accept(state, dt);
+                let nodes = intrinsic.of(element_id);
+                for branch in junction_capacitors(element.as_ref(), element_id, nodes) {
+                    let from_p = |node| {
+                        Self::node_voltage(&voltages, branch.p)
+                            - Self::node_voltage(&voltages, node)
+                    };
+                    let control = branch.control_node().map_or(0.0, from_p);
+                    branch.accept(state, dt, from_p(branch.n), control);
                 }
             }
         }

@@ -7,6 +7,60 @@ use nalgebra::{DMatrix, DVector};
 use num_complex::Complex64;
 use std::collections::HashMap;
 
+/// Nodes behind the series resistances of the transistors in one circuit.
+/// Private nodes take the numbers after the last public node, in element
+/// order. A terminal without resistance keeps its public node.
+#[derive(Clone, Default)]
+pub(crate) struct IntrinsicNodes {
+    /// Element id, public terminals and intrinsic terminals (C, B, E).
+    devices: Vec<(usize, [usize; 3], [usize; 3])>,
+    public: usize,
+    private: usize,
+}
+
+impl IntrinsicNodes {
+    /// `public` counts the public nodes with ground.
+    pub fn new(public: usize) -> Self {
+        Self {
+            devices: Vec::new(),
+            public,
+            private: 0,
+        }
+    }
+
+    /// Give each terminal with a series resistance its own private node.
+    pub fn add(&mut self, id: usize, terminals: [usize; 3], resistive: [bool; 3]) {
+        let mut nodes = terminals;
+        for (node, resistive) in nodes.iter_mut().zip(resistive) {
+            if resistive {
+                *node = self.public + self.private;
+                self.private += 1;
+            }
+        }
+        self.devices.push((id, terminals, nodes));
+    }
+
+    pub fn private_count(&self) -> usize {
+        self.private
+    }
+
+    /// Nodes of one element. The devices are in element order.
+    pub fn of(&self, id: usize) -> Option<[usize; 3]> {
+        let index = self.devices.binary_search_by_key(&id, |d| d.0).ok()?;
+        Some(self.devices[index].2)
+    }
+
+    /// The private nodes in ascending order, each as its element id, the
+    /// position of its terminal and the public node of that terminal.
+    pub fn private_terminals(&self) -> impl Iterator<Item = (usize, usize, usize)> + '_ {
+        self.devices.iter().flat_map(|&(id, terminals, nodes)| {
+            let pins = nodes.into_iter().zip(terminals).enumerate();
+            pins.filter(|&(_, (node, _))| node >= self.public)
+                .map(move |(position, (_, terminal))| (id, position, terminal))
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct EquationSystem {
     pub node_unknowns: usize,
@@ -14,6 +68,7 @@ pub struct EquationSystem {
     pub matrix_entries: HashMap<(usize, usize), f64>,
     pub rhs: DVector<f64>,
     branch_currents: HashMap<String, usize>,
+    intrinsic: IntrinsicNodes,
 }
 
 impl EquationSystem {
@@ -26,7 +81,35 @@ impl EquationSystem {
             matrix_entries: HashMap::new(),
             rhs: DVector::zeros(num_nodes),
             branch_currents: HashMap::new(),
+            intrinsic: IntrinsicNodes::default(),
         }
+    }
+
+    /// Add the private nodes of transistors with series resistances, right
+    /// after the public nodes. They have no public name and no ground shunt.
+    pub(crate) fn reserve_intrinsic_nodes(&mut self, devices: IntrinsicNodes) {
+        self.num_nodes += devices.private;
+        resize_rhs(&mut self.rhs, self.num_nodes);
+        self.intrinsic = devices;
+    }
+
+    /// Unknowns before this one are node voltages, public or private.
+    pub(crate) fn voltage_unknowns(&self) -> usize {
+        self.node_unknowns + self.intrinsic.private
+    }
+
+    /// Collector, base and emitter behind the series resistances of an element.
+    pub(crate) fn intrinsic_nodes(&self, id: usize) -> Option<[usize; 3]> {
+        self.intrinsic.of(id)
+    }
+
+    /// Voltages at the intrinsic terminals of every transistor that has them.
+    pub(crate) fn intrinsic_voltages(&self, solution: &DVector<f64>) -> HashMap<usize, [f64; 3]> {
+        let voltage = |node: usize| node.checked_sub(1).map_or(0.0, |index| solution[index]);
+        let devices = self.intrinsic.devices.iter();
+        devices
+            .map(|&(id, _, nodes)| (id, nodes.map(voltage)))
+            .collect()
     }
 
     pub fn register_branch_current(&mut self, name: &str) -> usize {
@@ -139,6 +222,7 @@ pub struct ComplexEquationSystem {
     pub rhs: DVector<Complex64>,
     branch_currents: HashMap<String, usize>,
     diode_anodes: HashMap<usize, usize>,
+    intrinsic: IntrinsicNodes,
 }
 
 impl ComplexEquationSystem {
@@ -152,7 +236,25 @@ impl ComplexEquationSystem {
             rhs: DVector::zeros(num_nodes),
             branch_currents: HashMap::new(),
             diode_anodes: HashMap::new(),
+            intrinsic: IntrinsicNodes::default(),
         }
+    }
+
+    /// Use the layout of the real system, with private nodes before branches.
+    pub(crate) fn reserve_intrinsic_nodes(&mut self, devices: IntrinsicNodes) {
+        self.num_nodes += devices.private;
+        resize_rhs(&mut self.rhs, self.num_nodes);
+        self.intrinsic = devices;
+    }
+
+    /// Unknowns before this one are node voltages, public or private.
+    pub(crate) fn voltage_unknowns(&self) -> usize {
+        self.node_unknowns + self.intrinsic.private
+    }
+
+    /// Collector, base and emitter behind the series resistances of an element.
+    pub(crate) fn intrinsic_nodes(&self, id: usize) -> Option<[usize; 3]> {
+        self.intrinsic.of(id)
     }
 
     pub fn register_branch_current(&mut self, name: &str) -> usize {

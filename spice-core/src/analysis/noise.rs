@@ -370,7 +370,12 @@ fn noise_sources<'a>(
         let unavailable = || SpicError::Analysis(format!("unsupported noise model for '{name}'"));
         let diode = device.downcast_ref::<Diode>();
         let anode = layout.diode_anode(id);
-        let valid_port = |node| node < circuit.node_count() || Some(node) == anode;
+        let intrinsic = layout.intrinsic_nodes(id);
+        let valid_port = |node| {
+            node < circuit.node_count()
+                || Some(node) == anode
+                || intrinsic.is_some_and(|nodes| nodes.contains(&node))
+        };
         let mut add = |p, n, kind, power: f64| -> Result<()> {
             if !valid_port(p) || !valid_port(n) || !power.is_finite() || power < 0.0 {
                 return Err(SpicError::Analysis(format!(
@@ -438,22 +443,19 @@ fn noise_sources<'a>(
                 }
             }
             ElementType::BJT => {
-                let bjt = Bipolar::of(element.as_ref())
-                    .ok_or_else(unavailable)?
-                    .device;
+                let q = Bipolar::of(element.as_ref()).ok_or_else(unavailable)?;
                 let state = bias.and_then(|b| b.bjt_state(id)).ok_or_else(unavailable)?;
-                add(
-                    bjt.node_c,
-                    bjt.node_e,
-                    NoiseType::Shot,
-                    2.0 * Q * state.ic.abs(),
-                )?;
-                add(
-                    bjt.node_b,
-                    bjt.node_e,
-                    NoiseType::Shot,
-                    2.0 * Q * state.ib.abs(),
-                )?;
+                // Shot noise belongs to the junctions behind the series
+                // resistances. Let the AC network transfer each source.
+                let nodes = intrinsic.unwrap_or_else(|| q.nodes());
+                let [c, b, e] = nodes;
+                add(c, e, NoiseType::Shot, 2.0 * Q * state.ic.abs())?;
+                add(b, e, NoiseType::Shot, 2.0 * Q * state.ib.abs())?;
+                for ((terminal, node), r) in q.nodes().into_iter().zip(nodes).zip(q.series.0) {
+                    if r != 0.0 {
+                        add(terminal, node, NoiseType::Thermal, four_kt / r)?;
+                    }
+                }
             }
             ElementType::Mosfet => {
                 let mos = device.downcast_ref::<Mosfet>().ok_or_else(unavailable)?;

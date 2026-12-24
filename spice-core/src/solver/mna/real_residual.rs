@@ -155,7 +155,7 @@ pub(super) fn verify_candidate(
 /// Both dynamic stamps and compiled columns must verify the same equations.
 pub(super) trait AcSystem {
     /// Unknowns before this one are node voltages, the rest branch currents.
-    fn node_unknowns(&self) -> usize;
+    fn voltage_unknowns(&self) -> usize;
     fn rhs(&self) -> &DVector<Complex64>;
     fn sparse_entries(&self) -> impl Iterator<Item = (usize, usize, Complex64)> + '_;
 
@@ -165,8 +165,8 @@ pub(super) trait AcSystem {
 }
 
 impl AcSystem for ComplexEquationSystem {
-    fn node_unknowns(&self) -> usize {
-        self.node_unknowns
+    fn voltage_unknowns(&self) -> usize {
+        self.voltage_unknowns()
     }
 
     fn rhs(&self) -> &DVector<Complex64> {
@@ -563,7 +563,7 @@ pub(super) fn residual_is_rounding(
         (!row.is_small()).then(|| residual.max(drive.abs()))
     });
     all_rounding(
-        equations.node_unknowns,
+        equations.voltage_unknowns(),
         equations.sparse_entries(),
         solution,
         correction,
@@ -596,7 +596,7 @@ pub(super) fn ac_residual_is_rounding(
         (!ac_row_is_small(row)).then_some(excess)
     });
     all_rounding(
-        equations.node_unknowns(),
+        equations.voltage_unknowns(),
         equations.sparse_entries(),
         solution,
         correction,

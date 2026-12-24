@@ -101,6 +101,43 @@ fn tied_terminals_and_interleaved_devices_keep_their_original_addition_order() {
 }
 
 #[test]
+fn series_resistances_put_the_charges_on_private_nodes() {
+    // Six private nodes and two source branches complete 100 unknowns.
+    let circuit = load(
+        "Vb b 0 DC .68 AC 1 30\nVc c 0 DC .5 AC .2 -20\nQactive c b 0 R\nQtied b b 0 R\n\
+         .model R NPN(RB=90 RC=12 RE=3 CJE=15p CJC=6p TF=7n TR=11n VAF=23 VAR=19)\n",
+        90,
+    );
+    let state = bias(&circuit);
+    let plan = AcPlan::compile_with_bias(&circuit, Some(&state)).unwrap();
+    assert_eq!((plan.equations.num_nodes, plan.bjts.len()), (100, 2));
+    let mut workspace = SparseSolver::default();
+    for omega in [0., 2.3, TAU * 12_345_678., TAU * 37e9] {
+        let x = plan.solve(omega, &mut workspace).unwrap();
+        check_point(&circuit, &state, &plan, omega, &x);
+        assert_eq!(plan.equations.node_solution(&x).len(), 92);
+    }
+    let id = |name| {
+        let mut names = circuit.elements().iter().map(|e| e.get_name());
+        names.position(|n: &str| n.eq_ignore_ascii_case(name))
+    };
+    // The terminals of the second device are joined, its junctions are not.
+    let [c, b, _] = plan
+        .equations
+        .intrinsic_nodes(id("Qtied").unwrap())
+        .unwrap();
+    assert_ne!(c, b);
+
+    let small = load(
+        "Vb b 0 DC .68 AC 1\nQ1 b b 0 R\n.model R NPN(RB=90 RC=12 RE=3 TF=7n)\n",
+        94,
+    );
+    // One unknown fewer keeps the dense path.
+    let state = bias(&small);
+    assert!(AcPlan::compile_with_bias(&small, Some(&state)).is_none());
+}
+
+#[test]
 fn an_early_term_can_hide_the_base_diagonal_at_unit_frequency() {
     let mut circuit = load("Vb b 0 AC 1 15\nVc c 0 AC .4 39\n", 96);
     let b = circuit.get_node_index("b").unwrap();

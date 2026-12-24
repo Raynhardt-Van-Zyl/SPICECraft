@@ -42,8 +42,14 @@ pub(super) struct VoltagePaths<'a> {
 }
 
 impl<'a> VoltagePaths<'a> {
-    pub(super) fn new(circuit: &Circuit, uic: bool, matrix: &'a MNAMatrix) -> Result<Self> {
-        let mut fixed = Forest::new(circuit.node_count());
+    /// `nodes` counts all nodes, including the private ones of transistors.
+    pub(super) fn new(
+        circuit: &Circuit,
+        nodes: usize,
+        uic: bool,
+        matrix: &'a MNAMatrix,
+    ) -> Result<Self> {
+        let mut fixed = Forest::new(nodes);
         for element in circuit.elements() {
             let device = element.as_any();
             if let Some(v) = device.downcast_ref::<VoltageSource>() {

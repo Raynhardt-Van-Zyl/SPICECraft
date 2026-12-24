@@ -1,12 +1,14 @@
 //! Gummel–Poon corrections to the transport model: high-level injection
 //! through the knee currents, and base leakage with its own emission slope.
-use super::{Bipolar, EarlyEffect, JunctionParameters, BJT};
+use super::{Bipolar, EarlyEffect, JunctionParameters, SeriesResistance, BJT};
 
-/// A transistor with knee currents or base leakage. The public BJT keeps
-/// the plain transport model and its evaluation order.
+/// A transistor with knee currents, base leakage or series resistances. The
+/// public BJT keeps the plain transport model and its evaluation order.
 pub(crate) struct GummelPoon {
     pub(super) bjt: BJT,
-    base: BaseCharge,
+    // Absent if only the series resistances extend the plain model.
+    base: Option<BaseCharge>,
+    series: SeriesResistance,
 }
 
 /// Nominal parameters in amperes. A zero knee current means no knee.
@@ -46,7 +48,7 @@ impl Default for Modulation {
 }
 
 impl GummelPoon {
-    pub fn new(bjt: BJT, mut base: BaseCharge) -> Self {
+    pub fn new(bjt: BJT, mut base: BaseCharge, series: SeriesResistance) -> Self {
         // An emission coefficient has no effect without its leakage. Keep a
         // placeholder in the card from reaching the exponentials.
         for (leakage, emission) in [(base.ise, &mut base.ne), (base.isc, &mut base.nc)] {
@@ -54,7 +56,11 @@ impl GummelPoon {
                 *emission = 1.0;
             }
         }
-        Self { bjt, base }
+        Self {
+            bjt,
+            base: (!base.is_plain()).then_some(base),
+            series,
+        }
     }
 }
 
@@ -62,7 +68,8 @@ impl<'a> From<&'a GummelPoon> for Bipolar<'a> {
     fn from(q: &'a GummelPoon) -> Self {
         Self {
             device: &q.bjt,
-            base: Some(&q.base),
+            base: q.base.as_ref(),
+            series: q.series,
         }
     }
 }

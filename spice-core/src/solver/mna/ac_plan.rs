@@ -76,7 +76,7 @@ impl AcPlan {
             Coil(&'a Inductor),
             Pair(&'a MutualInductor),
             Junction(usize),
-            Bjt(Bipolar<'a>, f64, f64),
+            Bjt(usize, Bipolar<'a>, f64, f64),
         }
         // Keep every physical branch separate. Even within one transistor
         // several branches can reach the same slot when terminals are tied.
@@ -97,7 +97,8 @@ impl AcPlan {
 
         // Check concrete types before doing any stamping. A custom element
         // can identify itself as a resistor and still depend on frequency.
-        let mut nodes = circuit.node_count().saturating_sub(1);
+        let private = circuit.intrinsic_nodes().private_count();
+        let mut nodes = circuit.node_count().saturating_sub(1) + private;
         // Eligible devices add at most one branch or private anode each.
         // Skip the model evaluations when even that bound is dense.
         let config = SolverConfig::default();
@@ -199,7 +200,7 @@ impl AcPlan {
                     .into_iter()
                     .any(|c| c != 0.)
                 {
-                    reactive.push(Reactive::Bjt(bipolar, state.vbe, state.vbc));
+                    reactive.push(Reactive::Bjt(id, bipolar, state.vbe, state.vbc));
                 }
             } else if kind == TypeId::of::<JFET>() {
                 let j = element.as_any().downcast_ref::<JFET>()?;
@@ -292,7 +293,7 @@ impl AcPlan {
                     equations.stamp_capacitor(anode, diode.node_n, 1.);
                     c
                 }
-                Reactive::Bjt(q, vbe, vbc) => {
+                Reactive::Bjt(id, q, vbe, vbc) => {
                     let slopes = q.ac_charge_slopes(vbe, vbc);
                     if !slopes.into_iter().all(f64::is_finite) {
                         return None;
@@ -302,7 +303,9 @@ impl AcPlan {
                     // differently at another. Preserve repeated tied-pin adds.
                     let active = slopes.map(|c| if c == 0. { 0. } else { 1. });
                     let mask = BJT::ac_susceptances(active, 1.);
-                    let pins = q.nodes();
+                    // The static stamp already includes the series
+                    // resistances. Both charges are behind them.
+                    let pins = equations.intrinsic_nodes(id).unwrap_or_else(|| q.nodes());
                     let mut cells = [[None; 3]; 3];
                     for (i, row) in pins.into_iter().enumerate() {
                         for (j, col) in pins.into_iter().enumerate() {
@@ -480,8 +483,8 @@ struct Point<'a> {
 }
 
 impl AcSystem for Point<'_> {
-    fn node_unknowns(&self) -> usize {
-        self.plan.equations.node_unknowns
+    fn voltage_unknowns(&self) -> usize {
+        self.plan.equations.voltage_unknowns()
     }
 
     fn rhs(&self) -> &DVector<Complex64> {
