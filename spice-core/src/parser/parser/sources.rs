@@ -140,6 +140,37 @@ impl<'a> NetlistParser<'a> {
         })
     }
 
+    /// The first `PWL` time that is before the one that it follows. A time
+    /// without a value from `params` is left out. The parser sorts the points.
+    /// ngspice 44.2 only warns and keeps them in the order of the card.
+    pub(crate) fn decreasing_pwl_time<'s>(
+        values: &'s str,
+        params: &HashMap<String, f64>,
+    ) -> Option<(&'s str, &'s str)> {
+        let fields = split_operands(values, false).ok()?;
+        let (at, name) = fields.iter().enumerate().find_map(|(at, field)| {
+            let name = field.split('(').next()?;
+            name.eq_ignore_ascii_case("PWL").then_some((at, name))
+        })?;
+        // Accept both PWL(...) and PWL (...).
+        let mut group = &fields[at][name.len()..];
+        if group.is_empty() {
+            group = fields.get(at + 1)?;
+        }
+        let points = split_operands(group.strip_prefix('(')?.strip_suffix(')')?, true).ok()?;
+        let mut last: Option<(&str, f64)> = None;
+        for time in points.into_iter().step_by(2) {
+            let Ok(seconds) = Self::scalar_value(time, params) else {
+                continue;
+            };
+            match last {
+                Some((before, latest)) if seconds < latest => return Some((time, before)),
+                _ => last = Some((time, seconds)),
+            }
+        }
+        None
+    }
+
     fn parse_source_waveform(
         name: &str,
         group: &str,

@@ -1,0 +1,6 @@
+* The second and third point are swapped
+V1 a 0 PWL(0 0 2u 2 1u 1 3u 0)
+R1 a 0 1k
+.tran 1u 3u
+.end
+* REJECT 2 '1u' before

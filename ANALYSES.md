@@ -51,10 +51,15 @@ deck, so a refusal never reaches the CLI's CSV writer.
 
 These checks cover input structure and model binding. Passing them does
 not certify all device options or numerical accuracy. The compatibility
-entry points keep the legacy behavior, including skipping unknown directives
-other than `.IF`, `.ELSEIF`, `.ELSE`, `.ENDIF` and `.GLOBAL`,
-allowing generic models in some cases, ignoring some model fields, and
-processing cards after `.END` (one third of a volt at `y` above).
+entry points skip unknown directives other than `.IF`, `.ELSEIF`, `.ELSE`, `.ENDIF` and
+`.GLOBAL`. They allow generic models in some cases, ignore some model fields and read cards
+after `.END` (one third of a volt at `y` above).
+[`parser::netlist_warnings`](spice-core/tests/netlist_warnings.rs) lists every reason why
+strict import refuses such a deck, and the command prints them as warnings. The list has one
+entry per card, field or option, with its line. It leaves out a line
+that the default mode and ngspice both read as the title, such as `VDD vdd 5` on line 1,
+unless a number follows a letter in its first word. The list does not change a result. No
+function that imports a deck prints or returns it by itself.
 Neither mode loads external netlists.
 
 ### Supplied includes
@@ -773,7 +778,7 @@ The Level 1 model covers enhancement devices. `VTO` is zero or positive for an
 NMOS and zero or negative for a PMOS. The device equations use its magnitude,
 so they cannot describe a depletion device, which conducts at zero gate
 voltage. Strict import refuses the other sign and names the model line. If a
-subcircuit call sets the value, the message names the instance instead. `VT0` is
+subcircuit call sets the value, the message names the instance too. `VT0` is
 the same parameter. ngspice uses the last of the two, and strict import refuses both.
 Compatibility import still reads the magnitude. A parameter sweep that moves a
 valid threshold through zero is an error in both modes.
@@ -964,8 +969,8 @@ term `TT × Ij` includes reverse conduction. Noise includes ordinary shot
 and series thermal noise. Avalanche multiplication noise, breakdown
 temperature coefficients and diode area or multiplicity scaling are
 outside this model. Strict input rejects unsupported fields such as
-`TCV` and extra instance options. Compatibility input can silently ignore
-them. The qualified cases cover only the listed model subset.
+`TCV` and extra instance options. Compatibility input ignores them and
+[lists a warning](spice-core/tests/netlist_warnings.rs) for each. The qualified cases cover only the listed model subset.
 
 ## Diode charge and reverse recovery
 
@@ -2083,6 +2088,11 @@ evaluate to finite constants using the netlist parameters.
 Some forms [depend on the simulator](spice-core/tests/integration_power_signs.rs), and
 strict import asks for parentheses:
 
+- `2*-x+1` gives `2*x-1` in ngspice parameters and `2*(-x)+1` in its B sources and in
+  compatibility import. ngspice refuses `2*-x` alone. A minus before a name, brackets or a
+  call needs parentheses there, as in `2*(-x)+1`. A number needs none, as in `2*-3+x`.
+- `--x+1` gives `-x-1` in ngspice parameters and `x+1` in compatibility import. Two signs
+  with a minus before an operand always need parentheses, as in `-(-x)+1`.
 - `2^3^2` gives 64 in ngspice. Compatibility import reads `2^(3^2)`, or 512.
 - `2*-3^2` gives 18 in ngspice parameters and −18 in its B sources. Compatibility import
   gives the same results. With a name, brackets or a call, as in `2*-x^2`, ngspice
@@ -2090,7 +2100,7 @@ strict import asks for parentheses:
 - `--2^2` gives −4 in ngspice parameters and 4 in compatibility import. `+-2^2` gives 4 in
   ngspice parameters and −4 in compatibility import.
 
-Strict import accepts the last two forms only on a B card.
+On a B card, strict import accepts all these forms except the chain `2^3^2`.
 A negative base with an odd whole exponent keeps its sign: `(-2)^3` is −8, but 8 in ngspice.
 
 - `NetlistDocument::initial_voltages` preserves ordered `.IC` assignments.
@@ -2111,7 +2121,9 @@ A negative base with an odd whole exponent keeps its sign: `(-2)^3` is −8, but
   voltage expression. The `Rise` and `Fall` variants return crossing coordinates.
   `MeasureType::Delay` accepts two `analysis::measure::TimingEvent` values.
 - Explicit DC and AC drives can coexist with SIN, PULSE or PWL waveforms. An explicit
-  DC value takes precedence over the waveform's implicit bias. Malformed independent
+  DC value takes precedence over the waveform's implicit bias. The points of a `PWL`
+  waveform belong in the order of time. The default mode sorts them, ngspice keeps the
+  order of the card, and strict import refuses a time before the last. Malformed independent
   sources now propagate errors through top-level and subcircuit assembly.
 - Global parameter assignments, passive values and controlled-source gains
   must be finite, complete expressions. A missing or malformed operand

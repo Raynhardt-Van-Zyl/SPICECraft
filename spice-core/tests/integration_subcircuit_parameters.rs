@@ -302,7 +302,8 @@ fn strict_import_checks_a_local_model_with_the_values_of_each_call() {
         .unwrap()
         .to_string();
     assert!(
-        error.contains("X1.dz") && error.contains("IBV requires BV"),
+        error.contains(".MODEL 'dz': diode parameter IBV requires BV")
+            && error.ends_with("(instance X1)"),
         "{error}"
     );
     // A model without parameters keeps its line.
@@ -332,7 +333,9 @@ fn strict_import_checks_a_local_model_with_the_values_of_each_call() {
             .unwrap()
             .to_string();
         assert!(
-            error.contains("X1.X3.QX") && error.contains("C2=1"),
+            error.contains(".MODEL 'QX': ")
+                && error.contains("C2=1")
+                && error.ends_with("(instance X1.X3)"),
             "{error}"
         );
     }
