@@ -213,9 +213,14 @@ parts/z.inc:4: .SUBCKT cell: subcircuit element 'X1.I1': Parse error: unsupporte
 - If two cards disagree, such as a call and a definition with another number of pins, the
   line is that of the card that uses the other one.
 - An analysis that runs from the cards of the deck reports a wrong source, node or value at its card,
-  and a measurement that fails at its `.MEAS` card. If the message names neither a field nor a
+  and a measurement that fails at its `.MEAS` card. A wrong device is reported at its own card, also
+  if other cards name it. If the message names neither a field nor a
   device, such as a reached step limit, the line is that of the analysis card.
   A request from Rust, or a probe option of the command, has no card, so its error has no line.
+- An error of a run has no line if it does not lead to one card. This is the case if the default mode
+  read two devices of the same name, or after a change of the circuit from Rust.
+- The default mode stops at the first `T` or `O` card. If more cards have its name, the message ends
+  with all their lines. An error in a deck with `table()` also gives the lines of its calls.
 - A deck without devices has no wrong line. Its error gives only the source.
 - A failure to converge, a singular matrix and other solver errors describe the
   whole circuit and have no line.
