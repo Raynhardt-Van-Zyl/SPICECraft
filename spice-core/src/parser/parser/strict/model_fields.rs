@@ -1,11 +1,23 @@
 use std::collections::HashMap;
 
-/// Check each field, then the combinations that a device allows.
-pub(super) fn validate(
+/// A field or type of a model and what is wrong with it.
+type Problem = (String, String);
+
+/// The unsupported fields. If there are none and all values are known, check
+/// the combinations that a device allows.
+pub(super) fn problems(
     kind: &str,
     parameters: &HashMap<String, f64>,
-) -> Result<(), (String, String)> {
-    validate_fields(kind, parameters)?;
+    complete: bool,
+) -> Vec<Problem> {
+    let mut problems = field_problems(kind, parameters);
+    if complete && problems.is_empty() {
+        problems.extend(check_combinations(kind, parameters).err());
+    }
+    problems
+}
+
+fn check_combinations(kind: &str, parameters: &HashMap<String, f64>) -> Result<(), Problem> {
     if kind.eq_ignore_ascii_case("D") || kind.eq_ignore_ascii_case("DIODE") {
         crate::netlist::DiodeBreakdown::read(parameters)?;
     }
@@ -30,10 +42,7 @@ pub(super) fn validate(
 /// Match the fields consumed by netlist/assembler/models.rs. The registry
 /// still checks device-specific ranges after applying instance overrides.
 /// Some fields are only supported at a single value, such as MOS LEVEL=1.
-pub(super) fn validate_fields(
-    kind: &str,
-    parameters: &HashMap<String, f64>,
-) -> Result<(), (String, String)> {
+fn field_problems(kind: &str, parameters: &HashMap<String, f64>) -> Vec<Problem> {
     let (fields, fixed): (&[&str], &[(&str, f64)]) = match kind.to_ascii_uppercase().as_str() {
         "R" | "RES" => (&["TC", "TC1", "TC2", "TNOM"], &[]),
         "SW" => (&["RON", "ROFF", "VT", "VTH", "VH"], &[]),
@@ -76,7 +85,7 @@ pub(super) fn validate_fields(
                 ("NLEV", 2.),
             ],
         ),
-        _ => return Err((kind.to_owned(), format!("unsupported model type '{kind}'"))),
+        _ => return vec![(kind.to_owned(), format!("unsupported model type '{kind}'"))],
     };
 
     // ModelSpec retains final assignments in a HashMap. Report an unsupported
@@ -89,6 +98,7 @@ pub(super) fn validate_fields(
         })
         .collect();
     keys.sort_unstable();
+    let mut problems = Vec::new();
     for (_, field, token) in keys {
         let value = parameters[token];
         let reason = if !value.is_finite() {
@@ -105,14 +115,21 @@ pub(super) fn validate_fields(
         } else {
             format!("unsupported {kind} model parameter '{token}'")
         };
-        return Err((token.to_owned(), reason));
+        problems.push((token.to_owned(), reason));
     }
-    Ok(())
+    problems
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn validate(kind: &str, parameters: &HashMap<String, f64>) -> Result<(), Problem> {
+        match problems(kind, parameters, true).into_iter().next() {
+            Some(problem) => Err(problem),
+            None => Ok(()),
+        }
+    }
 
     #[test]
     fn accepts_device_specific_fields_and_aliases_case_insensitively() {
