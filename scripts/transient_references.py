@@ -19,11 +19,13 @@ from math import cos, exp, log, pi, sin, sqrt
 THERMAL = 1.380649e-23 * 300.15 / 1.602176634e-19
 
 
-def grid(stop, count, corners=()):
+def grid(stop, count, corners=(), more=()):
     """Return equal steps up to `stop`, with 200 small steps after each corner.
 
-    The small steps grow from one millionth of the run."""
+    The first small step is 5e-8 of the run, and each one is 5 % longer than the one before.
+    `more` holds further times."""
     times = {stop * i / count for i in range(count + 1)}
+    times.update(more)
     for corner in corners:
         times.add(corner)
         times.update(corner + stop * 1e-6 * (1.05 ** i - 1) for i in range(1, 201))
@@ -339,18 +341,31 @@ def table(solution):
     return lines([(time, state[0]) for time, state in zip(times, states)]), times
 
 
-def closed(function, stop, count, corners=()):
-    return function, grid(stop, count, corners)
+def closed(function, stop, count, corners=(), more=()):
+    return function, grid(stop, count, corners, more)
 
 
 def load_step(volts):
     return closed(rlc([(0, 0), (1e-9, volts)], 10, 1e-3, 1e-6, (5e-3, 1e-9, 1e-3)),
-                  7e-3, 20000, [0, 5e-3])
+                  7e-3, 70000, [0, 5e-3])
 
 
 def step_after_pulse():
     points = [(0, 0), (1e-6, 400), (10e-6, 400), (11e-6, 0), (500e-6, 0), (500.1e-6, 10e-3)]
-    return closed(rlc(points, 10, 100e-6, 100e-9), 1e-3, 20000)
+    return closed(rlc(points, 10, 100e-6, 100e-9), 1e-3, 100000)
+
+
+def fast_ringing():
+    """Deck N rings with a period of 4.9 ns and decays with 20 ns, but runs for 100 us."""
+    return closed(rlc([(0, 0), (1e-9, 5)], 1, 10e-9, 60e-12), 100e-6, 20000, [0],
+                  [i * 25e-12 for i in range(12001)])
+
+
+def many_pulses():
+    """Deck Q bends during each edge of 10 ns, so there are four points in each edge."""
+    points = pulses(0, 5, 10e-9, 0.5e-6, 1e-6, 1000)
+    return closed(rc(points, 10e-6), 1e-3, 50000,
+                  more=[time + i * 2.5e-9 for time, _ in points for i in range(4)])
 
 
 REFERENCES = {
@@ -372,11 +387,9 @@ REFERENCES = {
     "l_diode_recovery": lambda: table(diode_recovery()),
     "m_small_junction": lambda: closed(
         rc(pulses(0, -5, 0.1e-9, 50e-9, 1, 1, 5e-9), 1e-9), 100e-9, 20000),
-    "n_fast_ringing": lambda: closed(
-        rlc([(0, 0), (1e-9, 5)], 1, 10e-9, 60e-12), 100e-6, 20000, [0]),
+    "n_fast_ringing": fast_ringing,
     "o_short_discharge": lambda: closed(lambda time: 5 * exp(-time / 10e-6), 1e-3, 20000, [0]),
-    "p_long_tank": lambda: closed(tank(1, 100e3, 1e-3, 1e-6), 20e-3, 20000),
-    "q_many_pulses": lambda: closed(
-        rc(pulses(0, 5, 10e-9, 0.5e-6, 1e-6, 1000), 10e-6), 1e-3, 50000),
+    "p_long_tank": lambda: closed(tank(1, 100e3, 1e-3, 1e-6), 20e-3, 40000),
+    "q_many_pulses": many_pulses,
     "r_boost": lambda: table(converter(True, 50, 1e-3)),
 }

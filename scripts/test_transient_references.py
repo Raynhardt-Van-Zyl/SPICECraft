@@ -3,6 +3,7 @@
 import unittest
 from math import exp, log, pi, sin, sqrt
 
+import deck_check
 import transient_references as references
 from transient_references import REFERENCES, integrate, lines, table
 
@@ -48,6 +49,42 @@ class Integration(unittest.TestCase):
             times, states = integrate(rates, start, corners, 50)
             error = max(abs(exact(time) - state[0]) for time, state in zip(times, states))
             self.assertLess(error, limit, deck)
+
+
+class Points(unittest.TestCase):
+    def test_the_points_hide_no_distance(self):
+        """Between two points a reference stays near their straight line.
+
+        `trace_values` looks only at samples and at these points. A larger distance between
+        them is at most this bend, which must be below 1/20 of each limit. The integrated
+        references are straight there. Their bends are part of their stated error."""
+        for deck, reference in REFERENCES.items():
+            text = (deck_check.TRANSIENT / f"{deck}.cir").read_text(encoding="utf-8")
+            _, limits, _, stops, _ = deck_check.trace_notes(text)
+            checks = [(limit, begin) for name, (limit, begin) in limits.items() if name == "error"]
+            checks += [(limit, 0) for name, limit, _ in stops if name == "error"]
+            value, points = reference()
+            values = list(map(value, points))
+            bends = [(t1, max(abs(value(t1 + part * (t2 - t1)) - v1 - part * (v2 - v1))
+                              for part in (0.25, 0.5, 0.75)))
+                     for t1, t2, v1, v2 in zip(points, points[1:], values, values[1:])]
+            for limit, begin in checks:
+                self.assertLess(max(bend for time, bend in bends if time >= begin), limit / 20, deck)
+
+    def test_no_sampling_hides_the_fast_ringing(self):
+        """Exact samples every 2.8 ns after 60 ns miss deck N by 0.27 V."""
+        value, points = REFERENCES["n_fast_ringing"]()
+        times = [i * 25e-12 for i in range(2401)] + [60e-9 + i * 2.8e-9 for i in range(1, 100)]
+        found = deck_check.trace_values(times, list(map(value, times)), {"error": (0.1, 0)},
+                                        value, points)
+        self.assertAlmostEqual(found["error"], 0.274, 3)
+
+    def test_small_steps_follow_a_corner(self):
+        times = references.grid(1, 2, [0.6], [0.7, 2])
+        self.assertEqual([times[0], times[1], times[2], times[-2], times[-1]],
+                         [0, 0.5, 0.6, 0.7, 1])
+        self.assertAlmostEqual(times[3] - 0.6, 5e-8, 12)
+        self.assertEqual(len(times), 205)
 
 
 class Values(unittest.TestCase):
