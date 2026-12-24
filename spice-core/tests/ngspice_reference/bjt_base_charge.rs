@@ -3,8 +3,8 @@ use super::{
     RunOutput, SimulationSession,
 };
 
-// A widely published 2N3904 card without its bias-dependent transit time,
-// which the kernel does not model. The series resistance tests add those.
+// A widely published 2N3904 card. The series resistance tests add terminal
+// resistances. The kernel does not model its bias-dependent transit time.
 const Q2N3904: &str = "IS=6.734f XTI=3 EG=1.11 VAF=74.03 BF=416.4 NE=1.259 ISE=6.734f \
     IKF=66.78m XTB=1.5 BR=.7371 NC=2 ISC=0 IKR=0 CJC=3.638p MJC=.3085 VJC=.75 FC=.5 \
     CJE=4.493p MJE=.2593 VJE=.75 TR=239.5n TF=301.2p";
