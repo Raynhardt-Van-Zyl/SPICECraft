@@ -12,6 +12,7 @@ use spice_core::{
     parser::{parse_netlist, parse_netlist_document},
     solver::{MNAMatrix, MNAMatrixComplex},
     stamping::{ComplexEquationSystem, EquationSystem},
+    SpicError,
 };
 use std::{collections::HashMap, ops::ControlFlow::Continue};
 
@@ -341,6 +342,28 @@ fn damped_newton_trials_move_the_private_nodes_with_the_public_ones() {
              .MODEL QA PNP({card})\n{rest}\n.END\n"
         ),
     ]);
+}
+
+#[test]
+fn a_bias_with_a_mosfet_at_its_threshold_is_right_or_refused() {
+    // M4 ends at its threshold, so the solver follows more Newton steps. Only
+    // leakage holds x2 and y2, and they keep moving. While the transistors stood
+    // still in those steps, a trial with 0.2384 V counted as the bias. The exact
+    // value comes from a solution of the same equations with 50 digits.
+    let deck = "* t\nVcc cc 0 5\nVb b 0 4.59\nQ1 x1 cc x0 QN\nR1 x1 y1 1m\nQ2 x2 b y1 QP\n\
+                R2 x2 y2 1m\nM4 cc b y3 y3 MN\n.model MN NMOS(VTO=2 KP=100)\n\
+                .model QN NPN(IS=1f BF=100 RB=1 RE=.1)\n.model QP PNP(IS=1f BF=80 RB=1 RE=.1)\n";
+    let circuit = parse_netlist(deck).unwrap();
+    match DCAnalysis::new().run(&circuit) {
+        Ok(nodes) => {
+            let x2 = nodes[circuit.get_node_index("x2").unwrap() - 1];
+            assert!((x2 - 0.263021).abs() < 3e-3, "{x2}");
+        }
+        Err(error) => assert!(
+            matches!(error, SpicError::ConvergenceFailed { .. }),
+            "{error}"
+        ),
+    }
 }
 
 #[test]
