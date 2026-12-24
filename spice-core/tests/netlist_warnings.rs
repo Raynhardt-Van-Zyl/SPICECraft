@@ -116,19 +116,34 @@ fn one_fault_gives_one_warning() {
         warnings(&format!("Q1 a b 0 QM QM\nR1 QM b 1k\n{model}")),
         none
     );
-    // The default mode takes the last word as the model.
+    // The default mode takes the last word as the model. Inside a definition
+    // it takes the one after the substrate.
     let note = "the default mode reads it as the model instead of 'QM'";
-    for (card, options) in [
-        ("Q1 a b 0 0 QM 2", vec!["2"]),
-        ("Q1 a b 0 QM area=2", vec!["area=2"]),
-        ("Q1 a b 0 QM 2 OFF", vec!["2", "OFF"]),
+    for (card, options, outside, inside) in [
+        ("Q1 a b 0 0 QM 2", vec!["2"], Some(0), None),
+        ("Q1 a b 0 QM area=2", vec!["area=2"], Some(0), Some(0)),
+        ("Q1 a b 0 QM 2 OFF", vec!["2", "OFF"], Some(1), Some(0)),
+        ("Q1 a b 0 QM QM 2", vec!["2"], Some(0), None),
+        ("Q1 a b 0 QN QM 2", vec!["2"], Some(0), None),
     ] {
-        let mut expected: Vec<_> = options
-            .iter()
-            .map(|option| format!("a:3: unsupported option '{option}' on 'Q1'"))
-            .collect();
-        expected.last_mut().unwrap().push_str(&format!(", {note}"));
-        assert_eq!(warnings(&format!("{card}\nR1 b 0 1k\n{model}")), expected);
+        let models = format!("{model}.model QN NPN(IS=2f)\n");
+        for (place, noted) in [("", outside), (".SUBCKT cell: ", inside)] {
+            let deck = if place.is_empty() {
+                format!("{card}\nR1 b QM 1k\n{models}")
+            } else {
+                format!(
+                    ".subckt cell a b\n{card}\nR1 b QM 1k\n.ends\nX1 a b cell\nR2 b 0 1k\n{models}"
+                )
+            };
+            let line = if place.is_empty() { 3 } else { 4 };
+            let warnings = warnings(&deck);
+            assert_eq!(warnings.len(), options.len(), "{deck}{warnings:?}");
+            for (i, (warning, option)) in warnings.iter().zip(&options).enumerate() {
+                let start = format!("a:{line}: {place}unsupported option '{option}' on 'Q1'");
+                assert!(warning.starts_with(&start), "{deck}{warning}");
+                assert_eq!(warning.contains(note), noted == Some(i), "{deck}{warning}");
+            }
+        }
     }
     assert_eq!(
         warnings("D1 a 0 DM OFF\n.model DM D\n"),

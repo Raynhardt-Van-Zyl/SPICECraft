@@ -56,10 +56,10 @@ entry points skip unknown directives other than `.IF`, `.ELSEIF`, `.ELSE`, `.END
 after `.END` (one third of a volt at `y` above).
 [`parser::netlist_warnings`](spice-core/tests/netlist_warnings.rs) lists every reason why
 strict import refuses such a deck, and the command prints them as warnings. The list has one
-entry per card, field or option, with its line. It leaves out only an
-unmarked first line without a number in its name, such as `VDD vdd 5`, if the default mode
-and ngspice both read it as the title. The list does not change a result. No function that
-imports a deck prints or returns it by itself.
+entry per card, field or option, with its line. It leaves out a line
+that the default mode and ngspice both read as the title, such as `VDD vdd 5` on line 1,
+unless a number follows a letter in its first word. The list does not change a result. No
+function that imports a deck prints or returns it by itself.
 Neither mode loads external netlists.
 
 ### Supplied includes

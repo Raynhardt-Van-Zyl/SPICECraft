@@ -522,14 +522,17 @@ fn review_instance_models(
         let review = |scope: &InstanceScope| {
             for model in scope.models.iter().flat_map(|models| models.iter()) {
                 for (key, reason) in model_fields::problems(&model.kind, &model.parameters, true) {
+                    // Name each field once, also if the definition did.
+                    let definition = scope.definition.name.clone();
+                    if !reported.insert((definition, model.name.clone(), key.clone())) {
+                        continue;
+                    }
                     let card = cards.iter().find(|card| card.is_model(scope, &model.name));
                     let error = match card {
                         Some(card) => card.model_error(&model.name, &key, &reason),
                         None => SpicError::Parse(format!(".MODEL '{}': {reason}", model.name)),
                     };
-                    // Name each field once, also if the definition did.
-                    let message = error.to_string();
-                    if reported.insert(message.clone()) && !problems.has(&message) {
+                    if !problems.has(&error.to_string()) {
                         let path = scope.element_name("");
                         problems.add(in_instance(error, path.trim_end_matches('.')))?;
                     }
@@ -891,11 +894,7 @@ impl Card<'_> {
             // `Q1 c b 0 QM 2` has an option after the model, no fourth node.
             Bjt => {
                 let declared = |i: usize| fields.get(i).is_some_and(|m| lookup(m).is_some());
-                let has_substrate = if fields.len() == 6 {
-                    declared(5) || !declared(4)
-                } else {
-                    declared(5) && !declared(4)
-                };
+                let has_substrate = declared(5) || fields.len() == 6 && !declared(4);
                 (if has_substrate { 5 } else { 4 }, &["NPN", "PNP"])
             }
             Mosfet => (5, &["NMOS", "PMOS"]),
@@ -951,10 +950,18 @@ impl Card<'_> {
             let is_state = |option: &str| {
                 option.eq_ignore_ascii_case("ON") || option.eq_ignore_ascii_case("OFF")
             };
-            for (position, option) in fields[index + 1..].iter().enumerate() {
-                if position > 0 || !is_switch || !is_state(option) {
+            // The default mode finds the model of a transistor by its position:
+            // the last word, or inside a definition the one after the substrate.
+            let last = fields.len() - 1;
+            let used = if self.scope.is_some() {
+                last.min(5)
+            } else {
+                last
+            };
+            for (position, option) in fields.iter().enumerate().skip(index + 1) {
+                if position > index + 1 || !is_switch || !is_state(option) {
                     let mut message = format!("unsupported option '{option}' on '{name}'");
-                    if component == Bjt && index + 2 + position == fields.len() {
+                    if component == Bjt && position == used {
                         message.push_str(&format!(
                             ", the default mode reads it as the model instead of '{model}'"
                         ));
