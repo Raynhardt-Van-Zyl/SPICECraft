@@ -99,9 +99,9 @@ fn inverter(card: &str, sources: &str) -> (Vec<f64>, Vec<f64>) {
 #[test]
 fn very_short_steps_at_source_edges_do_not_stop_a_saturated_transistor() {
     // The second source starts its edge where the first one ends its fall. The two times
-    // differ by the rounding of a sum, and by 1 ps in the other run. The second case has edges
-    // without a duration.
-    for (edge, delays) in [("10n", ["380n", "380.001n"]), ("0", ["0", "1p"])] {
+    // differ by the rounding of a sum, and by 1 ps in the other run. In the second case the
+    // fall has no duration, and the run with 1 ps between the edges is the difficult one.
+    for (edge, delays) in [("10n", ["380n", "380.001n"]), ("0", ["370.001n", "370n"])] {
         for card in CARDS {
             let [near, far] = delays.map(|delay| {
                 inverter(
@@ -124,12 +124,11 @@ fn very_short_steps_at_source_edges_do_not_stop_a_saturated_transistor() {
 }
 
 /// Return the times and the currents of `Vg`, with 1 nF at `g`, for these sources and window.
-fn gate_currents(sources: &str, window: &str) -> Vec<(f64, f64)> {
+fn gate_currents(card: &str, sources: &str, window: &str) -> Vec<(f64, f64)> {
     let deck = format!(
-        "Vcc vcc 0 9\n{sources}CG g 0 1n\nRG g b 22k\nRB in b 1k\nRL vcc c 470\n\
+        "Vcc vcc 0 9\n{sources}CG g 0 1n\nRG g b 10k\nRB in b 1k\nRL vcc c 470\n\
          Q1 c1 b1 e1 QX\nRB1 b b1 1\nRC1 c c1 .3\nRE1 e1 0 .5\n\
-         .model QX NPN({})\n.tran 5n {window}\n",
-        CARDS[1]
+         .model QX NPN({card})\n.tran 5n {window}\n"
     );
     let session = SimulationSession::from_netlist(&deck).unwrap();
     let request = AnalysisRequest::infer_from_specs(session.analyses());
@@ -158,6 +157,7 @@ fn assert_smooth(currents: &[(f64, f64)]) {
 #[test]
 fn a_capacitor_current_does_not_alternate_after_an_ideal_edge_that_joins_another() {
     let mut currents = gate_currents(
+        CARDS[0],
         "Vin in 0 PULSE(0 5 120n 0 0 250n 1u)\nVg g 0 PULSE(0 5 370n 0 0 200n 1u)\n",
         "380n",
     );
@@ -170,6 +170,7 @@ fn a_capacitor_current_does_not_alternate_after_an_ideal_edge_that_joins_another
 fn a_capacitor_current_does_not_alternate_if_the_window_starts_at_a_corner() {
     // 260 ns and the end of the fall at 140 + 10 + 100 + 10 ns differ by the rounding.
     let currents = gate_currents(
+        CARDS[1],
         "Vin in 0 PULSE(0 5 40n 10n 10n 1u 5u)\nVg g 0 PULSE(0 5 140n 10n 10n 100n 5u)\n",
         "360n 260n",
     );
@@ -186,7 +187,7 @@ fn the_saved_window_can_start_and_end_beside_an_edge() {
             let end = delay + if edge == "0" { 70 } else { 90 };
             let sources = format!("Vin in 0 {source}\nVg g 0 0\n");
             let times = |window: &str| -> Vec<f64> {
-                let samples = gate_currents(&sources, window);
+                let samples = gate_currents(CARDS[1], &sources, window);
                 samples.iter().map(|(time, _)| *time).collect()
             };
             let expected: f64 = format!("{end}e-9").parse().unwrap();

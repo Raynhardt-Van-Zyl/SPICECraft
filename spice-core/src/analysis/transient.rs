@@ -1,10 +1,7 @@
 mod startup;
 pub use startup::TransientStartup;
 
-use crate::analysis::{
-    dc::{Accept, UNSETTLED},
-    DCAnalysis, TransientResult,
-};
+use crate::analysis::{dc::Accept, DCAnalysis, TransientResult};
 use crate::circuit::elements::{
     junction_capacitors, uses_nonlinear_bias, Capacitor, CapacitorKey, CurrentSource, Diode,
     ElementState, ElementStateKey, ElementStateSlot, Inductor, MosfetState, SourceWaveform,
@@ -1116,8 +1113,7 @@ impl TransientAnalysis {
                         stuck = false;
                     }
                     let later = t + (8.0 * step_dt).min(clamp_step(0.0));
-                    let unsettled = matches!(&e, SpicError::Solver(text) if text == UNSETTLED);
-                    if stuck && !unsettled && later > t_next {
+                    if stuck && later > t_next {
                         // In a very short step, the charges give currents whose
                         // rounding can keep the voltages from settling. A longer
                         // step has smaller ones. Before a switch changes, that

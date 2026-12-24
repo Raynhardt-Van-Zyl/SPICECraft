@@ -25,8 +25,7 @@ use continuation::Progress;
 use nalgebra::DVector;
 use std::collections::{HashMap, HashSet};
 
-pub(super) const UNSETTLED: &str =
-    "switches with hysteresis do not settle in a consistent state at this bias";
+const UNSETTLED: &str = "switches with hysteresis do not settle in a consistent state at this bias";
 
 fn dc_sample_matrix(circuit: &Circuit) -> Result<MNAMatrix> {
     let matrix = MNAMatrix::stamp_dc(circuit);

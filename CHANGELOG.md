@@ -13,7 +13,7 @@ results correct errors of the time steps and of operating points. No option rest
 
 ### Corrected faults
 
-- A transient run with a saturated bipolar transistor behind resistors of about 1 Ω no longer stops with `transient solve failed` when a threshold switch changes anywhere in the circuit, at a source edge without a duration, where edges of two sources meet, or if the saved time starts or ends at an edge. ([#221](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/221))
+- A transient run with a saturated bipolar transistor behind resistors of about 1 Ω no longer stops with `transient solve failed` when a threshold switch changes anywhere in the circuit, where edges of two sources meet, where another edge is within about 0.1 ns of an edge without a duration, or if the saved time starts or ends at an edge. ([#221](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/221))
 - The transient run of a rectifier bridge whose winding has no path to ground no longer stops while the bridge blocks. ([#204](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/204))
 - A transient run that can only find its start through leakage currents no longer stops there with "Convergence failed", for example with a cascode of blocking transistors. A few such circuits still stop. ([#210](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/210))
 
