@@ -192,7 +192,7 @@ gives 5.140889 V, the same as one file with the parts pasted in.
   at the card that closes it.
 
 `.LIB` sections, conditional cards and `.CONTROL` remain unsupported inside
-supplied texts. The compatibility parser ignores includes as before.
+supplied texts. The compatibility parser ignores includes.
 
 ### Cards, comments and node lists
 
@@ -311,8 +311,7 @@ Each `.SUBCKT` can declare a local `.MODEL`. A device looks up the model
 in its own definition, then at top level. The first match by name hides
 any global declaration, even when the local model has the wrong type.
 Local definitions stay private to the declaring subcircuit in both import
-modes. This changes compatibility mode for decks that relied on a local
-declaration leaking out to top level.
+modes.
 
 In [this example](spice-core/tests/dialect/v1/local-shadow.cir) three
 1 mA sources each drive a 1 kΩ resistor named by model `RT`. At 127 °C,
@@ -382,7 +381,7 @@ Explicit DC and AC drives can coexist with SIN, PULSE or PWL waveforms. An expli
 DC value takes precedence over the waveform's implicit bias. The points of a `PWL`
 waveform belong in the order of time. The default mode sorts them, ngspice keeps the
 order of the card, and strict import refuses a time before the last. Malformed independent
-sources now propagate errors through top-level and subcircuit assembly.
+sources propagate errors through top-level and subcircuit assembly.
 
 ### Controlled sources
 
@@ -391,10 +390,10 @@ bind their terminals in the local instance. F and H can sense [local V, E, H
 or voltage-output B branches](spice-core/tests/integration_subcircuit_branches.rs)
 in either order. A B current output has no sense branch. AC requires a
 time-independent B voltage expression.
-[E sources](spice-core/tests/integration_vcvs.rs) now impose ideal voltage
+[E sources](spice-core/tests/integration_vcvs.rs) impose ideal voltage
 constraints with named branch currents. Conflicting constraints are errors.
-F and H now take positive current into the controlling source's positive
-terminal. This reverses the previous output sign for both devices.
+F and H take positive current into the controlling source's positive
+terminal.
 
 ### `POLY(n)` sources
 
@@ -689,8 +688,7 @@ in the [turn-off example](spice-core/examples/bjt_turnoff.cir).
 use analytical derivatives for both junctions. The reverse contribution
 differs from [ngspice 44.2](NGSPICE.md).
 
-Unspecified `CJE` and `CJC` now default to zero. Set
-`CJE=0.5p CJC=0.5p MJE=0 MJC=0` to retain the previous AC capacitances. Negative capacitances and nonzero
+Negative capacitances and nonzero
 legacy leakage factors `C2` and `C4` are rejected.
 
 ### Bipolar Early effect
@@ -750,13 +748,8 @@ under reverse bias.
 - Terminal resistances `RB`, `RC` and `RE` and the bias dependence of `TF`
   through `XTF`, `VTF` and `ITF` are not modeled. Strict input refuses them.
 
-Earlier versions ignored these fields in compatibility input and refused
-them in strict input. A compatibility deck that sets one of the four
-currents therefore gives different, corrected results.
-
 An ideal voltage source of 2 V straight across the junction of a transistor with
-a knee current can stop the run with `transient solve failed`. Earlier versions
-ignored the knee, so such a compatibility deck may have run before. A
+a knee current can stop the run with `transient solve failed`. A
 [`UIC` start](#initial-conditions) through a capacitor can also stop.
 
 In a circuit from a netlist, a transistor with one of the four currents is not a
@@ -1026,7 +1019,7 @@ missed crossing leaves the wrong state for the rest of the run.
 
 Let r be the ratio of operating temperature to TNOM in kelvin. The default
 thermal voltage is kT/q using the SI defining constants. At 27 °C this gives
-25.864925786 mV. Older builds used 25.85 mV.
+25.864925786 mV.
 
 For a diode, explicit VT overrides the default at TNOM. Thermal voltage scales by
 r. The model scales nominal saturation current by
@@ -2537,7 +2530,7 @@ remain readable after cancellation and errors.
 - `NetlistDocument::initial_voltages` preserves ordered `.IC` assignments.
   `Circuit::set_initial_voltages` replaces them together. An empty list clears
   them and an invalid assignment leaves the previous settings intact.
-- `Capacitor::new` and `Inductor::new` initialize the new `initial_voltage`
+- `Capacitor::new` and `Inductor::new` initialize the `initial_voltage`
   and `initial_current` fields to `None`. Set these fields explicitly in
   struct literals. Typed decks represent `IC=` with `ComponentPayload::InitializedPassive`
   and retain `UIC` in `AnalysisDirective::TranUic` and `AnalysisSpec::TransientUic`.
@@ -2559,7 +2552,7 @@ remain readable after cancellation and errors.
   implements `Drop`.
 - `VoltageSource`, `CurrentSource` and `SourceSignal` literals include
   `disto_f1: Option<(f64, f64)>`. Use `None` when no distortion drive is needed.
-  New .DISTO decks produce `AnalysisDirective::DistoSweep` and
+  `.DISTO` cards produce `AnalysisDirective::DistoSweep` and
   `AnalysisSpec::DistortionSweep`. The session accepts `AnalysisRequest::DistortionSweep`
   and raw `AnalysisRequest::DistortionLine`.
 - `ComponentPayload::ScaledJfet` stores non-unit area and multiplicity.
@@ -2569,36 +2562,26 @@ remain readable after cancellation and errors.
   nested instances. The `DifferentialTransfer` variants of `AnalysisDirective`,
   `AnalysisSpec` and `AnalysisRequest` keep both voltage terminals.
 - Match `NestedDcSweep` on `AnalysisDirective`, `AnalysisSpec`, `AnalysisRequest`
-  and `RunOutput` for two-target DC sweeps. The one-target variants are unchanged.
-- `SubcircuitSpec` literals now include `models: Vec<ModelSpec>`. Use
+  and `RunOutput` for two-target DC sweeps.
+- `SubcircuitSpec` literals include `models: Vec<ModelSpec>`. Use
   `Vec::new()` for definitions with no local models, or construct them with
   `SubcircuitSpec::from_body_lines` and set `models` explicitly.
-- `NetlistDocument` literals now include `temperature_c: Option<f64>`. Use `None`
+- `NetlistDocument` literals include `temperature_c: Option<f64>`. Use `None`
   for device defaults. Match `SubcircuitBodyKind::Diode` for nested diodes.
 - Set `Diode::bv` to `Some(volts)` for breakdown. The defaults are
   `bv: None`, `ibv: 1e-3` and `nbv: None` (use the current `n`).
   Set the fields `cjo`, `vj`, `m`, `fc` and `tt` for junction storage.
-  `Element::stamp_transient_operating_point` now returns `Result<()>` so a
+  `Element::stamp_transient_operating_point` returns `Result<()>` so a
   failed device iteration can trigger a shorter retry.
-- Construct diodes with `Diode::new` or `Diode::with_params`. Update exhaustive matches
-  for `RunOutput::Measurements`, `AnalysisRequest::PoleZeroLine`,
-  `AnalysisRequest::CurrentTransfer`, `AnalysisDirective::CurrentTransfer`,
-  `AnalysisSpec::CurrentTransfer`, `AnalysisRequest::DifferentialSensitivity`,
-  `AnalysisRequest::CurrentSensitivity`, `RunOutput::CurrentSensitivity`,
-  `AnalysisRequest::SensitivityLine`, `AnalysisRequest::DcSweepStep`, `AnalysisRequest::AcPerInterval`,
-  `AnalysisRequest::TransientWindow`, `AnalysisDirective::TranWindow`,
-  `AnalysisSpec::TransientWindow`, `AcSweep::Logarithmic`, `IntegrationMethod::BackwardEuler` and the `TransferFunction` variants of
-  `AnalysisDirective` and `AnalysisSpec`. Source and temperature sweep voltage rows
+- Construct diodes with `Diode::new` or `Diode::with_params`. Source and temperature sweep voltage rows
   contain only non-ground node voltages, in node order.
 - `MosfetModel` literals include `tnom` and `temperature_c` in °C, both defaulting
   to 27. Use `..MosfetModel::default()` for omitted fields. The `is`, `js`,
   `source_area` and `drain_area` fields control body currents. The assembler
   resolves `cbd`, `cbs`, `cbd_sidewall` and `cbs_sidewall` in farads per device.
   Set `mj` and `mjsw` independently for the two grading coefficients.
-- `BJT::ebers_moll` now uses the solver's current signs and terminal order.
+- `BJT::ebers_moll` uses the solver's current signs and terminal order.
   It returns collector, base and emitter currents, then the collector-current
   slopes with respect to Vbe at fixed Vbc and Vc at fixed base and emitter.
-  The old helper used a separate calculation that ignored polarity and
-  returned the currents in a different order.
-- `BJTModel` literals now include `mje`, `mjc`, `fc`, `eg`, `xti`, `xtb` and `temperature_c`. Prefer
+- `BJTModel` literals include `mje`, `mjc`, `fc`, `eg`, `xti`, `xtb` and `temperature_c`. Prefer
   `..BJTModel::default()` when using the nominal model.

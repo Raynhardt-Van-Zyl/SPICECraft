@@ -46,7 +46,7 @@ Values and nodes
 Device models
 
 - `BV`, `IBV` and `NBV` give a diode reverse breakdown. A 5.1 V clamp on 10 V gave 10 V, now 5.141 V. For the old result, remove the three fields. ([#96](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/96))
-- `IKF`, `IKR`, `ISE` and `ISC` act on bipolar transistors. A 2N3904 with a 10 Ω load gave 3.702 V, now 4.568 V. For the old result, remove the four fields. ([#135](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/135))
+- `IKF`, `IKR`, `ISE` and `ISC` act on bipolar transistors. A 2N3904 with a 10 Ω load gave 3.702 V, now 4.568 V. For the old result, remove the four fields. A deck with an ideal source of 2 V straight across a junction of such a transistor can now stop with `transient solve failed`. ([#135](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/135))
 - A `.MODEL` inside a subcircuit is local. Two cells with their own `DX` gave 0.752 V twice, now 0.397 V and 0.752 V. For one shared model, declare it at top level. ([#100](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/100))
 - An omitted `ROFF` is 1 TΩ instead of 1 GΩ. An open switch into 1 GΩ gave 0.5 V, now 0.998 mV. For the old value, write `ROFF=1g`. ([#126](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/126))
 - A `W` switch senses the current that enters the positive terminal of its source, as F and H do. A switch at 1 mA was open (4.995 V), now it is closed (4.995 mV). For the old sense, exchange the terminals of the sensing source. ([#126](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/126))
