@@ -762,7 +762,13 @@ impl TransientAnalysis {
                     && state.integration.previous_step.is_some()
                     && 2.0 * short < end - t
                 {
-                    regrowth = Some(dt);
+                    // The steps can grow past a cap on the ramp that ended here,
+                    // but not past the short steps after a switch.
+                    regrowth = Some(if restart.is_some() {
+                        dt
+                    } else {
+                        clamp_step(dt)
+                    });
                     dt = short;
                 }
             }

@@ -753,3 +753,18 @@ fn an_ideal_jump_needs_no_further_short_steps() {
     let first = samples[edge].time - samples[edge - 1].time;
     assert!((0.9e-9..1.6e-9).contains(&first), "{first} {counts:?}");
 }
+
+/// The steps on a ramp can be shorter than the smallest usual one. After its
+/// end they must not return to it at once, or a fast switch overshoots.
+#[test]
+fn steps_grow_past_the_end_of_a_ramp_much_shorter_than_tstep() {
+    let circuit = parse_netlist(
+        "V1 a 0 PWL(0 0 3.63085m 0 3.63139m 5)\nV2 v 0 5\nR1 a c 10k\nQ1 b c 0 QX\nR2 v b 1k\n\
+         C1 b 0 15.04n\n.MODEL QX NPN(BF=100 CJE=5p CJC=3p TF=.3n)\n",
+    )
+    .unwrap();
+    let (samples, _) = run(&circuit, "b", [5.3e-3, 5.3e-3], None, METHODS[0]);
+    let low = samples.iter().map(|s| s.voltage).fold(5., f64::min);
+    // The transistor saturates at 0.07 V. One step of 5.3 us gave -3.3 V.
+    assert!((-0.7..0.071).contains(&low), "{low}");
+}
