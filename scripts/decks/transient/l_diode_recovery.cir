@@ -1,0 +1,12 @@
+* L: the reverse recovery of a diode
+V1 a 0 PULSE(5 -20 1u 10n 10n 20u 40u)
+R1 a b 1k
+D1 b 0 DR
+.model DR D(IS=1n TT=1u CJO=2p)
+.tran 50n 20u
+.end
+* PROBE V(b)
+* CHECK steps 1500
+* CHECK error 50e-3
+* KNOWN error 5 9 #155
+* FINE .tran 50n 1.3u 0 5p

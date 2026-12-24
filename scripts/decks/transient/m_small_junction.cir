@@ -1,0 +1,12 @@
+* M: a pulse into a junction of 1 fF
+V1 a 0 PULSE(0 -5 5n 0.1n 0.1n 50n 1)
+R1 a b 1meg
+D1 b 0 DJ
+.model DJ D(IS=1e-20 CJO=1f M=0)
+.tran 1n 100n
+.end
+* PROBE V(b)
+* CHECK steps 600
+* CHECK error 10e-3
+* STOPS step limit #155
+* FINE .tran 1n 100n 0 5p

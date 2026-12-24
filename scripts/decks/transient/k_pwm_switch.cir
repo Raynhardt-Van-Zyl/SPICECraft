@@ -1,0 +1,14 @@
+* K: a PWM switch without storage
+Vs s 0 SIN(0 0.8 1k)
+Vt t 0 PULSE(-1 1 0 24u 24u 1u 50u)
+V1 a 0 5
+R1 a o 1k
+S1 o 0 s t SX
+.model SX SW(RON=1 ROFF=1G VT=0)
+.tran 5u 2m
+.end
+* PROBE V(o)
+* CHECK steps 5000
+* CHECK mean 10e-3 of 2.502
+* STOPS step limit #155
+* FINE .tran 5u 2m 0 10n

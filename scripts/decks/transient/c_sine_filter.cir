@@ -1,0 +1,11 @@
+* C: a 1 kHz sine into an RC filter
+V1 a 0 SIN(0 10 1k)
+R1 a b 1k
+C1 b 0 100n
+.tran 10u 10m
+.end
+* PROBE V(b)
+* CHECK steps 1500
+* CHECK error 10e-3
+* STOPS step limit #155
+* FINE .tran 10u 10m 0 1u

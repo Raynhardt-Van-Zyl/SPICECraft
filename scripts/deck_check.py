@@ -2,11 +2,13 @@
 """Run decks as users write them, random decks and damaged decks.
 
     deck_check.py --binary SPICECRAFT --damaged
+    deck_check.py --binary SPICECRAFT --transient
     deck_check.py --binary SPICECRAFT --ngspice NGSPICE
 
 The first form damages these decks and random circuits with fixed seeds. Each run must end
-in time with a result or an error message. The second form compares the decks and random
-circuits with ngspice 44.2. See CONTRIBUTING.md.
+in time with a result or an error message. The second form compares the decks in
+`decks/transient` with the references in `transient_references.py`. The third form compares
+the decks, the references and random circuits with ngspice 44.2. See CONTRIBUTING.md.
 
 A deck in `scripts/decks` ends with its limits:
 
@@ -14,6 +16,22 @@ A deck in `scripts/decks` ends with its limits:
     * KNOWN name least most #1  a known difference and its issue
 
 A known difference outside its range is an error too, so that the note stays true.
+
+A deck in `decks/transient` names one voltage and has one limit for each of its values:
+
+    * PROBE V(out)              the voltage
+    * CHECK steps 900           most steps. The run stops there
+    * CHECK error 2e-4 from 5e-3
+                                largest distance in volts between the reference and the
+                                straight lines through the samples, here only after 5 ms
+    * CHECK mean 0.01 of 2.502  largest difference from this mean voltage. In the same way
+                                `crossing` is the first time at 2.5 V, and `period` the mean
+                                time between two upward crossings of 0 V
+    * KNOWN error 0.03 0.05 #1  the present value, which is beyond the limit, and its issue
+    * STOPS step limit #1       the present error message contains these words
+    * FINE .tran 10u 2m 0 1u    with this card, ngspice must keep a tenth of each limit
+
+When such a deck meets its limit, its KNOWN or STOPS note is a fault and must go.
 """
 
 import argparse
@@ -30,7 +48,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+from transient_references import REFERENCES, lines as straight_lines
+
 DECKS = Path(__file__).resolve().parent / "decks"
+TRANSIENT = DECKS / "transient"
 # In seconds. ngspice never ends for a random circuit without a bias.
 TIME_LIMIT = 180
 RANDOM_LIMIT = 20
@@ -53,8 +74,8 @@ def run(command, text=None, folder=None, limit=TIME_LIMIT):
     return done.returncode, done.stdout, done.stderr
 
 
-def spicecraft(binary, deck):
-    code, output, errors = run([binary, "-"], deck)
+def spicecraft(binary, deck, *options):
+    code, output, errors = run([binary, *options, "-"], deck)
     if code != 0:
         raise RuntimeError(f"SPICECraft: {errors.strip()[:300]}")
     rows = [line.split(",") for line in output.splitlines()]
@@ -120,6 +141,127 @@ def compare_deck(path, binary, program):
             note = f", known difference {issue}"
         lines.append(f"{text}, difference {difference:.2g} of {most:g}{note}")
         if not least <= difference <= most:
+            faults.append(f"{lines[-1]} (allowed {least:g} to {most:g})")
+    return lines, faults
+
+
+def trace_notes(deck):
+    """Return the notes of a transient deck, or raise ValueError."""
+    texts = {kind: re.findall(rf"^\* {kind} (.*)$", deck, re.MULTILINE)
+             for kind in ("PROBE", "CHECK", "KNOWN", "STOPS", "FINE")}
+    limits, known = {}, {}
+    for text in texts["CHECK"]:
+        words = text.split()
+        if words[0] in limits or not re.fullmatch(
+                r"steps \d+|error \S+( from \S+)?|(mean|crossing|period) \S+ of \S+", text):
+            raise ValueError(f"wrong note CHECK {text}")
+        limits[words[0]] = float(words[1]), float(words[3]) if len(words) > 2 else 0.0
+    for text in texts["KNOWN"]:
+        name, least, most, issue = re.fullmatch(r"(\w+) (\S+) (\S+) (#\d+)", text).groups()
+        if name in known or not limits[name][0] < float(least) < float(most):
+            raise ValueError(f"wrong note KNOWN {text}")
+        known[name] = float(least), float(most), issue
+    stops = [re.fullmatch(r"(.+) (#\d+)", text).groups() for text in texts["STOPS"]]
+    if "steps" not in limits or len(limits) < 2:
+        raise ValueError("needs CHECK steps and one more CHECK")
+    if len(texts["PROBE"]) != 1 or len(texts["FINE"]) != 1 or len(stops) > 1 or stops and known:
+        raise ValueError("needs one PROBE, one FINE and either KNOWN or one STOPS")
+    fine = texts["FINE"][0]
+    stop, unit = re.fullmatch(r"\.tran \S+ ([\d.]+)([mun]?) 0 .+", fine).groups()
+    end = float(stop) * {"": 1, "m": 1e-3, "u": 1e-6, "n": 1e-9}[unit]
+    return texts["PROBE"][0], limits, known, stops, (fine, end)
+
+
+def crossings(times, values, level):
+    """Return the times at which the straight lines pass a level, and if they rise there."""
+    return [(t1 + (level - v1) * (t2 - t1) / (v2 - v1), v2 > v1)
+            for t1, t2, v1, v2 in zip(times, times[1:], values, values[1:])
+            if min(v1, v2) < level <= max(v1, v2)]
+
+
+def trace_values(times, values, limits, reference, points):
+    """Return the distance of each checked value from its reference."""
+    result = {}
+    if "steps" in limits:
+        result["steps"] = len(times) - 1
+    if "error" in limits:
+        line, begin = straight_lines(list(zip(times, values))), limits["error"][1]
+        # The distance has its peaks at the samples and at the bends of the reference.
+        result["error"] = max(abs(line(time) - reference(time)) for time in (*times, *points)
+                              if begin <= time <= times[-1])
+    if "mean" in limits:
+        area = sum((t2 - t1) * (v1 + v2) / 2 for t1, t2, v1, v2 in
+                   zip(times, times[1:], values, values[1:]))
+        result["mean"] = abs(area / (times[-1] - times[0]) - limits["mean"][1])
+    if "crossing" in limits:
+        first = min((time for time, _ in crossings(times, values, 2.5)), default=math.inf)
+        result["crossing"] = abs(first - limits["crossing"][1])
+    if "period" in limits:
+        rising = [time for time, rises in crossings(times, values, 0) if rises]
+        mean = (rising[-1] - rising[0]) / (len(rising) - 1) if len(rising) > 1 else math.inf
+        result["period"] = abs(mean - limits["period"][1])
+    return result
+
+
+def trace(rows):
+    """Return the times and the values of a table, or raise RuntimeError."""
+    try:
+        times, values = zip(*((float(time), float(value)) for time, value in rows))
+    except ValueError:
+        raise RuntimeError("the table is empty or not complete") from None
+    if not all(map(math.isfinite, times + values)) \
+            or not all(a < b for a, b in zip(times, times[1:])):
+        raise RuntimeError("a value is not a number or a time comes twice")
+    return times, values
+
+
+def compare_trace(path, binary, program=None):
+    """Compare one deck with its reference. Return the report and the faults.
+
+    With `program`, ngspice runs the deck with its FINE card to confirm the reference."""
+    deck = path.read_text(encoding="utf-8")
+    name = path.stem + (" ngspice" if program else "")
+    try:
+        probe, limits, known, stops, (fine, end) = trace_notes(deck)
+        reference, points = REFERENCES[path.stem]()
+    except (AttributeError, KeyError, ValueError) as error:
+        return [], [f"{name}: a wrong note or no reference: {error!r}"]
+    try:
+        if program:
+            circuit = "\n".join(fine if line.lower().startswith(".tran") else line
+                                for line in deck.splitlines()[1:]
+                                if not line.startswith("*") and line.lower() != ".end")
+            with tempfile.TemporaryDirectory() as folder:
+                output, errors = ngspice(program, circuit, "\n".join([
+                    "set wr_singlescale", "set numdgt=12", "run", f"wrdata trace.dat {probe}",
+                ]), folder)
+                try:
+                    rows = Path(folder, "trace.dat").read_text().splitlines()
+                except OSError:
+                    raise RuntimeError((output + errors)[-600:]) from None
+            times, values = trace(line.split() for line in rows)
+            limits = {key: (limit / 10, value) for key, (limit, value) in limits.items()
+                      if key != "steps"}
+            known = {}
+        else:
+            end = points[-1]
+            rows = spicecraft(binary, deck, "--strict", "--tran-probe", probe,
+                              "--tran-max-steps", f"{limits['steps'][0]:.0f}")
+            times, values = trace(rows[1:])
+            if stops:
+                return [], [f"{name}: the run ends now. Remove its STOPS note"]
+        if not math.isclose(times[-1], end, rel_tol=1e-9):
+            return [], [f"{name}: the run ends at {times[-1]} s, not at {end} s"]
+    except RuntimeError as error:
+        if not program and stops and stops[0][0] in str(error):
+            return [f"{name}: stops at the {stops[0][0]}, known fault {stops[0][1]}"], []
+        return [], [f"{name}: {error}"]
+    lines, faults = [], []
+    for key, value in trace_values(times, values, limits, reference, points).items():
+        least, most, issue = known.get(key, (0.0, limits[key][0], None))
+        lines.append(f"{name} {key}: {value:.3g} of {limits[key][0]:g}"
+                     + (f", known fault {issue}" if issue else ""))
+        if not least <= value <= most:
             faults.append(f"{lines[-1]} (allowed {least:g} to {most:g})")
     return lines, faults
 
@@ -312,13 +454,21 @@ def check_damaged(binary, pool):
     return faults
 
 
-def check_values(binary, program, seeds, pool):
-    """Compare the decks and the random circuits with ngspice."""
+def check_decks(compare, folder, binary, program, pool):
+    """Compare each deck of a folder and print the report."""
     faults = []
-    for lines, wrong in pool.map(lambda path: compare_deck(path, binary, program),
-                                 sorted(DECKS.glob("*.cir"))):
-        print(*lines, sep="\n")
+    for lines, wrong in pool.map(lambda path: compare(path, binary, program),
+                                 sorted(folder.glob("*.cir"))):
+        if lines:
+            print(*lines, sep="\n")
         faults += wrong
+    return faults
+
+
+def check_values(binary, program, seeds, pool):
+    """Compare the decks, the references and the random circuits with ngspice."""
+    faults = check_decks(compare_deck, DECKS, binary, program, pool)
+    faults += check_decks(compare_trace, TRANSIENT, binary, program, pool)
     results = dict(zip(range(1, seeds + 1), pool.map(
         lambda seed: compare_random(seed, binary, program), range(1, seeds + 1))))
     count = collections.Counter(results.values())
@@ -334,11 +484,13 @@ def main():
     parser.add_argument("--binary", required=True, help="the spicecraft program")
     parser.add_argument("--ngspice", help="the ngspice 44.2 program")
     parser.add_argument("--damaged", action="store_true", help="run damaged decks")
+    parser.add_argument("--transient", action="store_true",
+                        help="compare transient decks with their references")
     parser.add_argument("--seeds", type=int, default=300,
                         help="number of random circuits for ngspice")
     options = parser.parse_args()
-    if not options.damaged and not options.ngspice:
-        parser.error("choose --damaged or --ngspice")
+    if not (options.damaged or options.transient or options.ngspice):
+        parser.error("choose --damaged, --transient or --ngspice")
     program = options.ngspice and shutil.which(options.ngspice)
     if options.ngspice and not program:
         parser.error(f"cannot run {options.ngspice}")
@@ -346,6 +498,8 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         if options.damaged:
             faults += check_damaged(options.binary, pool)
+        if options.transient:
+            faults += check_decks(compare_trace, TRANSIENT, options.binary, None, pool)
         if program:
             program = str(Path(program).resolve())
             faults += check_values(options.binary, program, options.seeds, pool)

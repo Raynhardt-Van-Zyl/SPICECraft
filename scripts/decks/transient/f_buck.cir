@@ -1,0 +1,17 @@
+* F: a buck converter
+Vs vdd 0 12
+Vg g 0 PULSE(0 5 0 10n 10n 5u 10u)
+S1 vdd sw g 0 SW1
+.model SW1 SW(RON=.05 ROFF=1meg VT=2.5)
+D1 0 sw DF
+.model DF D(IS=1n RS=.05)
+L1 sw out 100u
+C1 out 0 10u
+R1 out 0 10
+.tran 100n 1.5m
+.end
+* PROBE V(out)
+* CHECK steps 50000
+* CHECK error 20e-3
+* STOPS step limit #155
+* FINE .tran 100n 1.5m 0 5n

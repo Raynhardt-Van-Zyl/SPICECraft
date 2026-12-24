@@ -1,6 +1,7 @@
 """Tests of the deck comparison with fixed results of both programs."""
 
 import concurrent.futures
+import math
 import tempfile
 import unittest
 from pathlib import Path
@@ -80,6 +81,115 @@ class CompareRandom(unittest.TestCase):
                     mock.patch.object(deck_check, "random_tables", return_value=reference):
                 result = deck_check.compare_random(1, "", "")
             self.assertEqual(result not in deck_check.RESULTS, wrong, text)
+
+
+NOTES = """\
+* PROBE V(a)
+* CHECK steps 4
+* CHECK error 0.1
+* FINE .tran 1 3000m 0 0.1
+"""
+
+
+class CompareTrace(unittest.TestCase):
+    """The reference is 1 V for 4 s."""
+
+    def compare(self, notes=NOTES, samples=((0, 1), (4, 1)), program=None, error=None):
+        rows = [["time", "V(a)"], *([str(time), str(value)] for time, value in samples)]
+
+        def fake_ngspice(program, circuit, commands, folder):
+            self.cards = circuit.splitlines()
+            Path(folder, "trace.dat").write_text(
+                "".join(f"{time} {value}\n" for time, value in samples))
+            return "", ""
+
+        reference = {"deck": lambda: (lambda time: 1.0, [0, 1, 2, 3, 4])}
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(deck_check, "REFERENCES", reference), \
+                mock.patch.object(deck_check, "ngspice", side_effect=fake_ngspice), \
+                mock.patch.object(deck_check, "spicecraft", return_value=rows,
+                                  side_effect=error and RuntimeError(error)) as self.run_deck:
+            path = Path(folder, "deck.cir")
+            path.write_text("* title\nV1 a 0 1\n.tran 1 4\n.end\n" + notes, encoding="utf-8")
+            return deck_check.compare_trace(path, "", program)
+
+    def faults(self, *arguments, **options):
+        return self.compare(*arguments, **options)[1]
+
+    def test_the_error_is_measured_at_samples_and_at_points_of_the_reference(self):
+        self.assertEqual(self.faults(), [])
+        self.assertEqual(self.faults(samples=[(0, 1), (2.5, 1.09), (4, 1)]), [])
+        for samples in ([(0, 1), (2.5, 1.11), (4, 1)], [(0, 0.8), (1, 1), (4, 1)]):
+            self.assertEqual(len(self.faults(samples=samples)), 1, samples)
+        # The straight line between two exact samples can miss the reference.
+        values = deck_check.trace_values([0, 4], [0, 0], {"error": (1, 0)},
+                                         lambda time: time * (4 - time), [0, 1, 2, 3, 4])
+        self.assertEqual(values, {"error": 4})
+
+    def test_the_error_can_begin_later(self):
+        late = NOTES.replace("error 0.1", "error 0.1 from 2")
+        self.assertEqual(self.faults(late, [(0, 9), (2, 1), (4, 1)]), [])
+        self.assertEqual(len(self.faults(late, [(0, 1), (2, 1.2), (4, 1)])), 1)
+
+    def test_the_step_limit_goes_to_the_program(self):
+        self.compare()
+        self.assertEqual(self.run_deck.call_args.args[2:],
+                         ("--strict", "--tran-probe", "V(a)", "--tran-max-steps", "4"))
+        self.assertEqual(self.faults(samples=[(i, 1) for i in range(5)]), [])
+        self.assertEqual(len(self.faults(samples=[(i / 2, 1) for i in range(9)])), 1)
+
+    def test_mean_crossing_and_period(self):
+        times, values = [0, 1, 2, 3, 4, 5, 6], [-1, 4, -1, 1, -1, 1, 1]
+        limits = {"mean": (1, 0.5), "crossing": (1, 0.5), "period": (1, 2)}
+        result = deck_check.trace_values(times, values, limits, None, None)
+        self.assertAlmostEqual(result["mean"], 4 / 6 - 0.5)
+        self.assertAlmostEqual(result["crossing"], 0.2)
+        # The upward crossings are at 0.2, 2.5 and 4.5 s.
+        self.assertAlmostEqual(result["period"], 0.15)
+        del limits["mean"]
+        flat = deck_check.trace_values([0, 1], [1, 1], limits, None, None)
+        self.assertEqual(flat, {"crossing": math.inf, "period": math.inf})
+
+    def test_a_known_error_must_stay_in_its_range_beyond_the_limit(self):
+        note = NOTES + "* KNOWN error 0.2 0.4 #155\n"
+        self.assertEqual(self.faults(note, [(0, 1.3), (4, 1)]), [])
+        for value in (1, 1.15, 1.5):
+            self.assertEqual(len(self.faults(note, [(0, value), (4, 1)])), 1, value)
+
+    def test_a_known_stop_must_stay(self):
+        note = NOTES + "* STOPS step limit #155\n"
+        lines, faults = self.compare(note, error="reached the 4 step limit")
+        self.assertEqual((len(lines), faults), (1, []))
+        self.assertEqual(len(self.faults(note, error="a panic")), 1)
+        self.assertIn("Remove its STOPS note", self.faults(note)[0])
+        self.assertEqual(len(self.faults(error="reached the 4 step limit")), 1)
+
+    def test_a_run_needs_all_its_samples(self):
+        for samples in ([(0, 1), (3, 1)], [(0, 1), (2, "nan"), (4, 1)], [(0, 1), (4, "")], [],
+                        [(0, 1), (2, 1), (2, 1), (4, 1)]):
+            self.assertEqual(len(self.faults(samples=samples)), 1, samples)
+
+    def test_ngspice_must_keep_a_tenth_of_each_limit(self):
+        known = NOTES + "* KNOWN error 0.2 0.4 #155\n"
+        lines, faults = self.compare(known, [(0, 1.009), (3, 1)], program="ngspice")
+        self.assertEqual((len(lines), faults), (1, []))
+        self.assertEqual(self.cards, ["V1 a 0 1", ".tran 1 3000m 0 0.1"])
+        for samples in ([(0, 1.011), (3, 1)], [(0, 1), (2, 1)]):
+            self.assertEqual(len(self.faults(samples=samples, program="ngspice")), 1, samples)
+
+    def test_wrong_notes_are_faults(self):
+        for notes in ("", NOTES.replace("PROBE", "PROBES"), NOTES.replace("steps 4", "steps 4.5"),
+                      NOTES.replace("FINE .tran", "FINE"), NOTES.replace("* CHECK error 0.1\n", ""),
+                      NOTES.replace("* CHECK steps 4\n", ""), NOTES + "* CHECK error 0.2\n",
+                      NOTES + "* CHECK mean 0.1\n", NOTES + "* CHECK other 0.1\n",
+                      NOTES + "* KNOWN error 0.05 0.2 #1\n", NOTES + "* KNOWN error 0.2 0.3\n",
+                      NOTES + "* KNOWN mean 0.2 0.3 #1\n", NOTES + "* STOPS step limit\n",
+                      NOTES + "* STOPS a #1\n* KNOWN error 0.2 0.3 #1\n"):
+            self.assertIn("a wrong note", "".join(self.faults(notes)), notes)
+
+    def test_each_deck_has_a_reference(self):
+        self.assertEqual({path.stem for path in deck_check.TRANSIENT.glob("*.cir")},
+                         set(deck_check.REFERENCES))
 
 
 class Outcome(unittest.TestCase):

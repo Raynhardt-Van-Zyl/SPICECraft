@@ -1,0 +1,12 @@
+* H: a 10 mV step after a 400 V pulse
+V1 in 0 PWL(0 0 1u 400 10u 400 11u 0 500u 0 500.1u 10m)
+R1 in a 10
+L1 a out 100u
+C1 out 0 100n
+.tran 1u 1m
+.end
+* PROBE V(out)
+* CHECK steps 3000
+* CHECK error 0.1e-3 from 490e-6
+* STOPS step limit #155
+* FINE .tran 1u 1m 0 10n

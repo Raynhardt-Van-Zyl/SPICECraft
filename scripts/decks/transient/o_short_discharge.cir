@@ -1,0 +1,10 @@
+* O: an RC discharge with a time constant of TSTEP
+C1 a 0 10n IC=5
+R1 a 0 1k
+.tran 10u 1m uic
+.end
+* PROBE V(a)
+* CHECK steps 300
+* CHECK error 5e-3
+* STOPS step limit #155
+* FINE .tran 10u 1m 0 5n uic

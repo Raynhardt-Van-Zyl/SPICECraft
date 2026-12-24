@@ -1,0 +1,12 @@
+* N: a 205 MHz RLC circuit with a long time step
+V1 in 0 PULSE(0 5 0 1n 1n 1 2)
+R1 in a 1
+L1 a out 10n
+C1 out 0 60p
+.tran 10u 100u
+.end
+* PROBE V(out)
+* CHECK steps 6000
+* CHECK error 0.1
+* KNOWN error 3.5 5.5 #155
+* FINE .tran 10u 1u 0 10p

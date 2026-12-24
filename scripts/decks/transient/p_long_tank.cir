@@ -1,0 +1,11 @@
+* P: 100 cycles of an LC tank
+L1 a 0 1m
+C1 a 0 1u IC=1
+R1 a 0 100k
+.tran 10u 20m uic
+.end
+* PROBE V(a)
+* CHECK steps 10000
+* CHECK period 0.19869e-6 of 198.69e-6
+* STOPS step limit #155
+* FINE .tran 10u 20m 0 0.2u uic
