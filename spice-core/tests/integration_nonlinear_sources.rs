@@ -80,8 +80,9 @@ fn a_current_through_its_own_exponential_settles_from_any_supply() {
 
 #[test]
 fn a_current_across_an_ideal_supply_belongs_to_the_final_voltage() {
-    // No node moves by 1 uV while the exponent still climbs to its value.
-    for supply in [0.5, 0.7, 0.8] {
+    // No node moves by 1 uV while the exponent still climbs to its value. At
+    // 0.3 V the whole current is far below 1 uA.
+    for supply in [0.3, 0.5, 0.7, 0.8] {
         let deck = format!(
             "V1 a 0 {supply}\nB1 a 0 I={{1e-14*(exp(V(a)/0.025)-1)}}\nH1 o 0 V1 1u\nR1 o 0 1k\n"
         );
@@ -121,9 +122,44 @@ fn feedback_through_the_own_output_gives_the_closed_loop() {
         ),
         // The start at zero has an infinite slope.
         ("Vp p 0 0\nI1 0 o 1m\nB1 o 0 I={1m*sqrt(V(o))}\n", 1.0),
+        // Here two infinite slopes of opposite sign meet.
+        (
+            "Vp p 0 0\nI1 0 o 1m\nB1 o 0 I={1m*(2*sqrt(V(o))-sqrt(V(o)))}\n",
+            1.0,
+        ),
     ] {
         let v = operating_point(deck).unwrap();
         close(v("o"), expected, 1e-8);
+    }
+}
+
+#[test]
+fn a_regulator_settles_at_every_supply() {
+    // An error amplifier of gain 1000 drives a square-law pass transistor.
+    // The first points need source stepping, others an averaged Newton step.
+    let mut session = SimulationSession::from_netlist(
+        "* Regulator\nVin in 0 5\nVref r 0 1.2\n\
+         B1 g 0 V=min(max(1000*(V(r)-V(f)),0),V(in))\nR0 g 0 1k\n\
+         B2 in out I=V(g)>1 ? 0.1*(V(g)-1)^2*tanh((V(in)-V(out))/0.2) : 0\n\
+         R1 out f 10k\nR2 f 0 10k\nRL out 0 100\n.dc Vin 0.25 6 0.25\n",
+    )
+    .unwrap();
+    let RunOutput::DcSweep { result, .. } = session.run(AnalysisRequest::Infer).unwrap() else {
+        panic!("expected a sweep")
+    };
+    assert_eq!(result.node_voltages.len(), 24);
+    for (i, row) in result.node_voltages.iter().enumerate() {
+        let supply = 0.25 * (i + 1) as f64;
+        let v = |node| real_node_value(session.circuit(), row, node).unwrap();
+        // The load current rises with the output and the transistor current falls.
+        let expected = bisect(0.0, supply, |out| {
+            let f = out / (2.0 + 1e4 * GMIN);
+            let gate = (1000.0 * (1.2 - f)).max(0.0).min(supply);
+            let drive = 0.1 * (gate - 1.0).max(0.0).powi(2);
+            out * (0.01 + GMIN) + (out - f) / 1e4 - drive * ((supply - out) / 0.2).tanh()
+        });
+        close(v("in"), supply, 1e-12);
+        close(v("out"), expected, 1e-8);
     }
 }
 
@@ -205,6 +241,22 @@ fn a_trial_may_leave_the_domain_but_a_solution_may_not() {
     close(v("b"), expected, 1e-9);
     close(v("c"), 1.0 / expected, 1e-9);
 
+    // The output starts at zero, where the quotient has no value, and nothing
+    // else moves it. The fixed points are the two square roots.
+    let v = operating_point("V1 a 0 5\nB1 o 0 V={0.5*(V(o)+V(a)/V(o))}\nR1 o 0 1\n").unwrap();
+    close(v("o"), 5f64.sqrt(), 1e-9);
+
+    // The junction voltage falls over many trials in which the root has no value.
+    let v = operating_point(
+        "V1 a 0 5\nR1 a d 10\nB1 d 0 I={1e-14*(exp(V(d)/0.025)-1)}\n\
+         B2 o 0 V={sqrt(0.79-V(d))}\nR2 o 0 1\n",
+    )
+    .unwrap();
+    let d = bisect(0.0, 1.0, |x| {
+        (x - 5.0) / 10.0 + 1e-14 * (x / 0.025).exp_m1() + GMIN * x
+    });
+    close(v("o"), (0.79 - d).sqrt(), 1e-7);
+
     for (expression, reason) in [
         ("ln(V(a)-3)", "function 'LN' has no value at -1e0"),
         ("sqrt(-V(a))", "function 'SQRT' has no value at -2e0"),
@@ -217,6 +269,58 @@ fn a_trial_may_leave_the_domain_but_a_solution_may_not() {
             error.contains("behavioral source 'B1'") && error.contains(reason),
             "{expression}: {error}"
         );
+    }
+}
+
+#[test]
+fn a_source_without_a_solution_is_not_blamed_on_another_one() {
+    // B1 has no solution. B2 only follows its trials.
+    let error = failure(
+        "V1 a 0 5\nR1 a b 1k\nB1 b 0 I={V(b)>2 ? 10m : 0}\n\
+         B2 c 0 V={ln(V(b)-3)}\nR2 c 0 1\n",
+    );
+    assert!(
+        error.contains("Convergence failed") && !error.contains("B2"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_wrong_name_in_the_branch_not_taken_is_an_error() {
+    for expression in ["2>1 ? V(a) : V(zz)", "if(0, V(zz), V(a))"] {
+        let deck = format!("* Name\nV1 a 0 2\nB1 o 0 V={{{expression}}}\nR1 o 0 1\n.op\n");
+        for session in [
+            SimulationSession::from_netlist(&deck),
+            SimulationSession::from_netlist_strict(&deck, "name.cir"),
+        ] {
+            let error = session
+                .and_then(|mut session| session.run(AnalysisRequest::Infer).map(|_| ()))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("V(zz) names an unknown node"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn bounds_and_signs_are_refused_outside_behavioral_sources() {
+    // ngspice gives 4 for the first parameter in its default mode.
+    for (call, name) in [("limit(5,0,1)", "'LIMIT'"), ("sgn(0-3)", "'SGN'")] {
+        for deck in [
+            format!("* Value\n.param x={{{call}}}\nV1 a 0 {{x}}\nR1 a 0 1k\n.op\n"),
+            format!("* Value\nV1 a 0 {{{call}}}\nR1 a 0 1k\n.op\n"),
+        ] {
+            for session in [
+                SimulationSession::from_netlist(&deck),
+                SimulationSession::from_netlist_strict(&deck, "value.cir"),
+            ] {
+                let error = session.err().expect("a refusal").to_string();
+                assert!(
+                    error.contains(name) && error.contains("only available in behavioral sources"),
+                    "{deck}: {error}"
+                );
+            }
+        }
     }
 }
 
@@ -299,6 +403,22 @@ fn small_signal_analyses_use_the_slope_at_the_bias() {
     let c = results[0].voltages[session.circuit().get_node_index("c").unwrap() - 1];
     let expected = 4.5 / num_complex::Complex64::new(1.0, pole);
     assert!((c - expected).norm() < 1e-8, "{c} vs {expected}");
+}
+
+#[test]
+fn slopes_belong_to_the_solution_and_not_to_a_limited_trial() {
+    // The exponential is too small to change V(o), but its limit still holds
+    // the trial of V(b) back when all node voltages have settled.
+    let mut session = SimulationSession::from_netlist(
+        "V1 a 0 DC 0 AC 1\nV2 b 0 40\nB1 o 0 V={V(a)*V(b)+1e-30*exp(V(b))}\nR1 o 0 1\n\
+         .ac lin 1 1 1\n",
+    )
+    .unwrap();
+    let RunOutput::Ac { results, .. } = session.run(AnalysisRequest::Infer).unwrap() else {
+        panic!("expected an AC sweep")
+    };
+    let o = results[0].voltages[session.circuit().get_node_index("o").unwrap() - 1];
+    close(o.re, 40.0, 1e-9);
 }
 
 #[test]

@@ -356,8 +356,8 @@ fn unsupported(name: &str) -> Fault {
 /// the third on are then the same with either sign.
 const ZERO_BASE: f64 = 1e-6;
 
-/// ngspice 44.2 takes the magnitude of a negative base. Calculate only where
-/// that is also the power, which is an even whole exponent.
+/// ngspice 44.2 takes the magnitude of a negative base or keeps its sign,
+/// depending on its mode. Both agree for an even whole exponent only.
 fn power(base: Dual, exponent: Dual) -> Result<Dual> {
     let (x, y) = (base.value, exponent.value);
     let whole = exponent.is_constant() && y.fract() == 0.0;
@@ -374,7 +374,7 @@ fn power(base: Dual, exponent: Dual) -> Result<Dual> {
     }
     if x < 0.0 && !(whole && (y % 2.0 == 0.0 || y >= 3.0 && x > -ZERO_BASE)) {
         return Err(Fault::Domain(format!(
-            "({x:e})^{y} has a negative base, which ngspice 44.2 replaces by its magnitude. \
+            "({x:e})^{y} has a negative base, whose meaning depends on the mode of ngspice 44.2. \
              Write abs(x)^y, or sgn(x)*abs(x)^y"
         )));
     }

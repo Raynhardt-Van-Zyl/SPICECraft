@@ -393,7 +393,8 @@ impl BehavioralStamp {
     }
 
     pub(super) fn stamp_ac(&self, equations: &mut ComplexEquationSystem) {
-        // The coefficients are the small-signal derivative at the bias. Offsets affect the DC bias and supply no phasor excitation.
+        // The coefficients are the small-signal derivative at the bias. Offsets
+        // affect the DC bias and supply no phasor excitation.
         self.stamp_coefficients(|row, col, value| equations.add_matrix(row, col, value.into()));
     }
 
