@@ -2038,7 +2038,11 @@ the nodes by more than that in every iteration. If a step does not settle within
 iterations, it can use an earlier trial, from the 101st on, that no device limits.
 Without the part that rounding explains, the next Newton step from there must be below
 50 µV at every node. The printed voltages of such nodes contain this rounding. It can
-be larger than a small signal there.
+be larger than a small signal there. A small step alone does not show that a nonlinear
+[behavioral source](#behavioral-sources) agrees with the voltages, for example at the corner
+of `abs(x)`. Every accepted trial must therefore also have the exact value of each such
+source, within 1e-9 of the value plus 1 fA, or the voltage tolerance for `V=`. The rounding of
+the voltages adds its own small part.
 
 The [diode](spice-core/tests/diode_forward_bias.rs),
 [BJT](spice-core/tests/bjt_forward_bias.rs), MOSFET body and JFET gate

@@ -26,6 +26,8 @@ const RELATIVE_ERROR: f64 = 1e-9;
 const CURRENT_ERROR: f64 = 1e-15;
 /// Rounding of a linear solve, relative to the quantity and to the largest one.
 const ROUNDING: (f64, f64) = (1e-12, 1e-14);
+/// Rounding of a quantity in the equations, relative to its value.
+const RESOLUTION: f64 = 8.0 * f64::EPSILON;
 /// Trials without a value and without progress before a run gives up.
 const STALLED_TRIALS: usize = 5;
 /// Distances in volts or amperes at which a stalled source looks for a value.
@@ -240,11 +242,7 @@ impl<'a> TrialPoints<'a> {
                 && before
                     .zip(after.as_ref().ok())
                     .is_some_and(|(before, after)| {
-                        let floor = if source.is_voltage {
-                            voltage_error
-                        } else {
-                            CURRENT_ERROR
-                        };
+                        let floor = source.floor(voltage_error);
                         predicts(&before, after, (&old, &solved), floor)
                     });
             others_limited |= next != target && after.is_ok();
@@ -260,6 +258,33 @@ impl<'a> TrialPoints<'a> {
         moved
     }
 
+    /// Whether every expression has the value at this solution that its tangent
+    /// gave to the equations. A small Newton step does not show this at a corner
+    /// such as `abs(0)`, at a double root or beside an infinite slope.
+    /// `state` still holds the points of the tangents.
+    pub(crate) fn agree(
+        &self,
+        solution: &DVector<f64>,
+        voltage_error: f64,
+        state: &ElementState,
+    ) -> bool {
+        self.names.as_ref().is_none_or(|names| {
+            self.sources.iter().all(|source| {
+                let old = trial_point(&source.model, names, source.id, state);
+                let solved = source.read(solution);
+                let tangents = source
+                    .model
+                    .at(&old)
+                    .ok()
+                    .zip(source.model.at(&solved).ok());
+                tangents.is_some_and(|(before, after)| {
+                    let floor = source.floor(voltage_error);
+                    predicts(&before, &after, (&old, &solved), floor)
+                })
+            })
+        })
+    }
+
     /// Put every trial point on this solution, unless one has no value there.
     pub(crate) fn place(&self, solution: &DVector<f64>, state: &mut ElementState) -> bool {
         self.sources.iter().all(|source| {
@@ -268,34 +293,6 @@ impl<'a> TrialPoints<'a> {
             state.behavioral_points.insert(source.id, point);
             valid
         })
-    }
-
-    /// Move the trial points of `state` to one more solution, without a record
-    /// of it. Tell whether all reached it, or `None` if a source has no value.
-    pub(crate) fn follow_ahead(
-        &self,
-        solution: &DVector<f64>,
-        state: &mut ElementState,
-    ) -> Option<bool> {
-        let Some(names) = &self.names else {
-            return Some(true);
-        };
-        let largest = solution.amax();
-        let mut reached = true;
-        for source in &self.sources {
-            let old = trial_point(&source.model, names, source.id, state);
-            let solved = source.read(solution);
-            let before = source.model.at(&old).ok()?;
-            let after = source.model.at(&solved).ok()?;
-            // See `follow`.
-            if before.conditions != after.conditions && rounded(&old, &solved, largest) {
-                continue;
-            }
-            let next = source.limit((&old, &before), &solved);
-            reached &= next == solved;
-            state.behavioral_points.insert(source.id, next);
-        }
-        Some(reached)
     }
 
     /// The source that has no value at the solution to which the run settles.
@@ -330,19 +327,30 @@ fn repeated(last: &[f64], solved: &[f64]) -> bool {
 /// a jump of the expression two equal solutions do not show this.
 fn predicts(before: &Tangent, after: &Tangent, points: (&[f64], &[f64]), floor: f64) -> bool {
     let mut predicted = before.value;
-    let mut scale = before.value.abs() + after.value.abs();
+    let mut error = RELATIVE_ERROR * (before.value.abs() + after.value.abs()) + floor;
     for ((&old, &new), &slope) in points.0.iter().zip(points.1).zip(&before.slopes) {
         let slope = trial_slope(slope);
         predicted += slope * (new - old);
-        scale += slope.abs() * (new.abs() + old.abs());
+        // The linear solve can round each quantity. A steep source turns this
+        // into a large error, but it must not hide more than that.
+        error += slope.abs() * RESOLUTION * (new.abs() + old.abs());
     }
-    (predicted - after.value).abs() <= RELATIVE_ERROR * scale + floor
+    (predicted - after.value).abs() <= error
 }
 
 impl Tracked<'_> {
     fn read(&self, solution: &DVector<f64>) -> Vec<f64> {
         let value = |column: &Option<usize>| column.map_or(0.0, |column| solution[column]);
         self.columns.iter().map(value).collect()
+    }
+
+    /// The error of a value near zero.
+    fn floor(&self, voltage_error: f64) -> f64 {
+        if self.is_voltage {
+            voltage_error
+        } else {
+            CURRENT_ERROR
+        }
     }
 
     fn record(&mut self, solved: Vec<f64>, fault: Option<Fault>) {

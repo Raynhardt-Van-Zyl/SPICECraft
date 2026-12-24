@@ -533,7 +533,11 @@ impl DCAnalysis {
                     .zip(prev.iter())
                     .map(|(a, b)| (a - b).abs())
                     .fold(0.0, f64::max);
-                if accept != Accept::Settled && iteration >= FIRST_CHECK && solved.is_none() {
+                if accept != Accept::Settled
+                    && iteration >= FIRST_CHECK
+                    && solved.is_none()
+                    && points.agree(&solved_full, self.newton.vntol, &state)
+                {
                     let trial = Self::solved(
                         accept,
                         circuit,
@@ -714,7 +718,6 @@ impl DCAnalysis {
         let reach = if is_exact { WHOLE_ERROR } else { LEFT };
         let mut ahead = state.clone();
         let mut channels = Self::threshold_channels(circuit, state);
-        let mut reached = true;
         for _ in 0..STEPS_AHEAD {
             // A trial that settled has only its channels left to follow.
             if !is_exact && channels.is_empty() {
@@ -730,20 +733,18 @@ impl DCAnalysis {
             }
             set_node_bias(&mut ahead, &next);
             Self::update_device_state(circuit, &next, &mut ahead);
-            let Some(followed) = points.follow_ahead(&full, &mut ahead) else {
+            if !points.place(&full, &mut ahead) {
                 return false;
-            };
-            reached = followed;
+            }
             let last = std::mem::replace(&mut channels, Self::threshold_channels(circuit, &ahead));
             let rests = |(old, new): (&(usize, f64), &(usize, f64))| {
                 old.0 == new.0 && (old.1 - new.1).abs() <= f64::max(0.1 * new.1.abs(), 1e-12)
             };
-            let same = last.len() == channels.len() && last.iter().zip(&channels).all(rests);
-            if !is_exact && reached && same {
+            if !is_exact && last.len() == channels.len() && last.iter().zip(&channels).all(rests) {
                 break;
             }
         }
-        reached
+        true
     }
 
     fn node_voltage(solution: &DVector<f64>, node_idx: usize) -> f64 {

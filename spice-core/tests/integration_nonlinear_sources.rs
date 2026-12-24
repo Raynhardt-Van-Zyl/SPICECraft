@@ -434,6 +434,36 @@ fn small_signal_analyses_use_the_slope_at_the_bias() {
 }
 
 #[test]
+fn a_small_newton_step_is_no_proof_of_a_solution() {
+    // At a corner, a double root or a steep slope, trials 10 µV from zero have
+    // a next step below 50 µV, but the current there is far from balanced.
+    for (deck, roots) in [
+        (
+            "V1 a 0 3\nR1 a d 1k\nB1 d 0 I=(V(d)-sqrt(abs(V(d)*V(a))))/0.01\n",
+            &[3.0][..],
+        ),
+        (
+            "V1 a 0 -1\nR1 a d 1k\nB1 d 0 I=100*abs(V(d))*(1+V(d)/5)\n",
+            &[-4.99996],
+        ),
+        ("V1 a 0 -1\nR1 a d 1k\nB1 d 0 I=100*abs(V(d))\n", &[]),
+        ("I1 d 0 20m\nB1 d 0 I=1k*abs(V(d))\n", &[]),
+        ("I1 d 0 1n\nB1 d 0 I=V(d)^2*(V(d)+5)\nR1 d 0 1g\n", &[-5.0]),
+        // The error of 0.5 µA is small beside the product of slope and voltage.
+        ("V1 a 0 1\nR1 a d 1meg\nB1 d 0 I=-1k*max(V(d)-0.5,0)\n", &[]),
+        (
+            "I1 0 d 1n\nR1 d 0 1g\nB1 d 0 I=abs(V(d)-1)*(1-V(d)/3)\n",
+            &[3.0],
+        ),
+    ] {
+        if let Ok(v) = operating_point(deck) {
+            let d = v("d");
+            assert!(roots.iter().any(|x| (d - x).abs() < 1e-6), "{deck}{d}");
+        }
+    }
+}
+
+#[test]
 fn slopes_belong_to_the_solution_and_not_to_a_limited_trial() {
     // The exponential is too small to change V(o), but its limit still holds
     // the trial of V(b) back when all node voltages have settled.

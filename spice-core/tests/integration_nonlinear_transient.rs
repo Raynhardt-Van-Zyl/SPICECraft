@@ -162,6 +162,29 @@ fn a_comparator_with_hysteresis_follows_a_slow_ramp_with_a_short_minimum_step() 
 }
 
 #[test]
+fn a_step_across_a_corner_ends_at_a_solution_or_with_an_error() {
+    // V(d) falls with V(a) until the source turns around at 0 V. The only
+    // solution below is -4.99996 V. A stop there is no fault.
+    for capacitor in ["1p", "10p", "100p"] {
+        let deck = format!(
+            "V1 a 0 PWL(0 1 1u -1)\nR1 a d 1k\nB1 d 0 I=100*abs(V(d))*(1+V(d)/5)\n\
+             C1 d 0 {capacitor}\n"
+        );
+        let mut analysis = TransientAnalysis::new(2e-6, 1e-8);
+        let last = |analysis: &TransientAnalysis| {
+            let (circuit, result, _) = run_analysis(&deck, analysis, FROM_BIAS)?;
+            Ok::<_, SpicError>(trace(&circuit, &result, "d").pop().unwrap().1)
+        };
+        if let Ok(end) = last(&analysis) {
+            close(end, -4.99996, 1e-6);
+        }
+        // The jump takes shorter steps than the default minimum of 10 ps.
+        analysis.timestep_controller.min_timestep = 1e-15;
+        close(last(&analysis).unwrap(), -4.99996, 1e-6);
+    }
+}
+
+#[test]
 fn a_corner_needs_no_extra_samples() {
     let deck = |expression: &str| {
         format!("V1 a 0 SIN(0 1 1k)\nB1 o 0 V={{{expression}}}\nR1 o c 1k\nC1 c 0 10n\n")
