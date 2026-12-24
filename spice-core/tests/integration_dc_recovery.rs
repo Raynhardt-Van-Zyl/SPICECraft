@@ -294,6 +294,59 @@ fn a_node_that_rounding_moves_does_not_stop_the_start() {
     }
 }
 
+/// The steps below 1 µV at a threshold once ended the ordinary solve volts away.
+#[test]
+fn two_equal_trials_at_a_threshold_are_no_bias() {
+    const MODELS: &str = ".model MP PMOS(VTO=-1 KP=100)\n.model QN NPN(IS=1f BF=100)\n\
+                          .model DX D(IS=10f)\n";
+    // Most trials stopped just above the threshold, those at 3.4 V just below.
+    for supply in [3.0, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6] {
+        let deck = format!(
+            "Vcc cc 0 {supply}\nVb b 0 .953\nD0 cc x0 DX\nR0 x0 y0 .1\nQ1 x b y0 QN\n\
+             R1 x y1 .01\nM2 0 b y1 y1 MP W=100u L=100u\n{MODELS}"
+        );
+        let circuit = parse_netlist(&deck).unwrap();
+        let bias = DCAnalysis::new().run(&circuit).unwrap();
+        let x = voltage(&circuit, &bias, "x");
+        assert!((x - 0.780718).abs() < 1e-3, "{supply}: {x}");
+    }
+    // Here the drain end of M0 passes its threshold. The exact V(x) is 10 V.
+    let circuit = parse_netlist(
+        "Vcc cc 0 12\nM0 x y1 cc cc MP W=100u L=100u\nR0 x y0 .01\nM1 y0 x1 x1 x1 MN W=100u L=100u\n\
+         R1 x1 y1 .01\nM9 cc x1 y1 y1 MP W=100u L=100u\n.model MN NMOS(VTO=2 KP=100)\n\
+         .model MP PMOS(VTO=-2 KP=100)\n",
+    )
+    .unwrap();
+    if let Ok(bias) = DCAnalysis::new().run(&circuit) {
+        let x = voltage(&circuit, &bias, "x");
+        assert!((x - 10.).abs() < 1e-2, "{x}");
+    }
+    // The clamp D0 holds the node at the supply.
+    let circuit = parse_netlist(
+        "Vcc cc 0 3.3\nVb b 0 3.925\nD0 x0 cc DX\nR0 x0 y0 .1\nD1 y0 x DX\nR1 x y1 1\n\
+         J2 0 b y1 JP\n.model JP PJF(VTO=-.5 BETA=100k)\n.model DX D(IS=1n)\n",
+    )
+    .unwrap();
+    let bias = DCAnalysis::new().run(&circuit).unwrap();
+    let x = voltage(&circuit, &bias, "x");
+    assert!((x - 3.3).abs() < 1e-3, "{x}");
+}
+
+/// Rounding moves V(y) by millivolts here, and the bias is right.
+#[test]
+fn rounding_at_a_threshold_does_not_refuse_a_bias() {
+    let circuit = parse_netlist(
+        "Vcc cc 0 12\nVb b 0 12.1\nQ0 cc b x0 QN\nR0 x0 y .1\nM1 x1 cc y y MN\nR1 x1 y1 1m\n\
+         .model MN NMOS(VTO=2 KP=100)\n.model QN NPN(IS=1f BF=100)\n",
+    )
+    .unwrap();
+    let bias = DCAnalysis::new().run(&circuit).unwrap();
+    for (name, exact) in [("y", 11.82389), ("x1", 10.)] {
+        let value = voltage(&circuit, &bias, name);
+        assert!((value - exact).abs() < 1e-3, "{name}: {value}");
+    }
+}
+
 /// The thresholds lie 0.02 mV above and below V(x), so the first trials can
 /// have the switch in the wrong state.
 #[test]
