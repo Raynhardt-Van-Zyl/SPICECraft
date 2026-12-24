@@ -10,7 +10,7 @@ These changes come after those of the [next section](#v003-not-released).
 
 ### New features
 
-- `--raw FILE` writes the results as an ASCII RAW file for a waveform viewer instead of CSV, one plot for each analysis. In Rust, use `export::write_raw`. ([#171](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/171), [#215](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/215))
+- `--raw FILE` writes the results as an ASCII RAW file for a waveform viewer instead of CSV, one plot for each analysis. In Rust, use `export::write_raw`. ([#171](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/171))
 - In Rust, `run_all`, `visit_analyses` and `deck_analyses` of `SimulationSession` give access to every analysis of a deck. ([#202](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/202))
 
 ## v0.0.3, not released
