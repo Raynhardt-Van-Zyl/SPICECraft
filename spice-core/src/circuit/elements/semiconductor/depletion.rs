@@ -167,6 +167,13 @@ impl JunctionBranch {
         self.stamp_companion(eq, g, gm, g.mul_add(voltage, gm * control));
     }
 
+    /// Return the charge, the voltage and the capacitance at an accepted bias.
+    pub fn stored(&self, state: &ElementState) -> (f64, f64, f64) {
+        let voltage = self.voltage(state);
+        let (charge, capacitance, _) = self.linearize(voltage, self.control_voltage(state));
+        (charge, voltage, capacitance)
+    }
+
     pub fn accept(&self, state: &mut ElementState, dt: f64) {
         let voltage = self.voltage(state);
         let (charge, _, _) = self.linearize(voltage, self.control_voltage(state));

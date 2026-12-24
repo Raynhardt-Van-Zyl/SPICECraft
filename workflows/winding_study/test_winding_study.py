@@ -19,6 +19,8 @@ STATS = (
     "transient attempted=12 accepted=2 rejected=10 startup_rejections=10 "
     "estimate_solves=20 unavailable_estimates=0 startup_at_minimum=true "
     "corner_solves=0\n"
+    "estimate integration_ratio=0 integration_time=none integration_at=none "
+    "line_ratio=0 line_time=none line_at=none steps_above_limit=0\n"
 )
 
 
@@ -46,7 +48,8 @@ class WindingStudy(unittest.TestCase):
 
     def test_malformed_counts_or_wrong_sample_count(self):
         for bad in [
-            "", STATS * 2, STATS.replace("true", "1"), STATS.replace("12", "11"),
+            "", STATS * 2, STATS.replace("estimate ", ""), STATS.splitlines()[0],
+            STATS.replace("true", "1"), STATS.replace("12", "11"),
             STATS.replace("20", "18"), STATS.replace("estimates=0", "estimates=1"),
             STATS.replace("12", "13").replace("accepted=2", "accepted=3"),
         ]:

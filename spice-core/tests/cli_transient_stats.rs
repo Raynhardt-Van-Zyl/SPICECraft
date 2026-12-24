@@ -38,10 +38,58 @@ fn report(output: &Output) -> HashMap<&str, &str> {
     assert_eq!(n("attempted"), n("accepted") + n("rejected"));
     assert!(n("startup_rejections") <= n("rejected"));
     assert!(n("unavailable_estimates") <= n("estimate_solves"));
+    let estimate = lines.next().unwrap();
+    assert!(
+        estimate.starts_with("estimate integration_ratio="),
+        "{estimate}"
+    );
     if output.status.success() {
         assert_eq!(lines.next(), None, "{diagnostics}");
     }
     counters
+}
+
+#[test]
+fn the_second_line_names_the_largest_errors_of_a_step() {
+    let estimate = |deck: &str| {
+        let output = cli(&["--tran-stats"], deck);
+        assert!(output.status.success(), "{output:?}");
+        report(&output);
+        let diagnostics = String::from_utf8(output.stderr).unwrap();
+        diagnostics.lines().nth(1).unwrap().to_owned()
+    };
+    // The first step is as long as the time constant, and its error is 0.66 V.
+    let line = estimate(
+        "V1 v 0 0\nC1 a 0 10n IC=5\nR1 a 0 1k\nD1 0 a DM\n.model DM D\n.tran 10u 100u 0 10u uic",
+    );
+    let fields: Vec<_> = line.split(' ').collect();
+    let [name, ratio, "integration_time=1e-5", "integration_at=C1", line_ratio, "line_time=1e-5", "line_at=C1", above] =
+        fields[..]
+    else {
+        panic!("{line}")
+    };
+    assert_eq!(name, "estimate");
+    let number =
+        |field: &str, name: &str| -> f64 { field.strip_prefix(name).unwrap().parse().unwrap() };
+    assert!(
+        (100.0..500.0).contains(&number(ratio, "integration_ratio=")),
+        "{line}"
+    );
+    assert!(
+        (20.0..200.0).contains(&number(line_ratio, "line_ratio=")),
+        "{line}"
+    );
+    assert!(
+        (2.0..10.0).contains(&number(above, "steps_above_limit=")),
+        "{line}"
+    );
+
+    assert!(estimate("V1 a 0 SIN(0 1 1k)\nR1 a 0 1\n.tran 1u 1m").contains(" line_at=V(a) "));
+    assert_eq!(
+        estimate("V1 a 0 5\nR1 a 0 1\n.tran 1u 1m"),
+        "estimate integration_ratio=0 integration_time=none integration_at=none \
+         line_ratio=0 line_time=none line_at=none steps_above_limit=0"
+    );
 }
 
 #[test]

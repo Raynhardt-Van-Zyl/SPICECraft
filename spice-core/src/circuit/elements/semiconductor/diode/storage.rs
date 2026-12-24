@@ -127,6 +127,13 @@ impl Diode {
         Ok(())
     }
 
+    /// Voltage and capacitance of the junction while `current` charges it.
+    /// That current passes the series resistor too.
+    pub(crate) fn charged_junction(&self, vd: f64, current: f64) -> (f64, f64) {
+        let (voltage, _, _) = self.junction_solution((-self.rs).mul_add(current, vd));
+        (voltage, self.storage_charge(voltage).1)
+    }
+
     pub(crate) fn accept_storage(
         &self,
         state: &mut ElementState,

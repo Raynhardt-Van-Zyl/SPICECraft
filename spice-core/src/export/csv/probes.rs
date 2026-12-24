@@ -56,12 +56,7 @@ pub fn write_transient_probe_csv(
     session: &SimulationSession,
     expressions: &[&str],
 ) -> io::Result<()> {
-    write_transient_probe_csv_with_counts(
-        writer,
-        session,
-        expressions,
-        &mut TransientStepCounts::default(),
-    )
+    write_transient_probes(writer, session, expressions, None)
 }
 
 /// Like [write_transient_probe_csv], recording the work of this single visit.
@@ -74,10 +69,19 @@ pub fn write_transient_probe_csv_with_counts(
     counts: &mut TransientStepCounts,
 ) -> io::Result<()> {
     *counts = TransientStepCounts::default();
+    write_transient_probes(writer, session, expressions, Some(counts))
+}
+
+fn write_transient_probes(
+    writer: &mut impl Write,
+    session: &SimulationSession,
+    expressions: &[&str],
+    counts: Option<&mut TransientStepCounts>,
+) -> io::Result<()> {
     let request = inferred_request(session)?;
     let mut rows = ProbeRows::new(session, expressions, Mode::Transient)?;
     let _ = session
-        .visit_transient_with_counts(request, counts, |point| {
+        .visit_transient_counting(request, counts, |point| {
             rows.write(writer, point.time, |probe, index| {
                 probe.read_transient(point, index)
             })

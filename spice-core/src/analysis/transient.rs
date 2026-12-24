@@ -1,4 +1,6 @@
+mod error_estimate;
 mod startup;
+pub use error_estimate::TransientStepError;
 pub use startup::TransientStartup;
 
 use crate::analysis::{
@@ -14,6 +16,7 @@ use crate::circuit::{Circuit, CurrentControlledSwitch, Latches, VoltageControlle
 use crate::solver::integration::{BreakpointTable, IntegrationHistory};
 use crate::solver::{mna::TransientWorkspace, IntegrationMethod, MNAMatrix, TimestepController};
 use crate::{Result, SpicError};
+use error_estimate::{Edge, ErrorEstimate};
 use nalgebra::DVector;
 use std::{collections::HashMap, f64::consts::TAU, ops::ControlFlow};
 
@@ -464,6 +467,15 @@ pub struct TransientStepCounts {
     /// The controller skipped the private error estimate for that interval.
     /// This flag describes the step selection and makes no accuracy claim.
     pub startup_at_minimum: bool,
+    /// Largest estimated error of the integration method in one step, for a
+    /// capacitor voltage, junction or gate charge or inductor current.
+    /// `None` if no step had an error, or none could be checked.
+    pub integration_error: Option<TransientStepError>,
+    /// Largest estimated distance between a value and the straight line over
+    /// one step. This includes the node voltages.
+    pub line_error: Option<TransientStepError>,
+    /// Accepted steps with one of these errors above its limit.
+    pub steps_above_limit: usize,
 }
 
 impl TransientStepCounts {
@@ -566,7 +578,7 @@ impl TransientAnalysis {
             max_step,
             startup,
             max_steps,
-            &mut TransientStepCounts::default(),
+            None,
             |solution, state| {
                 record(state)?;
                 time_points.push(state.time);
@@ -593,17 +605,14 @@ impl TransientAnalysis {
         startup: TransientStartup,
         visit: impl FnMut(TransientSample<'_>) -> Result<ControlFlow<()>>,
     ) -> Result<ControlFlow<()>> {
-        self.visit_window_with_counts(
-            circuit,
-            start_time,
-            max_step,
-            startup,
-            &mut TransientStepCounts::default(),
-            visit,
+        let max_steps = DEFAULT_MAX_STEPS;
+        self.visit_window_limited(
+            circuit, start_time, max_step, startup, max_steps, None, visit,
         )
     }
 
-    /// Like [`Self::visit_window`], recording the work done on this call.
+    /// Like [`Self::visit_window`], recording the work done on this call and
+    /// an estimate of the error of each step. The samples stay the same.
     /// Resets `counts` before validation. The last committed interval counts
     /// even if the callback for that sample returns an error.
     pub fn visit_window_with_counts(
@@ -616,6 +625,7 @@ impl TransientAnalysis {
         visit: impl FnMut(TransientSample<'_>) -> Result<ControlFlow<()>>,
     ) -> Result<ControlFlow<()>> {
         let max_steps = DEFAULT_MAX_STEPS;
+        let counts = Some(counts);
         self.visit_window_limited(
             circuit, start_time, max_step, startup, max_steps, counts, visit,
         )
@@ -629,7 +639,7 @@ impl TransientAnalysis {
         max_step: Option<f64>,
         startup: TransientStartup,
         max_steps: usize,
-        counts: &mut TransientStepCounts,
+        counts: Option<&mut TransientStepCounts>,
         mut visit: impl FnMut(TransientSample<'_>) -> Result<ControlFlow<()>>,
     ) -> Result<ControlFlow<()>> {
         self.integrate(
@@ -657,9 +667,12 @@ impl TransientAnalysis {
         max_step: Option<f64>,
         startup: TransientStartup,
         max_steps: usize,
-        counts: &mut TransientStepCounts,
+        counts: Option<&mut TransientStepCounts>,
         mut visit: impl FnMut(&DVector<f64>, &ElementState) -> Result<ControlFlow<()>>,
     ) -> Result<ControlFlow<()>> {
+        let has_reader = counts.is_some();
+        let mut unread = TransientStepCounts::default();
+        let counts = counts.unwrap_or(&mut unread);
         *counts = TransientStepCounts::default();
         if !self.stop_time.is_finite() || self.stop_time <= 0.0 {
             return Err(SpicError::Analysis(
@@ -713,6 +726,9 @@ impl TransientAnalysis {
         }
 
         let reltol = controller.reltol;
+        // Only a caller that reads the counts pays for the estimate.
+        let mut estimate =
+            has_reader.then(|| ErrorEstimate::new(circuit, startup, reltol, &solution_old, &state));
         let mut passive = None;
         // Preserve explicit TMAX startup intervals and fixed-grid runs.
         let adaptive_start = max_step.is_none()
@@ -808,6 +824,10 @@ impl TransientAnalysis {
                 // capacitor voltages or inductor currents.
                 state.integration.previous_step = None;
                 step_limit = step_limit.min(limit);
+                // At time zero, this limit does not need a jump.
+                if let Some(estimate) = estimate.as_mut().filter(|_| t > 0.0) {
+                    estimate.jump();
+                }
             }
             step_limit = step_limit.min(state.integration.initial_discharge_step());
             dt = dt.min(clamp_step(step_limit.max(t.next_up() - t)));
@@ -920,6 +940,8 @@ impl TransientAnalysis {
                 .filter(|_| t == 0.0 && step_dt > controller.min_timestep)
                 .map(|steps| (steps, state.clone()));
             state.time = t_next;
+            let step_start = t;
+            let step_error = state.integration.local_error(step_dt);
             counts.attempted += 1;
             let mut switched = false;
             let trial = if nonlinear {
@@ -1159,6 +1181,22 @@ impl TransientAnalysis {
                 counts.startup_at_minimum = passive.is_some() && step_dt <= controller.min_timestep;
             }
             counts.accepted += 1;
+            if let Some(estimate) = &mut estimate {
+                let corners = if events.reactive {
+                    &events.corners
+                } else {
+                    &events.breakpoints
+                };
+                let edge = if jump == Some(t) || switched {
+                    Edge::Jump
+                } else if corners.next_breakpoint(step_start) == Some(t) {
+                    Edge::Corner
+                } else {
+                    Edge::None
+                };
+                let sample = (&solution_old, &state);
+                estimate.accept([step_start, t], step_error, edge, sample, counts);
+            }
             let is_new = whole.is_none_or(|(_, visited)| t > visited);
             if t >= start_time && is_new {
                 state.time = if is_saving {

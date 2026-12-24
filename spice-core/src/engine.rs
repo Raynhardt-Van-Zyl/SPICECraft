@@ -383,7 +383,7 @@ impl SimulationSession {
         request: AnalysisRequest,
         visit: impl FnMut(TransientSample<'_>) -> Result<ControlFlow<()>>,
     ) -> Result<ControlFlow<()>> {
-        self.visit_transient_with_counts(request, &mut TransientStepCounts::default(), visit)
+        self.visit_transient_counting(request, None, visit)
     }
 
     /// Like [`Self::visit_transient`], recording transient work for this call.
@@ -400,6 +400,15 @@ impl SimulationSession {
         visit: impl FnMut(TransientSample<'_>) -> Result<ControlFlow<()>>,
     ) -> Result<ControlFlow<()>> {
         *counts = TransientStepCounts::default();
+        self.visit_transient_counting(request, Some(counts), visit)
+    }
+
+    pub(crate) fn visit_transient_counting(
+        &self,
+        request: AnalysisRequest,
+        counts: Option<&mut TransientStepCounts>,
+        visit: impl FnMut(TransientSample<'_>) -> Result<ControlFlow<()>>,
+    ) -> Result<ControlFlow<()>> {
         let run = self.transient_run(&request)?;
         run.analysis.visit_window_limited(
             &self.circuit,

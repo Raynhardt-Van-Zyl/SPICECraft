@@ -2,8 +2,9 @@
 use spice_core::{
     analysis::{
         dc::{convergence_failure, voltage_source_loop},
-        MonteCarloAnalysis, SweepExecutor, TransientStepCounts,
+        MonteCarloAnalysis, SweepExecutor, TransientStepCounts, TransientStepError,
     },
+    circuit::Circuit,
     engine::{AnalysisRequest, SimulationSession},
     export::{
         write_ac_probe_csv, write_csv, write_seeded_trials_csv, write_transient_csv_with_counts,
@@ -57,8 +58,9 @@ Repeat --ac-probe EXPR for AC columns such as V(out), VP(out) or IR(V1).
 Repeat --tran-probe EXPR for transient V(out), V(in,out) or I(V1).
 Use --tran-min-step SECONDS to lower the default minimum step, preserving
 the requested TSTEP and maximum. Supply positive seconds such as 1e-13.
-Use --tran-stats to print step counts to stderr. Both options require
-one .TRAN without reports and work with or without selected columns.
+Use --tran-stats to print step counts and the largest estimated errors of a
+step to stderr. Both options require one .TRAN without reports and work with
+or without selected columns.
 Use --tran-max-steps N for long runs. A run stops with an error after N accepted
 steps (default 100000). It requires a .TRAN, also with .MEAS or .FOUR.
 Use one probe mode with one matching analysis and no reports.
@@ -481,7 +483,7 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
         // Publish actual work even after a late failure. Invalid probes and
         // analyses fail before integration and have no step data to report.
         if result.is_ok() || counts.attempted != 0 {
-            let report = write_step_counts(&mut io::stderr().lock(), &counts);
+            let report = write_step_counts(&mut io::stderr().lock(), &counts, session.circuit());
             result.and(report)
         } else {
             result
@@ -497,7 +499,11 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
     }
 }
 
-fn write_step_counts(writer: &mut impl Write, counts: &TransientStepCounts) -> io::Result<()> {
+fn write_step_counts(
+    writer: &mut impl Write,
+    counts: &TransientStepCounts,
+    circuit: &Circuit,
+) -> io::Result<()> {
     writeln!(
         writer,
         "transient attempted={} accepted={} rejected={} startup_rejections={} \
@@ -511,5 +517,21 @@ fn write_step_counts(writer: &mut impl Write, counts: &TransientStepCounts) -> i
         counts.unavailable_estimates,
         counts.startup_at_minimum,
         counts.corner_solves,
+    )?;
+    let largest = |name: &str, error: Option<TransientStepError>| match error {
+        Some(error) => format!(
+            "{name}_ratio={:.2e} {name}_time={:e} {name}_at={}",
+            error.ratio(),
+            error.time(),
+            error.name(circuit),
+        ),
+        None => format!("{name}_ratio=0 {name}_time=none {name}_at=none"),
+    };
+    writeln!(
+        writer,
+        "estimate {} {} steps_above_limit={}",
+        largest("integration", counts.integration_error),
+        largest("line", counts.line_error),
+        counts.steps_above_limit,
     )
 }

@@ -38,7 +38,8 @@ def reference(t, k):
 
 
 def read_stats(stderr):
-    words = stderr.split()
+    lines = stderr.splitlines()
+    words = lines[0].split() if len(lines) == 2 and lines[1].startswith("estimate ") else []
     if words[:1] != ["transient"] or len(words) != len(COUNTERS) + 2:
         raise ValueError("expected one --tran-stats report")
     fields = dict(word.split("=", 1) for word in words[1:])

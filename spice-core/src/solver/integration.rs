@@ -37,6 +37,14 @@ struct Sample {
     conjugate: f64,
 }
 
+/// Local error of one step: `factor` times the second derivative after a
+/// first-order step, or times the third derivative.
+#[derive(Clone, Copy)]
+pub(crate) struct LocalError {
+    pub first_order: bool,
+    pub factor: f64,
+}
+
 /// Linear companion relation y = slope * (x - previous) - offset.
 /// For a capacitor x is voltage and y current. For an inductor they swap.
 pub(crate) struct Companion {
@@ -143,17 +151,41 @@ impl IntegrationHistory {
         }
     }
 
-    fn companion(&self, value: f64, dt: f64, old: Sample) -> Companion {
-        let base = value / dt;
+    /// The formula for a step of this length, and the length of the step
+    /// before it.
+    fn formula(&self, dt: f64) -> (IntegrationMethod, f64) {
+        use IntegrationMethod::{BackwardEuler, Gear, Trapezoidal};
         // Begin with backward Euler because neither a derivative nor a second
         // sample exists at t = 0. Restart Gear on excessive step growth to
         // keep its parasitic root r²/(1+2r) strictly inside the unit circle.
         // The older sample is on the other side of a corner, so Gear needs the
         // trapezoidal formula with the estimated rate there.
-        let (slope, offset) = match (self.step_method(), self.previous_step) {
-            (IntegrationMethod::Gear, Some(_)) if self.corner => (2.0 * base, old.conjugate),
-            (IntegrationMethod::Trapezoidal, Some(_)) => (2.0 * base, old.conjugate),
-            (IntegrationMethod::Gear, Some(h)) if dt / h <= 2.0 => {
+        match (self.step_method(), self.previous_step) {
+            (Gear, Some(h)) if self.corner => (Trapezoidal, h),
+            (Trapezoidal, Some(h)) => (Trapezoidal, h),
+            (Gear, Some(h)) if dt / h <= 2.0 => (Gear, h),
+            _ => (BackwardEuler, dt),
+        }
+    }
+
+    /// The local error of the next step, if it has this length.
+    pub fn local_error(&self, dt: f64) -> LocalError {
+        let (method, h) = self.formula(dt);
+        LocalError {
+            first_order: method == IntegrationMethod::BackwardEuler,
+            factor: match method {
+                IntegrationMethod::BackwardEuler => dt * dt / 2.0,
+                IntegrationMethod::Trapezoidal => dt.powi(3) / 12.0,
+                IntegrationMethod::Gear => (dt * (dt + h)).powi(2) / (6.0 * (2.0 * dt + h)),
+            },
+        }
+    }
+
+    fn companion(&self, value: f64, dt: f64, old: Sample) -> Companion {
+        let base = value / dt;
+        let (slope, offset) = match self.formula(dt) {
+            (IntegrationMethod::Trapezoidal, _) => (2.0 * base, old.conjugate),
+            (IntegrationMethod::Gear, h) => {
                 let ratio = dt / h;
                 let weight = ratio / (1.0 + ratio);
                 (
@@ -161,7 +193,7 @@ impl IntegrationHistory {
                     base * ratio * weight * (old.previous - old.older),
                 )
             }
-            _ => (base, 0.0),
+            (IntegrationMethod::BackwardEuler, _) => (base, 0.0),
         };
         Companion {
             slope,
@@ -176,6 +208,12 @@ impl IntegrationHistory {
             ..Sample::default()
         });
         self.companion(c, dt, old)
+    }
+
+    /// The accepted charge of a junction and the current that charges it.
+    pub fn charge(&self, id: CapacitorKey) -> (f64, f64) {
+        let sample = self.capacitors.get(&id).copied().unwrap_or_default();
+        (sample.previous, sample.conjugate)
     }
 
     /// Integrate charge itself so a voltage-dependent capacitance uses
