@@ -1311,9 +1311,10 @@ can require many steps and remain subject to the run's step budget.
 At an [ideal pulse edge](spice-core/tests/integration_transient_jumps.rs),
 the sample at the edge carries the new drive. A sample just before the edge
 keeps the old drive. It limits spurious charging over the previous interval,
-and `.MEAS` finds an edge without a duration there. The separation targets one millionth of the smaller of
-the initial step and the adjacent event intervals, subject to floating-point
-resolution. Integration restarts with backward Euler after the jump.
+and `.MEAS` finds an edge without a duration there. An edge at time 0 has no such
+sample. Each of these samples counts as a step for the step limit. The separation
+targets one millionth of the smaller of the initial step and the adjacent event
+intervals, subject to floating-point resolution. Integration restarts with backward Euler after the jump.
 
 For a circuit with storage and a threshold switch, a trial that changes
 the switch resistance can straddle an edge. The solver bisects the

@@ -197,3 +197,44 @@ fn the_grid_after_an_ideal_edge_is_the_one_after_a_corner() {
         assert_eq!(jump, corner, "{edge}");
     }
 }
+
+#[test]
+fn a_ramp_beside_an_ideal_edge_keeps_its_short_steps() {
+    // The pulse is not connected to the diode. The step after an edge follows
+    // from the change over the whole step before it, not over the last part.
+    let circuit = parse_netlist(
+        "V1 s 0 PULSE(0 1m 10u 0 0 10u 20u)\nR1 s 0 1k\nV2 x 0 PWL(0 0 100u 5)\n\
+         R3 x o 1k\nD1 o 0 DM\n.model DM D(IS=1e-14)\n",
+    )
+    .unwrap();
+    let out = circuit.get_node_index("o").unwrap() - 1;
+    let result = TransientAnalysis::new(100e-6, 10e-6).run(&circuit).unwrap();
+    let sample = result
+        .time_points
+        .partition_point(|&t| t < 15e-6 * (1. - 1e-12));
+    assert!((result.time_points[sample] - 15e-6).abs() < 1e-18);
+    // ngspice 44.2 gives 0.605151 V.
+    let volts = result.voltages[sample][out];
+    assert!((volts - 0.605151).abs() < 1e-5, "{volts}");
+}
+
+#[test]
+fn a_switch_with_a_hold_band_still_restarts_after_an_ideal_edge() {
+    let circuit = parse_netlist(
+        "V1 c 0 PULSE(0 1m 0 0 .1u .5u 5u)\nR1 c 0 1k\nV2 a 0 1\nR2 a b 1k\nS1 b 0 c 0 SM\n\
+         .model SM SW(VT=.3 VH=.2)\n",
+    )
+    .unwrap();
+    let times = TransientAnalysis::new(10e-6, 0.5e-6)
+        .run(&circuit)
+        .unwrap()
+        .time_points;
+    let edge = times.partition_point(|&t| t < 5e-6 * (1. - 1e-12));
+    assert!((times[edge] - 5e-6).abs() < 1e-18);
+    assert!(times[edge] - times[edge - 1] < 1e-12);
+    assert!(
+        times[edge + 1] - times[edge] < 0.05e-6,
+        "{:?}",
+        &times[edge..]
+    );
+}
