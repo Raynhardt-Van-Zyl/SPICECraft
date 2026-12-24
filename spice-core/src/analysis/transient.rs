@@ -23,6 +23,16 @@ const LIMIT_ADVICE: &str = "Shorten the run, or raise the limit with --tran-max-
     (in Rust with SimulationSession::set_transient_max_steps)";
 const MAX_RETRIES: usize = 32;
 
+/// The step up to an ideal edge without the sample just before the edge.
+struct WholeStep {
+    time: f64,
+    state: ElementState,
+    solution: DVector<f64>,
+    length: f64,
+    /// The length that the controller continues with.
+    interval: f64,
+}
+
 #[derive(Default)]
 struct SourceEvents<'a> {
     // Only switches in circuits with storage need a step on each side
@@ -706,9 +716,9 @@ impl TransientAnalysis {
         events.bounded.finalize();
         let mut previous_event = 0.0;
         let mut restart: Option<SwitchRestart> = None;
-        // The step up to an ideal edge without the sample just before it: its
-        // first solution, its length and the length for the controller.
-        let mut unsplit = None;
+        let mut unsplit: Option<WholeStep> = None;
+        // An edge that failed after its sample, and the time of that sample.
+        let mut whole: Option<(f64, f64)> = None;
         // A switch with a hold band restarts after each event instead.
         let keeps_grid = !events.reactive && !events.latching;
 
@@ -745,7 +755,7 @@ impl TransientAnalysis {
             let jump = events.jumps.next_breakpoint(t);
             let mut boundary = event.unwrap_or(self.stop_time);
             let mut before_edge = None;
-            if jump == Some(boundary) {
+            if jump == Some(boundary) && whole.is_none_or(|(edge, _)| edge != boundary) {
                 boundary =
                     events.before_jump(boundary, t, previous_event, clamp_step(self.time_step));
                 before_edge = Some(boundary);
@@ -782,8 +792,13 @@ impl TransientAnalysis {
             if let Some(edge) = jump.filter(|&edge| edge != t_next) {
                 unsplit = (keeps_grid && before_edge == Some(t_next)).then(|| {
                     let on_grid = (target - edge).abs() <= tolerance;
-                    let interval = if on_grid { dt } else { edge - t };
-                    (solution_old.clone(), edge - t, interval)
+                    WholeStep {
+                        time: t,
+                        state: state.clone(),
+                        solution: solution_old.clone(),
+                        length: edge - t,
+                        interval: if on_grid { dt } else { edge - t },
+                    }
                 });
             }
             if step_dt <= 0.0 {
@@ -874,18 +889,18 @@ impl TransientAnalysis {
                         }
                     }
                     // Only a genuine clip should change the controller's dt.
-                    let (error, interval) = if let Some((start, step, interval)) =
-                        unsplit.take_if(|_| jump == Some(t_next))
-                    {
-                        (controller.compute_error(&sol, &start, step), interval)
-                    } else {
-                        let is_clipped = reaches_boundary && !aligned;
-                        let interval = if is_clipped { step_dt } else { dt };
-                        (
-                            controller.compute_error(&sol, &solution_old, step_dt),
-                            interval,
-                        )
-                    };
+                    let (error, interval) =
+                        if let Some(step) = unsplit.take_if(|_| jump == Some(t_next)) {
+                            let error = controller.compute_error(&sol, &step.solution, step.length);
+                            (error, step.interval)
+                        } else {
+                            let is_clipped = reaches_boundary && !aligned;
+                            let interval = if is_clipped { step_dt } else { dt };
+                            (
+                                controller.compute_error(&sol, &solution_old, step_dt),
+                                interval,
+                            )
+                        };
                     roundoff = if reaches_boundary {
                         0.0
                     } else {
@@ -948,6 +963,15 @@ impl TransientAnalysis {
                 }
                 Err(e @ SpicError::Analysis(_)) => return Err(e),
                 Err(e) => {
+                    if let Some(step) = unsplit.take_if(|_| jump == Some(t_next)) {
+                        // The short step after the sample leaves no room for
+                        // a retry, so try the whole step and its parts.
+                        whole = Some((t_next, t));
+                        (t, state, solution_old) = (step.time, step.state, step.solution);
+                        dt = step.length;
+                        roundoff = 0.;
+                        continue;
+                    }
                     state.time = t;
                     // Shrink the actual attempted interval, including steps
                     // clipped to a source breakpoint or the requested stop time.
@@ -975,7 +999,8 @@ impl TransientAnalysis {
                 counts.startup_at_minimum = passive.is_some() && step_dt <= controller.min_timestep;
             }
             counts.accepted += 1;
-            if t >= start_time && visit(&solution_old, &state)?.is_break() {
+            let is_new = whole.is_none_or(|(_, visited)| t > visited);
+            if t >= start_time && is_new && visit(&solution_old, &state)?.is_break() {
                 return Ok(ControlFlow::Break(()));
             }
             // A resolved switch can keep the controller at the clock
