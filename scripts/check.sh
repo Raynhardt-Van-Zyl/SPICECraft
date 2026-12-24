@@ -56,6 +56,7 @@ kernel() {
     run python3 -B scripts/check_examples.py "$binary"
     run python3 -B -m unittest discover -s scripts
     run python3 -B scripts/deck_check.py --binary "$binary" --damaged
+    run python3 -B scripts/deck_check.py --binary "$binary" --transient
     run python3 -B benchmarks/sweeps.py --smoke "$binary"
     run python3 -B benchmarks/temperature.py --smoke "$binary"
     run python3 -B benchmarks/switch_events.py --binary "$binary"

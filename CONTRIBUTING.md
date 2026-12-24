@@ -48,6 +48,9 @@ NGSPICE=/path/to/ngspice scripts/check.sh --reference
 This also compares the [user decks](scripts/decks) and 300 random circuits with ngspice. When
 a deck of a user gives a wrong result, add a short form of it there with its limits. The limits
 stand before the first comparison. If a difference has to stay, record its range and its issue.
+The [transient decks](scripts/decks/transient) have
+[references of their own](NGSPICE.md#transient-decks-with-their-own-references) instead.
+`scripts/check.sh` runs them.
 
 Every device that a deck can create needs a physical check in DC, AC and transient analysis,
 such as a closed form, a conserved charge or a comparison with ngspice. A new device or model

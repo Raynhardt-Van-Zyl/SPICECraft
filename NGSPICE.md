@@ -26,7 +26,8 @@ The script then runs [`deck_check.py`](scripts/deck_check.py). It compares the m
 the [user decks](scripts/decks) with ngspice, each within the limit in its deck. It also
 compares the bias and the small signals of 300 random circuits with a fixed seed. A circuit
 with feedback can have several biases. If the two programs find different ones, ngspice must
-keep the bias of SPICECraft when it starts there.
+keep the bias of SPICECraft when it starts there. The script also confirms the references of
+the [transient decks](#transient-decks-with-their-own-references).
 
 The reference tests send fixed decks on standard input with `ngspice -n -b` and read named
 scalars in the C locale. They use no intermediate files or network services.
@@ -839,6 +840,59 @@ voltage and current drives where the sign can change the combined amplitude.
 The JFET distortion test applies a 1 mV peak gate drive at 100 Hz, 1 kHz
 and 10 kHz. It covers the N-channel amplifier in saturation and the P-channel
 amplifier in the ohmic region with drain and source reversed.
+
+## Transient decks with their own references
+
+The [transient decks](scripts/decks/transient) hold the limits for the control of the time
+step ([#38](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/38)). The limits were fixed
+before the control is written. `scripts/check.sh` runs these decks with default settings:
+
+```sh
+python3 scripts/deck_check.py --binary target/debug/spicecraft --transient
+```
+
+The error is the largest distance between the [reference](scripts/transient_references.py) and
+the straight lines through the printed samples. No reference comes from SPICECraft. Most are
+closed forms. For decks E, F, L and R a small program solves the equations, with an error below
+0.4, 0.3, 1 and 0.7 mV.
+
+`scripts/check.sh --reference` compares each reference with ngspice at a very small largest
+step. The difference must stay below a tenth of the limit. The rest of it has these causes:
+
+- Between samples ngspice has straight lines too. This is the main part for pulses and for the
+  inverters.
+- With `UIC`, ngspice prints its first sample after time zero. This is 0.25 mV in deck O.
+- ngspice opens and closes a switch at the first step after the threshold. This moves the mean
+  of deck K by about 0.5 mV, and decks F and R by less than 1 mV.
+
+No deck meets both limits today. The values below come from runs without a step limit. In the
+check, a run stops at the step limit of its deck. Each fault is written in its deck with
+[#155](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/155). When a deck meets its
+limits, the check fails until this note is removed.
+
+| Deck | Largest error | Today | Most steps | Today |
+|---|---|---|---|---|
+| A: step beside a 400 V rail | 5 mV | **39 mV** | 900 | 91 |
+| B: 1 mV tank | 0.3 mV | **1.9 mV** | 2,000 | 161 |
+| C: sine into an RC filter | 10 mV | 0.01 mV | 1,500 | **228,366** |
+| D: pulse into an RC filter | 5 mV | 0.3 mV | 3,000 | **268,796** |
+| E: inverter with a load | 20 mV | 0.3 mV | 4,000 | **95,851** |
+| F: buck converter | 20 mV | 0.5 mV | 50,000 | **127,835** |
+| G: load step after 10 V, from 5 ms | 0.2 mV | **12 mV** | 2,500 | 556 |
+| G: load step after 400 V, from 5 ms | 0.2 mV | **32 mV** | 2,500 | **9,878** |
+| H: 10 mV after a 400 V pulse, from 490 µs | 0.1 mV | **0.11 mV** | 3,000 | **134,751** |
+| I: inverter without storage | 5 mV | 0.03 mV | 1,500 | **5,846** |
+| I: time at 2.5 V | 341.42 ± 0.1 µs | 1 ns away | | |
+| J: inverter behind an RC filter | 15 mV | 0.4 mV | 1,500 | **4,380** |
+| J: time at 2.5 V | 83.53 ± 0.1 µs | 7 ns away | | |
+| K: PWM switch, mean voltage | 2.502 V ± 10 mV | 0.9 mV away | 5,000 | **61,277** |
+| L: diode recovery | 50 mV | **6.8 V** | 1,500 | 270 |
+| M: junction of 1 fF | 10 mV | 0.03 mV | 600 | **7,668** |
+| N: 205 MHz RLC circuit | 0.1 V | **4.4 V** | 6,000 | 678 |
+| O: RC discharge | 5 mV | 0.003 mV | 300 | **4,922** |
+| P: 100 cycles of a tank, period | 198.69 µs ± 0.1 % | 0.001 % away | 10,000 | **273,863** |
+| Q: 1,000 pulses | 1 mV | 0.003 mV | 45,000 | **826,812** |
+| R: boost converter | 30 mV | 0.9 mV | 50,000 | **106,992** |
 
 ## Transient comparisons
 
