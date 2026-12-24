@@ -292,9 +292,10 @@ bounded searches follow in this order:
    1 pS. It starts at 10 mS, or up to 1 S if that is not enough.
 2. Source stepping raises all independent sources from zero.
 3. The ordinary iteration runs again and can return a trial that rounding keeps moving.
-   The next ten Newton steps from there move no node voltage by more than 1 mV, and the
+   The next 100 Newton steps from there move no node voltage by more than 1 mV, and the
    part of the first step that rounding does not explain stays below 50 µV. These steps use
-   rounded numbers, so the exact solution can be a few millivolts away.
+   rounded numbers. In tests the exact solution was a few millivolts away at most, and
+   up to 0.1 V in circuits with high voltages.
 
 Shunt and source stepping start each stage from the device biases of the last one. A
 failed stage is split, up to 60 stages for each. Only a solution of the original
