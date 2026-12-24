@@ -1334,10 +1334,10 @@ Euler runs need none.
 
 The sample at a corner still shows the current of the ramp that ends there, so an
 integral over the samples has an error of half the step that follows. The solver therefore
-takes three short steps with estimates. A short step is at most a tenth of the usual step
-and a hundredth of the edge. Here the edge is the shorter of the times to the source points
-before and after. The next steps need no estimate. Each is twice as long as the last, until
-the usual length is reached. The trapezoidal formula then keeps the charge, and one of the
+starts with a short step. It is at most a tenth of the usual step and a hundredth of the
+edge. Here the edge is the shorter of the times to the source points before and after. Each
+further step is twice as long as the last, until the usual length is reached. Only the first
+three use estimates. After them the trapezoidal formula keeps the charge, and one of the
 steps is close to every time constant, so that no current is left to alternate. In a
 trapezoidal run, the charge of an edge into a capacitor, read with `.MEAS INTEG`, is within
 1%, with or without a series resistance, even if TSTEP is far longer than the edge. A small
@@ -1351,9 +1351,9 @@ a run sets how much work each gets:
 
 | Corners | Steps after each corner |
 | --- | --- |
-| Up to 1,000 | Three short steps, then growing steps. This adds about 10 to 25 steps |
-| Up to 25,000 | One short step, then the rest of the usual step |
-| More | None. A capacitor current can alternate as described above |
+| Up to 1,000 | A short step, then growing steps. This adds about 10 to 25 steps |
+| Up to 25,000 | One short step, then the usual steps |
+| More | The usual steps. A capacitor current can alternate as described above |
 
 The solver adds no step to a fixed grid. The estimates also damp fast oscillations that the
 source does not drive, but only at corners.
