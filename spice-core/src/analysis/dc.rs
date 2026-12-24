@@ -48,6 +48,14 @@ pub(super) fn solve_dc_node_voltages(circuit: &Circuit) -> Result<DVector<f64>> 
     Ok(matrix.node_solution(&solution))
 }
 
+/// The same solve with its branch currents.
+pub(super) fn solve_dc_sample(circuit: &Circuit) -> Result<(DVector<f64>, HashMap<String, f64>)> {
+    let mut matrix = dc_sample_matrix(circuit)?;
+    let solution = matrix.solve_dc_trial()?;
+    let currents = matrix.branch_current_solution(&solution);
+    Ok((matrix.node_solution(&solution), currents))
+}
+
 pub(super) fn solve_dc_voltage(circuit: &Circuit, node: usize) -> Result<f64> {
     // Perturbations for sensitivity, worst-case and Monte Carlo analyses
     // need a fresh bias for every trial. Linear custom elements still stamp once.
@@ -196,7 +204,16 @@ impl DCAnalysis {
     }
 
     pub fn run(&self, circuit: &Circuit) -> Result<DVector<f64>> {
-        self.run_from(circuit, &mut HashMap::new())
+        self.run_recording(circuit, |_| Ok(()))
+    }
+
+    /// Observe the converged state, which has the branch currents.
+    pub(crate) fn run_recording(
+        &self,
+        circuit: &Circuit,
+        record: impl FnMut(&ElementState) -> Result<()>,
+    ) -> Result<DVector<f64>> {
+        self.run_from(circuit, &mut HashMap::new(), record)
     }
 
     // Start from the given switch states and return those of this bias.
@@ -205,12 +222,14 @@ impl DCAnalysis {
         &self,
         circuit: &Circuit,
         latches: &mut HashMap<usize, bool>,
+        mut record: impl FnMut(&ElementState) -> Result<()>,
     ) -> Result<DVector<f64>> {
         if circuit.elements().is_empty() && circuit.node_count() <= 1 {
             return Ok(DVector::zeros(1));
         }
 
         let (solution, state) = self.operating_point_from(circuit, latches)?;
+        record(&state)?;
         *latches = state.switch_latches;
         if solution.is_empty() && first_live_source_name(circuit).is_none() {
             Ok(DVector::zeros(1))
@@ -948,13 +967,11 @@ impl DCSweepAnalysis {
         target.for_each(circuit, &source_values, |trial| {
             let voltages = if let Some((system, drive)) = &mut fixed {
                 drive.solve(system, trial, record.as_deref_mut())?
-            } else if let Some(record) = record.as_mut() {
-                let (voltages, state) = analysis.operating_point_from(trial, &latches)?;
-                record(&state)?;
-                latches = state.switch_latches;
-                voltages
             } else {
-                analysis.run_from(trial, &mut latches)?
+                analysis.run_from(trial, &mut latches, |state| match record.as_mut() {
+                    Some(record) => record(state),
+                    None => Ok(()),
+                })?
             };
             node_voltages.push(voltages);
             Ok(())
@@ -973,6 +990,17 @@ impl DCSweepAnalysis {
         circuit: &mut Circuit,
         inner: &DcSweepRange,
         outer: &DcSweepRange,
+    ) -> Result<NestedDCSweepResult> {
+        self.sweep_2d_recording(circuit, inner, outer, |_| Ok(()))
+    }
+
+    /// Observe the converged state of every row, like [`Self::sweep_step_recording`].
+    pub(crate) fn sweep_2d_recording(
+        &self,
+        circuit: &mut Circuit,
+        inner: &DcSweepRange,
+        outer: &DcSweepRange,
+        mut record: impl FnMut(&ElementState) -> Result<()>,
     ) -> Result<NestedDCSweepResult> {
         let inner_target = DcTarget::resolve(circuit, &inner.target)?;
         let outer_target = DcTarget::resolve(circuit, &outer.target)?;
@@ -1001,7 +1029,7 @@ impl DCSweepAnalysis {
         outer_target.for_each(circuit, &outer_values, |row| {
             let mut latches = HashMap::new();
             inner_target.for_each(row, &inner_values, |trial| {
-                node_voltages.push(analysis.run_from(trial, &mut latches)?);
+                node_voltages.push(analysis.run_from(trial, &mut latches, &mut record)?);
                 Ok(())
             })
         })?;

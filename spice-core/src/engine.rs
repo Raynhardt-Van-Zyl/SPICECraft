@@ -270,7 +270,7 @@ impl SimulationSession {
         Ok(&origin.netlist)
     }
 
-    fn infer_parameter_sweep(&self) -> Result<Option<RunOutput>> {
+    fn infer_parameter_sweep(&self, currents: &mut BranchTraces) -> Result<Option<RunOutput>> {
         let Some(origin) = &self.prepared_origin else {
             if self.analyses.iter().any(is_authored_parameter_step) {
                 return Err(SpicError::Analysis(
@@ -293,10 +293,11 @@ impl SimulationSession {
                 ".STEP PARAM supports DC operating-point analysis only".into(),
             ));
         }
-        let result = ParamSweepAnalysis::new().sweep_step_with_executor(
+        let result = ParamSweepAnalysis::new().sweep_step_recording(
             prepared,
             step,
             &self.sweep_executor,
+            currents,
         )?;
         Ok(Some(RunOutput::ParameterSweep {
             nodes: self.node_names(),
@@ -444,17 +445,19 @@ impl SimulationSession {
         self.run_recording(request, &mut BranchTraces::default())
     }
 
-    fn run_recording(
+    /// Keep the currents that `currents` asks for beside the node voltages of
+    /// a deck analysis. AC results already have theirs.
+    pub(crate) fn run_recording(
         &mut self,
         request: AnalysisRequest,
         currents: &mut BranchTraces,
     ) -> Result<RunOutput> {
         match request {
             AnalysisRequest::Infer => {
-                if let Some(output) = self.infer_parameter_sweep()? {
+                if let Some(output) = self.infer_parameter_sweep(currents)? {
                     return Ok(output);
                 }
-                if let Some(output) = self.infer_temperature_sweep()? {
+                if let Some(output) = self.infer_temperature_sweep(currents)? {
                     return Ok(output);
                 }
                 self.refuse_ignored_analyses()?;
@@ -462,10 +465,12 @@ impl SimulationSession {
                     return Ok(output);
                 }
                 let inferred = AnalysisRequest::infer_from_specs(&self.analyses);
-                self.run(inferred)
+                self.run_recording(inferred, currents)
             }
             AnalysisRequest::OperatingPoint => {
-                let voltages = DCAnalysis::new().run(&self.circuit)?;
+                let voltages = DCAnalysis::new().run_recording(&self.circuit, |state| {
+                    currents.record(&state.branch_currents)
+                })?;
                 Ok(RunOutput::OperatingPoint {
                     nodes: self.node_names(),
                     voltages,
@@ -505,7 +510,7 @@ impl SimulationSession {
                         start,
                         stop,
                         step,
-                        |state| currents.record(state),
+                        |state| currents.record(&state.branch_currents),
                     )?
                 };
                 Ok(RunOutput::DcSweep {
@@ -514,7 +519,12 @@ impl SimulationSession {
                 })
             }
             AnalysisRequest::NestedDcSweep { inner, outer } => {
-                let result = DCSweepAnalysis::new().sweep_2d(&mut self.circuit, &inner, &outer)?;
+                let result = DCSweepAnalysis::new().sweep_2d_recording(
+                    &mut self.circuit,
+                    &inner,
+                    &outer,
+                    |state| currents.record(&state.branch_currents),
+                )?;
                 Ok(RunOutput::NestedDcSweep {
                     nodes: self.node_names(),
                     result,
@@ -565,7 +575,7 @@ impl SimulationSession {
                     run.start,
                     run.max_step,
                     run.startup,
-                    |state| currents.record(state),
+                    |state| currents.record(&state.branch_currents),
                 )?;
                 Ok(RunOutput::Transient {
                     nodes: self.node_names(),
@@ -832,6 +842,7 @@ impl SimulationSession {
                                 points,
                             },
                             parallel,
+                            currents,
                         )?
                     }
                     ParameterSweepKind::Parameter { target } => analysis

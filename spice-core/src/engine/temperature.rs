@@ -1,13 +1,16 @@
 //! DC temperature steps can use the live circuit or independent copies
 //! assembled from an unchanged prepared netlist.
-use super::{AnalysisSpec, ParamSweepAnalysis, RunOutput, SimulationSession};
+use super::{AnalysisSpec, BranchTraces, ParamSweepAnalysis, RunOutput, SimulationSession};
 use crate::{
     analysis::param_sweep::TemperatureGrid, circuit::validate_temperature, decimal::literal_value,
     netlist::ParameterStep, Result, SpicError,
 };
 
 impl SimulationSession {
-    pub(super) fn infer_temperature_sweep(&mut self) -> Result<Option<RunOutput>> {
+    pub(super) fn infer_temperature_sweep(
+        &mut self,
+        currents: &mut BranchTraces,
+    ) -> Result<Option<RunOutput>> {
         let mut steps = self.analyses.iter().filter_map(|spec| match spec {
             AnalysisSpec::Step(line) => Some(line.split(';').next().unwrap_or_default()),
             _ => None,
@@ -48,6 +51,7 @@ impl SimulationSession {
             circuit,
             TemperatureGrid::Values(&values),
             parallel,
+            currents,
         )?;
         Ok(Some(RunOutput::ParameterSweep {
             nodes: self.node_names(),

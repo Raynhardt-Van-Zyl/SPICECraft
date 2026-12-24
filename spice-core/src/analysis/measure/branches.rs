@@ -1,19 +1,33 @@
-//! Retain only the branch currents requested by a DC or transient report.
-//! AC results already carry the full named complex solution.
+//! Retain the branch currents of a DC or transient run. A report asks for a
+//! few of them and a RAW file for all. AC results already carry the full named
+//! complex solution.
 
 use super::{AnalysisKind, MeasureType, Measurement, TimingEvent};
-use crate::{circuit::ElementState, parser::NetlistParser, Result, SpicError};
-use std::collections::BTreeMap;
+use crate::{parser::NetlistParser, Result, SpicError};
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Default)]
-pub(crate) struct BranchTraces(BTreeMap<String, Vec<f64>>);
+pub(crate) struct BranchTraces {
+    traces: BTreeMap<String, Vec<f64>>,
+    /// Take the names from the first sample.
+    every: bool,
+}
 
 impl BranchTraces {
+    /// Record every branch that the solution names.
+    pub(crate) fn every() -> Self {
+        Self {
+            traces: BTreeMap::new(),
+            every: true,
+        }
+    }
+
     pub(crate) fn requested(measurements: &[Measurement]) -> Self {
-        let mut traces = Self::default();
+        let mut requested = Self::default();
         let mut add = |expr: &str| {
             if let Some(name) = NetlistParser::current_probe(expr.trim()) {
-                traces.0.entry(name.to_ascii_lowercase()).or_default();
+                let name = name.to_ascii_lowercase();
+                requested.traces.entry(name).or_default();
             }
         };
         for m in measurements {
@@ -47,16 +61,21 @@ impl BranchTraces {
                 _ => add(&m.expr),
             }
         }
-        traces
+        requested
     }
 
+    /// Whether a run can skip its recording.
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        !self.every && self.traces.is_empty()
     }
 
-    pub(crate) fn record(&mut self, state: &ElementState) -> Result<()> {
-        for (name, values) in &mut self.0 {
-            let value = state.branch_currents.get(name).ok_or_else(|| {
+    pub(crate) fn record(&mut self, currents: &HashMap<String, f64>) -> Result<()> {
+        if self.every && self.traces.is_empty() {
+            let names = currents.keys().cloned();
+            self.traces = names.map(|name| (name, Vec::new())).collect();
+        }
+        for (name, values) in &mut self.traces {
+            let value = currents.get(name).ok_or_else(|| {
                 SpicError::Analysis(format!(
                     "missing branch current for '{name}' at sample {}",
                     values.len()
@@ -74,9 +93,14 @@ impl BranchTraces {
     }
 
     pub(super) fn trace(&self, name: &str) -> Result<Vec<f64>> {
-        self.0
+        self.traces
             .get(name)
             .cloned()
             .ok_or_else(|| SpicError::Analysis(format!("no recorded current for branch '{name}'")))
+    }
+
+    /// Lowercase branch names with one value per sample.
+    pub(crate) fn into_traces(self) -> impl Iterator<Item = (String, Vec<f64>)> {
+        self.traces.into_iter()
     }
 }

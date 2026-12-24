@@ -1,5 +1,6 @@
 use super::{
-    dc::{solve_dc_node_voltages, DCAnalysis},
+    dc::{solve_dc_node_voltages, solve_dc_sample, DCAnalysis},
+    measure::BranchTraces,
     SweepExecutor,
 };
 use crate::{
@@ -196,7 +197,8 @@ impl ParamSweepAnalysis {
     ) -> Result<StepResult> {
         prepared.validate_target(param_name)?;
         let values = fixed_sweep_grid(start, end, points)?;
-        self.solve_parameter_trials(prepared, param_name, values, executor)
+        let mut currents = BranchTraces::default();
+        self.solve_parameter_trials(prepared, param_name, values, executor, &mut currents)
     }
 
     /// Runs serial DC trials over a signed increment range or an explicit LIST,
@@ -218,8 +220,20 @@ impl ParamSweepAnalysis {
         step: &ParameterStep,
         executor: &SweepExecutor,
     ) -> Result<StepResult> {
+        self.sweep_step_recording(prepared, step, executor, &mut BranchTraces::default())
+    }
+
+    /// Record the branch currents of every trial in the requested order.
+    pub(crate) fn sweep_step_recording(
+        &self,
+        prepared: &PreparedNetlist,
+        step: &ParameterStep,
+        executor: &SweepExecutor,
+        currents: &mut BranchTraces,
+    ) -> Result<StepResult> {
         prepared.validate_target(&step.name)?;
-        self.solve_parameter_trials(prepared, &step.name, step.sample_values()?, executor)
+        let values = step.sample_values()?;
+        self.solve_parameter_trials(prepared, &step.name, values, executor, currents)
     }
 
     fn solve_parameter_trials(
@@ -228,12 +242,22 @@ impl ParamSweepAnalysis {
         param_name: &str,
         step_values: Vec<f64>,
         executor: &SweepExecutor,
+        currents: &mut BranchTraces,
     ) -> Result<StepResult> {
-        let mut node_voltages = sweep_buffer(step_values.len())?;
-        executor.fill_trials(&step_values, &mut node_voltages, |value| {
-            let trial = prepared.assemble_trial(param_name, value)?;
-            self.solve_trial(&trial.circuit)
-        })?;
+        let count = step_values.len();
+        let assemble = |value| prepared.assemble_trial(param_name, value);
+        let mut node_voltages = sweep_buffer(count)?;
+        if currents.is_empty() {
+            executor.fill_trials(&step_values, &mut node_voltages, |value| {
+                self.solve_trial(&assemble(value)?.circuit)
+            })?;
+        } else {
+            let mut trials = sweep_buffer(count)?;
+            executor.fill_trials(&step_values, &mut trials, |value| {
+                self.solve_trial_with_currents(&assemble(value)?.circuit)
+            })?;
+            record_trials(trials, &mut node_voltages, currents)?;
+        }
         Ok(StepResult {
             step_values,
             step_type: StepType::Param {
@@ -258,6 +282,21 @@ impl ParamSweepAnalysis {
         }
     }
 
+    /// The same solve as [`Self::solve_trial`] with its branch currents.
+    fn solve_trial_with_currents(&self, circuit: &Circuit) -> Result<TrialSample> {
+        let mut elements = circuit.elements().iter();
+        if !elements.any(|element| uses_nonlinear_bias(element.as_ref())) {
+            return solve_dc_sample(circuit);
+        }
+        let mut currents = HashMap::new();
+        let analysis = DCAnalysis { newton: self.inner };
+        let voltages = analysis.run_recording(circuit, |state| {
+            currents.clone_from(&state.branch_currents);
+            Ok(())
+        })?;
+        Ok((voltages, currents))
+    }
+
     /// DC operating points over a temperature grid in degrees Celsius.
     /// Diodes and BJTs use temperature-scaled junctions. Basic MOSFETs
     /// scale the channel mobility, surface potential and threshold.
@@ -268,7 +307,12 @@ impl ParamSweepAnalysis {
         end: f64,
         points: usize,
     ) -> Result<StepResult> {
-        self.sweep_temperature_grid(circuit, TemperatureGrid::Fixed { start, end, points }, None)
+        self.sweep_temperature_grid(
+            circuit,
+            TemperatureGrid::Fixed { start, end, points },
+            None,
+            &mut BranchTraces::default(),
+        )
     }
 
     /// Solve DC operating points at the given temperatures in degrees Celsius.
@@ -280,7 +324,12 @@ impl ParamSweepAnalysis {
         circuit: &mut Circuit,
         temperatures_c: &[f64],
     ) -> Result<StepResult> {
-        self.sweep_temperature_grid(circuit, TemperatureGrid::Values(temperatures_c), None)
+        self.sweep_temperature_grid(
+            circuit,
+            TemperatureGrid::Values(temperatures_c),
+            None,
+            &mut BranchTraces::default(),
+        )
     }
 
     pub(crate) fn sweep_temperature_grid(
@@ -288,6 +337,7 @@ impl ParamSweepAnalysis {
         circuit: &mut Circuit,
         grid: TemperatureGrid<'_>,
         parallel: Option<(&NetlistDocument, &SweepExecutor)>,
+        currents: &mut BranchTraces,
     ) -> Result<StepResult> {
         // Validate the live circuit and the entire grid before any trial.
         let step_values = match grid {
@@ -307,29 +357,47 @@ impl ParamSweepAnalysis {
                 step_values
             }
         };
-        let Some((document, executor)) = parallel.filter(|_| step_values.len() > 1) else {
-            return self.solve_temperature_trials(circuit, step_values);
+        let count = step_values.len();
+        let mut node_voltages = sweep_buffer(count)?;
+        let Some((document, executor)) = parallel.filter(|_| count > 1) else {
+            if currents.is_empty() {
+                return self.solve_temperature_trials(circuit, step_values);
+            }
+            let mut trial = circuit.temperature_change()?;
+            for &temperature in &step_values {
+                let circuit = trial.apply(temperature)?;
+                let (voltages, sample) = self.solve_trial_with_currents(circuit)?;
+                currents.record(&sample)?;
+                node_voltages.push(voltages);
+            }
+            return Ok(StepResult::temperatures(step_values, node_voltages));
         };
 
-        let mut node_voltages = sweep_buffer(step_values.len())?;
-        node_voltages.resize_with(step_values.len(), DVector::default);
         #[cfg(test)]
         let assemblies = TEMPERATURE_ASSEMBLIES.with(Arc::clone);
-        executor.fill_indexed_trials(
-            &mut node_voltages,
-            || {
-                let local = assemble_document(document)?.circuit;
-                #[cfg(test)]
-                assemblies.fetch_add(1, Ordering::Relaxed);
-                Ok(local)
-            },
-            |local, i| {
-                // A job owns one non-Send circuit. Restore its temperatures
-                // after each point and start the next bias from scratch.
+        let assemble = || {
+            let local = assemble_document(document)?.circuit;
+            #[cfg(test)]
+            assemblies.fetch_add(1, Ordering::Relaxed);
+            Ok(local)
+        };
+        // A job owns one non-Send circuit. Restore its temperatures
+        // after each point and start the next bias from scratch.
+        if currents.is_empty() {
+            node_voltages.resize_with(count, DVector::default);
+            executor.fill_indexed_trials(&mut node_voltages, assemble, |local, i| {
                 let mut trial = local.temperature_change()?;
                 self.solve_trial(trial.apply(step_values[i])?)
-            },
-        )?;
+            })?;
+        } else {
+            let mut trials = sweep_buffer(count)?;
+            trials.resize_with(count, TrialSample::default);
+            executor.fill_indexed_trials(&mut trials, assemble, |local, i| {
+                let mut trial = local.temperature_change()?;
+                self.solve_trial_with_currents(trial.apply(step_values[i])?)
+            })?;
+            record_trials(trials, &mut node_voltages, currents)?;
+        }
         Ok(StepResult::temperatures(step_values, node_voltages))
     }
 
@@ -347,6 +415,21 @@ impl ParamSweepAnalysis {
 
         Ok(StepResult::temperatures(step_values, node_voltages))
     }
+}
+
+/// Node voltages and branch currents of one operating point.
+type TrialSample = (DVector<f64>, HashMap<String, f64>);
+
+fn record_trials(
+    trials: Vec<TrialSample>,
+    node_voltages: &mut Vec<DVector<f64>>,
+    currents: &mut BranchTraces,
+) -> Result<()> {
+    for (voltages, sample) in trials {
+        currents.record(&sample)?;
+        node_voltages.push(voltages);
+    }
+    Ok(())
 }
 
 fn validate_temperature_sweep(circuit: &Circuit, points: usize) -> Result<()> {
