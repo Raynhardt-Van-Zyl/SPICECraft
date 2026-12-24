@@ -454,12 +454,13 @@ reads as 5 Ω between `in` and `series`.
 - The default mode guesses. It takes an unknown word or a missing or impossible value as
   a title. A diode, transistor or switch is also a title if its name has no number, none
   of its nodes is ground and its model is neither declared nor a type name such as `NPN`.
-  `Resistor in series 5` adds a resistor. A diode or transistor line too short for a card
-  is a title too, even if it names a model or ground. Unclear nodes in a longer line that
+  `Resistor in series 5` adds a resistor. A diode, transistor or switch line too short for
+  a card is a title too, even if it names a model or ground. Unclear nodes in a longer line that
   names one of these are an error, and so are grouped nodes, as in `S1 (in,out) (c,0) SX`.
-- Transmission lines (`T` and `O` cards) are always an error. The default mode reads the
-  first line as one if both ports are grounded, if it sets `Z0`, `TD` or `LEN`, or if only
-  values follow the four nodes and there are at least two. Otherwise the line is a title.
+- Transmission lines (`T` and `O` cards) are not supported. The default mode reads the
+  first line as one, and reports an error, in three cases: its second and fourth nodes are
+  ground, a `T` card sets `Z0` or `TD` or an `O` card sets `LEN`, or only unsigned values
+  follow the four nodes and there are at least two. Otherwise the line is a title.
 
 Start a continuation line with `+` to split a long model, source or directive.
 For example, the [turn-off deck](spice-core/examples/bjt_turnoff.cir) uses

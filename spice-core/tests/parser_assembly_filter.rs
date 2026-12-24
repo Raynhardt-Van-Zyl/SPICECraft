@@ -56,7 +56,7 @@ fn import_refuses_transmission_lines_in_both_modes() {
 }
 
 /// Many titles start with T or O. A line card on the first line has a key
-/// such as Z0, a common node or a number in its name and its fifth operand.
+/// such as Z0, two grounded ports or at least two values after its nodes.
 #[test]
 fn a_title_that_starts_with_t_or_o_is_not_a_line() {
     let rest = "V1 a 0 2\nR1 a b 1k\nR2 b 0 1k\n.op\n.end\n";
@@ -76,6 +76,8 @@ fn a_title_that_starts_with_t_or_o_is_not_a_line() {
         "Output stage and driver and load",
         "Output to GND short circuit test",
         "Tank at 0 and resonance frequency",
+        "Output stage shorted to GND",
+        "Temperature sweep starting at 0 C",
         "Operational amplifier with gain of 10",
         "Test circuit for homework problem 3",
         "TL072 inverting amplifier with gain 10",
@@ -83,6 +85,7 @@ fn a_title_that_starts_with_t_or_o_is_not_a_line() {
         "TL494 buck converter 12 to 5",
         "Tuned amplifier with a 50 ohm Z0 match",
         "T1 a c b d 50",
+        "T1 0 a 0 b 50",
     ] {
         let deck = format!("{title}\n{rest}");
         let session = SimulationSession::from_netlist(&deck).unwrap();
