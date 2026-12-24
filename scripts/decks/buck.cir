@@ -1,4 +1,4 @@
-* Buck converter, 12 V to 5 V, 200 kHz
+* Buck converter at 200 kHz starts from 12 V towards 5 V
 Vin vin 0 12
 Vg g 0 PULSE(0 5 0 20n 20n 2.2u 5u)
 S1 vin sw g 0 SWP

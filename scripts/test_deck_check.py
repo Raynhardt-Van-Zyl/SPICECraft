@@ -1,5 +1,6 @@
 """Tests of the deck comparison with fixed results of both programs."""
 
+import concurrent.futures
 import tempfile
 import unittest
 from pathlib import Path
@@ -40,6 +41,59 @@ class CompareDeck(unittest.TestCase):
         for notes in ("", "* CHECK other 1e-2\n", "* CHECK level 1 \n",
                       "* CHECK level 1\n* KNOWN level 0 1 #1\n"):
             self.assertIn("needs one CHECK or KNOWN", self.faults(notes)[0])
+
+
+class CompareRandom(unittest.TestCase):
+    """The random circuit has two compared nodes, both at 1 V."""
+
+    def result(self, change=lambda bias, signals: None):
+        header = ["Frequency (Hz)"] + [f"{name}_{part}" for name in ("a", "b")
+                                       for part in ("mag (V)", "phase (deg)")]
+        bias = [["a", "b"], ["1", "1"]]
+        signals = [header, ["100", "1", "0", "1", "0"], ["1000", "1e-40", "0", "1e-40", "0"]]
+        change(bias, signals)
+        reference = {"a": 1.0, "b": 1.0}, [[100.0, 1, 0, 1, 0], [1000.0, 1e-60, 0, 1e-60, 0]]
+        with mock.patch.object(deck_check, "spicecraft", side_effect=[bias, signals]), \
+                mock.patch.object(deck_check, "random_circuit", return_value=(["in", "a", "b"], "")), \
+                mock.patch.object(deck_check, "random_tables", return_value=reference):
+            return deck_check.compare_random(1, "", "")
+
+    def test_rounding_far_below_the_signal_agrees(self):
+        self.assertEqual(self.result(), "agrees")
+
+    def test_every_wrong_or_missing_value_is_a_fault(self):
+        def put(table, row, column, text):
+            def change(*tables):
+                tables[table][row][column] = text
+            return change
+
+        for change in (put(0, 1, 0, "1.01"), put(0, 1, 1, "nan"), put(1, 1, 0, "101"),
+                       put(1, 1, 1, "nan"), put(1, 1, 3, "1.01"), put(1, 2, 3, "1e-9"),
+                       lambda bias, signals: signals.pop()):
+            self.assertNotIn(self.result(change), deck_check.RESULTS)
+
+    def test_an_error_is_a_fault_unless_neither_program_finds_a_bias(self):
+        for text, reference, wrong in [("Convergence failed", None, False),
+                                       ("Convergence failed", ({}, []), True),
+                                       ("a panic", None, True)]:
+            with mock.patch.object(deck_check, "spicecraft", side_effect=RuntimeError(text)), \
+                    mock.patch.object(deck_check, "random_tables", return_value=reference):
+                result = deck_check.compare_random(1, "", "")
+            self.assertEqual(result not in deck_check.RESULTS, wrong, text)
+
+
+class Outcome(unittest.TestCase):
+    def test_a_result_needs_a_table(self):
+        with mock.patch.object(deck_check, "run", return_value=(0, "a,b\n", "")):
+            self.assertRaises(RuntimeError, deck_check.spicecraft, "", "")
+
+    def test_a_damaged_deck_needs_a_result_or_a_message(self):
+        for outcome, wrong in [((0, "a\n1\n", ""), False), ((1, "", "an error"), False),
+                               ((0, "", "a warning"), True), ((1, "", " "), True),
+                               ((101, "", "a panic"), True), ((None, "", "no result"), True)]:
+            with mock.patch.object(deck_check, "run", return_value=outcome), \
+                    concurrent.futures.ThreadPoolExecutor(1) as pool:
+                self.assertEqual(bool(deck_check.check_damaged("", pool)), wrong, outcome)
 
 
 if __name__ == "__main__":

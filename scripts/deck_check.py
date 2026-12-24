@@ -38,12 +38,12 @@ DAMAGE = ["\0", "\ufeff", "(", ")", "{", "}", "'", '"', "=", "+", "-", "^", ",",
 OPTIONS = ".options reltol=1e-5 abstol=1e-14 vntol=1e-8 chgtol=1e-16"
 
 
-def run(command, text=None):
+def run(command, text=None, folder=None):
     """Return the exit code and both outputs. The code is None after a time-out."""
     try:
         done = subprocess.run(
             command, input=text, capture_output=True, text=True, timeout=TIME_LIMIT,
-            encoding="utf-8", errors="replace",
+            encoding="utf-8", errors="replace", cwd=folder,
         )
     except subprocess.TimeoutExpired:
         return None, "", f"no result after {TIME_LIMIT} s"
@@ -54,7 +54,10 @@ def spicecraft(binary, deck):
     code, output, errors = run([binary, "-"], deck)
     if code != 0:
         raise RuntimeError(f"SPICECraft: {errors.strip()[:300]}")
-    return [line.split(",") for line in output.splitlines()]
+    rows = [line.split(",") for line in output.splitlines()]
+    if len(rows) < 2:
+        raise RuntimeError("SPICECraft gave no result")
+    return rows
 
 
 def ngspice(program, circuit, commands, folder):
@@ -62,7 +65,7 @@ def ngspice(program, circuit, commands, folder):
     deck = f"* deck check\n{circuit}\n{OPTIONS}\n.control\n{commands}\nquit\n.endc\n.end\n"
     path = Path(folder, "deck.cir")
     path.write_text(deck, encoding="utf-8")
-    _, output, errors = run([program, "-n", "-b", str(path)])
+    _, output, errors = run([program, "-n", "-b", str(path)], folder=folder)
     return output, errors
 
 
@@ -100,6 +103,8 @@ def compare_deck(path, binary, program):
         return lines, [f"{path.name}: {error}"]
     ours = {name.lower(): float(value) for name, value in rows[1:]}
     theirs, log = measure(program, "\n".join(circuit), "\n".join(["run", *measures]))
+    if not names <= set(ours):
+        return lines, [f"{path.name}: SPICECraft gave no value for {names - set(ours)}"]
     if not names <= set(theirs):
         return lines, [f"{path.name}: ngspice gave no value for {names - set(theirs)}\n{log}"]
     for name in sorted(names):
@@ -190,7 +195,7 @@ def random_tables(program, circuit, names):
     parts = [f"{part}(v({name}))" for name in names for part in ("real", "imag")]
     with tempfile.TemporaryDirectory() as folder:
         ngspice(program, circuit, "\n".join([
-            f"cd {folder}", "set wr_singlescale", "set numdgt=12",
+            "set wr_singlescale", "set numdgt=12",
             "op", "wrdata op.dat " + " ".join(f"v({name})" for name in names),
             "ac dec 2 100 1g", "wrdata ac.dat " + " ".join(parts),
         ]), folder)
@@ -209,19 +214,25 @@ def compare_random(seed, binary, program):
     Return "agrees", "second bias", "no reference" or a description of the difference."""
     nodes, circuit = random_circuit(seed)
     names = nodes[1:]
-    reference = random_tables(program, circuit, names)
-    if reference is None:
-        return "no reference"
+    error = None
     try:
         bias = spicecraft(binary, f"* random {seed}\n{circuit}.op\n.end\n")
         signals = spicecraft(binary, f"* random {seed}\n{circuit}.ac dec 2 100 1g\n.end\n")
-    except RuntimeError as error:
-        return str(error)
+    except RuntimeError as failure:
+        error = str(failure)
+        # Neither program finds a bias for some circuits, but a crash is a fault.
+        if "Convergence failed" not in error:
+            return error
+    reference = random_tables(program, circuit, names)
+    if reference is None:
+        return "no reference"
+    if error:
+        return error
     ours = dict(zip(bias[0], map(float, bias[1])))
 
     def differs():
         return [name for name in names
-                if abs(ours[name] - reference[0][name]) > 1e-4 * max(1.0, abs(ours[name]))]
+                if not abs(ours[name] - reference[0][name]) <= 1e-4 * max(1.0, abs(ours[name]))]
 
     result = "agrees"
     if differs():
@@ -231,14 +242,19 @@ def compare_random(seed, binary, program):
         if name := "".join(differs()[:1]):
             return f"V({name}) is {ours[name]:.6g}, ngspice {reference[0][name]:.6g}"
         result = "second bias"
+    if len(signals) - 1 != len(reference[1]):
+        return f"{len(signals) - 1} frequencies, ngspice {len(reference[1])}"
     for row, line in zip(signals[1:], reference[1]):
         ours = dict(zip(signals[0], map(float, row)))
-        # Both programs add small conductances to a junction.
+        if not math.isclose(float(row[0]), line[0], rel_tol=1e-9):
+            return f"frequency {row[0]}, ngspice {line[0]}"
+        # Both programs add small conductances to a junction. Far below the
+        # signal of 1 V only rounding is left.
         largest = max(map(abs, line[1:]))
         for i, name in enumerate(names):
             value = cmath.rect(ours[f"{name}_mag (V)"], math.radians(ours[f"{name}_phase (deg)"]))
             expected = complex(*line[1 + 2 * i:3 + 2 * i])
-            if abs(value - expected) > 1e-3 * abs(expected) + 1e-6 * largest:
+            if not abs(value - expected) <= 1e-3 * abs(expected) + 1e-6 * largest + 1e-12:
                 return f"V({name}) at {row[0]} Hz is {value:.6g}, ngspice {expected:.6g}"
     return result
 
@@ -276,13 +292,13 @@ def check_damaged(binary, pool):
 
     def attempt(job):
         _, deck, _, mode = job
-        steps = ["--tran-max-steps", "2000"] if ".tran" in deck.lower() else []
+        steps = ["--tran-max-steps", "300"] if ".tran" in deck.lower() else []
         return run([binary, *mode, *steps, "-"], deck)
 
     faults, finished = [], 0
-    for (name, _, seed, mode), (code, _, errors) in zip(jobs, pool.map(attempt, jobs)):
+    for (name, _, seed, mode), (code, output, errors) in zip(jobs, pool.map(attempt, jobs)):
         finished += code == 0
-        if code not in (0, 1, 2) or (code and not errors.strip()):
+        if code not in (0, 1, 2) or not (errors if code else output).strip():
             faults.append(f"{name}, damage seed {seed} {mode}: exit code {code}, "
                           f"{errors.strip()[-300:]}")
     print(f"{len(jobs)} runs of damaged decks, {finished} with a result")
