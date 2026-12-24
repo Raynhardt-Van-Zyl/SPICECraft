@@ -42,8 +42,9 @@ deck, so a refusal never reaches the CLI's CSV writer.
   unrecognized directives fail. So does an include, unless the caller
   [supplies its text](#supplied-includes). The supported print form is
   `.PRINT DISTO V(node)`.
-- A second analysis card, such as `.TRAN` beside `.OP`, fails because only one
-  analysis would run.
+- A second analysis card beside `.STEP` fails, because a step repeats only an
+  operating point. Without `.STEP`, a deck can have
+  [several analyses](#several-analyses-in-one-deck).
 - Strict diagnostics identify the source and one-based physical line.
   Model errors inside devices identify the definition and, when reachable,
   a representative instance path. Solver and existing analysis diagnostics
@@ -173,6 +174,75 @@ unsupported. A nested call between separate definitions is supported.
 source or an E, H or B voltage branch of its own definition, as F and H do.
 [Tests](spice-core/tests/integration_subcircuit_switches.rs) compare nested
 switches bit for bit with the flat circuit.
+
+## Several analyses in one deck
+
+The command runs every analysis card of a deck in the order of the cards. A deck
+with `.OP`, `.AC` and `.TRAN` gives three results. With more than one analysis,
+a title precedes each table and an empty line separates the tables:
+
+```
+# analysis 1 of 2 (.OP)
+in,out
+6e0,3.9999999973333336e0
+
+# analysis 2 of 2 (.DC)
+Source (V1),in,out
+3e0,3e0,1.9999999986666668e0
+```
+
+No table has an empty line of its own, so a program can split the output there.
+A deck with one analysis has no title and keeps its plain CSV.
+
+- Each result equals the result of a deck with only that analysis. A sweep of
+  the temperature, a source or a resistor restores the value, even when it fails.
+  Every analysis starts switches from their flags and finds its own bias, and only
+  `.TRAN` uses `.IC`. [Tests](spice-core/tests/integration_several_analyses.rs)
+  compare ordered pairs of analyses bit for bit.
+- The same card may occur more than once. Two `.TRAN` cards are two runs from
+  time zero, not one run that continues. ngspice 44.2 also runs both, but sorts
+  the analyses by type.
+- A `.MEAS` card belongs to every analysis of its type, a `.FOUR` card to every
+  `.TRAN`. These analyses then give a [report](#netlist-reports) instead of a
+  waveform. A report without a matching analysis fails before anything runs.
+- A deck with `.STEP` can have no analysis other than `.OP`.
+- `--ac-probe` applies to every `.AC`. `--tran-probe`, `--tran-stats` and
+  `--tran-min-step` apply to every `.TRAN`. The other analyses keep their full
+  tables. An option without a matching analysis, or with one that has reports,
+  fails before anything runs. The two probe options cannot be combined.
+- Monte Carlo options need a deck with one `.OP` or no analysis.
+
+If an analysis fails, the command names it on standard error, as in
+`spicecraft: analysis 2 of 3 (.DC): Analysis error: DC target 'V9' not found`, and runs
+the later ones. The last line then counts the failures and the exit status is 1. The failed analysis has
+no title and no table, except that a streamed table keeps the rows before a late
+error. The numbers in the titles are those of the deck, so a gap shows. If the
+output cannot be written, no later analysis runs.
+
+In Rust, `run_all` returns one result for each analysis, and a failure stays with
+its analysis:
+
+```rust
+use spice_core::engine::SimulationSession;
+
+fn main() -> spice_core::Result<()> {
+    let deck = "V1 in 0 DC 6 AC 1\nR1 in out 1k\nC1 out 0 1n\n.op\n.ac dec 5 1k 1Meg\n.tran 10n 5u";
+    let mut session = SimulationSession::from_netlist(deck)?;
+    for run in session.run_all()? {
+        match run.result {
+            Ok(output) => println!("{} has a {} result", run.analysis, output.kind()),
+            Err(error) => eprintln!("{}: {error}", run.analysis),
+        }
+    }
+    Ok(())
+}
+```
+
+`visit_analyses` calls a function for each analysis instead, so a large result can be
+dropped before the next run. During the call the session holds only the cards of that
+analysis, and the probe writers accept it. `deck_analyses` lists them without a run.
+`AnalysisRequest::Infer` still means one analysis. It takes the first one of a deck from
+the default import, and fails for a strict deck that has several.
 
 ## DC operating point and sweeps
 
@@ -553,7 +623,8 @@ still use memory proportional to the full trace.
 
 `export::write_ac_probe_csv(&mut writer, &session, &["V(out)", "IR(V1)"])`
 and the repeatable CLI option `--ac-probe EXPR` use the same projections as
-AC measurements. Use one `.AC` with no other analyses, reports or controls.
+AC measurements. The writer needs a session with one `.AC` and no reports or controls.
+The CLI option also works in a deck with [several analyses](#several-analyses-in-one-deck).
 Columns follow argument order after frequency in Hz. Use parentheses and
 quote each expression in the shell.
 
@@ -1221,7 +1292,8 @@ and the repeatable [CLI option](README.md#stream-selected-transient-probes)
 Time (s),V(out) (V),I(V1) (A),"V(in,out) (V)"
 ```
 
-Use one `.TRAN` without reports, controls or AC probes. The deck supplies
+The writer needs a session with one `.TRAN` and no reports or controls. The CLI option
+also works in a deck with [several analyses](#several-analyses-in-one-deck). The deck supplies
 the startup mode, output window and maximum step. `V(a,b)` means V(a) − V(b).
 `I(name)` needs a named branch such as a voltage source or inductor. Its
 positive direction enters the first terminal. Scoped names are accepted.
@@ -1236,8 +1308,9 @@ truncate a row. The CLI exits nonzero on a solver or probe error.
 
 `spicecraft --tran-stats file.cir` streams the ordinary all-node CSV and
 writes one space-separated line of counters to standard error. Add
-`--tran-probe` to select columns. Both forms require a single transient
-analysis without reports or a control block. A later failure can leave a
+`--tran-probe` to select columns. Both forms require a transient
+analysis without reports or a control block. With several analyses the
+line starts with the name of its analysis. A later failure can leave a
 partial CSV and the work counts up to the failure. Always check the exit
 status. A request that fails validation before integration has no counts.
 
@@ -1257,7 +1330,7 @@ the accepted interval went unchecked. It does not quantify voltage error.
 Check convergence using the [winding study](benchmarks/passive_mutual.md)
 as a guide.
 
-For one transient run without reports or controls, use
+For transient runs without reports or controls, use
 `--tran-min-step SECONDS` with or without probes and counters. The
 argument is a positive finite decimal number in seconds, for example
 `1e-13`. SPICE suffixes such as `0.1p` are only for deck values.
