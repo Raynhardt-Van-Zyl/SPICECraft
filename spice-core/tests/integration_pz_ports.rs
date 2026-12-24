@@ -1,5 +1,8 @@
 use spice_core::{
-    analysis::{PZResult, PoleZeroSweep},
+    analysis::{
+        noise::{KB, Q},
+        DCAnalysis, PZResult, PoleZeroSweep,
+    },
     engine::{AnalysisRequest, RunOutput, SimulationSession},
     parser::{parse_netlist, parse_netlist_full, parse_prepared_netlist},
 };
@@ -110,5 +113,30 @@ fn invalid_transfer_never_becomes_a_nominal_bias() {
             SimulationSession::from_netlist(&format!("V1 in 0 1\n{RC}{line}\n")).unwrap();
         assert!(session.run(AnalysisRequest::Infer).is_err(), "{line}");
         assert!(session.run(AnalysisRequest::OperatingPoint).is_ok());
+    }
+}
+
+#[test]
+fn an_emitter_resistor_keeps_both_zeros_of_the_transistor() {
+    // Fixed charges, no Early effect and a reverse-biased collector.
+    let deck = "Vin in 0 .75\nRS in b 1k\nVcc cc 0 5\nRL cc c 1k\nQ1 c b e QX\nRE e 0 5\n\
+        .MODEL QX NPN(IS=5f BF=150 CJE=4p MJE=0 CJC=3p MJC=0 TF=1n)\n.PZ in 0 c 0 VOL ZER\n";
+    let result = roots(deck);
+    let circuit = parse_netlist(deck).unwrap();
+    let (_, state) = DCAnalysis::new().operating_point_state(&circuit).unwrap();
+    let ic = -state.branch_currents["vcc"];
+    // With no collector voltage, gm Vbe = s Cbc Vb and the emitter current
+    // through RE gives Vb = Vbe (1 + RE (gm + gpi + s Cbe)).
+    let gm = ic / (KB * 300.15 / Q);
+    let total = 1. + 5. * gm * (1. + 1. / 150.);
+    let square = 3e-12 * 5. * (4e-12 + 1e-9 * gm);
+    let root = (3e-12f64 * total).hypot((4. * square * gm).sqrt());
+    let expected = [-1., 1.].map(|sign| (sign * root - 3e-12 * total) / (2. * square));
+    assert_eq!(result.zero_real.len(), 2);
+    for (actual, expected) in result.zero_real.iter().zip(expected) {
+        assert!(
+            (actual / expected - 1.).abs() < 1e-6,
+            "{actual:e} vs {expected:e}"
+        );
     }
 }

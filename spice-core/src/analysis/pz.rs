@@ -426,6 +426,16 @@ fn finite_roots(mut g: DMatrix<f64>, mut e: DMatrix<f64>, label: &str) -> Result
         .iter()
         .filter(|&&d| d == 0.0)
         .count();
+    // A column without storage has no scale of its own. Next to the stiff
+    // conductances of a junction its coupling would be lost in the
+    // orthogonal transformations below. Powers of two change no digits.
+    let largest = g.amax();
+    for i in 0..g.ncols() {
+        let ratio = largest / g.column(i).amax();
+        if e.column(i).amax() == 0.0 && ratio.is_normal() {
+            g.column_mut(i).scale_mut(ratio.log2().floor().exp2());
+        }
+    }
     let tolerance = 32.0 * f64::EPSILON * g.nrows() as f64;
     let e_tol = tolerance * e.amax();
     if !g.iter().chain(e.iter()).all(|v| v.is_finite()) {
