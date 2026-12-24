@@ -1,5 +1,6 @@
 use spice_core::{
     analysis::{TransientAnalysis, TransientResult},
+    engine::{AnalysisRequest, RunOutput, SimulationSession},
     parser::parse_netlist,
     solver::IntegrationMethod,
 };
@@ -131,4 +132,68 @@ fn junction_storage_alone_preserves_continuity_at_an_ideal_edge() {
     }
     assert!(trace.voltages[at(&trace, 100e-6)][base].abs() < 1e-8);
     assert!((trace.voltages[at(&trace, 110e-6)][base] + 0.1).abs() < 1e-5);
+}
+
+/// Without storage, each edge used to be a ramp from the last sample before it.
+#[test]
+fn an_ideal_pulse_without_storage_has_no_ramp_before_its_edges() {
+    let circuit = parse_netlist("V1 a 0 PULSE(0 1 1u 0 0 1u 10u)\nR1 a 0 1k\n").unwrap();
+    let node = circuit.get_node_index("a").unwrap() - 1;
+    for (step, count) in [(0.5e-6, 54), (0.3e-6, 0), (7e-6, 0)] {
+        let trace = TransientAnalysis::new(40e-6, step).run(&circuit).unwrap();
+        for cycle in 0..4 {
+            for (edge, before) in [(1e-6, 0.), (2e-6, 1.)] {
+                let index = trace
+                    .time_points
+                    .partition_point(|&t| t < edge + f64::from(cycle) * 10e-6 - 1e-15);
+                let [left, right] = [index - 1, index].map(|i| trace.voltages[i][node]);
+                assert_eq!([left, right], [before, 1. - before], "{step} {edge}");
+                let gap = trace.time_points[index] - trace.time_points[index - 1];
+                assert!(gap < 1.1e-12, "{gap}");
+            }
+        }
+        if count > 0 {
+            assert_eq!(trace.time_points.len(), count);
+        }
+    }
+}
+
+#[test]
+fn measurements_between_the_samples_see_an_ideal_edge() {
+    let deck = "V1 a 0 PULSE(0 1 1u 0 0 1u 10u)\nR1 a 0 1k\n.tran .5u 4u\n\
+        .meas tran before FIND V(a) AT=.9u\n.meas tran inside FIND V(a) AT=1.9u\n\
+        .meas tran width TRIG V(a) VAL=.5 RISE=1 TARG V(a) VAL=.5 FALL=1\n";
+    let mut session = SimulationSession::from_netlist(deck).unwrap();
+    let RunOutput::Measurements { results, .. } = session.run(AnalysisRequest::Infer).unwrap()
+    else {
+        panic!("expected measurements");
+    };
+    assert_eq!(results.len(), 3);
+    for (result, expected) in results.iter().zip([0., 1., 1e-6]) {
+        assert!((result.value - expected).abs() < 1e-11, "{result:?}");
+    }
+}
+
+/// The sample before an edge must not shift the grid after it. A corner of a
+/// marker source in place of the edge gives the same times.
+#[test]
+fn the_grid_after_an_ideal_edge_is_the_one_after_a_corner() {
+    for (edge, count) in [("5n", 1251), ("5.002n", 3126)] {
+        let times = |source: &str| {
+            let deck = format!("V1 a 0 {source}\nR1 a 0 1k\n");
+            let mut analysis = TransientAnalysis::new(10e-9, 8e-12);
+            analysis.timestep_controller.grow_factor = 1.;
+            analysis
+                .run(&parse_netlist(&deck).unwrap())
+                .unwrap()
+                .time_points
+        };
+        let corner = times(&format!("PWL(0 0 {edge} 0 1 0)"));
+        assert_eq!(corner.len(), count, "{edge}");
+        let mut jump = times(&format!("PULSE(0 1u {edge} 0 0 1 2)"));
+        let index = jump.partition_point(|&t| t < 4.9999999e-9);
+        let index = index + usize::from(edge != "5n");
+        jump.remove(index);
+        assert_eq!(jump, corner, "{edge}");
+    }
 }

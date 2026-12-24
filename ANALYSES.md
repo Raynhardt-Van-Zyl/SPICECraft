@@ -1359,9 +1359,9 @@ The solver adds no step to a fixed grid. The estimates also damp fast oscillatio
 source does not drive, but only at corners.
 
 At an [ideal pulse edge](spice-core/tests/integration_transient_jumps.rs),
-the sample at the edge carries the new drive. Circuits with energy storage
-also take a sample just before the edge to limit spurious charging over the
-previous interval. The separation targets one millionth of the smaller of
+the sample at the edge carries the new drive. A sample just before the edge
+keeps the old drive. It limits spurious charging over the previous interval,
+and `.MEAS` finds an edge without a duration there. The separation targets one millionth of the smaller of
 the initial step and the adjacent event intervals, subject to floating-point
 resolution. Integration restarts with backward Euler after the jump.
 
