@@ -467,7 +467,11 @@ pub(super) fn quoted_parts(message: &str) -> Vec<(Option<&str>, &str)> {
         // A quoted expression may have quotes of its own.
         let end = match tail.strip_prefix('\'') {
             Some(inner) => inner.find("''").map(|end| end + 2),
-            None => tail.find('\''),
+            // A name may contain an apostrophe, but no space.
+            None => tail
+                .split(char::is_whitespace)
+                .next()
+                .and_then(|word| word.rfind('\'')),
         };
         let Some(end) = end.or_else(|| tail.find('\'')) else {
             break;

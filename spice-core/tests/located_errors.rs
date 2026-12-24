@@ -1,6 +1,6 @@
 //! Every import error names the source, the line and the wrong field.
 use spice_core::{
-    analysis::TransientStepCounts,
+    analysis::{MonteCarloAnalysis, TransientStepCounts},
     engine::{AnalysisRequest, SimulationSession},
     export::{write_ac_probe_csv, write_transient_csv_with_counts, write_transient_probe_csv},
     parser::IncludeSources,
@@ -469,6 +469,10 @@ const RUN_FAILURES: &[(&str, &str)] = &[
         "'q'",
         "V1 a 0 AC 1\nR1 a b 1\nR2 b 0 1\n>.noise V(q) V1 dec 1 1 10",
     ),
+    (
+        "'q'",
+        "V1 a 0 AC 1\nR1 a b 1\nR2 b 0 1\n>.noise V(b,q) V1 dec 1 1 10",
+    ),
     ("'q'", "V1 a 0 1\nR1 a b 1\nR2 b 0 1\n>.sens V(q)"),
     ("'R1'", "V1 a 0 1\nR1 a b 1\nR2 b 0 1\n>.sens I(R1)"),
     ("'q'", "V1 a 0 1\nR1 a b 1\nR2 b 0 1\n>.pz a 0 q 0 vol pz"),
@@ -499,6 +503,16 @@ const RUN_FAILURES: &[(&str, &str)] = &[
         "distortion reference",
         "V1 a 0 1 DISTOF1 1\nR1 a 0 1\nR2 r2 0 1\n.disto dec 1 1 10\n>.print disto V(r2)",
     ),
+    // Without a .PRINT card the reference is the node 'out'.
+    (
+        "distortion reference",
+        "R1 out 0 1\nV1 a 0 1 DISTOF1 1\nR3 a 0 1\n>.disto dec 1 1 10",
+    ),
+    (
+        "Non-finite transfer result",
+        "V1 a 0 0\nR3 a 0 1\nG1 R1 0 a 0 1.5e296\nG2 0 R2 a 0 1.5e296\nR1 R1 0 1e200\n\
+         R2 R2 0 1e200\n>.tf V(R1,R2) V1",
+    ),
     // The analysis asks for too many steps.
     (
         "sine V1",
@@ -517,12 +531,99 @@ const RUN_FAILURES: &[(&str, &str)] = &[
          >.dc temp -280 0 280",
     ),
     (
-        "out of range",
-        "V1 a 0 1\nD1 a 0 Dx\n.model Dx D(N=1)\n.ic V(a)=0\n>.step temp -272 0 272",
+        "absolute zero",
+        "V1 a 0 1\nD1 a 0 Dx\n.model Dx D(N=1)\n>.temp -300\n.op",
+    ),
+    // The device is at fault, even if it only fails at the temperature.
+    (
+        "resistor 'R1' of 0.0",
+        "V1 a 0 1\n>R1 a b 0\nR2 b 0 1\n.temp 27\n.op",
     ),
     (
-        "out of range",
-        "V1 a 0 1\nD1 a 0 Dx\n.model Dx D(N=1)\n>.dc V1 0 1 1 temp -272 0 272",
+        "resistor 'R1' of 0.0",
+        "V1 a 0 1\n.temp 27\nR2 b 0 1\n>R1 a b 0\n.tran 1u 1m\n.meas tran x max I(R1)",
+    ),
+    (
+        "resistor 'R1' of 0.0",
+        "V1 a 0 AC 1\n>R1 a b {x}\nR2 b 0 1\n.param x=0\n.temp 27\n.ac dec 1 1 10",
+    ),
+    (
+        "resistor 'R1' of 0.0",
+        "V1 a 0 1\n>R1 a b 0\nR2 b 0 1\n.step temp 0 50 50",
+    ),
+    (
+        "resistor 'R1' of 1e-320",
+        "V1 a 0 1\n>R1 a b 1e-320\nR2 b 0 1\n.dc temp 0 50 50\n.meas dc x max V(b)",
+    ),
+    (
+        "resistor 'X1.R1' of 0.0",
+        "V1 a 0 1\nR1 a 0 1\nX1 a s\n.temp 27\n.op\n.subckt s p\n>R1 p 0 0\n.ends",
+    ),
+    (
+        "same sign at 100",
+        "V1 a 0 1\n>R1 a b 1 TC=-.02\nR2 b 0 1\n.temp 100\n.op",
+    ),
+    (
+        "same sign at 100",
+        "V1 a 0 1\n>R1 a b 1 TC=-.02\nR2 b 0 1\n.step temp 0 100 50",
+    ),
+    (
+        "same sign at 100",
+        "V1 a 0 1\n>R1 a b 1 TC=-.02\nR2 b 0 1\n.dc temp 0 100 50",
+    ),
+    (
+        "same sign at",
+        "V1 a 0 1\n>R1 a 0 1 TC=-.02\n.param t=1\n.temp {t}\n.step param t 0 100 50",
+    ),
+    (
+        "for 'D1'",
+        "V1 a 0 1\n>D1 a 0 Dx\n.model Dx D(N=1)\n.temp -272\n.op",
+    ),
+    (
+        "'D1' model out of range at -272",
+        "V1 a 0 1\n>D1 a 0 Dx\n.model Dx D(N=1)\n.ic V(a)=0\n.step temp -272 0 272",
+    ),
+    (
+        "'D1' model out of range at -272",
+        "V1 a 0 1\n>D1 a 0 Dx\n.model Dx D(N=1)\n.dc V1 0 1 1 temp -272 0 272",
+    ),
+    (
+        "'D1' model out of range at -272",
+        "V1 a 0 1\n>D1 a 0 Dx\n.model Dx D(N=1)\n.dc temp -272 0 272 V1 0 1 1",
+    ),
+    // A name can contain an apostrophe, and another device its first part.
+    (
+        "source 'B1'': non-affine",
+        "V1 a 0 1\nB1 b 0 I=V(b)\nR1 b 0 1\n>B1' c 0 I=V(c)*V(c)\nR2 c 0 1",
+    ),
+    (
+        "source 'B1': non-affine",
+        "V1 a 0 1\n>B1 b 0 I=V(b)*V(b)\nR1 b 0 1\nB1' c 0 I=V(c)\nR2 c 0 1",
+    ),
+    (
+        "UIC voltage for 'C1''",
+        "V1 a 0 1\nC1 a 0 1n IC=1\n>C1' a 0 1n IC=3\n.tran 1u 1m uic",
+    ),
+    (
+        "'F1'' references unknown",
+        "V1 a 0 1\nF1 b 0 V1 1\nR1 b 0 1\n>F1' b 0 VX 1\n.op",
+    ),
+    (
+        "'R1'' of 0.0",
+        "V1 a 0 1\nR1 a b 1\n>R1' b 0 0\n.temp 30\n.op",
+    ),
+    (
+        "'H'1' references unknown",
+        "V1 a 0 1\nH b 0 V1 1\nR1 b 0 1\n>H'1 c 0 VX 1\nR2 c 0 1\n.op",
+    ),
+    // One name starts with another one and a dot.
+    (
+        "source 'B1.2': non-affine",
+        "V1 a 0 1\n>B1.2 b 0 V=V(a)*V(a)\nR1 b c 1\nB1 c 0 V=V(a)",
+    ),
+    (
+        "source 'B1.2': non-affine",
+        "V1 a 0 1\nB1 c 0 V=V(a)\n>B1.2 b 0 V=V(a)*V(a)\nR1 b c 1",
     ),
     (
         ".TEMP",
@@ -681,6 +782,27 @@ fn a_reached_step_limit_is_at_the_analysis_card() {
     assert!(
         error.starts_with("bench.cir:5: transient reached the 3 step limit"),
         "{error}"
+    );
+}
+
+/// The study has no card. Its node and options are not in the deck.
+#[test]
+fn a_monte_carlo_study_names_the_device_but_not_for_a_wrong_request() {
+    let failed = |cards: &str, node: &str, runs: usize| {
+        let deck = format!("V1 a 0 1\nR1 a b 1\nR2 b 0 1\n{cards}\n.op\n");
+        let mut session = SimulationSession::from_netlist_strict(&deck, DECK).unwrap();
+        let study = MonteCarloAnalysis::new().with_runs(runs).with_tolerance(0.);
+        let result = session.run_seeded_monte_carlo(&study, node, None, 1);
+        message(result.err().unwrap())
+    };
+    assert_eq!(
+        failed("H1 c 0 VX 1", "b", 2),
+        "bench.cir:4: controlled source 'H1' references unknown branch 'VX'"
+    );
+    assert_eq!(failed("", "R1", 2), "R1");
+    assert_eq!(
+        failed("", "b", 0),
+        "Monte Carlo analysis requires at least one run"
     );
 }
 

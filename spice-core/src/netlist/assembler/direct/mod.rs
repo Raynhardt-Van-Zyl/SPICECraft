@@ -410,8 +410,9 @@ pub(super) fn assemble_typed_document(
     }
 
     if let Some(celsius) = temperature_c {
+        // The parser has checked the temperature itself.
         if let Err(error) = circuit.set_temperature(celsius) {
-            return Some(Err(Fault::from(error).at(|| Some(Place::Temperature))));
+            return Some(Err(Fault::from(error).at(|| Some(Place::QuotedDevice))));
         }
     }
     if let Err((entry, error)) = circuit.replace_initial_voltages(&document.initial_voltages) {

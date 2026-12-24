@@ -66,7 +66,11 @@ impl Origin {
             place,
             model,
         } = fault;
-        let place = place.as_deref();
+        let device = match place.as_deref() {
+            Some(Place::QuotedDevice) => quoted_device(document, &error),
+            _ => None,
+        };
+        let place = device.as_ref().or(place.as_deref());
         if let Some((name, key)) = &model {
             if let Some(card) = self.model_card(document, place, name) {
                 let offset = assignment_offset(card.text, key);
@@ -121,6 +125,7 @@ impl Origin {
                 return found.find(|(_, offset)| offset.is_some());
             }
             Place::Temperature => directive(self.temperature.as_ref()?),
+            Place::QuotedDevice => return None,
             Place::UserOfQuoted => {
                 let index = user_of_quoted(document, &message_of(error))?;
                 self.component(document, index)?
@@ -231,10 +236,6 @@ impl Origin {
                 });
             }
         }
-        // The device is right at other temperatures.
-        if message.contains("°C") && spec.is_some_and(sweeps_temperature) {
-            return Some(Blame::Analysis);
-        }
         // A run only parses the card of its analysis.
         let names = quoted_parts(&message);
         if names.is_empty() || matches!(error, SpicError::Parse(_)) {
@@ -249,10 +250,8 @@ impl Origin {
                 return entry.map(|entry| Blame::Place(Place::InitialVoltage(entry)));
             }
             let start = message.substr_range(name).map_or(0, |range| range.start);
-            let before = message[..start].trim_end_matches(['\'', '(']).trim_end();
-            let role = before.rsplit(char::is_whitespace).next().unwrap_or(before);
-            let roles = ["node", "output", "V"];
-            let is_node = is_node || roles.iter().any(|node| role.eq_ignore_ascii_case(node));
+            let before = message[..start].to_ascii_lowercase();
+            let is_node = is_node || before.ends_with("node '");
             let device = match is_node {
                 true => Device::None,
                 false => device_place(document, name),
@@ -292,21 +291,6 @@ fn is_run_error(error: &SpicError) -> bool {
             | SpicError::Analysis(_)
             | SpicError::NodeNotFound(_)
     )
-}
-
-fn sweeps_temperature(spec: &AnalysisSpec) -> bool {
-    let is_temperature = |target: &str| target.eq_ignore_ascii_case("TEMP");
-    match spec {
-        AnalysisSpec::DcSweep { source, .. } => is_temperature(source),
-        AnalysisSpec::NestedDcSweep { inner, outer } => {
-            is_temperature(&inner.target) || is_temperature(&outer.target)
-        }
-        AnalysisSpec::Step(line) => {
-            let words = NetlistParser::split_line_before_comment(line);
-            words.get(1).is_some_and(|word| is_temperature(word))
-        }
-        _ => false,
-    }
 }
 
 /// Whether the card of an analysis contains this name. A node can have the
@@ -365,6 +349,15 @@ fn user_of_quoted(document: &NetlistDocument, message: &str) -> Option<usize> {
         .components
         .iter()
         .position(|component| contains_field(&component.raw_fields[1..].join(" "), message))
+}
+
+fn quoted_device(document: &NetlistDocument, error: &SpicError) -> Option<Place> {
+    let message = message_of(error);
+    let (_, name) = quoted_parts(&message).into_iter().next()?;
+    match device_place(document, name) {
+        Device::One(place) => Some(place),
+        _ => None,
+    }
 }
 
 /// The cards of the devices with one name.

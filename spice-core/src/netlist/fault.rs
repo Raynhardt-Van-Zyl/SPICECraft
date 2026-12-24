@@ -19,6 +19,8 @@ pub(crate) enum Place {
     /// The last `.PARAM` card that sets this name.
     Parameter(String),
     Temperature,
+    /// The device whose path the message quotes first.
+    QuotedDevice,
     /// The first top-level device that uses a name which the message quotes.
     UserOfQuoted,
 }
