@@ -1,4 +1,8 @@
-//! Run the analyses of a netlist or a seeded DC study and write CSV.
+//! Run the analyses of a netlist or a seeded DC study and write CSV or RAW.
+#[path = "spicecraft/raw_file.rs"]
+mod raw_file;
+
+use raw_file::RawFile;
 use spice_core::{
     analysis::{
         dc::{convergence_failure, voltage_source_loop},
@@ -6,8 +10,9 @@ use spice_core::{
     },
     engine::{AnalysisRequest, DeckAnalysis, SimulationSession},
     export::{
-        write_ac_probe_csv, write_csv, write_seeded_trials_csv, write_transient_csv_with_counts,
-        write_transient_probe_csv, write_transient_probe_csv_with_counts,
+        check_raw_support, write_ac_probe_csv, write_csv, write_raw, write_seeded_trials_csv,
+        write_transient_csv_with_counts, write_transient_probe_csv,
+        write_transient_probe_csv_with_counts,
     },
     netlist::AnalysisSpec,
     parser::IncludeSources,
@@ -26,6 +31,8 @@ const HELP: &str = "\
 Usage: spicecraft [--strict] [--workers N] [--ac-probe EXPR]... <netlist.cir | ->
        spicecraft [--strict] [--workers N] [--tran-min-step SECONDS]
                   [--tran-stats] [--tran-probe EXPR]... <netlist.cir | ->
+       spicecraft [--strict] [--workers N] [--tran-min-step SECONDS]
+                  --raw FILE <netlist.cir | ->
        spicecraft [--strict] [--workers N] --monte-carlo NODE --runs N
                   --tolerance FRACTION --seed U64 [--upper-limit VOLTS] <netlist.cir | ->
        spicecraft --strict --include NAME=FILE [--include NAME=FILE]... [OPTIONS] <netlist.cir | ->
@@ -38,6 +45,14 @@ cards. A line such as '# analysis 2 of 3 (.AC)' precedes each table and an
 empty line separates them. A failed analysis has a message on standard error
 and no complete table. The later ones still run and the exit status is 1.
 If the output cannot be written, the command stops at that table.
+
+Use --raw FILE to write an ASCII RAW file for waveform viewers instead of CSV.
+It has one plot for each analysis, in the order of the cards, with the node
+voltages and the current of every voltage source, inductor and other branch.
+FILE appears or changes only if every analysis succeeds. RAW supports .OP, .DC,
+.STEP, .AC, .TRAN, .NOISE, .TF and .PZ. A deck with .MEAS, .FOUR, .SENS or
+.DISTO fails before anything runs, and so do the probe, --tran-stats and
+Monte Carlo options.
 
 Use --strict to reject unsupported directives, missing models and unsupported
 model parameters with source line numbers. Strict mode stops at .END. It
@@ -105,6 +120,7 @@ struct Request<'a> {
     tran_probes: Vec<&'a str>,
     tran_stats: bool,
     tran_min_step: Option<f64>,
+    raw: Option<&'a OsStr>,
     study: Option<TrialStudy<'a>>,
 }
 
@@ -188,6 +204,7 @@ impl<'a> Request<'a> {
                 b"--workers"
                     | b"--strict"
                     | b"--include"
+                    | b"--raw"
                     | b"--ac-probe"
                     | b"--tran-probe"
                     | b"--tran-stats"
@@ -208,6 +225,7 @@ impl<'a> Request<'a> {
         let mut tran_min_step = None;
         let mut strict = false;
         let mut includes = Vec::new();
+        let mut raw = None;
         let mut workers = None;
         let mut options = options.iter();
         while let Some(option) = options.next() {
@@ -221,6 +239,20 @@ impl<'a> Request<'a> {
                         .filter(|(name, file)| !name.is_empty() && !file.is_empty())
                         .ok_or("spicecraft: --include requires NAME=FILE")?,
                 ),
+                Some("--raw") => {
+                    if raw.is_some() {
+                        return Err("spicecraft: duplicate option --raw".into());
+                    }
+                    let is_file = |file: &&OsString| {
+                        let name = file.as_encoded_bytes();
+                        !name.is_empty() && name != b"-" && !name.starts_with(b"--")
+                    };
+                    let file = options.next().filter(is_file);
+                    raw = Some(
+                        file.ok_or("spicecraft: --raw requires a file name")?
+                            .as_os_str(),
+                    );
+                }
                 Some("--tran-stats") if !tran_stats => tran_stats = true,
                 Some("--tran-min-step") => {
                     if tran_min_step.is_some() {
@@ -293,6 +325,14 @@ impl<'a> Request<'a> {
         if trials.is_some() && (!ac_probes.is_empty() || !tran_probes.is_empty()) {
             return Err("spicecraft: Monte Carlo options cannot be combined with probes".into());
         }
+        if raw.is_some()
+            && (tran_stats || trials.is_some() || !ac_probes.is_empty() || !tran_probes.is_empty())
+        {
+            return Err(
+                "spicecraft: --raw cannot be combined with probes, --tran-stats or Monte Carlo"
+                    .into(),
+            );
+        }
         Ok(Self {
             study: trials.map(TrialOptions::finish).transpose()?,
             input,
@@ -303,6 +343,7 @@ impl<'a> Request<'a> {
             tran_probes,
             tran_stats,
             tran_min_step,
+            raw,
         })
     }
 }
@@ -397,20 +438,14 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
         .map_err(io::Error::other)?;
     if request.study.is_none() {
         let analyses = session.deck_analyses().map_err(io::Error::other)?;
+        if let Some(target) = request.raw {
+            return simulate_raw(&request, target, &analyses, &mut session);
+        }
         if analyses.len() > 1 {
             return simulate_all(&request, &analyses, &mut session, writer);
         }
     }
-    if let Some(minimum) = request.tran_min_step {
-        if !is_plain_transient(session.analyses()) {
-            return Err(io::Error::other(
-                "--tran-min-step requires one .TRAN analysis and no reports or sweeps",
-            ));
-        }
-        session
-            .set_transient_min_step(Some(minimum))
-            .map_err(io::Error::other)?;
-    }
+    set_minimum_step(&request, &mut session)?;
     if let Some(study) = request.study {
         if !matches!(session.analyses(), [] | [AnalysisSpec::OperatingPoint]) {
             return Err(io::Error::other(
@@ -425,6 +460,18 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
     write_analysis(&request, None, &mut session, writer)
 }
 
+/// Apply `--tran-min-step` to a deck with one analysis.
+fn set_minimum_step(request: &Request<'_>, session: &mut SimulationSession) -> io::Result<()> {
+    if request.tran_min_step.is_some() && !is_plain_transient(session.analyses()) {
+        return Err(io::Error::other(
+            "--tran-min-step requires one .TRAN analysis and no reports or sweeps",
+        ));
+    }
+    session
+        .set_transient_min_step(request.tran_min_step)
+        .map_err(io::Error::other)
+}
+
 fn is_plain_transient(cards: &[AnalysisSpec]) -> bool {
     matches!(
         cards,
@@ -434,14 +481,13 @@ fn is_plain_transient(cards: &[AnalysisSpec]) -> bool {
     )
 }
 
-/// Run each analysis of a deck that has several, one table after the other.
-fn simulate_all(
+/// Check the options of a deck that has several analyses. A misplaced one
+/// fails before the first result.
+fn apply_options(
     request: &Request<'_>,
     analyses: &[DeckAnalysis],
     session: &mut SimulationSession,
-    writer: &mut impl Write,
 ) -> io::Result<()> {
-    // A misplaced option fails before the first table.
     for (option, is_set, directive) in [
         ("--ac-probe", !request.ac_probes.is_empty(), ".AC"),
         ("--tran-probe", !request.tran_probes.is_empty(), ".TRAN"),
@@ -458,7 +504,80 @@ fn simulate_all(
     }
     session
         .set_transient_min_step(request.tran_min_step)
+        .map_err(io::Error::other)
+}
+
+/// Run every analysis into one RAW file, or leave no file behind. All of them
+/// run even after a failure, so that one attempt names every problem.
+fn simulate_raw(
+    request: &Request<'_>,
+    target: &OsStr,
+    analyses: &[DeckAnalysis],
+    session: &mut SimulationSession,
+) -> io::Result<()> {
+    let is_only = analyses.len() == 1;
+    for analysis in analyses {
+        check_raw_support(analysis.cards()).map_err(|error| {
+            if is_only {
+                return error;
+            }
+            io::Error::other(format!("{analysis}: {error}"))
+        })?;
+    }
+    if is_only {
+        set_minimum_step(request, session)?;
+    } else {
+        apply_options(request, analyses, session)?;
+    }
+    let includes = request.includes.iter().map(|&(_, file)| OsStr::new(file));
+    let inputs: Vec<_> = includes.chain([request.input]).collect();
+    let mut file = RawFile::create(target, &inputs)?;
+    let deck_title = session.circuit().name.clone();
+    let mut failures = 0;
+    let mut problem = None;
+    let _ = session
+        .visit_analyses(|analysis, session| {
+            let title = if is_only {
+                deck_title.clone()
+            } else {
+                format!("{analysis}: {deck_title}")
+            };
+            if let Err(error) = write_raw(&mut file, session, &title) {
+                let error = explain(session, error);
+                if is_only || file.is_broken() {
+                    problem = Some(error);
+                    return Ok(ControlFlow::Break(()));
+                }
+                failures += 1;
+                print_error(format_args!("{analysis}: {error}"));
+            }
+            Ok(ControlFlow::Continue(()))
+        })
         .map_err(io::Error::other)?;
+    if failures > 0 {
+        if let Some(error) = problem {
+            print_error(error);
+        }
+        return Err(io::Error::other(format!(
+            "{failures} of {} analyses failed, {} is not written",
+            analyses.len(),
+            target.to_string_lossy()
+        )));
+    }
+    match problem {
+        Some(error) => Err(error),
+        None => file.finish(),
+    }
+}
+
+/// Run each analysis of a deck that has several, one table after the other.
+fn simulate_all(
+    request: &Request<'_>,
+    analyses: &[DeckAnalysis],
+    session: &mut SimulationSession,
+    writer: &mut impl Write,
+) -> io::Result<()> {
+    apply_options(request, analyses, session)?;
     let mut failures = 0;
     let mut has_table = false;
     let mut output = Ok(());
