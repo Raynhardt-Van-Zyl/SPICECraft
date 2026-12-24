@@ -1,10 +1,15 @@
-use super::{chrono_lite_date, validate_grid, validate_nested_targets, SweepAxis};
+mod plot;
+mod session;
+pub use session::{check_raw_support, write_raw};
+
+use super::{validate_grid, validate_nested_targets, SweepAxis};
 use crate::analysis::{DCSweepResult, NestedDCSweepResult, StepResult};
 use nalgebra::DVector;
 use num_complex::Complex64;
+use plot::{Column, Plot, RawValue};
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter};
 
 /// Writes a single ngspice ASCII raw plot. Node names may be bare or already
 /// formatted as voltage vectors, for example `out` or `v(out)`.
@@ -15,7 +20,7 @@ pub struct RawFileWriter {
 #[derive(Clone, Copy)]
 struct Scale<'a> {
     name: &'a str,
-    kind: &'a str,
+    kind: &'static str,
     values: &'a [f64],
 }
 
@@ -38,6 +43,96 @@ impl Scale<'_> {
         }
         name
     }
+}
+
+/// Repeat the first axis for each value of the next one. The scale names avoid
+/// the given voltage names.
+fn scale_columns<'a, T: RawValue>(
+    axes: &[Scale<'a>],
+    voltages: &[String],
+) -> io::Result<Vec<Column<'a, T>>> {
+    let mut names = Vec::with_capacity(axes.len());
+    let mut columns = Vec::with_capacity(axes.len());
+    let mut repeat = 1;
+    for scale in axes {
+        let name = scale.vector_name(voltages, &names);
+        if voltages.iter().any(|node| node.eq_ignore_ascii_case(&name)) {
+            return Err(invalid(format!(
+                "raw scale '{name}' duplicates a voltage vector"
+            )));
+        }
+        names.push(name.clone());
+        let values = scale.values;
+        // In a complex plot even the frequency has an imaginary part.
+        columns.push(Column::new(name, scale.kind, move |point| {
+            T::from(values[point / repeat % values.len()])
+        }));
+        repeat *= values.len();
+    }
+    Ok(columns)
+}
+
+fn voltage_columns<'a, T: RawValue>(
+    names: &[String],
+    rows: impl Fn(usize) -> &'a DVector<T> + Copy + 'a,
+    points: usize,
+) -> io::Result<Vec<Column<'a, T>>> {
+    for point in 0..points {
+        let count = rows(point).len();
+        if count != names.len() {
+            return Err(invalid(format!(
+                "expected {} voltages at point {point}, got {count}",
+                names.len(),
+            )));
+        }
+    }
+    let columns = names.iter().enumerate();
+    Ok(columns
+        .map(|(node, name)| Column::new(name, "voltage", move |point| rows(point)[node]))
+        .collect())
+}
+
+/// The scale name and its type for one target of a nested sweep.
+fn nested_scale(target: &str) -> (String, &'static str) {
+    match SweepAxis::dc(target) {
+        SweepAxis::Voltage(name) => (format!("v({name}-sweep)"), "voltage"),
+        SweepAxis::Current(name) => (format!("i({name}-sweep)"), "current"),
+        SweepAxis::Resistance(name) => (format!("{name}-sweep"), "res-sweep"),
+        SweepAxis::Temperature => ("temp-sweep".into(), "temp-sweep"),
+        SweepAxis::Source(name) | SweepAxis::Parameter(name) => (format!("{name}-sweep"), "notype"),
+    }
+}
+
+/// The plot title, the scale name and its type.
+fn sweep_scale(axis: SweepAxis<'_>) -> io::Result<(String, &str, &'static str)> {
+    Ok(match axis {
+        SweepAxis::Temperature => (
+            "DC Temperature Sweep (degC)".into(),
+            "temp-sweep",
+            "temp-sweep",
+        ),
+        SweepAxis::Resistance(target) => {
+            validate_name(target)?;
+            (
+                format!("DC Resistance Sweep ({target})"),
+                "res-sweep",
+                "res-sweep",
+            )
+        }
+        SweepAxis::Parameter(target) => {
+            validate_name(target)?;
+            (format!("DC Parameter Sweep ({target})"), target, "notype")
+        }
+        SweepAxis::Voltage(target) | SweepAxis::Current(target) | SweepAxis::Source(target) => {
+            validate_name(target)?;
+            let (name, kind) = match axis {
+                SweepAxis::Voltage(_) => ("v(v-sweep)", "voltage"),
+                SweepAxis::Current(_) => ("i(i-sweep)", "current"),
+                _ => (target, "notype"),
+            };
+            (format!("DC Source Sweep ({target})"), name, kind)
+        }
+    })
 }
 
 impl RawFileWriter {
@@ -83,20 +178,11 @@ impl RawFileWriter {
         node_names: &[String],
         result: &NestedDCSweepResult,
     ) -> io::Result<()> {
-        let coordinate = |target: &str| match SweepAxis::dc(target) {
-            SweepAxis::Voltage(name) => (format!("v({name}-sweep)"), "voltage"),
-            SweepAxis::Current(name) => (format!("i({name}-sweep)"), "current"),
-            SweepAxis::Resistance(name) => (format!("{name}-sweep"), "res-sweep"),
-            SweepAxis::Temperature => ("temp-sweep".into(), "temp-sweep"),
-            SweepAxis::Source(name) | SweepAxis::Parameter(name) => {
-                (format!("{name}-sweep"), "notype")
-            }
-        };
         validate_nested_targets(&result.inner_name, &result.outer_name)?;
-        validate_target(&result.inner_name)?;
-        validate_target(&result.outer_name)?;
-        let (inner, inner_kind) = coordinate(&result.inner_name);
-        let (outer, outer_kind) = coordinate(&result.outer_name);
+        validate_name(&result.inner_name)?;
+        validate_name(&result.outer_name)?;
+        let (inner, inner_kind) = nested_scale(&result.inner_name);
+        let (outer, outer_kind) = nested_scale(&result.outer_name);
         self.write_plot(
             &format!(
                 "DC Nested Sweep ({}, {})",
@@ -142,34 +228,7 @@ impl RawFileWriter {
         values: &[f64],
         voltages: &[DVector<f64>],
     ) -> io::Result<()> {
-        let (title, name, kind) = match axis {
-            SweepAxis::Temperature => (
-                "DC Temperature Sweep (degC)".into(),
-                "temp-sweep",
-                "temp-sweep",
-            ),
-            SweepAxis::Resistance(target) => {
-                validate_target(target)?;
-                (
-                    format!("DC Resistance Sweep ({target})"),
-                    "res-sweep",
-                    "res-sweep",
-                )
-            }
-            SweepAxis::Parameter(target) => {
-                validate_target(target)?;
-                (format!("DC Parameter Sweep ({target})"), target, "notype")
-            }
-            SweepAxis::Voltage(target) | SweepAxis::Current(target) | SweepAxis::Source(target) => {
-                validate_target(target)?;
-                let (name, kind) = match axis {
-                    SweepAxis::Voltage(_) => ("v(v-sweep)", "voltage"),
-                    SweepAxis::Current(_) => ("i(i-sweep)", "current"),
-                    _ => (target, "notype"),
-                };
-                (format!("DC Source Sweep ({target})"), name, kind)
-            }
-        };
+        let (title, name, kind) = sweep_scale(axis)?;
         self.write_plot(
             &title,
             "DC transfer characteristic",
@@ -231,68 +290,26 @@ impl RawFileWriter {
         }
         let names = voltage_names(node_names)?;
         validate_grid(axes.iter().map(|axis| axis.values), voltages.len())?;
-        let mut axis_names = Vec::with_capacity(axes.len());
-        for scale in axes {
-            let name = scale.vector_name(&names, &axis_names);
-            if names.iter().any(|node| node.eq_ignore_ascii_case(&name)) {
-                return Err(invalid(format!(
-                    "raw scale '{name}' duplicates a voltage vector"
-                )));
-            }
-            axis_names.push(name);
-        }
-        for (point, row) in voltages.iter().enumerate() {
-            if row.len() != names.len() {
-                return Err(invalid(format!(
-                    "expected {} voltages at point {point}, got {}",
-                    names.len(),
-                    row.len()
-                )));
-            }
-            if let Some(column) = row.iter().position(|value| !value.finite()) {
-                return Err(invalid(format!(
-                    "non-finite {} at point {point}",
-                    names[column]
-                )));
-            }
-        }
-
-        let mut writer = BufWriter::new(File::create(&self.filename)?);
-        let offset = axes.len();
-        writeln!(writer, "Title: {title} Results")?;
-        writeln!(writer, "Date: {}", chrono_lite_date())?;
-        writeln!(writer, "Plotname: {plot}")?;
-        writeln!(writer, "Flags: {}", T::FLAGS)?;
-        writeln!(writer, "No. Variables: {}", names.len() + offset)?;
-        writeln!(writer, "No. Points: {}", voltages.len())?;
-        writeln!(writer, "Variables:")?;
-        for (column, scale) in axes.iter().enumerate() {
-            writeln!(writer, "\t{column} {} {}", axis_names[column], scale.kind)?;
-        }
-        for (column, name) in names.iter().enumerate() {
-            writeln!(writer, "\t{} {name} voltage", column + offset)?;
-        }
-        writeln!(writer, "Values:")?;
-        for (point, row) in voltages.iter().enumerate() {
-            write!(writer, " {point}")?;
-            let mut index = point;
-            for Scale { values, .. } in axes {
-                // In a complex plot even the frequency has an imaginary part.
-                T::from(values[index % values.len()]).write_to(&mut writer)?;
-                index /= values.len();
-            }
-            for &value in row {
-                value.write_to(&mut writer)?;
-            }
-            writeln!(writer)?;
-        }
-        writer.flush()
+        let mut columns = scale_columns(axes, &names)?;
+        columns.extend(voltage_columns(
+            &names,
+            |point| &voltages[point],
+            voltages.len(),
+        )?);
+        let plot = Plot {
+            title: &format!("{title} Results"),
+            name: plot,
+            points: voltages.len(),
+            columns,
+        };
+        plot.validate_values()?;
+        plot.write(&mut BufWriter::new(File::create(&self.filename)?), ' ')
     }
 }
 
-fn validate_target(name: &str) -> io::Result<()> {
+fn validate_name(name: &str) -> io::Result<()> {
     if name.is_empty() || name.contains(|c: char| c.is_control() || c.is_whitespace()) {
-        return Err(invalid("raw sweep target must be a nonempty token"));
+        return Err(invalid("raw names must be nonempty tokens"));
     }
     Ok(())
 }
@@ -311,44 +328,11 @@ fn voltage_names(names: &[String]) -> io::Result<Vec<String>> {
                 .or_else(|| name.strip_prefix("V("))
                 .and_then(|s| s.strip_suffix(')'))
                 .unwrap_or(name);
-            if node.is_empty() || node.contains(|c: char| c.is_control() || c.is_whitespace()) {
-                return Err(invalid("raw node names must be nonempty tokens"));
-            }
+            validate_name(node)?;
             if !seen.insert(node.to_ascii_lowercase()) {
                 return Err(invalid(format!("duplicate raw voltage name '{name}'")));
             }
             Ok(format!("v({node})"))
         })
         .collect()
-}
-
-// Seventeen significant decimal digits round-trip every finite binary64 value.
-trait RawValue: nalgebra::Scalar + Copy + From<f64> {
-    const FLAGS: &'static str;
-    fn finite(self) -> bool;
-    fn write_to(self, writer: &mut impl Write) -> io::Result<()>;
-}
-
-impl RawValue for f64 {
-    const FLAGS: &'static str = "real";
-
-    fn finite(self) -> bool {
-        self.is_finite()
-    }
-
-    fn write_to(self, writer: &mut impl Write) -> io::Result<()> {
-        writeln!(writer, "\t{self:.16e}")
-    }
-}
-
-impl RawValue for Complex64 {
-    const FLAGS: &'static str = "complex";
-
-    fn finite(self) -> bool {
-        self.is_finite()
-    }
-
-    fn write_to(self, writer: &mut impl Write) -> io::Result<()> {
-        writeln!(writer, "\t{:.16e},{:.16e}", self.re, self.im)
-    }
 }
