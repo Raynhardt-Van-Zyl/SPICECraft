@@ -1618,7 +1618,8 @@ step limit, or an error comes within its limit, the check fails until the note i
 For deck P the voltage must also swing as often as the reference and reach half of its largest
 value. This finds missing cycles and strong damping. The design has no limit for weak damping or for
 an amplitude that grows. The check of deck B also has a limit for the period, 0.4 µs. Today the
-period is 17 µs too long, and a second `KNOWN` note records this.
+period is 17 µs too long, and a second `KNOWN` note records this. Until the note goes, lost
+cycles or damping at the end of deck B can pass.
 
 | Deck | Largest error | Today | Most steps | Today |
 |---|---|---|---|---|
