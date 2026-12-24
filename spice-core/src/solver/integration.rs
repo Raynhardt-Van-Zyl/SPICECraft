@@ -290,6 +290,17 @@ impl BreakpointTable {
         self.times.get(next).copied()
     }
 
+    /// Move all breakpoints between two times to the later one.
+    pub(crate) fn delay(&mut self, after: f64, to: f64) {
+        let first = self.times.partition_point(|&t| t <= after);
+        let end = self.times.partition_point(|&t| t < to);
+        if first < end {
+            self.times[first] = to;
+            let next = self.times.partition_point(|&t| t <= to);
+            self.times.drain(first + 1..next);
+        }
+    }
+
     pub fn is_breakpoint_time(&self, t: f64, tolerance: f64) -> bool {
         self.times.iter().any(|&bt| (bt - t).abs() < tolerance)
     }
@@ -493,6 +504,26 @@ mod tests {
     use super::*;
 
     const JUNCTION: CapacitorKey = CapacitorKey::Diode(0);
+
+    #[test]
+    fn delayed_breakpoints_join_at_the_later_time() {
+        for (to, expected) in [
+            (2.0, vec![1.0, 2.0, 3.0, 4.0]),
+            (2.5, vec![1.0, 2.5, 3.0, 4.0]),
+            (3.0, vec![1.0, 3.0, 4.0]),
+            (3.5, vec![1.0, 3.5, 4.0]),
+            (9.0, vec![1.0, 9.0]),
+        ] {
+            let mut table = BreakpointTable::new();
+            table.add_breakpoints(&[1.0, 2.0, 3.0, 4.0]);
+            table.delay(1.0, to);
+            assert_eq!(table.times, expected);
+        }
+        let mut late = BreakpointTable::new();
+        late.add_breakpoint(5.0);
+        late.delay(1.0, 2.0);
+        assert_eq!(late.times, [5.0]);
+    }
 
     /// A trapezoidal history after unit steps with these charges.
     fn history(samples: &[(f64, bool)]) -> IntegrationHistory {

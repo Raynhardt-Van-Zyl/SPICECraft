@@ -30,8 +30,10 @@ results correct errors of the time steps and of operating points. No option rest
 
 ### Corrected faults
 
+- A transient run with a saturated bipolar transistor behind resistors of about 1 Ω no longer stops with `transient solve failed` when a threshold switch changes anywhere in the circuit, where edges of two sources meet, where another edge is within about 0.1 ns of an edge without a duration, or if the saved time starts or ends at an edge. ([#221](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/221))
 - The transient run of a rectifier bridge whose winding has no path to ground no longer stops while the bridge blocks. ([#204](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/204))
 - A transient run that can only find its start through leakage currents no longer stops there with "Convergence failed", for example with a cascode of blocking transistors. A few such circuits still stop. ([#210](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/210))
+- The operating point of a long chain of bipolar inverters no longer stops, for example with "DC solution residual is too large" or "Singular matrix". Of 1,596 chains with 2 to 60 stages and resistors at each terminal, 415 stopped, now none. A ring of such stages can still stop. ([#223](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/223))
 
 ### New features
 
@@ -138,6 +140,7 @@ The run stops with an error, although the circuit is valid
 
 - The transient run of a rectifier bridge whose winding has no path to ground can stop with `Convergence failed after 200 iterations` while the bridge blocks. `version/v0.0.3` corrects this. For a 325 V bridge, 10 MΩ from the winding to ground also helped. ([#204](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/204))
 - A `UIC` run can stop with `transient solve failed` if a source of more than about 3 V drives a diode or a base through a capacitor without series resistance. Add [10 Ω in series](ANALYSES.md#initial-conditions). ([#135](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/135), [#163](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/163))
+- A transient run with a bipolar transistor and resistors of about 1 Ω at its terminals can stop with `transient solve failed`. This happens when a threshold switch changes, even one without a connection to the transistor (29 of 40 random circuits), where edges of two sources meet (14 of 40), and where a source edge without a duration has another source edge within about 0.1 ns (all of 40 with 1 ps between them). `version/v0.0.3` corrects this. In these circuits, edges of 100 ps or longer that are at least 1 ps apart did not stop the run. Beside a switch it was rare without `TR` in the model, but the transistor then switches off too fast. ([#221](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/221))
 - A transient run stops after 100,000 steps. `version/v0.0.3` adds an option for a higher limit. ([#149](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/149), [#199](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/199))
 
 In the default mode only, with a warning. Strict mode refuses these decks.
