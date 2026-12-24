@@ -80,6 +80,15 @@ fn strict_import_asks_for_the_points_in_order_of_time() {
 }
 
 #[test]
+fn a_time_without_a_value_does_not_hide_later_ones() {
+    // Nothing calls the definition, so `nope` never gets a value.
+    let deck = "* t\nR1 a 0 1k\n.subckt c p\nV1 p 0 PWL(2u 0 {nope} 1 1u 1)\n.ends\n.op\n";
+    let error = SimulationSession::from_netlist_strict(deck, "t").err();
+    let error = error.unwrap().to_string();
+    assert!(error.contains("'1u' is before '2u'"), "{error}");
+}
+
+#[test]
 fn each_card_of_a_nested_instance_is_named_once() {
     let deck = "* t\nX1 a c\nX2 a c\n.subckt c p\nXin p d t=1u\n.ends\n.subckt d p t=3u\n\
          V1 p x PWL(0 0 2u 1 {t} 2)\nV2 x 0 PWL(0 0 2u 1 {t} 2)\n.ends\nR1 a 0 1k\n.tran 1u 5u\n";
