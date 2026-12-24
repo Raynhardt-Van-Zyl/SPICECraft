@@ -9,5 +9,5 @@ D1 a 0 D
 * PROBE V(a)
 * CHECK steps 2000
 * CHECK error 0.3e-3
-* KNOWN error 1.5e-3 2.5e-3 #155
+* KNOWN error 1.8e-3 2.1e-3 #155
 * FINE .tran 10u 5m 0 0.2u uic

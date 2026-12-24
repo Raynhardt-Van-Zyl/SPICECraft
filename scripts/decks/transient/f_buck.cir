@@ -13,5 +13,5 @@ R1 out 0 10
 * PROBE V(out)
 * CHECK steps 50000
 * CHECK error 20e-3
-* STOPS error 20e-3 #155
+* STOPS error 20e-3 after 4e-4 #155
 * FINE .tran 100n 1.5m 0 5n

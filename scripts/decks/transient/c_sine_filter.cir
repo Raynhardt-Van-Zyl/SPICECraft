@@ -7,5 +7,5 @@ C1 b 0 100n
 * PROBE V(b)
 * CHECK steps 1500
 * CHECK error 10e-3
-* STOPS error 10e-3 #155
+* STOPS error 10e-3 after 1e-5 #155
 * FINE .tran 10u 10m 0 1u

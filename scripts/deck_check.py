@@ -29,9 +29,10 @@ A deck in `decks/transient` names one voltage and has one limit for each of its 
                                 time between two upward crossings of 0 V. With `period`, the
                                 table must also have as many cycles as the reference
     * KNOWN error 0.03 0.05 #1  the present value, which is beyond the limit, and its issue
-    * STOPS error 10e-3 #1      the run reaches its step limit today. Until then the voltage
-                                stays within this distance of the reference. `STOPS mean`
-                                compares the mean voltage of this part
+    * STOPS error 10e-3 after 9e-6 #1
+                                the run reaches its step limit today, but not before 9 us.
+                                Until then the voltage stays within this distance of the
+                                reference. `STOPS mean` compares the mean voltage of this part
     * FINE .tran 10u 2m 0 1u    with this card, ngspice must keep a tenth of each limit
 
 When such a deck meets its limit, its KNOWN or STOPS note is a fault and must go.
@@ -164,7 +165,8 @@ def trace_notes(deck):
         if name in known or not limits[name][0] < float(least) < float(most):
             raise ValueError(f"wrong note KNOWN {text}")
         known[name] = float(least), float(most), issue
-    stops = [re.fullmatch(r"(error|mean) (\S+) (#\d+)", text).groups() for text in texts["STOPS"]]
+    stops = [re.fullmatch(r"(error|mean) (\S+) after (\S+) (#\d+)", text).groups()
+             for text in texts["STOPS"]]
     if "steps" not in limits or len(limits) < 2:
         raise ValueError("needs CHECK steps and one more CHECK")
     if len(texts["PROBE"]) != 1 or len(texts["FINE"]) != 1 or len(stops) > 1 or stops and known:
@@ -172,7 +174,7 @@ def trace_notes(deck):
     fine = texts["FINE"][0]
     stop, unit = re.fullmatch(r"\.tran \S+ ([\d.]+)([mun]?) 0 .+", fine).groups()
     end = float(stop) * {"": 1, "m": 1e-3, "u": 1e-6, "n": 1e-9}[unit]
-    stops = [(name, float(limit), issue) for name, limit, issue in stops]
+    stops = [(name, float(limit), float(least), issue) for name, limit, least, issue in stops]
     return texts["PROBE"][0], limits, known, stops, (fine, end)
 
 
@@ -310,7 +312,9 @@ def compare_trace(path, binary, program=None):
             raise RuntimeError(f"the table ends at {times[-1]} s, not at {end} s")
         if stops and not program:
             # The limits of the deck are for the whole run. Compare the part that exists.
-            key, limit, issue = stops[0]
+            key, limit, least, issue = stops[0]
+            if end < least:
+                raise RuntimeError(f"the run stops at {end} s, before {least} s")
             part = [time for time in points if time < end] + [end]
             goal = mean_value(part, [reference(time) for time in part]) if key == "mean" else 0.0
             limits, known = {key: (limit, goal)}, {key: (0.0, limit, issue)}

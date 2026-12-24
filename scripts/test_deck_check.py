@@ -104,7 +104,8 @@ def stopped(steps, time):
 class CompareTrace(unittest.TestCase):
     """The reference is 1 V for 4 s."""
 
-    def compare(self, notes=NOTES, samples=((0, 1), (4, 1)), program=None, error=None, code=1):
+    def compare(self, notes=NOTES, samples=((0, 1), (4, 1)), program=None, error=None, code=1,
+                voltage=lambda time: 1.0):
         def fake_ngspice(program, circuit, commands, folder):
             self.cards = circuit.splitlines()
             Path(folder, "trace.dat").write_text(
@@ -113,7 +114,7 @@ class CompareTrace(unittest.TestCase):
 
         output = "time,V(a)\n" + "".join(f"{time},{value}\n" for time, value in samples)
         result = (code, output, error) if error else (0, output, "")
-        reference = {"deck": lambda: (lambda time: 1.0, [0, 1, 2, 3, 4])}
+        reference = {"deck": lambda: (voltage, [0, 1, 2, 3, 4])}
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.object(deck_check, "REFERENCES", reference), \
                 mock.patch.object(deck_check, "ngspice", side_effect=fake_ngspice), \
@@ -139,6 +140,10 @@ class CompareTrace(unittest.TestCase):
         values = deck_check.trace_values([0, 4], [0, 0], {"error": (1, 0)},
                                          lambda time: time * (4 - time), [0, 1, 2, 3, 4])
         self.assertEqual(values, {"error": 4})
+        # The last sample counts too.
+        values = deck_check.trace_values([0, 4], [0, 1], {"error": (1, 0)},
+                                         lambda time: 0, [0, 1, 2, 3, 4])
+        self.assertEqual(values, {"error": 1})
         # A table that ends early has no value after its end.
         values = deck_check.trace_values([0, 2], [0, 2], {"error": (1, 0)},
                                          lambda time: time, [0, 1, 2, 3, 4])
@@ -194,6 +199,7 @@ class CompareTrace(unittest.TestCase):
         # A small error of the period can move one crossing over the end.
         self.assertLess(period(lambda time: wave(time * 1.04)), 0.05)
         for voltage in (lambda time: wave(time) if time < 3 else 0,
+                        lambda time: wave(time) if time < 18 else 0,
                         lambda time: wave(time) if time > 3 else 1,
                         lambda time: wave(time) * math.exp(-time / 2),
                         lambda time: wave(time) * 0.4,
@@ -216,15 +222,18 @@ class CompareTrace(unittest.TestCase):
             self.assert_fault("allowed 0.2 to 0.4", note, [(0, value), (4, 1)])
 
     def test_a_known_stop_must_stay(self):
-        note = NOTES + "* STOPS error 0.2 #155\n"
+        note = NOTES + "* STOPS error 0.2 after 1 #155\n"
         part = [(0, 1), (0.5, 1.15), (1, 1), (1.5, 1), (2, 1)]
         lines, faults = self.compare(note, part, error=stopped(4, 2))
         self.assertEqual((len(lines), faults), (1, []))
         self.assert_fault("Remove its STOPS note", note)
         self.assert_fault("limit of 4 steps", samples=part, error=stopped(4, 2))
+        # A run that stays near its start is another fault.
+        early = [(time / 4, value) for time, value in part]
+        self.assert_fault("stops at 0.5 s, before 1.0 s", note, early, error=stopped(4, 0.5))
 
     def test_only_the_step_limit_of_the_deck_is_a_known_stop(self):
-        note = NOTES + "* STOPS error 0.2 #155\n"
+        note = NOTES + "* STOPS error 0.2 after 1 #155\n"
         part = [(0, 1), (0.5, 1), (1, 1), (1.5, 1), (2, 1)]
         for error in ("a panic", stopped(40, 2), stopped(14, 2),
                       "transient step limit 1e-12 s cannot advance time at t=2 s",
@@ -234,7 +243,7 @@ class CompareTrace(unittest.TestCase):
             self.assert_fault("SPICECraft: exit", note, part, error=stopped(4, 2), code=code)
 
     def test_the_part_before_a_known_stop_is_compared(self):
-        note = NOTES + "* STOPS error 0.2 #155\n"
+        note = NOTES + "* STOPS error 0.2 after 1 #155\n"
         for text, samples in (
                 ("error: 0.3 of 0.2", [(0, 1), (0.5, 1), (1, 1.3), (1.5, 1), (2, 1)]),
                 ("error: 2 of 0.2", [(0, -1), (0.5, -1), (1, -1), (1.5, -1), (2, -1)]),
@@ -245,10 +254,16 @@ class CompareTrace(unittest.TestCase):
                 ("ends at 1.9", [(0, 1), (0.5, 1), (1, 1), (1.5, 1), (1.9, 1)])):
             self.assert_fault(text, note, samples, error=stopped(4, 2))
         # The mean of the reference belongs to the same part of the run.
-        note = NOTES.replace("error 0.1", "mean 0.1 of 7") + "* STOPS mean 0.2 #155\n"
+        note = NOTES.replace("error 0.1", "mean 0.1 of 7") + "* STOPS mean 0.2 after 1 #155\n"
         for value, wrong in ((1.1, 0), (0.9, 0), (1.3, 1), (0, 1)):
             samples = [(i / 2, value) for i in range(5)]
             self.assertEqual(len(self.faults(note, samples, error=stopped(4, 2))), wrong, value)
+        ramp = [(i / 2, i / 2) for i in range(5)]
+        self.assertEqual(self.faults(note, ramp, error=stopped(4, 2), voltage=float), [])
+        # A limit that begins after the stop does not hide an error before it.
+        note = NOTES.replace("error 0.1", "error 0.1 from 3") + "* STOPS error 0.2 after 1 #155\n"
+        samples = [(0, 1), (0.5, 1), (1, 1.3), (1.5, 1), (2, 1)]
+        self.assert_fault("error: 0.3 of 0.2", note, samples, error=stopped(4, 2))
 
     def test_a_run_needs_all_its_samples(self):
         for text, samples in (
@@ -272,7 +287,7 @@ class CompareTrace(unittest.TestCase):
             self.assertEqual(len(self.faults(samples=samples, program="ngspice")), 1, samples)
 
     def test_a_known_stop_does_not_excuse_ngspice(self):
-        note = NOTES + "* STOPS error 0.2 #155\n"
+        note = NOTES + "* STOPS error 0.2 after 1 #155\n"
         self.assertEqual(self.faults(note, [(0, 1), (3, 1)], program="ngspice"), [])
         for samples in ([(0, 1.05), (3, 1)], [(0, 1), (2, 1)], []):
             self.assertEqual(len(self.faults(note, samples, program="ngspice",
@@ -290,9 +305,9 @@ class CompareTrace(unittest.TestCase):
                       NOTES + "* KNOWN error 0.1 0.2 #1\n", NOTES + "* KNOWN error 0.3 0.2 #1\n",
                       NOTES + "* KNOWN error 0.2 0.3 #1\n* KNOWN error 0.2 0.4 #1\n",
                       NOTES + "* KNOWN mean 0.2 0.3 #1\n", NOTES + "* STOPS step limit #1\n",
-                      NOTES + "* STOPS error 0.2\n", NOTES + "* STOPS error x #1\n",
-                      NOTES + "* STOPS error 0.2 #1\n* STOPS error 0.2 #1\n",
-                      NOTES + "* STOPS error 0.2 #1\n* KNOWN error 0.2 0.3 #1\n"):
+                      NOTES + "* STOPS error 0.2 after 1\n", NOTES + "* STOPS error 0.2 #1\n", NOTES + "* STOPS error x after 1 #1\n",
+                      NOTES + "* STOPS error 0.2 after 1 #1\n* STOPS error 0.2 after 1 #1\n",
+                      NOTES + "* STOPS error 0.2 after 1 #1\n* KNOWN error 0.2 0.3 #1\n"):
             self.assertIn("a wrong note", "".join(self.faults(notes)), notes)
 
     def test_each_deck_has_a_reference(self):

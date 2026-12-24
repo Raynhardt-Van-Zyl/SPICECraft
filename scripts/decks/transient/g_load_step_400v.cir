@@ -11,6 +11,6 @@ I1 out 0 PULSE(0 1m 5m 1n 1n 1 2)
 * PROBE V(out)
 * CHECK steps 2500
 * CHECK error 0.2e-3 from 5e-3
-* STOPS error 10e-3 #155
+* STOPS error 10e-3 after 4e-5 #155
 * Without the step limit, the error is 32 mV today (#155).
 * FINE .tran 10u 7m 0 0.1u

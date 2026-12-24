@@ -871,14 +871,15 @@ No deck meets all its limits today: 7 have too large an error and 14 need too ma
 second deck G and deck H have both faults. The values below come from runs without a step limit.
 
 In the check, a run stops at the step limit of its deck. Such a deck has a `STOPS` note. The
-check then compares only the part before the stop, for deck C the first 15 µs of 10 ms. It does
-not check the limits for the whole run. A deck that ends with too large an error has a `KNOWN`
+check then compares only the part before the stop, for deck C the first 15 µs of 10 ms, and the
+run must reach a least time. It does not check the limits for the whole run. A deck that ends with too large an error has a `KNOWN`
 note with the present range. All notes name
 [#155](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/155). When a run ends within its
 step limit, or an error comes within its limit, the check fails until the note is removed.
 
 For deck P the voltage must also swing as often as the reference and reach half of its largest
-value. This finds missing cycles and strong damping. The design has no limit for weak damping.
+value. This finds missing cycles and strong damping. The design has no limit for weak damping or for
+an amplitude that grows.
 
 | Deck | Largest error | Today | Most steps | Today |
 |---|---|---|---|---|

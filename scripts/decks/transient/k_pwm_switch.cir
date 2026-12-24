@@ -10,5 +10,5 @@ S1 o 0 s t SX
 * PROBE V(o)
 * CHECK steps 5000
 * CHECK mean 10e-3 of 2.502
-* STOPS mean 10e-3 #155
+* STOPS mean 10e-3 after 1.5e-4 #155
 * FINE .tran 5u 2m 0 10n

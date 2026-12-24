@@ -7,5 +7,5 @@ R1 a 0 100k
 * PROBE V(a)
 * CHECK steps 10000
 * CHECK period 0.19869e-6 of 198.69e-6
-* STOPS error 1e-3 #155
+* STOPS error 1e-3 after 6e-4 #155
 * FINE .tran 10u 20m 0 0.2u uic
