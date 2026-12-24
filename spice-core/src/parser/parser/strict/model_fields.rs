@@ -41,7 +41,7 @@ fn check_combinations(kind: &str, parameters: &HashMap<String, f64>) -> Result<(
 }
 
 /// Neither resistance of a real switch is zero or negative, and it conducts
-/// better when it is on. ngspice 44.2 solves other values without a warning.
+/// better when it is on. ngspice 44.2 does not check these values.
 fn check_switch_resistances(kind: &str, parameters: &HashMap<String, f64>) -> Result<(), Problem> {
     let read = |key: &str| {
         let mut fields = parameters.iter();
