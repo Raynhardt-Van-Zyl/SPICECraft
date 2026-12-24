@@ -303,7 +303,7 @@ macromodel and a power MOSFET macromodel [agree with ngspice](NGSPICE.md#dc-reco
 few or no edits.
 
 **On `main`.** The dialect matrix, supplied include files, hysteretic switches, linear
-`POLY` sources and several analyses in one deck.
+`POLY` sources, several analyses in one deck and RAW files from the command line.
 
 **Work.**
 
@@ -312,7 +312,6 @@ few or no edits.
 - `.OPTIONS`, `.NODESET`, `.FUNC`, `.GLOBAL` and signal selection.
 - `.LIB` sections and conditional cards from supplied texts, with limits on size and
   depth.
-- RAW output from the command line.
 - Decide if strict import becomes the default.
 
 `.CONTROL` blocks stay refused with a clear message.

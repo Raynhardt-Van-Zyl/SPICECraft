@@ -2,7 +2,7 @@
 
 If a deck gives another result in ngspice, look at the [known differences](#known-differences).
 
-The 152 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,449 scalar
+The 155 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,486 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -31,7 +31,8 @@ with feedback can have several biases. If the two programs find different ones, 
 keep the bias of SPICECraft when it starts there.
 
 The reference tests send fixed decks on standard input with `ngspice -n -b` and read named
-scalars in the C locale. They use no intermediate files or network services.
+scalars in the C locale. They use no network services. Only the tests of
+[RAW files](#raw-files) write intermediate files, in Cargo's folder for test files.
 The reference run used ngspice 44.2 on Linux. Other versions may differ in their
 control commands or output conventions.
 
@@ -45,6 +46,8 @@ control commands or output conventions.
 | Loaded ladder `.SENS V(a,b)` and `.SENS I(Vsense)`, 90 bias and sensitivity comparisons | 2 ppm relative |
 | Diode voltage and branch current sensitivity against centered ngspice DC sweeps | 10 ppm relative on bias and sensitivities |
 | Diode clamp deck with `.DC TEMP`, `.OP`, `.TRAN`, `.TF` and `.AC`, nine values from one run | 2 µV absolute on DC voltages, 20 µV on the final transient voltage, 10 ppm relative on gain, input resistance and AC components |
+| RAW file with `.OP`, `.AC`, `.DC` and `.TRAN` plots, 17 values that ngspice loads against the CSV output | None, except 1e−14 relative on magnitude and phase |
+| Branch currents of V, L and E elements in a RAW file against an ngspice run of the same deck, 20 values | Larger of 10 pA and 1e−8 relative for DC and AC, 50 nA for the final transient current |
 | 0 to 1 V source sweep with 0.3 V steps | Larger of 1 pV and 1e−8 relative |
 | Divider `.DC R1` sweeps in both directions | Exact resistance grid and 1e−8 relative on voltage |
 | Divider with resistor temperature coefficients, 21 operating points and 24 nested sweep points | Exact inner grids and 1e−8 relative on voltage |
@@ -1133,6 +1136,19 @@ Ten DC voltages must agree within 2 µV in both import modes. ngspice 44.2 does 
 the model after parentheses on D, Q and M cards, so the D and M cards use only commas.
 It also connects `X1 (a,b c) cell` differently when a definition writes its ports as
 `(a,b,c)`. SPICECraft connects them in order.
+
+## RAW files
+
+The [RAW tests](spice-core/tests/ngspice_reference/raw_files.rs) write files with
+`spicecraft --raw` and read them with the `load` command of ngspice. The loaded values must
+equal the CSV output to the last bit. One test checks the title with a letter outside
+ASCII, the number of samples and the type of the variables of eight plots in one file. Another one
+lets ngspice simulate the deck as well and compares the signs and values of the branch
+currents. Two differences remain:
+
+- ngspice writes the type `voltage` for the impedances of `.TF` and for the roots of
+  `.PZ`. SPICECraft writes `impedance`, `pole` and `zero`, which ngspice knows.
+- ngspice writes only the first axis of a nested `.DC`. SPICECraft writes both.
 
 ## DC recovery
 
