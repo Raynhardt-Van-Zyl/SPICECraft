@@ -94,6 +94,7 @@ In both modes, without a message
 - A switch can miss a control pulse that is shorter than a time step. Of ten pulses, five had an effect. Set `TMAX`. ([#157](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/157))
 - Couplings of three or more coils that are impossible together are accepted. With 0.9, 0.9 and −0.9, a voltage reached −5.7e28 V. ([#160](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/160))
 - A current source without a path to ground gives a voltage such as 1e9 V. ([#159](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/159))
+- An operating point can be volts wrong if a MOSFET with a large gain (`KP`·W/L from about 5 A/V²) rests at its threshold and only leakage currents flow there. A `.DC` sweep and analyses such as `.AC` that start from this bias are also wrong. A node has 1.953 V instead of 0.781 V with 3.2 V across a diode, a bipolar transistor and a `PMOS(VTO=-1 KP=100)` with W = L. `version/v0.0.3` corrects most cases. A resistor of 1 GΩ from this node to ground also helped, and gives 0.626 V there. ([#213](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/213))
 - The middle node of two blocking diodes in series, and a junction at the start of a `UIC` run, have [other voltages than in ngspice](NGSPICE.md#device-models). ([#163](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/163))
 
 The run stops with an error, although the circuit is valid
