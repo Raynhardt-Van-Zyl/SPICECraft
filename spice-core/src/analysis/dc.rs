@@ -592,11 +592,8 @@ impl DCAnalysis {
         }
 
         // Trials that settle come first, so this only replaces a failure.
-        solved.ok_or_else(|| {
-            let fault = points.and_then(|points| points.last_fault());
-            fault.unwrap_or(SpicError::ConvergenceFailed {
-                iterations: self.newton.max_iterations,
-            })
+        solved.ok_or(SpicError::ConvergenceFailed {
+            iterations: self.newton.max_iterations,
         })
     }
 
@@ -1191,6 +1188,39 @@ mod tests {
         assert!((run(Accept::Solved, once).unwrap().0[0] - 1.0).abs() < 2e-5);
         assert!(run(Accept::Settled, once).is_err());
         assert!(run(Accept::Solved, |_| 1e-3).is_err());
+    }
+
+    #[test]
+    fn a_source_without_a_value_waits_for_the_other_ones() {
+        // Without a recovery, which would hide a run that gives up too early.
+        let run = |deck: &str| {
+            let circuit = parse_netlist(deck).unwrap();
+            let start = ElementState::default();
+            let result = DCAnalysis::new()
+                .solve_bias(&circuit, start, |state, _| STAMP(state, &circuit))
+                .map(|(nodes, _)| nodes);
+            result.map(|nodes| (circuit.get_node_index("d").unwrap(), nodes))
+        };
+        // The exponent of B1 grows in many trials before any current flows.
+        let (d, nodes) = run(
+            "V1 a 0 5\nR1 a d 10\nB1 d 0 I={1e-40*(exp(V(d)/0.025)-1)}\n\
+             B2 o 0 V={sqrt(2.5-V(d))}\nR2 o 0 1\n",
+        )
+        .unwrap();
+        let v = nodes[d - 1];
+        let current = 1e-40 * (v / 0.025).exp_m1() + 1e-12 * v;
+        assert!((current * 10.0 / (5.0 - v) - 1.0).abs() < 1e-4);
+
+        // Newton steps towards the root of B1, which is almost double, only
+        // halve the distance. (V(d) - 2)² = 1e-6 - 1e-9 V(d)
+        let (d, nodes) = run("I1 0 d 1n\nB1 d 0 I={1m*(V(d)-2)^2}\n\
+             B2 o 0 V={ln(V(d)-1.99)}\nR2 o 0 1\n")
+        .unwrap();
+        assert!((nodes[d - 1] - (2.0 - 0.998e-6_f64.sqrt())).abs() < 1e-7);
+
+        // Here the other sources rest.
+        let error = run("V1 d 0 5\nB2 o 0 V={ln(3-V(d))}\nR2 o 0 1\n").unwrap_err();
+        assert!(error.to_string().contains("'B2'"), "{error}");
     }
 
     #[test]

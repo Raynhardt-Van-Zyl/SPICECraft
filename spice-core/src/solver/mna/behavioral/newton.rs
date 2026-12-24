@@ -28,6 +28,8 @@ const CURRENT_ERROR: f64 = 1e-15;
 const ROUNDING: (f64, f64) = (1e-12, 1e-14);
 /// Trials without a value and without progress before a run gives up.
 const STALLED_TRIALS: usize = 5;
+/// Distances in volts or amperes at which a stalled source looks for a value.
+const NEARBY: [f64; 4] = [1e-3, -1e-3, 1.0, -1.0];
 
 fn trial_slope(slope: f64) -> f64 {
     if slope.is_nan() {
@@ -208,6 +210,7 @@ impl<'a> TrialPoints<'a> {
             return moved;
         };
         let largest = solution.amax();
+        let mut others_limited = false;
         for source in &mut self.sources {
             let old = trial_point(&source.model, names, source.id, state);
             let solved = source.read(solution);
@@ -230,7 +233,7 @@ impl<'a> TrialPoints<'a> {
             }
             let next = match &before {
                 Some(before) => source.limit((&old, before), &target),
-                None => target.clone(),
+                None => source.beside(&solved).unwrap_or_else(|| target.clone()),
             };
             moved.limited |= next != target;
             moved.settled &= next == solved
@@ -244,8 +247,15 @@ impl<'a> TrialPoints<'a> {
                         };
                         predicts(&before, after, (&old, &solved), floor)
                     });
+            others_limited |= next != target && after.is_ok();
             source.record(solved, after.err());
             state.behavioral_points.insert(source.id, next);
+        }
+        if others_limited {
+            // The solution can rest while an exponential still climbs.
+            for source in &mut self.sources {
+                source.stalled = 0;
+            }
         }
         moved
     }
@@ -262,18 +272,9 @@ impl<'a> TrialPoints<'a> {
 
     /// The source that has no value at the solution to which the run settles.
     pub(crate) fn dead_end(&self) -> Option<SpicError> {
-        self.fault_after(STALLED_TRIALS)
-    }
-
-    /// The source without a value at the last solution.
-    pub(crate) fn last_fault(&self) -> Option<SpicError> {
-        self.fault_after(0)
-    }
-
-    fn fault_after(&self, trials: usize) -> Option<SpicError> {
         self.sources
             .iter()
-            .filter(|source| source.stalled >= trials)
+            .filter(|source| source.stalled >= STALLED_TRIALS)
             .find_map(|source| {
                 let (_, reason) = source.fault.as_ref()?;
                 Some(SpicError::Solver(format!(
@@ -289,6 +290,12 @@ fn rounded(old: &[f64], new: &[f64], largest: f64) -> bool {
     old.iter()
         .zip(new)
         .all(|(a, b)| (a - b).abs() <= ROUNDING.0 * a.abs() + ROUNDING.1 * largest)
+}
+
+fn repeated(last: &[f64], solved: &[f64]) -> bool {
+    last.iter()
+        .zip(solved)
+        .all(|(a, b)| (a - b).abs() <= RELATIVE_ERROR * (a.abs() + b.abs()))
 }
 
 /// Whether the tangent at the old point gives the value at the new one. After
@@ -311,17 +318,33 @@ impl Tracked<'_> {
     }
 
     fn record(&mut self, solved: Vec<f64>, fault: Option<Fault>) {
-        let same = self.fault.as_ref().is_some_and(|(last, _)| {
-            last.iter()
-                .zip(&solved)
-                .all(|(a, b)| (a - b).abs() <= RELATIVE_ERROR * (a.abs() + b.abs()))
-        });
+        let same = self
+            .fault
+            .as_ref()
+            .is_some_and(|(last, _)| repeated(last, &solved));
         self.stalled = if same && fault.is_some() {
             self.stalled + 1
         } else {
             0
         };
         self.fault = fault.map(|fault| (solved, fault.to_string()));
+    }
+
+    /// A point with a value next to `solved`, if the last solution was already
+    /// here and had none. A source without a value contributes nothing, so
+    /// `V(o)/2+1/V(o)` at its own output `o` would keep the node at zero.
+    fn beside(&self, solved: &[f64]) -> Option<Vec<f64>> {
+        let (last, _) = self.fault.as_ref()?;
+        if !repeated(last, solved) || self.model.at(solved).is_ok() {
+            return None;
+        }
+        NEARBY.iter().find_map(|distance| {
+            (0..solved.len()).find_map(|index| {
+                let mut point = solved.to_vec();
+                point[index] += distance;
+                self.model.at(&point).is_ok().then_some(point)
+            })
+        })
     }
 
     /// Stop before a point without a value. An exponential also grows by a
