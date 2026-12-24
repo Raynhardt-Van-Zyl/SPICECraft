@@ -1852,19 +1852,25 @@ conditions, `sgn` and `limit`. Some functions differ between the modes of ngspic
 - `pwr`, `pwrs` and `atan2` of circuit quantities are refused by name, because ngspice changes
   the meaning with the mode or does not know the function. `table()` and unknown names
   such as `u`, `uramp`, `asinh` and `temper` are refused too.
-- A negative base needs an even whole exponent. ngspice uses the magnitude of the base,
-  so `(-2)^3` is 8 there. SPICECraft stops with an error instead of choosing a sign. Write
-  `abs(x)^3` or `x*x*x`.
+- A negative base with a circuit quantity in the power needs an even whole exponent. ngspice
+  gives 8 for `(-2)^3` in its default and PSPICE modes and −8 in others, such as the LTspice
+  mode (`set ngbehavior=lt`). SPICECraft stops with an error instead of choosing a sign. Write
+  `abs(x)^3` or `x*x*x`. The exponent 1 is an exception: `x^1` is `x`, as in the LTspice mode.
 
 A trial of the iteration may leave the domain of a function, for example with `ln(V(a))` while
-`V(a)` still starts at zero. The solver then moves the trial back. If the solution itself has no
-value, the analysis stops and names the source, the function and the argument. A solution where the
-slope is infinite, such as `sqrt(V(a))` at 0 V, is accepted in DC and transient analysis. AC, noise,
-pole-zero, `.TF` and `.SENS` refuse it.
+`V(a)` still starts at zero. The solver then moves the trial back. If the circuit rests at a point
+without a value, as with `V={0.5*(V(o)+V(a)/V(o))}` at its own output `o`, the solver tries points
+up to 1 V or 1 A beside it. If the solution itself has no value, the analysis stops and names the
+source, the function and the argument. A solution where the slope is infinite, such as
+`sqrt(V(a))` at 0 V, is accepted in DC and transient analysis. AC, noise, pole-zero, `.TF` and
+`.SENS` refuse it.
 
 An expression can have several solutions, or none. `V={V(o)>1 ? 0 : 2}` at its own output `o` has
 none and ends in a convergence error. With several solutions the result depends on the start, and
-another simulator may find another one.
+another simulator may find another one. Each point of a `.DC` sweep starts these sources from
+zero and not from the point before. A sweep of a comparator with hysteresis can therefore report
+the unstable solution between its two states. A slow transient ramp with a capacitor at the output
+follows the states.
 
 In a transient run with a capacitor or an inductor, the solver finds the time of each jump of a
 condition or of `sgn`, as it does for [switches](#switch-hysteresis), and restarts the integration
@@ -2155,7 +2161,8 @@ strict import asks for parentheses:
   ngspice parameters and −4 in compatibility import.
 
 On a B card, strict import accepts all these forms except the chain `2^3^2`.
-A negative base with an odd whole exponent keeps its sign: `(-2)^3` is −8, but 8 in ngspice.
+A negative number to an odd whole power keeps its sign: `(-2)^3` is −8, but 8 in ngspice unless
+its LTspice mode is on.
 
 - `NetlistDocument::initial_voltages` preserves ordered `.IC` assignments.
   `Circuit::set_initial_voltages` replaces them together. An empty list clears
