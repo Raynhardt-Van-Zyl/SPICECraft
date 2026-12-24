@@ -10,7 +10,7 @@ use spice_core::{
         write_transient_probe_csv, write_transient_probe_csv_with_counts,
     },
     netlist::AnalysisSpec,
-    parser::IncludeSources,
+    parser::{netlist_warnings, IncludeSources},
     SpicError,
 };
 use std::{
@@ -35,6 +35,9 @@ Write the first inferred analysis as CSV to standard output.
 Use --strict to reject unsupported directives, missing models and unsupported
 model parameters with source line numbers. Strict mode stops at .END. It
 rejects .CONTROL and any .INCLUDE without opening the file it names.
+Without --strict the command prints a warning to standard error for each
+input that it ignores or guesses, and runs the deck. It still refuses .IF,
+.GLOBAL and .CONTROL.
 
 Repeat --include NAME=FILE with --strict to supply the text for .INC and
 .INCLUDE cards. NAME is the path the deck uses, relative to the deck and
@@ -365,7 +368,14 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
     } else if request.strict {
         SimulationSession::from_netlist_strict(&text, &source_name)
     } else {
-        SimulationSession::from_netlist(&text)
+        let session = SimulationSession::from_netlist(&text);
+        if session.is_ok() {
+            for warning in netlist_warnings(&text, &source_name) {
+                // A closed standard error must not stop the run.
+                let _ = writeln!(io::stderr(), "spicecraft: warning: {warning}");
+            }
+        }
+        session
     }
     .map_err(io::Error::other)?;
     if session.circuit().node_count() <= 1 {

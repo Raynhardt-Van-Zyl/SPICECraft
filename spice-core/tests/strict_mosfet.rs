@@ -114,7 +114,7 @@ fn a_depletion_threshold_is_refused() {
     };
     let error = refusal(&cell("v=-1"));
     assert!(
-        error.contains("X1.NM") && error.contains("negative VTO"),
+        error.contains(".MODEL 'NM': NMOS with a negative VTO") && error.ends_with("(instance X1)"),
         "{error}"
     );
     let actual = drain(SimulationSession::from_netlist_strict(&cell(""), "mos.cir"));
