@@ -1,7 +1,7 @@
 //! Bounded continuation to a bias that the ordinary Newton iteration
 //! misses. Every stage solves a modified circuit from the device biases of
 //! the last one. Only a solution of the original equations is returned, at
-//! worst a trial that rounding keeps moving, one small Newton step from it.
+//! worst a trial that rounding keeps moving and that Newton steps stay near.
 use super::{
     Accept, Bias, Circuit, DCAnalysis, DVector, ElementState, HashMap, Iteration, MNAMatrix,
     VoltageSource, UNSETTLED,

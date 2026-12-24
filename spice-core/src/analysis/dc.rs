@@ -168,6 +168,8 @@ const FIRST_CHECK: usize = 100;
 const CHECKED_ERROR: f64 = 5e-5;
 /// The same with the part that rounding explains, for [`Accept::Exact`].
 const WHOLE_ERROR: f64 = 1e-3;
+/// The Newton steps that must stay this close to a trial for [`Accept::Exact`].
+const STEPS_AHEAD: usize = 10;
 
 /// How one Newton run treats its trials.
 struct Iteration<'a> {
@@ -626,6 +628,19 @@ impl DCAnalysis {
             let step = equations.newton_step(full)?;
             if equations.node_solution(&step).amax() > WHOLE_ERROR {
                 return None;
+            }
+            // A MOSFET that has just turned on halves its overdrive in each step,
+            // so one small step can also begin a way of volts. Follow it.
+            let mut ahead = state.clone();
+            for _ in 0..STEPS_AHEAD {
+                let mut equations = stamp(&ahead, Some(&nodes)).ok()?;
+                let next = equations.solve_dc().ok()?;
+                let next = equations.node_solution(&next);
+                if (&next - &nodes).amax() > WHOLE_ERROR {
+                    return None;
+                }
+                set_node_bias(&mut ahead, &next);
+                Self::update_device_state(circuit, &next, &mut ahead);
             }
         }
         Some(state)
