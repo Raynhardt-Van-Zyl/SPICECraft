@@ -153,7 +153,7 @@ fn strict_import_finds_every_unclear_sign_in_a_constant() {
 
 #[test]
 fn strict_import_asks_for_brackets_around_a_negative_name() {
-    // ngspice 44.2 gives another value, or refuses the last two parameters.
+    // ngspice 44.2 gives another value, or refuses the parameter (`None`).
     // Its B sources and compatibility import give the second value.
     for (expression, part, ngspice, exact) in [
         ("2^-x+1", "-x", Some(7.), 1.125),
@@ -165,7 +165,7 @@ fn strict_import_asks_for_brackets_around_a_negative_name() {
         ("(1+2*-x+1)*3", "-x", Some(18.), -12.),
         ("2^-x", "-x", None, 0.125),
         ("1+3*+-x", "+-x", None, -8.),
-        ("2*-{x}+1", "-{x}", Some(5.), -5.),
+        ("2*-{x}+1", "-{x}", None, -5.),
         // Two signs before an operand.
         ("--x+1", "--x", Some(-4.), 4.),
         ("+-x+1", "+-x", Some(2.), -2.),
