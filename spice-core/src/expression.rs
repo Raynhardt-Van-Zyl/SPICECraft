@@ -699,10 +699,12 @@ pub fn parse_parameter_value(s: &str) -> Option<f64> {
     }
 }
 
-/// Find a power that ngspice 44.2 reads in another way. This is a chain such
-/// as `2^3^2`, and with `sign_first` also a minus between an operator and the
-/// base, as in `2*-3^2`, or a double sign before it.
-pub(crate) fn unclear_power(text: &str, sign_first: bool) -> Option<&str> {
+/// Find a part that ngspice 44.2 reads in another way. This is a chain such
+/// as `2^3^2`. With `sign_first` it is also a minus between an operator and the
+/// base of a power, as in `2*-3^2`, or a double sign before it. A minus between
+/// an operator and anything but a number counts too, as in `2*-x`. Depending on
+/// what follows, ngspice refuses it, negates too much or gives the same value.
+pub(crate) fn unclear_order(text: &str, sign_first: bool) -> Option<&str> {
     let mut levels = vec![Level::default()];
     let mut index = 0;
     while let Some(c) = text[index..].chars().next() {
@@ -732,6 +734,18 @@ pub(crate) fn unclear_power(text: &str, sign_first: bool) -> Option<&str> {
                 }
                 level.signs += 1;
                 level.minus |= c == '-';
+                let operand = text[end..].trim_start();
+                let is_name = operand.starts_with(|c: char| {
+                    matches!(c, '(' | '{') || in_word(c) && !c.is_ascii_digit() && c != '.'
+                });
+                if sign_first && level.minus && is_name && !matches!(level.before, Before::Nothing)
+                {
+                    let stop = exponent_end(text, end);
+                    // The power decides below.
+                    if !text[stop..].trim_start().starts_with('^') {
+                        return Some(&text[level.sign_start..stop]);
+                    }
+                }
             }
             '*' | '/' => *level = Level::after(Before::Operator),
             '(' | '{' => {

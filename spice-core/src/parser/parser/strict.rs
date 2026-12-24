@@ -729,11 +729,12 @@ impl Card<'_> {
             return Err(self.field_error(call, "the function table() is not supported"));
         }
         let hidden = crate::decimal::hide_probes(values);
-        if let Some(power) = crate::expression::unclear_power(&hidden, is_constant) {
-            let start = hidden.substr_range(power).map_or(0, |range| range.start);
-            let power = &values[start..start + power.len()];
-            let message = format!("unclear power '{power}', add parentheses to show the order");
-            return Err(self.field_error(power, message));
+        if let Some(part) = crate::expression::unclear_order(&hidden, is_constant) {
+            let start = hidden.substr_range(part).map_or(0, |range| range.start);
+            let part = &values[start..start + part.len()];
+            let kind = if part.contains('^') { "power" } else { "sign" };
+            let message = format!("unclear {kind} '{part}', add parentheses to show the order");
+            return Err(self.field_error(part, message));
         }
         let Some(literal) = crate::decimal::atto_literal(values) else {
             return Ok(());

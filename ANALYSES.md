@@ -1991,6 +1991,9 @@ evaluate to finite constants using the netlist parameters.
 Some forms [depend on the simulator](spice-core/tests/integration_power_signs.rs), and
 strict import asks for parentheses:
 
+- `2*-x+1` gives `2*x-1` in ngspice parameters and `2*(-x)+1` in its B sources and in
+  compatibility import. ngspice refuses `2*-x` alone. A minus before a name, brackets or a
+  call needs parentheses there, as in `2*(-x)+1`. A number needs none, as in `2*-3+x`.
 - `2^3^2` gives 64 in ngspice. Compatibility import reads `2^(3^2)`, or 512.
 - `2*-3^2` gives 18 in ngspice parameters and −18 in its B sources. Compatibility import
   gives the same results. With a name, brackets or a call, as in `2*-x^2`, ngspice
@@ -1998,7 +2001,7 @@ strict import asks for parentheses:
 - `--2^2` gives −4 in ngspice parameters and 4 in compatibility import. `+-2^2` gives 4 in
   ngspice parameters and −4 in compatibility import.
 
-Strict import accepts the last two forms only on a B card.
+Strict import accepts all these forms except the chain `2^3^2` on a B card.
 A negative base with an odd whole exponent keeps its sign: `(-2)^3` is −8, but 8 in ngspice.
 
 - `NetlistDocument::initial_voltages` preserves ordered `.IC` assignments.
