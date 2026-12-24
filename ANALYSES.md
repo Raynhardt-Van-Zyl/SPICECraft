@@ -1661,7 +1661,9 @@ cover nonlinear charge and prebias.
 
 With `UIC`, a source of more than about 3 V that drives a diode or a base through a
 capacitor can stop the run with `transient solve failed`. A transit time (`TT` or `TF`) can
-raise this limit. Add a resistor of 10 Ω in series with the capacitor, or omit `UIC`. The first
+raise this limit. From about 2 V the run can also end with a wrong junction voltage and no
+message: with 3 V, 100 pF and `.tran 1n 1u UIC`, a diode reads 0.243 V instead of 0.501 V.
+Add a resistor of 10 Ω in series with the capacitor, or omit `UIC`. The first
 deck stops. With the resistor in the second deck the run ends.
 
 ```spice
