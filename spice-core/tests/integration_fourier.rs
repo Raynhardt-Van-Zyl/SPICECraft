@@ -154,3 +154,176 @@ fn invalid_samples_and_undersampling_are_diagnosed_without_panicking() {
     assert!(analysis.try_run(&transient, 1).is_err());
     assert!(analysis.run(&transient, 1).harmonics.is_empty());
 }
+
+/// Harmonic `k` of a unit pulse with equal edges. All times are fractions of
+/// the period. `width` is the duration at the top.
+fn trapezoid(k: f64, edge: f64, width: f64) -> f64 {
+    let x = std::f64::consts::PI * k;
+    2.0 / x * (x * (width + edge)).sin().abs() * ((x * edge).sin() / (x * edge)).abs()
+}
+
+fn report(deck: &str) -> spice_core::analysis::FourierResult {
+    let mut session = SimulationSession::from_netlist(deck).unwrap();
+    match session.run(AnalysisRequest::Infer).unwrap() {
+        RunOutput::Fourier { result, .. } => result,
+        _ => panic!("expected Fourier"),
+    }
+}
+
+#[test]
+fn short_pulses_have_the_harmonics_of_their_formula() {
+    for (width, duty) in [("10u", 0.01), ("50u", 0.05), ("250u", 0.25)] {
+        for stop in ["5m", "5.3m", "1m"] {
+            let result = report(&format!(
+                "V1 a 0 PULSE(0 1 0 1n 1n {width} 1m)\nR1 a 0 1\n.tran 1u {stop}\n.four 1k V(a)\n"
+            ));
+            assert_eq!(result.harmonics.len(), 10);
+            near(result.dc_component, duty + 1e-6, 1e-9);
+            near(result.signal_rms, (duty + 1e-6 * 2. / 3.).sqrt(), 1e-9);
+            for line in &result.harmonics {
+                let k = line.harmonic as f64;
+                near(line.amplitude, trapezoid(k, 1e-6, duty), 1e-9);
+                // The edges move the ideal pulse by at most 2 * edge / period.
+                let x = std::f64::consts::PI * k;
+                let ideal = 2. / x * (x * duty).sin().abs();
+                near(line.amplitude, ideal, 3e-6);
+            }
+            if stop == "5m" && duty < 0.1 {
+                // The middle of the pulse sets the phase.
+                let expected = -360. * (duty / 2. + 1e-6);
+                near(result.harmonics[0].phase_degrees, expected, 1e-6);
+            }
+        }
+    }
+}
+
+#[test]
+fn dc_component_is_the_measured_average_of_the_same_cycles() {
+    // The output still rises, so both ends of the record differ.
+    let deck = "V1 in 0 PULSE(0 5 10u 1u 1u 200u 1m)\nR1 in out 1k\nC1 out 0 2u\n.tran 5u 3.4m\n";
+    let result = report(&format!("{deck}.four 1k V(out)\n"));
+    let mut session = SimulationSession::from_netlist(&format!(
+        "{deck}.meas tran mean AVG V(out) FROM=0.4m TO=3.4m\n"
+    ))
+    .unwrap();
+    let RunOutput::Measurements { results, .. } = session.run(AnalysisRequest::Infer).unwrap()
+    else {
+        panic!("expected measurements");
+    };
+    assert!(results[0].value > 0.1);
+    near(result.dc_component, results[0].value, 1e-9);
+
+    // The same holds for evenly spaced samples.
+    let times: Vec<_> = (0..=100).map(|i| f64::from(i) / 50.).collect();
+    let result = FourierAnalysis::new(1.)
+        .try_run_with_signal(&times, &times)
+        .unwrap();
+    near(result.dc_component, 1., 1e-12);
+}
+
+#[test]
+fn windows_keep_the_lines_of_uneven_samples() {
+    // A triangle wave whose corners are samples, with uneven points between.
+    let mut times = vec![0.];
+    for i in 0..16 {
+        times.extend([0.03, 0.11, 0.25].map(|part| f64::from(i) * 0.25 + part));
+    }
+    let values: Vec<_> = times
+        .iter()
+        .map(|t| 3. + 1e3 * (1. - 4. * (t.fract() - 0.5).abs()))
+        .collect();
+    for window in WINDOWS {
+        let result = FourierAnalysis::new(1.)
+            .window_type(window)
+            .num_harmonics(5)
+            .try_run_with_signal(&times, &values)
+            .unwrap();
+        near(result.dc_component, 3., 1e-10);
+        near(result.signal_rms, (9_f64 + 1e6 / 3.).sqrt(), 1e-9);
+        for line in &result.harmonics {
+            let k = line.harmonic as f64;
+            let expected = (k % 2.) * 8e3 / (std::f64::consts::PI * k).powi(2);
+            near(line.amplitude, expected, 1e-9);
+        }
+    }
+}
+
+#[test]
+fn windows_weigh_tones_between_the_harmonics() {
+    // Over four cycles a tone at 1.25 or 1.5 lies one or two lines beside the
+    // fundamental. The taper alone decides how much of it is counted.
+    let even: Vec<_> = (0..=4000).map(|i| f64::from(i) / 1000.).collect();
+    let uneven: Vec<_> = even.iter().map(|t| t + 0.1 * t * (4. - t)).collect();
+    for (window, near_part, far_part) in [
+        (WindowType::None, 0., 0.),
+        (WindowType::Hanning, 0.5, 0.),
+        (WindowType::Hamming, 0.23 / 0.54, 0.),
+        (WindowType::Blackman, 0.25 / 0.42, 0.04 / 0.42),
+    ] {
+        for (times, limit) in [(&even, 1e-10), (&uneven, 2e-5)] {
+            for (tone, part) in [(1.25, near_part), (1.5, far_part)] {
+                let values: Vec<_> = times.iter().map(|t| (TAU * tone * t).cos()).collect();
+                let result = FourierAnalysis::new(1.)
+                    .window_type(window)
+                    .try_run_with_signal(times, &values)
+                    .unwrap();
+                near(result.harmonics[0].amplitude, part, limit);
+            }
+        }
+    }
+}
+
+#[test]
+fn windows_are_left_out_where_they_would_mix_harmonics() {
+    // Two cycles put the second harmonic two lines beside the fundamental, and
+    // nine samples put it one line beside its own image.
+    for (samples, amplitudes) in [(200, [0., 1.]), (9, [0., 1.])] {
+        let times: Vec<_> = (0..samples)
+            .map(|i| 2. * f64::from(i) / f64::from(samples))
+            .collect();
+        let values: Vec<_> = times.iter().map(|t| (2. * TAU * t).cos()).collect();
+        for window in WINDOWS {
+            let result = FourierAnalysis::new(1.)
+                .window_type(window)
+                .try_run_with_signal(&times, &values)
+                .unwrap();
+            for (line, expected) in result.harmonics.iter().zip(amplitudes) {
+                near(line.amplitude, expected, 1e-12);
+            }
+        }
+    }
+}
+
+/// A slow drift puts a line at every bin of the record, so each window weighs
+/// the lines on both sides of a harmonic with their signs.
+#[test]
+fn windows_weigh_a_drift_on_uneven_samples() {
+    for (intervals, count) in [(41, 5), (40, 4)] {
+        let mut times: Vec<_> = (0..=intervals)
+            .map(|i| 4. * f64::from(i) / f64::from(intervals))
+            .collect();
+        times[1] *= 1.01;
+        for (window, [c0, c1, c2]) in [
+            (WindowType::None, [1., 0., 0.]),
+            (WindowType::Hanning, [0.5, 0.25, 0.]),
+            (WindowType::Hamming, [0.54, 0.23, 0.]),
+            (WindowType::Blackman, [0.42, 0.25, 0.04]),
+        ] {
+            let result = FourierAnalysis::new(1.)
+                .window_type(window)
+                .try_run_with_signal(&times, &times)
+                .unwrap();
+            // Each harmonic needs more than two intervals.
+            assert_eq!(result.harmonics.len(), count);
+            for line in &result.harmonics {
+                // The integral of 4*x*exp(-j*2*pi*m*x) over 0..1 is 2j/(pi*m).
+                let m = 4. * line.harmonic as f64;
+                let sum = c0 / m - c1 * (1. / (m - 1.) + 1. / (m + 1.))
+                    + c2 * (1. / (m - 2.) + 1. / (m + 2.));
+                let expected = 4. / std::f64::consts::PI * sum / c0;
+                near(line.amplitude, expected.abs(), 1e-12);
+                near(line.phase_degrees, 90. * expected.signum(), 1e-6);
+            }
+        }
+    }
+}
