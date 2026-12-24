@@ -362,3 +362,32 @@ fn a_failure_does_not_blame_switches_that_would_settle() {
     assert!(report.contains(reason), "{report}");
     assert!(!report.contains("do not settle"), "{report}");
 }
+
+/// Just above its threshold a MOSFET carries less than rounding hides, and
+/// each Newton step only halves the overdrive. So one small step there does not
+/// show that the bias is near.
+#[test]
+fn a_small_step_at_a_mosfet_threshold_is_no_bias() {
+    const MODELS: &str = ".model MN NMOS(VTO=2 KP=20m)\n.model MP PMOS(VTO=-2 KP=20m)\n\
+                          .model QN NPN(IS=1f BF=100)\n";
+    // The exact voltages of `x`. A trial 2 V above or below them must not count.
+    for (exact, cards) in [
+        (0., "Vcc cc 0 5\nVb b 0 3.3\nM0 x 0 0 0 MN\nR0 x y .01\nM1 z 0 y y MN\nR1 z w .01\nQ2 w b cc QN\n"),
+        (22., "Vcc cc 0 24\nVb b 0 12\nM0 x cc cc cc MN\nR0 x y .01\nM1 y b z z MP\nR1 z w 1m\nM2 v cc w w MP\nRL v 0 1k\n"),
+        (23.7394, "Vcc cc 0 24\nQ0 x cc cc QN\nR0 x y 1m\nM1 y cc 0 0 MP\n"),
+        (0., "Vcc cc 0 12\nM0 x cc 0 0 MP\nM1 x cc z z MP\nR1 z w .01\nQ2 w cc cc QN\n"),
+    ] {
+        let circuit = parse_netlist(&format!("{cards}{MODELS}")).unwrap();
+        let trace = TransientAnalysis::new(1e-9, 1e-9).run_window_with_startup(
+            &circuit,
+            0.,
+            None,
+            TransientStartup::OperatingPoint,
+        );
+        let bias = DCAnalysis::new().run(&circuit).ok();
+        for nodes in bias.iter().chain(trace.iter().flat_map(|trace| &trace.voltages)) {
+            let x = voltage(&circuit, nodes, "x");
+            assert!((x - exact).abs() < 1e-3, "{x}\n{cards}");
+        }
+    }
+}
