@@ -1676,6 +1676,8 @@ A differential `V(a,b)` retains its sign in DC and transient measurements.
 In AC the evaluator subtracts the two complex phasors before computing the
 requested magnitude, phase or component.
 
+### Fourier reports
+
 Use `FourierAnalysis::try_run` or `try_run_with_signal` for checked results.
 The legacy methods return a default result on invalid input. Fourier analysis uses the
 latest complete cycles. It joins the samples of a transient trace with straight lines
@@ -1691,8 +1693,8 @@ window is used when the requested window would mix adjacent harmonics. The spaci
 samples still limits the accuracy of curved waveforms.
 
 `dc_component` is signed. `total_rms` covers the reported AC harmonics and
-`signal_rms` includes DC. The DC value is the same as `.MEAS TRAN ... AVG` over the same
-cycles. THD is the root sum of squared higher harmonic amplitudes
+`signal_rms` includes DC. In a report on a transient run, the DC value is the same as
+`.MEAS TRAN ... AVG` over the same cycles. THD is the root sum of squared higher harmonic amplitudes
 divided by the fundamental amplitude. The [tests](spice-core/tests/integration_fourier.rs)
 include a pure sine and a three-tone signal with 50% THD.
 
@@ -1930,7 +1932,7 @@ can lie outside the recorded interval.
 
 Use one `.FOUR 1k V(out)` with a `.TRAN` analysis for a Fourier report
 instead of measurements. It reports up to ten harmonics of the [latest complete
-cycles](#single-tone-distortion).
+cycles](#fourier-reports).
 The CSV includes peak amplitude, cosine phase in degrees, DC component,
 THD in percent, RMS of the reported harmonics and full signal RMS.
 [Report tests](spice-core/tests/parser_reports.rs) check differential inputs,

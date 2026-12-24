@@ -293,3 +293,37 @@ fn windows_are_left_out_where_they_would_mix_harmonics() {
         }
     }
 }
+
+/// A slow drift puts a line at every bin of the record, so each window weighs
+/// the lines on both sides of a harmonic with their signs.
+#[test]
+fn windows_weigh_a_drift_on_uneven_samples() {
+    for (intervals, count) in [(41, 5), (40, 4)] {
+        let mut times: Vec<_> = (0..=intervals)
+            .map(|i| 4. * f64::from(i) / f64::from(intervals))
+            .collect();
+        times[1] *= 1.01;
+        for (window, [c0, c1, c2]) in [
+            (WindowType::None, [1., 0., 0.]),
+            (WindowType::Hanning, [0.5, 0.25, 0.]),
+            (WindowType::Hamming, [0.54, 0.23, 0.]),
+            (WindowType::Blackman, [0.42, 0.25, 0.04]),
+        ] {
+            let result = FourierAnalysis::new(1.)
+                .window_type(window)
+                .try_run_with_signal(&times, &times)
+                .unwrap();
+            // Each harmonic needs more than two intervals.
+            assert_eq!(result.harmonics.len(), count);
+            for line in &result.harmonics {
+                // The integral of 4*x*exp(-j*2*pi*m*x) over 0..1 is 2j/(pi*m).
+                let m = 4. * line.harmonic as f64;
+                let sum = c0 / m - c1 * (1. / (m - 1.) + 1. / (m + 1.))
+                    + c2 * (1. / (m - 2.) + 1. / (m + 2.));
+                let expected = 4. / std::f64::consts::PI * sum / c0;
+                near(line.amplitude, expected.abs(), 1e-12);
+                near(line.phase_degrees, 90. * expected.signum(), 1e-6);
+            }
+        }
+    }
+}

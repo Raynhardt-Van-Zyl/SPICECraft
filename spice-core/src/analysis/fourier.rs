@@ -533,5 +533,8 @@ mod tests {
             assert!((line.re / (width * q.sin() / q) - 1.0).abs() < 1e-10);
             assert!((line.im / (-width * odd) - 1.0).abs() < 1e-10, "{q}");
         }
+        // Two close times can round to the same position.
+        let none = line_integral((0.25, 5.0), (0.25, 7.0), 5.0, 8.0);
+        assert_eq!(none.norm(), 0.0);
     }
 }
