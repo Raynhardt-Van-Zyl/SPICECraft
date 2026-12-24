@@ -454,6 +454,7 @@ reads as 5 Ω between `in` and `series`.
 - The default mode guesses. It takes an unknown word or a missing or impossible value as
   a title. A diode, transistor or switch is also a title if its name has no number, none
   of its nodes is ground and its model is neither declared nor a type name such as `NPN`.
+  It warns about such a title only if a number follows a letter in the first word.
   `Resistor in series 5` adds a resistor. A line with too few words is a title too, even
   if it names a model or ground. After its name, a diode needs two nodes and a model, a
   BJT three nodes and a model, a MOSFET four nodes and a model, a JFET three nodes and a
