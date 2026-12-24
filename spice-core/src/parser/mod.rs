@@ -12,6 +12,7 @@ pub mod expression {
 
 pub use crate::expression::{evaluate_with_params, parse_parameter_value, Expr, ExpressionParser};
 pub use jit::{JitCompiledExpr, JitEvalContext, JitExpressionCache, JitOp, JitOptimizer};
+pub(crate) use parser::strict::locate_refusal;
 pub use parser::strict::IncludeSources;
 pub use parser::{
     AcSweep, AnalysisDirective, ControlBlock, ControlCommand, NetlistParser, ParsedNetlist,

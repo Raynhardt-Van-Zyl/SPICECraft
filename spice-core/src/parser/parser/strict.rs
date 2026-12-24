@@ -204,6 +204,45 @@ pub(in crate::parser) fn warnings(input: &str, label: &str) -> Vec<String> {
     .collect()
 }
 
+/// Add the line to an error of the default mode about a transmission line or
+/// the function table(), which no mode accepts.
+pub(crate) fn locate_refusal(input: &str, error: SpicError) -> SpicError {
+    let (SpicError::Circuit(text) | SpicError::Parse(text)) = &error else {
+        return error;
+    };
+    let is_line = text.contains("transmission lines");
+    // The error quotes the expression.
+    let call = table_call(text).and_then(|call| call.split(['\'', '}']).next());
+    if !is_line && call.is_none() {
+        return error;
+    }
+    let name = text.split('\'').nth(1).unwrap_or_default();
+    let instance = format!("(instance {name})");
+    let place = warnings(input, "line").into_iter().find_map(|warning| {
+        let (number, message) = warning.strip_prefix("line:")?.split_once(": ")?;
+        let is_same = if is_line {
+            message.starts_with(text.as_str()) || message.ends_with(&instance)
+        } else {
+            let line = number
+                .parse::<usize>()
+                .ok()
+                .and_then(|line| input.lines().nth(line - 1));
+            message.contains("the function table() is not supported")
+                && line
+                    .zip(call)
+                    .is_some_and(|(line, call)| line.contains(call))
+        };
+        is_same.then(|| number.to_owned())
+    });
+    match place {
+        Some(number) if is_line => SpicError::Circuit(format!("{text} on line {number}")),
+        Some(number) => SpicError::Parse(format!(
+            "{text}, the function table() is not supported on line {number}"
+        )),
+        None => error,
+    }
+}
+
 fn review(
     input: &str,
     label: &str,
