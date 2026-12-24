@@ -213,6 +213,7 @@ A deck with one analysis has no title and keeps its plain CSV.
   tables. An option without a matching analysis, or with one that has reports,
   fails before anything runs. The two probe options cannot be combined.
 - Monte Carlo options need a deck with one `.OP` or no analysis.
+- `--raw` writes [one file with a plot for each analysis](#raw-files-from-the-command-line).
 
 If an analysis fails, the command names it on standard error, as in
 `spicecraft: analysis 2 of 3 (.DC): Analysis error: DC target 'V9' not found`,
@@ -2053,6 +2054,54 @@ and phases in degrees. The separate combined report uses real and imaginary part
 [ASCII raw plots](spice-core/tests/export_raw.rs) use a variable table, a single
 values section and complex pairs for AC. Both writers validate row dimensions
 before opening the destination. A successful export replaces its contents.
+RAW files from `export` hold node voltages only. For the currents as well, use
+`export::write_raw`, which writes the plots of the next section to any Rust writer.
+
+### RAW files from the command line
+
+`--raw FILE` writes the results to a file for waveform viewers. Standard output then
+stays empty. For both formats run the deck twice, which gives the same numbers.
+
+```sh
+spicecraft --strict --raw filter.raw filter.cir
+```
+
+The file has one plot for each analysis in the order of the cards, one after the other
+as in ngspice. Its title is the title of the deck. With several analyses it starts with
+the same words as the [CSV title](#several-analyses-in-one-deck), as in
+`analysis 2 of 3 (.AC): Filter`. [Tests](spice-core/tests/cli_raw.rs) read the files with a
+separate reader and compare every number with the CSV output. ngspice 44.2 also
+[loads them](NGSPICE.md#raw-files) with the same values and units.
+
+| Analysis | Variables and types |
+| --- | --- |
+| `.OP` | `v(node)` voltage, `i(V1)` current |
+| `.DC`, `.STEP` | The scale, then the variables of `.OP`. One target gives `v(v-sweep)`, `i(i-sweep)`, `res-sweep`, `temp-sweep` in °C or the name of the parameter. Two give a scale each, such as `v(V1-sweep)` and `R1-sweep`. |
+| `.AC` | `frequency`, then the variables of `.OP` as complex numbers |
+| `.TRAN` | `time`, then the variables of `.OP` |
+| `.NOISE` | `frequency`, `onoise_spectrum` as `voltage-density` in V/√Hz |
+| `.TF` | `transfer_function` without a unit as in the CSV, `V1#input_impedance` and `output_impedance_at_v(out)` or `Vsense#output_impedance` |
+| `.PZ` | `pole(1)`, `zero(1)` and so on as complex numbers in rad/s |
+
+- Currents are those of voltage sources, inductors, E and H sources and B sources with
+  `V=`, in the order of the deck. A positive current flows into the first terminal.
+- Names keep the spelling of the deck. In ngspice, quote a name with brackets or an
+  operator after a `setplot`, as in `print "v(net(1))"`.
+- `.MEAS`, `.FOUR`, `.SENS` and `.DISTO` results are not waveforms or have text in each
+  row. A deck with one of them fails before anything runs, as do the probe options,
+  `--tran-stats` and Monte Carlo. Write CSV for these. A `.PZ` without any pole or zero
+  fails too.
+- `FILE` changes only after every analysis has succeeded. If one fails, the later ones
+  still run and are checked, the exit status is 1, and an earlier file keeps its contents.
+  Until the end the results are in a file beside it, such as `filter.raw.1234-0.partial`.
+  An interrupted run leaves only that file.
+- An earlier file is replaced without a question, unless it is read-only, an input of the
+  run or not a regular file. A symbolic link stays and its target is replaced.
+- The numbers have 17 significant digits, so a reader gets the same binary value. The file
+  is text in UTF-8 and larger than a binary one. The run keeps the samples of an analysis
+  in memory until it ends.
+- ngspice reads lines of up to 511 bytes. A longer title loses its end, and a longer
+  variable name is an error. Some viewers show only the first plot of a file.
 
 ## Parser and Rust API notes
 
