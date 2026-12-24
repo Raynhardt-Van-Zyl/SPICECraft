@@ -6,7 +6,6 @@ mod mutual;
 mod nodes;
 mod sources;
 mod subcircuits;
-pub(crate) mod transmission;
 
 use super::{
     parameter_sweep::TrialValues, AnalysisSpec, ComponentKind, ComponentPayload, NetlistDocument,
@@ -104,6 +103,13 @@ pub(super) fn assemble_with_trial(
 ) -> Result<AssemblyResult> {
     direct::assemble_typed_document(document, trial)
         .unwrap_or_else(|| Err(unsupported_document(document)))
+}
+
+/// The device code stamps each port on its own and never links the two ends.
+pub(crate) fn unsupported_transmission_line(name: &str) -> SpicError {
+    SpicError::Circuit(format!(
+        "'{name}': transmission lines (T and O cards) are not supported"
+    ))
 }
 
 fn unsupported_document(document: &NetlistDocument) -> SpicError {

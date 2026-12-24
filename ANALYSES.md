@@ -31,8 +31,8 @@ deck, so a refusal never reaches the CLI's CSV writer.
 - Use an explicit `.TITLE` or a `*` comment for a title. Keep subcircuit
   definitions at top level and use `Xname pins... definition` for calls.
   Device names must be unique within each definition and at top level,
-  ignoring case. Use inline assignments for lossy line parameters. A named
-  lossy line model is unsupported.
+  ignoring case. Transmission lines (`T` and `O` cards) are unsupported.
+  Strict import refuses every such card, and the default mode each one it uses.
 - Supply model definitions at top level or inside a definition. Forward
   references work. Model names must be unique ignoring case within a scope. Diodes, BJTs, MOSFETs,
   JFETs and switches must name a compatible declaration. The parser checks
@@ -508,8 +508,26 @@ this study, even if nothing is changed.
 Other sessions and `MonteCarloAnalysis::run_seeded` use the live circuit
 serially. Custom scalar devices participate through `get_value` and
 `set_value`. Scalar values are restored after success or error. The existing
-`AnalysisRequest::MonteCarlo` and `MonteCarloAnalysis::run` stay unseeded
-and serial.
+`AnalysisRequest::MonteCarlo` and `MonteCarloAnalysis::run` draw one random
+seed for the whole run and stay serial. Their result does not contain the seed.
+`MonteCarloAnalysis::run_with_random_seed` returns it, so that `run_seeded` can
+repeat the trials.
+
+### Worst case
+
+`WorstCaseAnalysis` and `AnalysisRequest::WorstCase` move the same values as a
+Monte Carlo study to the ends of their tolerance. They change one value at a time
+to see which end lowers the output and which end raises it. Then they solve the
+circuit with all the lowering ends (`best_case`, `best_value`) and with all the
+raising ends (`worst_case`, `worst_value`). A divider with 10 V, two 1 kΩ resistors
+and a tolerance of 0.2 gives [3.2 V and
+7.2 V](spice-core/tests/integration_analysis_correctness.rs).
+
+These limits are exact only if the output always rises or always falls with each
+value, whatever the other values are. Otherwise a value between the ends, or another
+combination, can give a larger spread. In a balanced bridge, for example, the supply
+has no effect at the nominal values, so the two sets can miss its worst end. A Monte
+Carlo study can show a larger spread, but it can also miss the limits.
 
 ### Incremental AC results
 
@@ -1728,15 +1746,25 @@ A differential `V(a,b)` retains its sign in DC and transient measurements.
 In AC the evaluator subtracts the two complex phasors before computing the
 requested magnitude, phase or component.
 
+### Fourier reports
+
 Use `FourierAnalysis::try_run` or `try_run_with_signal` for checked results.
 The legacy methods return a default result on invalid input. Fourier analysis uses the
-latest complete cycles, interpolating adaptive samples onto a uniform grid. Phase is
-relative to the first retained sample. Only harmonics below Nyquist are reported.
-A rectangular window is used when the requested window would mix adjacent harmonic
-bins. Sampling density still limits accuracy.
+latest complete cycles. It joins the samples of a transient trace with straight lines
+and integrates each line exactly against the sine and cosine of every harmonic. A pulse
+counts in full, however short it is. [Pulses with a duty of 1%, 5% and
+25%](spice-core/tests/integration_fourier.rs) agree with their formula within 10⁻⁹ of
+their height. Evenly spaced samples of whole cycles use a discrete Fourier transform
+instead, which is exact for sine waves.
+
+Phase is relative to the start of the retained cycles. Harmonics are reported only while
+the retained samples give each more than two samples per period on average. A rectangular
+window is used when the requested window would mix adjacent harmonics. The spacing of the
+samples still limits the accuracy of curved waveforms.
 
 `dc_component` is signed. `total_rms` covers the reported AC harmonics and
-`signal_rms` includes DC. THD is the root sum of squared higher harmonic amplitudes
+`signal_rms` includes DC. In a report on a transient run, the DC value is the same as
+`.MEAS TRAN ... AVG` over the same cycles. THD is the root sum of squared higher harmonic amplitudes
 divided by the fundamental amplitude. The [tests](spice-core/tests/integration_fourier.rs)
 include a pure sine and a three-tone signal with 50% THD.
 
@@ -1973,7 +2001,8 @@ Either endpoint may instead use `AT=time`, a fixed reference time that
 can lie outside the recorded interval.
 
 Use one `.FOUR 1k V(out)` with a `.TRAN` analysis for a Fourier report
-instead of measurements. It reports up to ten harmonics below Nyquist.
+instead of measurements. It reports up to ten harmonics of the [latest complete
+cycles](#fourier-reports).
 The CSV includes peak amplitude, cosine phase in degrees, DC component,
 THD in percent, RMS of the reported harmonics and full signal RMS.
 [Report tests](spice-core/tests/parser_reports.rs) check differential inputs,
@@ -2022,8 +2051,8 @@ title. Start any other title with `*` or `.TITLE`, or it can read as a card.
 
 Numbers accept the suffixes `T`, `G`, `Meg`, `k`, `mil`, `m`, `u`, `n`, `p` and `f` in any
 case. [`mil`](spice-core/tests/integration_number_suffixes.rs) is 25.4 µm. ngspice 44.2
-reads it the same way on device and `.MODEL` cards, in B sources and in `VOL=` and `CUR=`
-expressions. In the braces or quotes of other cards, on `.PARAM` cards, and for the parameters
+reads it the same way on device and `.MODEL` cards, in B sources and in `VOL=`, `CUR=` and
+`VALUE=` expressions. In the braces or quotes of other cards, on `.PARAM` cards, and for the parameters
 of `.SUBCKT` and X cards it takes `2mil` as 2e-3. `10milliohm` is 254 µΩ in both.
 Other letters after a number are a unit without effect, so `1kohm` is 1000. ngspice reads the
 suffix `a` as 1e-18, so `5A` is not five ampere there. Strict import refuses it.

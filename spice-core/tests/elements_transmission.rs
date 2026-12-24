@@ -1,18 +1,14 @@
 use spice_core::circuit::elements::{
     Element, ElementType, LosslessTransmissionLine, LossyTransmissionLine,
 };
-use spice_core::stamping::EquationSystem;
 
 #[test]
-fn lossless_line_stamps_characteristic_conductance_at_ports() {
+fn lossless_line_constructor_preserves_its_parameters() {
     let line = LosslessTransmissionLine::new("T1", 1, 0, 2, 0, 50.0, 1e-9);
-    let mut eq = EquationSystem::new(2);
-
-    line.stamp_dc(&mut eq);
 
     assert_eq!(line.element_type(), ElementType::LosslessTransmissionLine);
-    assert_eq!(eq.matrix_entries[&(0, 0)], 0.02);
-    assert_eq!(eq.matrix_entries[&(1, 1)], 0.02);
+    assert_eq!(line.get_nodes(), vec![1, 0, 2, 0]);
+    assert_eq!((line.z0, line.td), (50.0, 1e-9));
 }
 
 #[test]

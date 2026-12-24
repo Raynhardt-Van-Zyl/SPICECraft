@@ -1,0 +1,7 @@
+* Expressions have no lookup table
+V1 s 0 2
+B1 a 0 V=table(V(s),0,0,1,10)
+R1 a 0 1k
+.op
+.end
+* REJECT 3 table()

@@ -530,6 +530,18 @@ fn has_area_placeholder(fields: &[&str]) -> bool {
         && fields.get(5).is_some_and(|field| !field.contains('='))
 }
 
+/// Find a call of table() in an expression. A node can have this name too.
+fn table_call(values: &str) -> Option<&str> {
+    let text = crate::decimal::hide_probes(values).to_ascii_uppercase();
+    let mut calls = text.match_indices("TABLE").filter(|(start, name)| {
+        text[..*start]
+            .trim_end()
+            .ends_with(|c| "{'=(+-*/^,<>?:&|!".contains(c))
+            && text[start + name.len()..].trim_start().starts_with('(')
+    });
+    calls.next().map(|(start, _)| &values[start..])
+}
+
 fn has_ground(fields: &[&str]) -> bool {
     let kind = ComponentKind::from_designator(fields[0]);
     let pins = super::component_pins(&kind, fields);
@@ -594,9 +606,12 @@ impl Card<'_> {
         !used && !has_ground(&fields)
     }
 
-    /// Refuse forms that the parser reads differently from ngspice. ngspice
-    /// gives a sign after an operator its usual meaning only in a B source.
+    /// Refuse forms that the parser reads differently from ngspice or not at all.
+    /// ngspice gives a sign after an operator its usual meaning only in a B source.
     fn check_values(&self, values: &str, is_constant: bool) -> Result<()> {
+        if let Some(call) = table_call(values) {
+            return Err(self.field_error(call, "the function table() is not supported"));
+        }
         let hidden = crate::decimal::hide_probes(values);
         if let Some(power) = crate::expression::unclear_power(&hidden, is_constant) {
             let start = hidden.substr_range(power).map_or(0, |range| range.start);
@@ -735,8 +750,11 @@ impl Card<'_> {
             }
             VoltageControlledSwitch => (5, &["SW"]),
             CurrentControlledSwitch => (4, &["CSW"]),
-            LossyTransmissionLine if deferred => return Ok(()),
-            LossyTransmissionLine => return self.validate_lossy_line(&fields, params),
+            LosslessTransmissionLine | LossyTransmissionLine => {
+                return Err(self.error(format!(
+                    "'{name}': transmission lines (T and O cards) are not supported"
+                )))
+            }
             SubcircuitInstance => {
                 let (operands, overrides) =
                     fields[1..].split_at(NetlistParser::port_count(&fields[1..]));
@@ -823,39 +841,6 @@ impl Card<'_> {
                 model,
                 format!("'{name}' cannot use model '{model}' of type '{kind}'"),
             ));
-        }
-        Ok(())
-    }
-
-    fn validate_lossy_line(&self, fields: &[&str], params: &HashMap<String, f64>) -> Result<()> {
-        let name = fields[0];
-        if fields.len() < 6 {
-            return Err(self.error(format!(
-                "'{name}' requires four nodes and inline lossy line parameters"
-            )));
-        }
-        for &operand in &fields[5..] {
-            // parse_lossy_line_params only consumes single-token assignments.
-            // It silently drops model names and can substitute zero when the
-            // legacy scalar reader cannot interpret an expression.
-            let upper = operand.to_uppercase();
-            let Some(("R" | "L" | "G" | "C" | "TD" | "LEN", value)) = upper.split_once('=') else {
-                return Err(self.field_error(
-                    operand,
-                    format!(
-                        "unsupported operand '{operand}' on '{name}', \
-                         expected an inline R, L, G, C, TD or LEN assignment"
-                    ),
-                ));
-            };
-            if !NetlistParser::scalar_value(value, params)
-                .is_ok_and(|v| v == NetlistParser::eval_param_value(value, params))
-            {
-                return Err(self.field_error(
-                    operand,
-                    format!("invalid or unsupported value in '{operand}' on '{name}'"),
-                ));
-            }
         }
         Ok(())
     }

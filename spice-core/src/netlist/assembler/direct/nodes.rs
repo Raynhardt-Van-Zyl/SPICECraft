@@ -17,25 +17,6 @@ pub(super) fn two_terminal_nodes(
     ))
 }
 
-pub(super) fn four_terminal_nodes(
-    circuit: &mut Circuit,
-    node_map: &mut HashMap<String, usize>,
-    pins: &[String],
-    component_label: &str,
-) -> Result<[usize; 4]> {
-    if pins.len() < 4 {
-        return Err(crate::SpicError::Circuit(format!(
-            "{component_label} requires four pins"
-        )));
-    }
-    Ok([
-        get_or_create_node(circuit, node_map, &pins[0]),
-        get_or_create_node(circuit, node_map, &pins[1]),
-        get_or_create_node(circuit, node_map, &pins[2]),
-        get_or_create_node(circuit, node_map, &pins[3]),
-    ])
-}
-
 pub(super) fn get_or_create_node(
     circuit: &mut Circuit,
     node_map: &mut HashMap<String, usize>,

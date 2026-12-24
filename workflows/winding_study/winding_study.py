@@ -168,4 +168,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # A redirected output on Windows cannot hold every character by default.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     main()
