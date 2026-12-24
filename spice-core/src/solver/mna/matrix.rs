@@ -465,6 +465,16 @@ impl MNAMatrix {
     /// rounding their terms explains.
     pub(crate) fn remaining_step(&mut self, solution: &DVector<f64>) -> Option<DVector<f64>> {
         let residual = real_residual::beyond_rounding(&self.eq, solution)?;
+        self.solve_for(residual)
+    }
+
+    /// How far the equations still move `solution`.
+    pub(crate) fn newton_step(&mut self, solution: &DVector<f64>) -> Option<DVector<f64>> {
+        let residual = real_residual::correction_rhs(&self.eq, solution)?;
+        self.solve_for(residual)
+    }
+
+    fn solve_for(&mut self, residual: DVector<f64>) -> Option<DVector<f64>> {
         let rhs = std::mem::replace(&mut self.eq.rhs, residual);
         let step = self.solve_dc();
         self.eq.rhs = rhs;
