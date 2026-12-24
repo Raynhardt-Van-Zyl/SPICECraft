@@ -102,6 +102,31 @@ D2 b 0 DA
     assert_eq!(netlist_warnings(deck, "a"), expected);
 }
 
+#[test]
+fn one_fault_gives_one_warning() {
+    let warnings = |cards: &str| netlist_warnings(&format!("* t\nV1 a 0 1\n{cards}"), "a");
+    // The model of a BJT can follow a substrate node, also one with its name.
+    assert_eq!(
+        warnings("Q1 a b 0 s NOPE\nR1 b 0 1k\n"),
+        ["a:3: 'Q1' references undefined model 'NOPE'"]
+    );
+    let model = ".model QM NPN(IS=1f)\n";
+    let none: [&str; 0] = [];
+    assert_eq!(
+        warnings(&format!("Q1 a b 0 QM QM\nR1 QM b 1k\n{model}")),
+        none
+    );
+    // An unsupported field may be the missing one of the pair.
+    assert_eq!(
+        warnings("D1 a 0 DM\n.model DM D(IBV=1m BVX=5)\n"),
+        ["a:4: .MODEL 'DM': unsupported D model parameter 'BVX'"]
+    );
+    // The definition cannot check a field that its caller sets.
+    let cell = ".subckt c p v=5\nD1 p 0 DM\n.model DM D(BV={v} IBV=1m)\n.ends\n";
+    assert_eq!(warnings(&format!("X1 a c v=6\n{cell}")), none);
+    assert!(warnings("D1 a 0 DM\n.model DM D(IBV=1m)\n")[0].contains("IBV"));
+}
+
 fn decks(directory: &str) -> Vec<(String, String)> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(directory);
     let files = fs::read_dir(path).unwrap().map(|file| file.unwrap().path());
