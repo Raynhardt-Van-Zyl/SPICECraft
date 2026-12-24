@@ -63,7 +63,9 @@ impl<'a> NetlistParser<'a> {
         let mut incompatible_step_analysis = None;
         let mut malformed_analysis = None;
 
-        for (index, line) in self.logical_lines()?.iter().enumerate() {
+        let lines = self.logical_lines()?;
+        let title = lines.iter().position(|line| !line.trim().is_empty());
+        for (index, line) in lines.iter().enumerate() {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('*') {
                 continue;
@@ -199,6 +201,26 @@ impl<'a> NetlistParser<'a> {
             }
 
             if let Some((magnitude, phase)) = Self::parse_legacy_ac_source(trimmed, &params) {
+                // Unlike a word of a title, an expression cannot mean zero.
+                let is_call = |value: &str| {
+                    let mut names = value.match_indices('(');
+                    names.any(|(at, _)| value[..at].ends_with(|c: char| c.is_alphanumeric()))
+                };
+                for value in Self::split_line(trimmed)
+                    .iter()
+                    .skip(1)
+                    .take(2)
+                    .filter(|_| title != Some(index))
+                {
+                    if value.starts_with(['{', '\'']) || is_call(value) {
+                        Self::scalar_value(value, &params).map_err(|error| {
+                            SpicError::Parse(format!(
+                                "invalid value '{value}' on 'AC', line {}: {error}",
+                                self.physical_line(index)
+                            ))
+                        })?;
+                    }
+                }
                 default_ac_source = Some((magnitude, phase));
                 continue;
             }

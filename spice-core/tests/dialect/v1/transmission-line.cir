@@ -1,0 +1,8 @@
+* Transmission line
+V1 in 0 1
+Rs in a 50
+T1 a 0 b 0 50 1n
+RL b 0 50
+.op
+.end
+* REJECT 4 T1 transmission lines

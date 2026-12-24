@@ -217,6 +217,10 @@ impl Circuit {
         self.nodes.len()
     }
 
+    /// The value of [`Self::set_node_voltage`], or zero. No analysis writes it.
+    #[deprecated(
+        note = "no analysis writes this value, use `engine::real_node_value` with the voltages of a result"
+    )]
     pub fn get_node_voltage(&self, node_idx: usize) -> Option<f64> {
         self.nodes.get_voltage(node_idx)
     }

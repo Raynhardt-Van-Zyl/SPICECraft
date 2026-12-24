@@ -120,7 +120,7 @@ impl Expr {
                 _ => Err(format!("unsupported function '{name}' with two arguments")),
             },
             Expr::Func3(name, first, second, third) => match name.as_str() {
-                "IF" | "TABLE" => Self::validate_terms([first, second, third], ctx, false),
+                "IF" => Self::validate_terms([first, second, third], ctx, false),
                 _ => Err(format!(
                     "unsupported function '{name}' with three arguments"
                 )),
@@ -283,7 +283,6 @@ impl Expr {
                 let arg3_val = arg3.evaluate_bounded(ctx)?;
                 match name.to_uppercase().as_str() {
                     "IF" => Some(if arg1_val != 0.0 { arg2_val } else { arg3_val }),
-                    "TABLE" => Some(arg2_val),
                     _ => None,
                 }
             }

@@ -77,15 +77,28 @@ impl MonteCarloAnalysis {
         self
     }
 
-    /// Returns the first sample error after restoring the circuit's nominal values.
+    /// Run with a new random seed. The result does not contain the seed. Use
+    /// [`Self::run_with_random_seed`] to repeat the trials later. Returns the
+    /// first sample error after restoring the circuit's nominal values.
     pub fn run(
         &self,
         circuit: &mut Circuit,
         output_node: &str,
         limit: Option<f64>,
     ) -> Result<MonteCarloResult> {
-        let values = self.samples(circuit, output_node, limit, None, None)?;
+        let values = self.samples(circuit, output_node, limit, random_seed(), None)?;
         self.summarize(output_node, limit, &values)
+    }
+
+    /// Draw one random seed for the whole run and return it with every trial.
+    /// [`Self::run_seeded`] with this seed gives the same trials.
+    pub fn run_with_random_seed(
+        &self,
+        circuit: &mut Circuit,
+        output_node: &str,
+        limit: Option<f64>,
+    ) -> Result<SeededMonteCarloResult> {
+        self.run_seeded(circuit, output_node, limit, random_seed())
     }
 
     /// Run seeded DC trials on the caller thread. For parallel trials use
@@ -125,7 +138,7 @@ impl MonteCarloAnalysis {
                 "Monte Carlo tolerance must be finite and nonnegative".into(),
             ));
         }
-        let voltages = self.samples(circuit, output_node, limit, Some(seed), parallel)?;
+        let voltages = self.samples(circuit, output_node, limit, seed, parallel)?;
         Ok(SeededMonteCarloResult {
             seed,
             tolerance: self.tolerance,
@@ -140,7 +153,7 @@ impl MonteCarloAnalysis {
         circuit: &mut Circuit,
         output_node: &str,
         limit: Option<f64>,
-        seed: Option<u64>,
+        seed: u64,
         parallel: Option<(&NetlistDocument, &SweepExecutor)>,
     ) -> Result<Vec<f64>> {
         if self.runs == 0 {
@@ -165,21 +178,13 @@ impl MonteCarloAnalysis {
         let sample = |circuit: &mut Circuit, trial_values: &mut Vec<f64>, trial: usize| {
             trial_values.clear();
             for (i, (elem, &base)) in circuit.elements().iter().zip(&base_values).enumerate() {
-                let u = seed.map_or_else(fast_random, |seed| {
-                    seeded_uniform(seed, trial, base_values.len(), i)
-                });
+                let u = seeded_uniform(seed, trial, base_values.len(), i);
                 let variation = 1.0 + self.tolerance * (2.0 * u - 1.0);
                 trial_values.push(validate_dc_trial_value(elem.as_ref(), base * variation)?);
             }
-            for (elem, &value) in circuit.elements_mut().iter_mut().zip(trial_values.iter()) {
-                elem.set_value(value);
-            }
-
+            set_values(circuit, trial_values);
             let voltage = solve_dc_voltage(circuit, node);
-            for (elem, &value) in circuit.elements_mut().iter_mut().zip(&base_values) {
-                elem.set_value(value);
-            }
-
+            set_values(circuit, &base_values);
             voltage
         };
 
@@ -327,6 +332,12 @@ fn compensated_sum(values: impl Iterator<Item = f64>) -> f64 {
     sum + correction
 }
 
+fn set_values(circuit: &mut Circuit, values: &[f64]) {
+    for (element, &value) in circuit.elements_mut().iter_mut().zip(values) {
+        element.set_value(value);
+    }
+}
+
 pub struct WorstCaseAnalysis {
     pub tolerance: f64,
 }
@@ -347,7 +358,16 @@ impl WorstCaseAnalysis {
         self
     }
 
-    /// Returns the first trial error after restoring the element's nominal value.
+    /// Change one element at a time to find the end of its range that gives the
+    /// lower and the higher output. Then solve both sets: `best_value` is the
+    /// output with every value of `best_case`, `worst_value` with `worst_case`.
+    ///
+    /// These are the exact limits only if the output always rises or always
+    /// falls with each value, whatever the others are. Otherwise a value inside
+    /// the ranges or another combination can give more. Compare with
+    /// [`MonteCarloAnalysis`] in doubt. Values with the same name share an entry.
+    ///
+    /// Returns the first trial error after restoring the nominal values.
     pub fn run(&self, circuit: &mut Circuit, output_node: &str) -> Result<WorstCaseResult> {
         if circuit.elements().is_empty() {
             return Err(SpicError::Analysis(
@@ -360,9 +380,6 @@ impl WorstCaseAnalysis {
         MNAMatrix::validate_dc_references(circuit)?;
         let mut best_params = HashMap::new();
         let mut worst_params = HashMap::new();
-        let mut best_value = f64::MAX;
-        let mut worst_value = f64::MIN;
-
         let base_values: Vec<f64> = circuit.elements().iter().map(|e| e.get_value()).collect();
         let element_names: Vec<String> = circuit
             .elements()
@@ -370,7 +387,8 @@ impl WorstCaseAnalysis {
             .map(|e| e.get_name().to_string())
             .collect();
 
-        for (index, (name, nominal)) in element_names.into_iter().zip(base_values).enumerate() {
+        let mut corners = [base_values.clone(), base_values.clone()];
+        for (index, (name, &nominal)) in element_names.into_iter().zip(&base_values).enumerate() {
             let trial_values = [
                 nominal * (1.0 - self.tolerance),
                 nominal * (1.0 + self.tolerance),
@@ -381,9 +399,18 @@ impl WorstCaseAnalysis {
 
             best_params.insert(name.clone(), trial_values[best]);
             worst_params.insert(name, trial_values[worst]);
-            best_value = best_value.min(voltages[best]);
-            worst_value = worst_value.max(voltages[worst]);
+            corners[0][index] = trial_values[best];
+            corners[1][index] = trial_values[worst];
         }
+
+        let mut solve = |values: &[f64]| {
+            set_values(circuit, values);
+            let voltage = solve_dc_voltage(circuit, node);
+            set_values(circuit, &base_values);
+            voltage
+        };
+        let best_value = solve(&corners[0])?;
+        let worst_value = solve(&corners[1])?;
 
         Ok(WorstCaseResult {
             best_case: best_params,
@@ -408,13 +435,11 @@ fn seeded_uniform(seed: u64, trial: usize, width: usize, element: usize) -> f64 
     (z >> 11) as f64 / (1_u64 << 53) as f64
 }
 
-fn fast_random() -> f64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos();
-    ((nanos as u64 * 1103515245 + 12345) % (1 << 31)) as f64 / (1 << 31) as f64
+/// The standard library takes the keys of a new hash map from the system.
+/// They differ for each call, even within one clock tick.
+fn random_seed() -> u64 {
+    use std::hash::{BuildHasher, RandomState};
+    RandomState::new().hash_one(0)
 }
 
 pub fn parse_monte_carlo_directive(line: &str) -> Option<(usize, f64)> {

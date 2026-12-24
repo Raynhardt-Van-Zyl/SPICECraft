@@ -7,6 +7,7 @@ import io
 import math
 from pathlib import Path
 import subprocess
+import sys
 
 DECK = Path(__file__).resolve().with_name("divider.cir")
 BINARY = DECK.parents[2] / "target/release/spicecraft"
@@ -93,4 +94,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # A redirected output on Windows cannot hold every character by default.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     main()
