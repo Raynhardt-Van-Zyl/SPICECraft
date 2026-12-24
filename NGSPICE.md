@@ -183,7 +183,7 @@ a small signal, are in the [known wrong results](CHANGELOG.md#known-wrong-result
   ```
 
 - **`//` in a name.** ngspice ends the card there and stops with an error. SPICECraft
-  needs a space before a comment ([parser](ANALYSES.md#parser-and-rust-api-notes)).
+  needs a space before a comment ([rules](ANALYSES.md#cards-comments-and-node-lists)).
   SPICECraft: 2 V. ngspice: error.
 
   ```spice
@@ -206,7 +206,7 @@ a small signal, are in the [known wrong results](CHANGELOG.md#known-wrong-result
 
 - **`mil` in braces on most cards.** SPICECraft reads 25.4 µm everywhere. ngspice reads
   `2mil` as 2e-3 in braces on this card ([which
-  cards](ANALYSES.md#parser-and-rust-api-notes)). SPICECraft: 50.8 nV. ngspice: 2.00 µV.
+  cards](ANALYSES.md#numbers-and-expressions)). SPICECraft: 50.8 nV. ngspice: 2.00 µV.
 
   ```spice
   V1 a 0 1
@@ -243,7 +243,7 @@ a small signal, are in the [known wrong results](CHANGELOG.md#known-wrong-result
   ```
 
 - **Sign before a name and a power.** ngspice reads `2*-x^2` as `2/x^2` in a parameter.
-  Strict mode asks for parentheses ([more forms](ANALYSES.md#parser-and-rust-api-notes)).
+  Strict mode asks for parentheses ([more forms](ANALYSES.md#numbers-and-expressions)).
   SPICECraft: 18 V. ngspice: 0.2222 V.
 
   ```spice
@@ -463,7 +463,7 @@ Later versions are planned to read `.GLOBAL` ([#169](https://github.com/Raynhard
   ```
 
 - **`POLY(1)` with one coefficient.** SPICE2 reads a gain, ngspice a constant ([linear
-  forms](ANALYSES.md#parser-and-rust-api-notes)). SPICECraft: error. ngspice: 3 V.
+  forms](ANALYSES.md#polyn-sources)). SPICECraft: error. ngspice: 3 V.
 
   ```spice
   V1 a 0 2
@@ -660,7 +660,7 @@ Later versions are planned to read `.GLOBAL` ([#169](https://github.com/Raynhard
   ```
 
 - **Switch exactly at its threshold.** It is open in SPICECraft and closed in ngspice
-  ([switches](ANALYSES.md#dc-operating-point-and-sweeps),
+  ([switches](ANALYSES.md#switches),
   [#157](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/157)). SPICECraft: 1 nV.
   ngspice: 0.999 V.
 
@@ -1152,7 +1152,7 @@ currents. Two differences remain:
 
 ## DC recovery
 
-SPICECraft needs its [recovery searches](ANALYSES.md#dc-operating-point-and-sweeps)
+SPICECraft needs its [recovery searches](ANALYSES.md#dc-recovery-searches)
 to bias two circuits. The
 [CMOS follower](spice-core/tests/common/cmos_follower.cir) has eight level 1
 transistors and needs them at most inputs. The [macromodel](spice-core/tests/common/tl07x.cir)

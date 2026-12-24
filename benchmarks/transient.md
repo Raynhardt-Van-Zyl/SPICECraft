@@ -2,7 +2,7 @@
 
 **The startup interval matters even on a long adaptive trace.** For the
 underdamped RLC step below, a 1 µs request once left 103.5 mV of error
-at 12 µs. The [passive startup check](../ANALYSES.md) reduced the first
+at 12 µs. The [passive startup check](../ANALYSES.md#integration-methods) reduced the first
 interval to 1.953 ns and the endpoint error to 1.171 µV. This cost 5,221
 accepted steps, up from 3,398 with the original trapezoidal controller
 at `reltol=1e-3`. Both runs have a 1 ns minimum.
