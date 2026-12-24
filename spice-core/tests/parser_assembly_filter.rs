@@ -1,6 +1,7 @@
 use spice_core::engine::SimulationSession;
 use spice_core::netlist::{assemble_document_with_source_fallback, NetlistDocument};
 use spice_core::parser::parse_netlist;
+use spice_core::SpicError;
 
 #[test]
 fn parser_skips_control_and_model_lines_during_assembly() {
@@ -47,19 +48,17 @@ fn import_refuses_transmission_lines_in_both_modes() {
         let default = [&top, &nested].map(|deck| SimulationSession::from_netlist(deck).err());
         for (error, line) in default.into_iter().zip([4, 6]) {
             let error = error.expect(card).to_string();
-            assert!(error.ends_with(&format!(" on line {line}")), "{error}");
+            assert!(error.ends_with(&format!(" (line {line})")), "{error}");
             assert!(
                 error.contains(name) && error.contains("transmission lines"),
                 "{error}"
             );
         }
-        if let Some(error) = source.err() {
-            let error = error.to_string();
-            assert!(
-                error.contains(name) && error.contains("transmission lines"),
-                "{error}"
-            );
-        }
+        let error = source.err().expect(card).to_string();
+        assert!(
+            error.contains(name) && error.contains("transmission lines"),
+            "{error}"
+        );
     }
 }
 
@@ -164,28 +163,9 @@ fn import_refuses_table_functions_in_both_modes() {
             "{error}\n{deck}"
         );
         let error = SimulationSession::from_netlist(&deck).err().expect(&deck);
-        let place = format!("the function table() is not supported on line {line}");
+        let place = format!(". The function table() is not supported (line {line})");
         assert!(error.to_string().ends_with(&place), "{error}\n{deck}");
     }
-    // Equal names in two definitions keep their own lines. Another error stays.
-    let cells = ".subckt p a\nT1 a 0 a 0 50 1n\n.ends\n.subckt q a\nT1 a 0 a 0 50 1n\n.ends\n";
-    for (call, line) in [("p", 5), ("q", 8)] {
-        let deck = format!("* t\nV1 a 0 1\nX1 a {call}\n{cells}{LOAD}");
-        let error = SimulationSession::from_netlist(&deck).err().expect(call);
-        assert!(
-            error.to_string().ends_with(&format!(" on line {line}")),
-            "{error}"
-        );
-    }
-    // Strict import also names the call of a definition that no call uses.
-    let deck = "* t\n.subckt p a\nR1 a 0 {table(1,2,3)}\n.ends\nR2 a 0 {table(1,1,1)}\n";
-    let error = SimulationSession::from_netlist(&format!("{deck}{LOAD}"))
-        .err()
-        .unwrap();
-    assert!(error.to_string().ends_with(" on line 5"), "{error}");
-    let deck = format!("* t\nR1 a 0 {{nosuch}}\nR2 a 0 {{table(1,1,1)}}\n{LOAD}");
-    let error = SimulationSession::from_netlist(&deck).err().unwrap();
-    assert!(!error.to_string().contains(" on line "), "{error}");
     // The older AC card used to read an unknown function as zero.
     for card in [
         "AC {table(2,1,10)}",
@@ -234,5 +214,58 @@ fn import_refuses_table_functions_in_both_modes() {
             .map(|error| error.to_string())
             .unwrap_or_default();
         assert!(!error.contains("table() is not"), "{error}");
+    }
+}
+
+/// The default mode does not know the line of a card, but it can list the
+/// lines of all refused cards of the same name.
+#[test]
+fn a_refusal_in_the_default_mode_lists_the_lines() {
+    const LOSSLESS: &str = "T1 a 0 b 0 50 1n";
+    let refusal = |body: &str| {
+        let deck = format!("* t\nV1 a 0 1\n{body}\nR9 a 0 1k\nR8 b 0 1k\n.op\n.end\n");
+        SimulationSession::from_netlist(&deck).err().expect(body)
+    };
+    for (body, name, place) in [
+        // One definition is reached directly and through another one.
+        (
+            format!("X1 a b q\nX2 a b c\n.subckt c a b\n{LOSSLESS}\n.ends\n.subckt q a b\nX9 a b c\n.ends"),
+            "'X1.X9.T1'",
+            "(line 6)",
+        ),
+        (
+            format!("X1 a b c\n.subckt c a b\n{LOSSLESS}\n.ends\n.subckt d a b\n{LOSSLESS}\n.ends"),
+            "'X1.T1'",
+            "(lines 5 and 8)",
+        ),
+        (
+            format!("{LOSSLESS}\nT2 a 0 b 0 50 1n\n.subckt c a b\nt1 a 0 b 0 50 1n\n.ends"),
+            "'T1'",
+            "(lines 3 and 6)",
+        ),
+        (format!("{LOSSLESS}\n").repeat(4), "'T1'", "(lines 3, 4 and 2 more)"),
+        (
+            ".subckt c a\nR1 a 0 {table(1,1,1)}\n.ends\nR2 a 0 {table(1,1,1)}".to_owned(),
+            "'R2'",
+            "(lines 4 and 6)",
+        ),
+    ] {
+        let error = refusal(&body).to_string();
+        assert!(error.contains(name) && error.ends_with(place), "{error}\n{body}");
+    }
+    // The kind of the error stays.
+    let error = refusal("X1 a c q=2\n.subckt c a PARAMS: q=1\nR1 a 0 {table(q,1,1)}\n.ends");
+    assert!(
+        matches!(&error, SpicError::Circuit(text) if text.ends_with("(line 5)")),
+        "{error}"
+    );
+    // Other errors say nothing about a refused card.
+    for body in [
+        "R1 a 0 {nosuch}\nR2 a 0 {table(1,1,1)}",
+        "E1 b 0 VALUE={table(V(a),0,0,1,1)}\nB2 b 0 V={table(V(a),0,0,1,1)}",
+        "B1 b 0 V={1+}\nB2 b 0 V={table(V(a),0,0,1,1)}",
+    ] {
+        let error = refusal(body).to_string();
+        assert!(!error.contains("table() is not supported"), "{error}");
     }
 }

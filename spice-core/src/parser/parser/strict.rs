@@ -204,42 +204,52 @@ pub(in crate::parser) fn warnings(input: &str, label: &str) -> Vec<String> {
     .collect()
 }
 
-/// Add the line to an error of the default mode about a transmission line or
-/// the function table(), which no mode accepts.
+/// Add the lines of the refused cards to an error of the default mode about a
+/// transmission line or the function table(), which no mode accepts.
 pub(crate) fn locate_refusal(input: &str, error: SpicError) -> SpicError {
     let (SpicError::Circuit(text) | SpicError::Parse(text)) = &error else {
         return error;
     };
-    let is_line = text.contains("transmission lines");
-    // The error quotes the expression.
-    let call = table_call(text).and_then(|call| call.split(['\'', '}']).next());
-    if !is_line && call.is_none() {
+    let is_line = text.contains("transmission lines (T and O cards)");
+    let is_call = text.contains("unsupported function 'TABLE'")
+        || text.contains("invalid behavioral source expression") && table_call(text).is_some();
+    if !is_line && !is_call {
         return error;
     }
-    let name = text.split('\'').nth(1).unwrap_or_default();
-    let instance = format!("(instance {name})");
-    let place = warnings(input, "line").into_iter().find_map(|warning| {
-        let (number, message) = warning.strip_prefix("line:")?.split_once(": ")?;
-        let is_same = if is_line {
-            message.starts_with(text.as_str()) || message.ends_with(&instance)
-        } else {
-            let line = number
-                .parse::<usize>()
-                .ok()
-                .and_then(|line| input.lines().nth(line - 1));
-            message.contains("the function table() is not supported")
-                && line
-                    .zip(call)
-                    .is_some_and(|(line, call)| line.contains(call))
-        };
-        is_same.then(|| number.to_owned())
-    });
-    match place {
-        Some(number) if is_line => SpicError::Circuit(format!("{text} on line {number}")),
-        Some(number) => SpicError::Parse(format!(
-            "{text}, the function table() is not supported on line {number}"
-        )),
-        None => error,
+    // The error names a path such as X1.T7, and a warning the card alone.
+    let path = text.split('\'').nth(1).unwrap_or_default();
+    let name = path.rsplit('.').next().unwrap_or_default();
+    let card = format!("'{name}': transmission lines").to_ascii_uppercase();
+    let mut lines: Vec<usize> = warnings(input, "line")
+        .iter()
+        .filter_map(|warning| {
+            let (line, message) = warning.strip_prefix("line:")?.split_once(": ")?;
+            let is_same = if is_line {
+                message.to_ascii_uppercase().contains(&card)
+            } else {
+                message.contains("the function table() is not supported")
+            };
+            line.parse().ok().filter(|_| is_same)
+        })
+        .collect();
+    lines.sort_unstable();
+    lines.dedup();
+    let place = match lines[..] {
+        [] => return error,
+        [line] => format!("line {line}"),
+        [first, second] => format!("lines {first} and {second}"),
+        [first, second, ..] => {
+            format!("lines {first}, {second} and {} more", lines.len() - 2)
+        }
+    };
+    let note = if is_line {
+        format!("{text} ({place})")
+    } else {
+        format!("{text}. The function table() is not supported ({place})")
+    };
+    match error {
+        SpicError::Circuit(_) => SpicError::Circuit(note),
+        _ => SpicError::Parse(note),
     }
 }
 
