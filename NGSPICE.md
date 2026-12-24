@@ -1,5 +1,7 @@
 # Comparing SPICECraft with ngspice
 
+If a deck gives another result in ngspice, look at the [known differences](#known-differences).
+
 The 151 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,440 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
@@ -149,6 +151,742 @@ constants used for thermal voltage. The RC noise test sets ngspice to 26.85 °C 
 match SPICECraft's 300 K default. The charging test starts with a discharged
 1 µF capacitor, uses ngspice's `uic` option and compares the endpoint despite the
 two integrators choosing different time grids.
+
+## Known differences
+
+This list gives the cases in which SPICECraft and ngspice 44.2 read the same deck in a
+different way or give a different result. Each deck ran in both programs. "SPICECraft"
+means the default mode, unless the text names strict mode. For ngspice, add a title line
+before each deck, except for the first one. Put the analysis, the `print` commands and the
+measurements in a `.control` block. In batch mode without this block, ngspice does not give
+the value for some decks, such as those with `.AC`, `.NOISE` or `.MEAS DC`.
+
+An issue number means that a later version can change this behavior. Faults that
+make SPICECraft give a wrong result in strict mode, such as a time step that is too long for
+a small signal, are in the [known wrong results](CHANGELOG.md#known-wrong-results).
+
+### Text of a deck
+
+- **First line.** ngspice always reads it as the title. SPICECraft accepts a card there
+  ([rules](README.md#the-first-line)). Here the first line below is the first line of the
+  file. SPICECraft: 6 V. ngspice: 0 V.
+
+  ```spice
+  V1 in 0 9
+  R1 in o 1k
+  R2 o 0 2k
+  .op
+  ```
+
+- **`//` in a name.** ngspice ends the card there and stops with an error. SPICECraft
+  needs a space before a comment ([parser](ANALYSES.md#parser-and-rust-api-notes)).
+  SPICECraft: 2 V. ngspice: error.
+
+  ```spice
+  V1 a//b 0 3
+  R1 a//b o 1k
+  R2 o 0 2k
+  .op
+  ```
+
+- **Suffix `a`.** ngspice reads `a` as 1e-18. The default mode of SPICECraft ignores it
+  with a warning, strict mode refuses it
+  ([#167](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/167)). SPICECraft: 5 V.
+  ngspice: 5e-18 V.
+
+  ```spice
+  V1 a 0 5A
+  R1 a 0 1k
+  .op
+  ```
+
+- **`mil` in braces on most cards.** SPICECraft reads 25.4 µm everywhere. ngspice reads
+  `2mil` as 2e-3 in braces on this card ([which
+  cards](ANALYSES.md#parser-and-rust-api-notes)). SPICECraft: 50.8 nV. ngspice: 2.00 µV.
+
+  ```spice
+  V1 a 0 1
+  R1 a o 1k
+  R2 o 0 {2mil}
+  .op
+  ```
+
+- **Order of powers.** SPICECraft reads `2^(3^2)`, ngspice `(2^3)^2`. Strict mode asks for
+  parentheses. SPICECraft: 512 V. ngspice: 64 V.
+
+  ```spice
+  V1 a 0 {2^3^2}
+  R1 a 0 1k
+  .op
+  ```
+
+- **Negative number raised to an odd power.** SPICECraft keeps the sign. ngspice uses the
+  magnitude, also in B sources. SPICECraft: −8 V. ngspice: 8 V.
+
+  ```spice
+  V1 a 0 {(-2)^3}
+  R1 a 0 1k
+  .op
+  ```
+
+- **Negative number raised to a fraction.** SPICECraft refuses it. ngspice uses the
+  magnitude. SPICECraft: error. ngspice: 1.414 V.
+
+  ```spice
+  V1 a 0 {(-2)^0.5}
+  R1 a 0 1k
+  .op
+  ```
+
+- **Sign before a name and a power.** ngspice reads `2*-x^2` as `2/x^2` in a parameter.
+  Strict mode asks for parentheses ([more forms](ANALYSES.md#parser-and-rust-api-notes)).
+  SPICECraft: 18 V. ngspice: 0.2222 V.
+
+  ```spice
+  .param x=3
+  V1 a 0 {2*-x^2}
+  R1 a 0 1k
+  .op
+  ```
+
+- **Sign after an operator.** SPICECraft reads `(2^(-x))+1`. In a parameter, ngspice reads
+  `2^x-1`. Strict mode asks for parentheses. SPICECraft: 1.25 V. ngspice: 3 V.
+
+  ```spice
+  .param x=2
+  V1 a 0 {2^-x+1}
+  R1 a 0 1k
+  .op
+  ```
+
+- **`pwr()` of a negative number in a parameter.** SPICECraft gives `a^b`. ngspice gives
+  the magnitude. SPICECraft: −8 V. ngspice: 8 V.
+
+  ```spice
+  V1 a 0 {pwr(-2,3)}
+  R1 a 0 1k
+  .op
+  ```
+
+- **`pwr()` of a negative number in a B source.** SPICECraft gives `a^b`. ngspice gives
+  the magnitude with the sign of `a`. In SPICECraft this function is `pwrs()`. SPICECraft:
+  4 V. ngspice: −4 V.
+
+  ```spice
+  B1 a 0 V=pwr(-2,2)
+  R1 a 0 1k
+  .op
+  ```
+
+- **`.OPTIONS`** and other cards such as `.NODESET`. The default mode ignores the card
+  with a warning, strict mode refuses it
+  ([#169](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/169)). SPICECraft: 1e-11
+  V. ngspice: 0.5 V.
+
+  ```spice
+  .options gmin=1m
+  V1 a 0 1
+  D1 b a DX
+  R1 b 0 1k
+  .model DX D(IS=1e-14)
+  .op
+  ```
+
+- **Cards after `.END`.** ngspice reads them, and so does the default mode, with a
+  warning. Strict mode stops at `.END`. SPICECraft in strict mode: 0.5 V. SPICECraft in
+  the default mode and ngspice: 0.3333 V.
+
+  ```spice
+  V1 x 0 1
+  R1 x y 1k
+  R2 y 0 1k
+  .op
+  .end
+  R3 y 0 1k
+  ```
+
+- **Undeclared model of a diode, bipolar transistor or MOSFET.** The default mode uses the
+  default values, with a warning. Strict mode and ngspice stop. For a JFET or a switch, both
+  modes stop, as ngspice does. SPICECraft: 0.6294 V. ngspice: error.
+
+  ```spice
+  V1 a 0 1
+  R1 a o 1k
+  D1 o 0 Unknown
+  .op
+  ```
+
+- **Parentheses around the nodes of a diode.** ngspice does not find the model after them
+  ([grouped nodes](#grouped-nodes)). SPICECraft: 0.3706 V. ngspice: error.
+
+  ```spice
+  V1 a 0 1
+  D1 (a b) DX
+  R1 b 0 1k
+  .model DX D(IS=1e-14)
+  .op
+  ```
+
+### Subcircuits
+
+- **Pin named `gnd`.** ngspice connects it to node 0. In the default mode of SPICECraft it
+  is an ordinary pin, with a warning. Strict mode refuses the call. SPICECraft: 7.5 V.
+  ngspice: 6 V.
+
+  ```spice
+  V1 in 0 12
+  V2 g 0 3
+  X1 in g cell
+  .subckt cell a gnd
+  R1 a m 1k
+  R2 m gnd 1k
+  .ends
+  .op
+  ```
+
+- **Call value that uses a name of the called definition.** SPICECraft uses the value of
+  the caller ([parameters](ANALYSES.md#subcircuit-parameters)). SPICECraft: 0.6667 V.
+  ngspice: 0.9231 V.
+
+  ```spice
+  V1 a 0 1
+  R1 a p 1k
+  X1 p 0 cellb
+  .subckt cellb p n
+  .param w=1k
+  X2 p n cell r={2*w}
+  .ends
+  .subckt cell p n r=5k w=6k
+  R1 p n {r}
+  .ends
+  .op
+  ```
+
+- **`M` on a call.** SPICECraft refuses it if the definition does not declare `M`. ngspice
+  multiplies the cell. SPICECraft: error. ngspice: 2.667 V.
+
+  ```spice
+  V1 in 0 4
+  X1 in a cell M=2
+  R2 a 0 1k
+  .subckt cell p n
+  R1 p n 1k
+  .ends
+  .op
+  ```
+
+- **Mixed commas and spaces on a call.** SPICECraft connects the nodes in order.
+  SPICECraft: `b` 0.5 V, `c` 0.75 V. ngspice: `b` 0.5 V, `c` 0 V.
+
+  ```spice
+  V1 a 0 1
+  R1 b 0 1k
+  R2 c 0 3k
+  X1 (a,b c) cell
+  .subckt cell (x,y,z)
+  R1 x y 1k
+  R2 x z 1k
+  .ends
+  .op
+  ```
+
+### Cards and functions that SPICECraft refuses
+
+Later versions are planned to read `.GLOBAL` ([#169](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/169)), `.IF` ([#170](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/170)), and nonlinear
+`POLY` and table sources ([#176](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/176)).
+
+- **Transmission lines** (`T` and `O` cards). SPICECraft: error. ngspice: 0.5 V.
+
+  ```spice
+  V1 in 0 1
+  Rs in a 50
+  T1 a 0 b 0 Z0=50 TD=1n
+  RL b 0 50
+  .op
+  ```
+
+- **`pwl()` in a B source.** ngspice interpolates between the points. Neither program
+  knows `table()`. SPICECraft: error. ngspice: 5 V.
+
+  ```spice
+  V1 s 0 0.5
+  B1 o 0 V=pwl(V(s),0,0,1,10)
+  R1 o 0 1k
+  .op
+  ```
+
+- **`pow()`.** Use `^`. SPICECraft: error. ngspice: 9 V.
+
+  ```spice
+  V1 a 0 {pow(3,2)}
+  R1 a 0 1k
+  .op
+  ```
+
+- **`.IF`.** SPICECraft: error. ngspice: 4 V.
+
+  ```spice
+  V1 a 0 6
+  R1 a o 1k
+  .if (1==0)
+  R2 o 0 1k
+  .else
+  R3 o 0 2k
+  .endif
+  .op
+  ```
+
+- **`.GLOBAL`.** SPICECraft: error. ngspice: 2.5 V.
+
+  ```spice
+  .global vdd
+  V1 vdd 0 5
+  X1 o cell
+  R9 o 0 1k
+  .subckt cell o
+  R1 vdd o 1k
+  .ends
+  .op
+  ```
+
+- **Nonlinear `POLY`.** SPICECraft: error. ngspice: 6 V.
+
+  ```spice
+  V1 a 0 2
+  E1 o 0 POLY(1) a 0 0 1 1
+  R1 o 0 1k
+  .op
+  ```
+
+- **`POLY(1)` with one coefficient.** SPICE2 reads a gain, ngspice a constant ([linear
+  forms](ANALYSES.md#parser-and-rust-api-notes)). SPICECraft: error. ngspice: 3 V.
+
+  ```spice
+  V1 a 0 2
+  E1 o 0 POLY(1) a 0 3
+  R1 o 0 1k
+  .op
+  ```
+
+- **Negative capacitor or inductor.** SPICECraft: error. ngspice: 0.7170 + j0.4505 V.
+
+  ```spice
+  V1 a 0 AC 1
+  R1 a o 1k
+  C1 o 0 -1u
+  .ac lin 1 100 100
+  ```
+
+- **Resistor of zero ohm.** ngspice replaces it by 1 pΩ, with a warning. SPICECraft:
+  error. ngspice: 1 V.
+
+  ```spice
+  V1 a 0 1
+  R1 a o 0
+  R2 o 0 1k
+  .op
+  ```
+
+- **Coupling outside −1 to 1.** ngspice calculates with a warning. SPICECraft: error.
+  ngspice: 1.168 + j0.189 V.
+
+  ```spice
+  V1 in 0 AC 1
+  R1 in p 1
+  L1 p 0 1m
+  L2 s 0 1m
+  R2 s 0 1k
+  K1 L1 L2 1.2
+  .ac lin 1 1k 1k
+  ```
+
+- **`.NOISE` with a negative resistor** ([negative
+  resistors](ANALYSES.md#negative-resistors)). SPICECraft: error. ngspice: 4.986 nV/√Hz.
+
+  ```spice
+  V1 in 0 AC 1
+  R1 in o 1k
+  R2 o 0 -3k
+  .noise V(o) V1 lin 1 1k 1k
+  ```
+
+### Device models
+
+- **Default values of a MOSFET** ([all default values](ANALYSES.md#default-values),
+  [#167](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/167)). SPICECraft: 4.831
+  V. ngspice: 4.960 V.
+
+  ```spice
+  V1 d 0 5
+  VG g 0 2
+  R1 d o 1k
+  M1 o g 0 0 MM
+  .model MM NMOS
+  .op
+  ```
+
+- **Default `IS` of a bipolar transistor.** 1e-15 A in SPICECraft, 1e-16 A in ngspice
+  ([#167](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/167)). SPICECraft: 0.5953
+  V. ngspice: 0.6549 V.
+
+  ```spice
+  I1 0 b 10u
+  Q1 b b 0 QX
+  .model QX NPN
+  .op
+  ```
+
+- **Reverse voltage of diodes in series.** SPICECraft has 1 pS from each node to ground,
+  ngspice 1 pS across each junction. The node between two blocking diodes is therefore
+  different. Add a large resistor across each diode to define the voltage
+  ([#163](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/163)). SPICECraft: −7.49
+  mV. ngspice: −2.5 V.
+
+  ```spice
+  V1 a 0 -5
+  D1 a m DX
+  D2 m 0 DX
+  .model DX D(IS=1e-14)
+  .op
+  ```
+
+- **Current source without a DC path.** SPICECraft uses the 1 pS from the node to ground.
+  ngspice reports a singular matrix and a small voltage. Neither value is physical: the
+  circuit needs a path to ground
+  ([#159](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/159)). SPICECraft: 1e9 V.
+  ngspice: 10 V, with warnings.
+
+  ```spice
+  I1 0 a 1m
+  C1 a 0 1n
+  .op
+  ```
+
+- **Body transconductance under forward bias.** For a body voltage above the source,
+  SPICECraft uses the slope of its DC curve, 1.624e-4 S. The AC value of ngspice does not
+  match its own DC curve, which has the same slope as SPICECraft. SPICECraft: −1.624e-4 A.
+  ngspice: −2.436e-4 A.
+
+  ```spice
+  VD d 0 5
+  VG g 0 2
+  VB b 0 0.4 AC 1
+  M1 d g 0 b MM W=10u L=1u
+  .model MM NMOS(VTO=1 KP=20u GAMMA=1 PHI=.6 IS=0)
+  .ac lin 1 1k 1k
+  .meas ac i FIND IR(VD) AT=1k
+  ```
+
+- **Body junction near three thermal voltages of reverse bias.** The current of ngspice
+  has a jump there ([level 1 MOSFETs](#level-1-mosfets)). From −77.4 mV to −77.8 mV,
+  SPICECraft changes from 1.8998 nA to 1.9013 nA, ngspice from 1.8998 nA to 2.0002 nA.
+
+  ```spice
+  VB b 0 0
+  M1 0 0 0 b MM W=10u L=1u
+  .model MM NMOS(VTO=1 IS=1n)
+  .dc VB -77.4m -77.8m -.4m
+  .meas dc i1 FIND I(VB) AT=-77.4m
+  .meas dc i2 FIND I(VB) AT=-77.8m
+  ```
+
+- **Depletion MOSFET.** The default mode uses the magnitude of `VTO`, with a warning. This
+  result is wrong. Strict mode refuses the model
+  ([threshold](ANALYSES.md#mosfet-threshold),
+  [#167](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/167)). SPICECraft: 5 V.
+  ngspice: 4 V.
+
+  ```spice
+  V1 d 0 5
+  R1 d o 10k
+  M1 o 0 0 0 MM W=10u L=1u
+  .model MM NMOS(VTO=-1 KP=20u)
+  .op
+  ```
+
+- **`VTO` and `VT0` together.** The default mode uses `VTO`, with a warning. ngspice uses
+  the last one. SPICECraft: 4 V. ngspice: 2.75 V.
+
+  ```spice
+  V1 d 0 5
+  VG g 0 2
+  R1 d o 10k
+  M1 o g 0 0 MM W=10u L=1u
+  .model MM NMOS(VTO=1 VT0=0.5 KP=20u)
+  .op
+  ```
+
+- **`TEMP` on a MOSFET card.** The default mode ignores it, with a warning, so this result
+  is wrong. Strict mode refuses it. SPICECraft: 4 V. ngspice: 4.21 V.
+
+  ```spice
+  V1 d 0 5
+  VG g 0 2
+  R1 d o 10k
+  M1 o g 0 0 MM W=10u L=1u TEMP=125
+  .model MM NMOS(VTO=1 KP=20u)
+  .op
+  ```
+
+- **Series resistances of a bipolar transistor.** The default mode ignores `RB`, `RC` and
+  `RE`, with a warning, so this result is wrong. Strict mode refuses them
+  ([#164](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/164)). SPICECraft: 0.0232
+  V. ngspice: 2.117 V.
+
+  ```spice
+  V1 v 0 5
+  R1 v c 1k
+  V2 b 0 .8
+  Q1 c b 0 QM
+  .model QM NPN(IS=1e-15 BF=100 RB=1k RE=10 RC=10)
+  .op
+  ```
+
+- **Area of a diode or bipolar transistor.** The default mode does not use it, with a
+  warning, so this result is wrong. Strict mode refuses it
+  ([#165](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/165)). SPICECraft: 0.6929
+  V. ngspice: 0.5745 V.
+
+  ```spice
+  V1 a 0 5
+  R1 a d 1k
+  D1 d 0 DM AREA=100
+  .model DM D
+  .op
+  ```
+
+- **Switch exactly at its threshold.** It is open in SPICECraft and closed in ngspice
+  ([switches](ANALYSES.md#dc-operating-point-and-sweeps),
+  [#157](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/157)). SPICECraft: 1 nV.
+  ngspice: 0.999 V.
+
+  ```spice
+  V1 in 0 1
+  S1 in o 0 0 SX
+  R1 o 0 1k
+  .model SX SW
+  .op
+  ```
+
+- **`ON` on a `W` switch.** ngspice ignores it
+  ([hysteresis](ANALYSES.md#switch-hysteresis)). SPICECraft: 0.5 V. ngspice: 1 nV.
+
+  ```spice
+  V1 in 0 1
+  VC c 0 0
+  W1 in o VC SX ON
+  R1 o 0 1k
+  .model SX CSW(RON=1k IT=0 IH=1m)
+  .op
+  ```
+
+### Sources
+
+- **Behavioral voltage source.** It has 1 µΩ in series in SPICECraft and none in ngspice
+  ([controlled sources](#controlled-sources)). SPICECraft: 1 µV. ngspice: 2 µV.
+
+  ```spice
+  B1 o 0 V=2u
+  R1 o 0 1u
+  .op
+  ```
+
+- **`PULSE` edges of zero length.** They are jumps in SPICECraft. ngspice uses `TSTEP` for
+  each edge ([#167](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/167)).
+  SPICECraft: 1 V. ngspice: 0.5 V.
+
+  ```spice
+  V1 a 0 PULSE(0 1 1u 0 0 2u 6u)
+  R1 a 0 1k
+  C1 a 0 1p
+  .tran 1u 5u
+  .meas tran v FIND V(a) AT=1.5u
+  ```
+
+- **`PULSE` width of zero.** The pulse has no flat part in SPICECraft. ngspice uses
+  `TSTOP` as the width. SPICECraft: 0 V. ngspice: 1 V.
+
+  ```spice
+  V1 a 0 PULSE(0 1 1u 1u 1u 0 10u)
+  R1 a 0 1k
+  .tran 1u 5u
+  .meas tran v FIND V(a) AT=4u
+  ```
+
+- **`SIN` frequency of zero.** It is zero hertz in SPICECraft. ngspice uses `1 / TSTOP`.
+  If the frequency is omitted, SPICECraft stops with an error. SPICECraft: 0 V. ngspice: 1
+  V.
+
+  ```spice
+  V1 a 0 SIN(0 1 0)
+  R1 a 0 1k
+  .tran 1u 1m
+  .meas tran v FIND V(a) AT=.25m
+  ```
+
+- **`AC` without a magnitude.** SPICECraft: error. ngspice: 0.5 V.
+
+  ```spice
+  V1 a 0 AC
+  R1 a o 1k
+  R2 o 0 1k
+  .ac lin 1 1k 1k
+  ```
+
+- **Source without a value.** ngspice uses 0. SPICECraft does not read this form, `SINE`,
+  `EXP`, `SFFM` or a waveform without parentheses
+  ([#168](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/168)). SPICECraft: error.
+  ngspice: 0 V.
+
+  ```spice
+  V1 a 0
+  R1 a 0 1k
+  .op
+  ```
+
+- **`PWL` points out of order.** The default mode sorts them by time, with a warning.
+  Strict mode refuses them. ngspice keeps the order, with a warning. SPICECraft: 5 V.
+  ngspice: 1 V.
+
+  ```spice
+  V1 a 0 PWL(0 0 2u 2 1u 5 3u 3)
+  R1 a 0 1k
+  .tran .1u 3u
+  .meas tran v FIND V(a) AT=1u
+  ```
+
+### Analyses and measurements
+
+- **Several analysis cards.** The default mode runs only the first one, with a warning.
+  Strict mode refuses the deck. ngspice runs all
+  ([#171](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/171)). SPICECraft: only
+  the `.OP` result. ngspice: both results.
+
+  ```spice
+  V1 in 0 6
+  R1 in o 1k
+  R2 o 0 1k
+  .op
+  .tran 1u 10u
+  ```
+
+- **Output resistance of `.TF` with a current output**
+  ([method](#current-output-transfer-functions)). SPICECraft: 2.8 kΩ. ngspice: 1e20 Ω.
+
+  ```spice
+  V1 in 0 6
+  R1 in a 1k
+  R2 a b 2k
+  VS b 0 0
+  R3 a 0 4k
+  .tf I(VS) V1
+  ```
+
+- **Temperature of `.NOISE`.** It is 300 K in SPICECraft if the deck does not set it, and
+  27 °C (300.15 K) in ngspice ([noise](ANALYSES.md#ac-and-noise)). SPICECraft: 2.8782
+  nV/√Hz. ngspice: 2.8789 nV/√Hz.
+
+  ```spice
+  V1 in 0 AC 1
+  R1 in o 1k
+  R2 o 0 1k
+  .noise V(o) V1 lin 1 1k 1k
+  ```
+
+- **Current in `.MEAS AC`.** `I(V1)` is the magnitude in SPICECraft and the real part in
+  ngspice. Use `IR(V1)` for the real part ([AC branch
+  currents](ANALYSES.md#ac-branch-currents)). SPICECraft: 0.7825 mA. ngspice: −0.6123 mA.
+
+  ```spice
+  V1 in 0 AC 1
+  R1 in m 1k
+  C1 m 0 1u
+  .ac lin 3 100 300
+  .meas ac i FIND I(V1) AT=200
+  ```
+
+- **Crossing in the first interval of an AC sweep**
+  ([measurements](#dc-ac-and-transient-measurements)). Linear interpolation of the samples
+  gives 14.78 Hz. SPICECraft: 14.78 Hz. ngspice: −86.99 Hz.
+
+  ```spice
+  V1 in 0 AC 1
+  R1 in o 1k
+  C1 o 0 1u
+  .ac dec 1 10 10k
+  .meas ac f WHEN VM(o)=.99 FALL=1
+  ```
+
+- **`RMS` and `INTEG` on a falling DC sweep with limits**
+  ([measurements](#dc-ac-and-transient-measurements)). SPICECraft: 0.9760 V and −1.7233
+  V². ngspice: error for `RMS`, 0 for `INTEG`.
+
+  ```spice
+  V1 in 0 0
+  R1 in o 1k
+  R2 o 0 2k
+  .dc V1 4 -4 -.5
+  .meas dc r RMS V(o) FROM=-1.8 TO=2.9
+  .meas dc i INTEG V(o) FROM=-1.8 TO=2.9
+  ```
+
+- **Sign of `DISTOF1` on a current source**
+  ([distortion](#poles-zeros-and-harmonic-distortion)). Here both sources drive the diode
+  in the same direction in SPICECraft and cancel in ngspice. Second harmonic in
+  SPICECraft: 4.179 µV. ngspice: 0 V.
+
+  ```spice
+  V1 in 0 .6 DISTOF1 1m
+  I1 0 o DC 0 DISTOF1 1u
+  R1 in o 1k
+  D1 o 0 DX
+  .model DX D(IS=1e-14)
+  .disto dec 1 100 100
+  .print disto V(o)
+  ```
+
+- **Reverse transit time `TR` in `.DISTO`** ([transit times](#bjt-transit-times)). Second
+  harmonic in SPICECraft: 1.411 µV. ngspice: 0.879 µV. With `TR=0` both give 1.161 µV.
+
+  ```spice
+  VB b 0 0 DISTOF1 1m
+  R0 b bb 1k
+  VC c 0 -.65
+  Q1 c bb 0 QX
+  .model QX NPN(IS=1e-15 BF=100 BR=1 TR=10n)
+  .disto dec 1 10meg 10meg
+  .print disto V(bb)
+  ```
+
+- **Junction at the start of a `UIC` run.** SPICECraft starts with the full source voltage
+  across the junction ([integration methods](ANALYSES.md#integration-methods),
+  [#163](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/163)). First value in
+  SPICECraft: 5 V. ngspice: 0.812 V.
+
+  ```spice
+  V1 in 0 5
+  C1 in b 100p
+  D1 b 0 DX
+  .model DX D(IS=1e-14 TT=1n)
+  .tran .01n 10n UIC
+  .meas tran v MAX V(b)
+  ```
+
+- **`IC=` on a capacitor beside a device capacitance.** SPICECraft holds the given voltage
+  at the start. ngspice shares the charge ([startup](#transient-comparisons)). SPICECraft:
+  0.05 V. ngspice: 0.2674 V.
+
+  ```spice
+  Vg g 0 .4
+  I1 0 d 1u
+  R1 d 0 1meg
+  M1 d g 0 0 MM W=10u L=1u
+  Cfix d 0 3p IC=.05
+  .ic V(d)=.1
+  .model MM NMOS(VTO=.7 CGDO=1u CBD=10p MJ=0)
+  .tran .1n 100n 0 .1n UIC
+  .meas tran v FIND V(d) AT=0
+  ```
 
 ## Current-output transfer functions
 
