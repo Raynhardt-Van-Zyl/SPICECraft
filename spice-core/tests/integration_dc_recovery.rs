@@ -310,6 +310,17 @@ fn two_equal_trials_at_a_threshold_are_no_bias() {
         let x = voltage(&circuit, &bias, "x");
         assert!((x - 0.780718).abs() < 1e-3, "{supply}: {x}");
     }
+    // Here the drain end of M0 passes its threshold. The exact V(x) is 10 V.
+    let circuit = parse_netlist(
+        "Vcc cc 0 12\nM0 x y1 cc cc MP W=100u L=100u\nR0 x y0 .01\nM1 y0 x1 x1 x1 MN W=100u L=100u\n\
+         R1 x1 y1 .01\nM9 cc x1 y1 y1 MP W=100u L=100u\n.model MN NMOS(VTO=2 KP=100)\n\
+         .model MP PMOS(VTO=-2 KP=100)\n",
+    )
+    .unwrap();
+    if let Ok(bias) = DCAnalysis::new().run(&circuit) {
+        let x = voltage(&circuit, &bias, "x");
+        assert!((x - 10.).abs() < 1e-2, "{x}");
+    }
     // The clamp D0 holds the node at the supply.
     let circuit = parse_netlist(
         "Vcc cc 0 3.3\nVb b 0 3.925\nD0 x0 cc DX\nR0 x0 y0 .1\nD1 y0 x DX\nR1 x y1 1\n\
