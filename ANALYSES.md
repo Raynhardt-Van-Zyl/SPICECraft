@@ -1919,6 +1919,31 @@ the accepted interval went unchecked. It does not quantify voltage error.
 Check convergence using the [winding study](benchmarks/passive_mutual.md)
 as a guide.
 
+For one transient run without reports or controls, use
+`--tran-min-step SECONDS` with or without probes and counters. The
+argument is a positive finite decimal number in seconds, for example
+`1e-13`. SPICE suffixes such as `0.1p` are only for deck values.
+The override must not exceed the request's default lower bound,
+`min(TSTEP, max(1 ps, TSTEP / 1000))`. The solver retains the requested
+initial step, growth ceiling, explicit maximum, retry limit and step
+budget. Event and window boundaries can still clip individual intervals.
+An explicit `TMAX` continues to disable passive startup estimation.
+
+In Rust, `session.set_transient_min_step(Some(1e-13))?` applies to
+subsequent transient requests, including those used for reports. The
+setter validates finite positive seconds and each request checks its
+own bound. Read the override with `session.transient_min_step()` and
+restore the default with `session.set_transient_min_step(None)?`.
+
+Rust callers can pass a mutable `TransientStepCounts` to
+`SimulationSession::visit_transient_with_counts`,
+`export::write_transient_csv_with_counts` or
+`export::write_transient_probe_csv_with_counts`. Each call resets the
+counts and leaves them available after early cancellation or failure.
+The fields `integration_error`, `line_error` and `steps_above_limit` hold
+the [estimated errors](#estimated-errors). `TransientStepError` has the
+methods `ratio`, `time` and `name`.
+
 #### Estimated errors
 
 The second line of `--tran-stats` tells how well the steps follow the curves:
@@ -1971,31 +1996,6 @@ Read the numbers with care:
 - Branch currents between the samples are not checked, except those of inductors.
 - In a part of the circuit that hardly connects to ground, such as the winding of a blocking
   rectifier bridge, the voltages have rounding noise. The estimate reports that as an error too.
-
-For one transient run without reports or controls, use
-`--tran-min-step SECONDS` with or without probes and counters. The
-argument is a positive finite decimal number in seconds, for example
-`1e-13`. SPICE suffixes such as `0.1p` are only for deck values.
-The override must not exceed the request's default lower bound,
-`min(TSTEP, max(1 ps, TSTEP / 1000))`. The solver retains the requested
-initial step, growth ceiling, explicit maximum, retry limit and step
-budget. Event and window boundaries can still clip individual intervals.
-An explicit `TMAX` continues to disable passive startup estimation.
-
-In Rust, `session.set_transient_min_step(Some(1e-13))?` applies to
-subsequent transient requests, including those used for reports. The
-setter validates finite positive seconds and each request checks its
-own bound. Read the override with `session.transient_min_step()` and
-restore the default with `session.set_transient_min_step(None)?`.
-
-Rust callers can pass a mutable `TransientStepCounts` to
-`SimulationSession::visit_transient_with_counts`,
-`export::write_transient_csv_with_counts` or
-`export::write_transient_probe_csv_with_counts`. Each call resets the
-counts and leaves them available after early cancellation or failure.
-The fields `integration_error`, `line_error` and `steps_above_limit` hold
-the [estimated errors](#estimated-errors). `TransientStepError` has the
-methods `ratio`, `time` and `name`.
 
 ### Result files
 
