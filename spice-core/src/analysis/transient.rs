@@ -747,11 +747,12 @@ impl TransientAnalysis {
         // left to alternate.
         const CORNER_GROWTH: f64 = 2.0;
         // Runs with many corners take only one short step after each, and those
-        // with very many none. They could exceed the step limit otherwise.
+        // with very many none. They could exceed the default step limit
+        // otherwise. Another limit must not change the results.
         let corners = events.corners.len();
-        let (corner_steps, corner_growth) = if corners <= MAX_STEPS / 100 {
+        let (corner_steps, corner_growth) = if corners <= DEFAULT_MAX_STEPS / 100 {
             (CORNER_STEPS, CORNER_GROWTH)
-        } else if corners <= MAX_STEPS / 4 {
+        } else if corners <= DEFAULT_MAX_STEPS / 4 {
             (1, f64::INFINITY)
         } else {
             (0, f64::INFINITY)
