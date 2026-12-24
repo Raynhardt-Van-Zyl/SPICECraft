@@ -24,6 +24,7 @@ import math
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -338,14 +339,15 @@ def main():
     options = parser.parse_args()
     if not options.damaged and not options.ngspice:
         parser.error("choose --damaged or --ngspice")
-    if options.ngspice and not Path(options.ngspice).is_file():
-        parser.error(f"no program at {options.ngspice}")
+    program = options.ngspice and shutil.which(options.ngspice)
+    if options.ngspice and not program:
+        parser.error(f"cannot run {options.ngspice}")
     faults = []
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         if options.damaged:
             faults += check_damaged(options.binary, pool)
-        if options.ngspice:
-            program = str(Path(options.ngspice).resolve())
+        if program:
+            program = str(Path(program).resolve())
             faults += check_values(options.binary, program, options.seeds, pool)
     for fault in faults:
         print(f"FAULT {fault}", file=sys.stderr)
