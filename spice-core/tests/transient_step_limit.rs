@@ -26,7 +26,7 @@ fn text(bytes: &[u8]) -> String {
 }
 
 /// A buck converter from 12 V with a duty of one half. The whole 1.5 ms of
-/// issue 149 need about 127,000 steps, so these tests stop after 30 µs.
+/// issue 149 need about 126,000 steps, so these tests stop after 30 µs.
 const BUCK: &str = "Vs vdd 0 12\nVg g 0 PULSE(0 5 0 10n 10n 5u 10u)\nS1 vdd sw g 0 SW1\n\
     .model SW1 SW(RON=.05 ROFF=1meg VT=2.5)\nD1 0 sw DF\n.model DF D(IS=1n RS=.05)\n\
     L1 sw out 100u\nC1 out 0 10u\nR1 out 0 10\n.tran 100n 30u\n";
