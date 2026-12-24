@@ -160,7 +160,8 @@ pub(super) enum Accept {
 
 /// The trials from this one are checked for [`Accept::Solved`].
 const FIRST_CHECK: usize = 100;
-/// The largest remaining Newton step, for each volt of the highest node.
+/// The largest remaining Newton step, in volts. It must stay far below the
+/// thermal voltage: a trial far from the solution can step by that much too.
 const CHECKED_ERROR: f64 = 1e-5;
 
 /// How one Newton run treats its trials.
@@ -507,6 +508,7 @@ impl DCAnalysis {
             .any(|e| e.element_type() == ElementType::JFET);
         let mut previous: Option<DVector<f64>> = None;
         let mut reverse_limited = false;
+        let mut solved = None;
 
         for iteration in 0..self.newton.max_iterations {
             let mut mna = stamp(&state, previous.as_ref())?;
@@ -519,11 +521,9 @@ impl DCAnalysis {
                     .zip(prev.iter())
                     .map(|(a, b)| (a - b).abs())
                     .fold(0.0, f64::max);
-                if accept == Accept::Solved && iteration >= FIRST_CHECK {
+                if accept == Accept::Solved && iteration >= FIRST_CHECK && solved.is_none() {
                     let trial = Self::solved(circuit, &mna, &solved_full, &state, &mut stamp);
-                    if let Some(state) = trial {
-                        return Ok((solution, state));
-                    }
+                    solved = trial.map(|state| (solution.clone(), state));
                 }
                 // Damp only intermediate trials. The accepted node voltages
                 // and branch currents must come from the same linear solve.
@@ -583,7 +583,8 @@ impl DCAnalysis {
             previous = Some(solution);
         }
 
-        Err(SpicError::ConvergenceFailed {
+        // Trials that settle come first, so this only replaces a failure.
+        solved.ok_or(SpicError::ConvergenceFailed {
             iterations: self.newton.max_iterations,
         })
     }
@@ -612,8 +613,7 @@ impl DCAnalysis {
         }
         let mut equations = stamp(&state, Some(&nodes)).ok()?;
         let step = equations.remaining_step(full)?;
-        let limit = CHECKED_ERROR * nodes.amax().max(1.0);
-        (equations.node_solution(&step).amax() <= limit).then_some(state)
+        (equations.node_solution(&step).amax() <= CHECKED_ERROR).then_some(state)
     }
 
     fn node_voltage(solution: &DVector<f64>, node_idx: usize) -> f64 {
@@ -1099,17 +1099,17 @@ mod tests {
             (
                 "V1 a 0 1k\nR1 a b 1k\nD1 b 0 D\n.model D D(IS=1f)\n",
                 1,
-                1e-2,
+                1e-5,
             ),
             (
                 "V1 a 0 5\nR1 a d 1k\nV2 g 0 -1\nJ1 d g 0 J\n.model J NJF(VTO=-2 BETA=1m)\n",
                 2,
-                5e-5,
+                1e-5,
             ),
             (
                 "V1 a 0 5\nR1 a b 1k\nS1 b 0 a 0 S\n.model S SW(VT=1 RON=1 ROFF=1g)\n",
                 1,
-                5e-5,
+                1e-5,
             ),
         ] {
             let circuit = parse_netlist(deck).unwrap();

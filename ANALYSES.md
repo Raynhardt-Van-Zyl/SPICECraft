@@ -194,9 +194,11 @@ series with the branch to measure, with its positive terminal on the incoming si
 Each solve of a transient step must settle to 1 nV. In a part of the circuit that hardly
 connects to ground, such as the winding of a blocking
 [bridge rectifier](spice-core/tests/integration_bridge_rectifier.rs), rounding can move
-the nodes by more than that in every iteration. After 100 iterations, a step also ends if
-its voltages solve the equations. Without the part that rounding explains, the next
-Newton step must be below 10 µV, or below 10 ppm of the largest node voltage above 1 V.
+the nodes by more than that in every iteration. If a step does not settle within 200
+iterations, it can use an earlier trial, from the 101st on, that no device limits.
+Without the part that rounding explains, the next Newton step from there must be below
+10 µV at every node. The printed voltages of such nodes contain this rounding. It can
+be larger than a small signal there.
 
 | Switch model | Parameters | Default |
 | --- | --- | --- |
