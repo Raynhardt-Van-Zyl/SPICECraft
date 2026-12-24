@@ -299,8 +299,8 @@ fn a_node_that_rounding_moves_does_not_stop_the_start() {
 fn two_equal_trials_at_a_threshold_are_no_bias() {
     const MODELS: &str = ".model MP PMOS(VTO=-1 KP=100)\n.model QN NPN(IS=1f BF=100)\n\
                           .model DX D(IS=10f)\n";
-    // The first supply stops just above the threshold, the second just below.
-    for supply in [3.2, 3.4] {
+    // Most trials stopped just above the threshold, those at 3.4 V just below.
+    for supply in [3.0, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6] {
         let deck = format!(
             "Vcc cc 0 {supply}\nVb b 0 .953\nD0 cc x0 DX\nR0 x0 y0 .1\nQ1 x b y0 QN\n\
              R1 x y1 .01\nM2 0 b y1 y1 MP W=100u L=100u\n{MODELS}"

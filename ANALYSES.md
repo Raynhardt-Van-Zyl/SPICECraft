@@ -287,8 +287,9 @@ leaves source values intact.
 
 A MOSFET or JFET just above its threshold halves its overdrive in each iteration, so two
 equal trials there can still be volts from the bias. If a channel is within 1 mV of its
-threshold, the solve therefore checks 100 further steps and goes on if they leave the
-trial by more than 10 mV.
+threshold, the solve therefore follows up to 100 further steps, until the overdrive changes
+by less than 10%. It goes on if they leave the trial by more than 10 mV. Transient steps
+have no such check, except after a switch with hysteresis flips.
 
 If this retry fails, or ordinary Newton iteration misses any other bias, these
 bounded searches follow in this order:
