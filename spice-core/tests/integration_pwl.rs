@@ -1,10 +1,109 @@
 use spice_core::{
     analysis::TransientAnalysis,
     circuit::elements::SourceWaveform,
-    engine::{compute_transient_measurement_value, TransientMeasurementKind},
-    parser::parse_netlist,
+    engine::{compute_transient_measurement_value, SimulationSession, TransientMeasurementKind},
+    parser::{netlist_warnings, parse_netlist},
     solver::IntegrationMethod,
 };
+
+#[test]
+fn strict_import_asks_for_the_points_in_order_of_time() {
+    // ngspice 44.2 warns and follows the order of the card. The parser sorts.
+    let deck = |card: &str| format!("* t\n.param t=1u\n{card}\nR1 a 0 1k\n.tran 1u 3u\n");
+    for (card, time, before) in [
+        ("V1 a 0 PWL(0 0 2u 2 1u 1 3u 0)", "1u", "2u"),
+        ("I1 0 a DC 1 AC 1 pwl (0, 0, 2u, 2, {t}, 1)", "{t}", "2u"),
+        ("V1 a 0 PWL(0 0 {2 * t} 2 1.9u 1)", "1.9u", "{2 * t}"),
+        ("V1 a 0 PWL(1u 0 1u 1 -2u 1)", "-2u", "1u"),
+        (
+            "X1 a c\n.subckt c p\nV1 p 0 PWL(2u 0 1u 1)\n.ends",
+            "1u",
+            "2u",
+        ),
+        // The value of `d` belongs to the caller. Two calls give one warning.
+        (
+            "X1 a c d=1u\nX2 a c d=.5u\n.subckt c p d=3u\nV1 p 0 PWL(2u 0 {d} 1)\n.ends",
+            "{d}",
+            "2u",
+        ),
+        (
+            "X1 a c d=1u\n.subckt c p d=0 e=2u\nI1 p 0 PWL(0 0 {e} 1 {d} 5 4u 5)\n.ends",
+            "{d}",
+            "{e}",
+        ),
+        // Only the definition declares `d`, so the card waits for the instance.
+        (
+            "X1 a c\n.subckt c p\n.param d=9u\nV1 p 0 PWL(2u 0 1u 1 {d} 1)\n.ends",
+            "1u",
+            "2u",
+        ),
+        (
+            "X1 a c q=1u\n.subckt c p q=3u\nv1 p 0 pwl(0 0 2u 1 {q} 2)\n.ends",
+            "{q}",
+            "2u",
+        ),
+        // The card does not use the parameter, so the instance adds nothing.
+        (
+            "X1 a c q=1u\n.subckt c p q=3u\nV1 p 0 PWL(2u 0 1u 1)\nR2 p 0 {q*1e9}\n.ends",
+            "1u",
+            "2u",
+        ),
+    ] {
+        let deck = deck(card);
+        let line = 3 + card
+            .lines()
+            .position(|line| line.to_uppercase().contains("PWL"))
+            .unwrap();
+        let message = format!("the PWL time '{time}' is before '{before}', sort the points");
+        let error = SimulationSession::from_netlist_strict(&deck, "t.cir").err();
+        let error = error.expect(card).to_string();
+        assert!(error.contains(&format!("t.cir:{line}: ")), "{error}");
+        assert!(error.contains(&message), "{error}");
+        SimulationSession::from_netlist(&deck).unwrap();
+        let warnings = netlist_warnings(&deck, "t.cir");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains(&message), "{warnings:?}");
+    }
+    for card in [
+        // Two points at one time are a jump.
+        "V1 a 0 PWL(0 0 1u 1 1u 5 2u 5)",
+        "V1 a 0 PWL(-1u 3 0 2 {t} 1)",
+        // Only the values decrease.
+        "V1 a 0 PWL(0 3 1u 2 2u 1)",
+        // The global `t` hides behind the parameter of the definition.
+        "X1 a c\n.subckt c p t=3u\nV1 p 0 PWL(2u 0 {t} 1)\n.ends",
+        // The call corrects the default.
+        "X1 a c d=3u\n.subckt c p d=0\nV1 p 0 PWL(2u 0 {d} 1)\n.ends",
+    ] {
+        SimulationSession::from_netlist_strict(&deck(card), "t").expect(card);
+    }
+}
+
+#[test]
+fn a_time_without_a_value_does_not_hide_later_ones() {
+    // Nothing calls the definition, so `nope` never gets a value.
+    let deck = "* t\nR1 a 0 1k\n.subckt c p\nV1 p 0 PWL(2u 0 {nope} 1 1u 1)\n.ends\n.op\n";
+    let error = SimulationSession::from_netlist_strict(deck, "t").err();
+    let error = error.unwrap().to_string();
+    assert!(error.contains("'1u' is before '2u'"), "{error}");
+}
+
+#[test]
+fn each_card_of_a_nested_instance_is_named_once() {
+    let deck = "* t\nX1 a c\nX2 a c\n.subckt c p\nXin p d t=1u\n.ends\n.subckt d p t=3u\n\
+         V1 p x PWL(0 0 2u 1 {t} 2)\nV2 x 0 PWL(0 0 2u 1 {t} 2)\n.ends\nR1 a 0 1k\n.tran 1u 5u\n";
+    let warnings = netlist_warnings(deck, "t.cir");
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    for (warning, source) in warnings.iter().zip(["V1", "V2"]) {
+        let place = format!("(instance X1.Xin.{source})");
+        assert!(warning.contains(&place), "{warnings:?}");
+    }
+    // Both reviews of the instances meet this error.
+    let recursive = "* t\nX1 a s\n.subckt s p q=1\nV1 p 0 PWL(0 0 {q} 1)\nX2 p s\n.ends";
+    let warnings = netlist_warnings(recursive, "t.cir");
+    let recursion = warnings.iter().filter(|w| w.contains("recursive"));
+    assert_eq!(recursion.count(), 1, "{warnings:?}");
+}
 
 #[test]
 fn initial_current_ramp_delivers_the_integral_of_the_drive() {

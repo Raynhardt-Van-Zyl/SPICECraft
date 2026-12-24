@@ -52,10 +52,15 @@ deck, so a refusal never reaches the CLI's CSV writer.
 
 These checks cover input structure and model binding. Passing them does
 not certify all device options or numerical accuracy. The compatibility
-entry points keep the legacy behavior, including skipping unknown directives
-other than `.IF`, `.ELSEIF`, `.ELSE`, `.ENDIF` and `.GLOBAL`,
-allowing generic models in some cases, ignoring some model fields, and
-processing cards after `.END` (one third of a volt at `y` above).
+entry points skip unknown directives other than `.IF`, `.ELSEIF`, `.ELSE`, `.ENDIF` and
+`.GLOBAL`. They allow generic models in some cases, ignore some model fields and read cards
+after `.END` (one third of a volt at `y` above).
+[`parser::netlist_warnings`](spice-core/tests/netlist_warnings.rs) lists every reason why
+strict import refuses such a deck, and the command prints them as warnings. The list has one
+entry per card, field or option, with its line. It leaves out a line
+that the default mode and ngspice both read as the title, such as `VDD vdd 5` on line 1,
+unless a number follows a letter in its first word. The list does not change a result. No
+function that imports a deck prints or returns it by itself.
 Neither mode loads external netlists.
 
 ### Supplied includes
@@ -251,6 +256,139 @@ analysis, and the probe writers accept it. `deck_analyses` lists them without a 
 the default import, and fails for a strict deck that has several. A session made from
 `prepared.document()` does not know that the deck was strict. Use `from_prepared`.
 
+## Default values
+
+These tables list the value that SPICECraft uses when a deck does not set a field. The
+last column shows the default of ngspice 44.2 only where it is different. All values are
+at 27 °C, the default operating temperature and the default `TNOM` in both programs. `.NOISE`
+alone uses [300 K](#ac-and-noise) if the deck sets no temperature.
+
+### Resistors
+
+| Field | SPICECraft | ngspice 44.2 |
+| --- | --- | --- |
+| `TC1` or `TC`, `TC2` | 0 | |
+| `TNOM` | 27 °C | |
+
+A resistor model has no geometry fields (sheet resistance, `W`, `L`).
+See [resistor temperature coefficients](#resistor-temperature-coefficients).
+
+### Diodes
+
+| Field | SPICECraft | ngspice 44.2 |
+| --- | --- | --- |
+| `IS` | 1e-14 A | |
+| `N` | 1 | |
+| `RS` | 0 Ω | |
+| `CJO`, `CJ0` or `CJ` | 0 F | |
+| `VJ` or `PB` | 1 V | |
+| `M` or `MJ` | 0.5 | |
+| `FC` | 0.5 | |
+| `TT` | 0 s | |
+| `EG`, `XTI` | 1.11 eV, 3 | |
+| `BV` | none, no breakdown | |
+| `IBV` | 1 mA | |
+| `NBV` | the value of `N` | |
+
+See [reverse breakdown](#reverse-diode-breakdown),
+[diode charge](#diode-charge-and-reverse-recovery) and
+[semiconductor temperatures](#semiconductor-temperatures).
+
+### Bipolar transistors (`NPN`, `PNP`)
+
+| Field | SPICECraft | ngspice 44.2 |
+| --- | --- | --- |
+| `IS` | 1e-15 A | 1e-16 A |
+| `BF`, `BR` | 100, 1 | |
+| `VAF`, `VAR` | 0, no Early effect | |
+| `IKF`, `IKR`, `ISE`, `ISC` | 0, no effect | |
+| `NE`, `NC` | 1.5, 2 | |
+| `CJE`, `CJC` | 0 F | |
+| `VJE`, `VJC` | 0.75 V | |
+| `MJE`, `MJC` | 0.33 | |
+| `FC` | 0.5 | |
+| `TF`, `TR` | 0 s | |
+| `EG`, `XTI`, `XTB` | 1.11 eV, 3, 0 | |
+
+With 10 µA into a transistor with connected base and collector, the default `IS` gives
+595.3 mV in SPICECraft and 654.9 mV in ngspice. With `IS=1e-15` both give 595.3 mV. The
+emission coefficients `NF` and `NR` are always 1.
+
+### MOSFETs, level 1 (`NMOS`, `PMOS`)
+
+| Field | SPICECraft | ngspice 44.2 |
+| --- | --- | --- |
+| `VTO` or `VT0` | 0.7 V for NMOS, −0.7 V for PMOS | 0 V |
+| `KP` | 2e-5 A/V² | |
+| `LAMBDA`, `GAMMA` | 0 | |
+| `PHI` | 0.6 V | |
+| `W` | 10 µm | 100 µm |
+| `L` | 1 µm | 100 µm |
+| `M` | 1 | |
+| `LD` | 0 | |
+| `IS` | 0 A, no current in the body junctions | 1e-14 A |
+| `JS` | 0 | |
+| `AD`, `AS`, `PD`, `PS` | 0 | |
+| `CGSO`, `CGDO`, `CGBO` | 0 | |
+| `CBD`, `CBS`, `CJ`, `CJSW` | 0 | |
+| `PB`, `MJ`, `MJSW`, `FC` | 0.8 V, 0.5, 0.5, 0.5 | |
+
+`W`, `L` and `M` are device options. The first two can also stand in the model. A device
+without any field has a ratio `W/L` of 10 in SPICECraft and 1 in ngspice. At 5 V supply,
+2 V gate voltage and a 1 kΩ load, the drain is at 4.831 V in SPICECraft and 4.960 V in
+ngspice. Set `VTO`, `W` and `L` to get the same result. See
+[geometry](#mosfet-geometry), [gate overlap](#mosfet-gate-overlap) and
+[body junctions](#mosfet-body-junctions).
+
+### Junction field-effect transistors (`NJF`, `PJF`)
+
+| Field | SPICECraft | ngspice 44.2 |
+| --- | --- | --- |
+| `VTO` | −2 V for both types | |
+| `BETA` | 1e-4 A/V² | |
+| `LAMBDA` | 0 | |
+| `IS`, `N` | 1e-14 A, 1 | |
+| `CGS`, `CGD` | 0 F | |
+| `PB`, `FC` | 1 V, 0.5 | |
+| `EG`, `XTI` | 1.11 eV, 0 | |
+| `TCV`, `BEX` | 0 | |
+| area, `M` (device options) | 1, 1 | |
+
+ngspice 44.2 calculates with `XTI=0` if the field is omitted, although `showmod` prints 3.
+See [junction field-effect transistors](#junction-field-effect-transistors).
+
+### Switches (`SW`, `CSW`)
+
+`RON`, `ROFF`, `VT`, `VH`, `IT` and `IH` are in the
+[switch table](#dc-operating-point-and-sweeps). The first state is `OFF`. ngspice 44.2 has
+the same defaults.
+
+### Sources
+
+A source needs a value, a waveform or an `AC` clause. An omitted `DC` value is the value of
+the waveform at time zero, or 0 without a waveform. The `AC` phase is 0 if it is omitted. The
+[README](README.md#source-forms) lists the forms.
+
+| Field | SPICECraft | ngspice 44.2 |
+| --- | --- | --- |
+| `AC` without a magnitude | error | 1 |
+| `SIN(VO VA FREQ TD THETA PHASE)`: first three values | required | `FREQ` is `1 / TSTOP` |
+| `SIN`: `FREQ` of 0 | 0 Hz | `1 / TSTOP` |
+| `SIN`: `TD`, `THETA`, `PHASE` | 0 s, 0 s⁻¹, 0° | |
+| `PULSE(V1 V2 TD TR TF PW PER)`: first two values | required | |
+| `PULSE`: `TD` | 0 s | |
+| `PULSE`: `TR` omitted or 0 | jump without duration | `TSTEP` |
+| `PULSE`: `TF` omitted | the value of `TR` | `TSTEP` |
+| `PULSE`: `TF` of 0 | jump without duration | `TSTEP` |
+| `PULSE`: `PW` omitted | the pulse does not end | `TSTOP` |
+| `PULSE`: `PW` of 0 | no flat part | `TSTOP` |
+| `PULSE`: `PER` omitted or 0 | one pulse | `TSTOP` |
+| `PWL`: before the first and after the last point | the nearest value | |
+| `PWL`: points out of order | sorted by time, refused in strict mode | used as written, with a warning |
+
+`TSTEP` and `TSTOP` are the first two values on the `.TRAN` card. Its other defaults are in
+[transient step control](#transient-step-control).
+
 ## DC operating point and sweeps
 
 The opt-in [sparse DC experiment](benchmarks/dc_batch.md) groups up to
@@ -267,6 +405,15 @@ the solver accepts the operating point. A current switch compares `IT` with
 `I(V)` of its sensing source, which is positive when current enters the source's positive
 terminal. This is the direction that F and H sources and `.MEAS` use. Put a 0 V source in
 series with the branch to measure, with its positive terminal on the incoming side.
+
+Each solve of a transient step must settle to 1 nV. In a part of the circuit that hardly
+connects to ground, such as the winding of a blocking
+[bridge rectifier](spice-core/tests/integration_bridge_rectifier.rs), rounding can move
+the nodes by more than that in every iteration. If a step does not settle within 200
+iterations, it can use an earlier trial, from the 101st on, that no device limits.
+Without the part that rounding explains, the next Newton step from there must be below
+50 µV at every node. The printed voltages of such nodes contain this rounding. It can
+be larger than a small signal there.
 
 | Switch model | Parameters | Default |
 | --- | --- | --- |
@@ -353,18 +500,32 @@ channels without body diodes. It requires a nonzero current drive, distinct
 ground-referenced voltage sources and fixed gate and bulk voltages. It
 leaves source values intact.
 
-If this retry fails, or ordinary Newton iteration misses any other bias, two
+A MOSFET or JFET just above its threshold halves its overdrive in each iteration, so two
+equal trials there can still be volts from the bias. If the source or drain end of a channel
+is within 1 mV of its threshold, the solve therefore follows up to 100 further steps, until
+the overdrive at these ends changes by less than 10%. It goes on if a step has no solution or
+leaves the trial by more than 10 mV. A bias with a channel at rest there can still be volts
+wrong, if rounding hides the current that would move it. Transient steps have no such check,
+except after a switch with hysteresis flips.
+
+If this retry fails, or ordinary Newton iteration misses any other bias, these
 bounded searches follow in this order:
 
 1. Shunt stepping adds a conductance from every node to ground and lowers it to
    1 pS. It starts at 10 mS, or up to 1 S if that is not enough.
 2. Source stepping raises all independent sources from zero.
+3. The ordinary iteration runs again and can return a trial that rounding keeps moving.
+   The next 100 Newton steps from there move no node voltage by more than 1 mV, and the
+   part of the first step that rounding does not explain stays below 50 µV. These steps use
+   rounded numbers, so the exact solution can be some distance away, in most tests up to
+   3 mV. Where picoamperes or a fraction of a millivolt decide whether a transistor or a
+   switch conducts, other nodes can be volts away.
 
-Each stage starts from the device biases of the last one. A failed stage is
-split, up to 60 stages for each search. Only a solution of the original
+Shunt and source stepping start each stage from the device biases of the last one. A
+failed stage is split, up to 60 stages for each. Only a solution of the original
 equations is accepted, never one of a modified circuit. Switches with
 hysteresis keep their states during a search and settle afterwards. If they
-settle in states without an ordinary solution, both searches run once more
+settle in states without an ordinary solution, the searches run once more
 there. Every DC sweep point, trial and transient start is recovered by itself.
 Its result does not depend on its neighbors, except for the switch states that
 a `.DC` sweep carries along. A singular first matrix, transient Newton trials and
@@ -389,10 +550,10 @@ CMOS follower with eight transistors over its input range and an operational
 amplifier macromodel with a loop gain above 100,000. ngspice
 [gives the same voltages](NGSPICE.md#dc-recovery).
 
-If both searches fail, the original error remains. For
+If all searches fail, the original error remains. For
 `SpicError::ConvergenceFailed` the CLI adds the node that still moved most in the
 last iteration of the failed ordinary solve, the elements connected to it, the
-reach of each search, any refused voltage and switches that leave a solved bias. Rust
+reach of the first two searches, any refused voltage and switches that leave a solved bias. Rust
 callers get this text from
 `spice_core::analysis::dc::convergence_failure(session.circuit())`. The call repeats
 the solve at the nominal DC values, which the text states. After a failed sweep point,
@@ -840,7 +1001,7 @@ The Level 1 model covers enhancement devices. `VTO` is zero or positive for an
 NMOS and zero or negative for a PMOS. The device equations use its magnitude,
 so they cannot describe a depletion device, which conducts at zero gate
 voltage. Strict import refuses the other sign and names the model line. If a
-subcircuit call sets the value, the message names the instance instead. `VT0` is
+subcircuit call sets the value, the message names the instance too. `VT0` is
 the same parameter. ngspice uses the last of the two, and strict import refuses both.
 Compatibility import still reads the magnitude. A parameter sweep that moves a
 valid threshold through zero is an error in both modes.
@@ -1031,8 +1192,8 @@ term `TT × Ij` includes reverse conduction. Noise includes ordinary shot
 and series thermal noise. Avalanche multiplication noise, breakdown
 temperature coefficients and diode area or multiplicity scaling are
 outside this model. Strict input rejects unsupported fields such as
-`TCV` and extra instance options. Compatibility input can silently ignore
-them. The qualified cases cover only the listed model subset.
+`TCV` and extra instance options. Compatibility input ignores them and
+[lists a warning](spice-core/tests/netlist_warnings.rs) for each. The qualified cases cover only the listed model subset.
 
 ## Diode charge and reverse recovery
 
@@ -1330,6 +1491,7 @@ status. A request that fails validation before integration has no counts.
 | `estimate_solves` | Additional private half steps attempted during startup |
 | `unavailable_estimates` | Optional estimates that could not be evaluated |
 | `startup_at_minimum` | The adaptive startup check accepted its first interval at or below the minimum step without a half-step check on that interval |
+| `corner_solves` | Private solves for the rates just after a [source corner](#source-corners) |
 
 The time-zero point adds no steps. Private estimates produce no rows and
 do not advance the accepted clock. A minimum-step flag indicates that
@@ -1365,8 +1527,15 @@ A transient run must reach its requested stop time. It allows 100,000 accepted s
 after the initial sample and up to 32 retries per step. A failed solve must make a
 strictly smaller retry possible. The requested step initializes the adaptive
 controller. A source corner limits the next step to at most the initial step,
-subject to the controller bounds. A run that would exceed the step budget
-returns an error.
+subject to the controller bounds.
+
+A run that needs more accepted steps than the limit stops with an error. Shorten the run,
+or raise the limit with `--tran-max-steps N` or
+[`SimulationSession::set_transient_max_steps`](spice-core/tests/transient_step_limit.rs).
+The limit also bounds the number of source events. A run keeps each source event and each
+saved step in memory. For the steps, use `--tran-probe` or
+`SimulationSession::visit_transient`. A larger `TSTEP` does not always reduce the number of
+steps, because the error check, the source corners and the sine sources limit them too.
 
 An active sine drive limits each interval to 1/16 of a cycle and to
 `sqrt(8 × reltol) / hypot(2πf, α)`, where `α` is the damping rate in s⁻¹.
@@ -1406,12 +1575,57 @@ edge, even when the ramp starts at zero or ends beyond the stop time.
 Flat parts of the waveform have no ramp cap. Long trains of fast pulses
 can require many steps and remain subject to the run's step budget.
 
+### Source corners
+
+At a corner of a `PULSE` or `PWL` source, or where a delayed `SIN` source
+starts, the slope changes at once. So do the
+currents of capacitors and the voltages of inductors that follow the source.
+A trapezoidal step that starts from the old current would alternate around the
+new one from step to step. For the [first steps after a
+corner](spice-core/tests/integration_source_corners.rs) the solver therefore
+estimates the new currents and voltages. It takes two private Euler steps, over
+half of the next step and over all of it, and extrapolates them back to the
+corner. These first steps use the trapezoidal formula, also in a Gear run, because
+BDF2 would mix the slopes on both sides. If an estimate fails, or right after a
+jump, the step uses backward Euler. `corner_solves` in the [step
+statistics](#transient-step-statistics) counts the private solves. Backward
+Euler runs need none.
+
+The sample at a corner still shows the current of the ramp that ends there, so an
+integral over the samples has an error of half the step that follows. The solver therefore
+starts with a short step. It is at most a tenth of the usual step and a hundredth of the
+edge. Here the edge is the shorter of the times to the source points before and after. Each
+further step is twice as long as the last, until the usual length is reached. Only the first
+three use estimates. After them the trapezoidal formula keeps the charge, and one of the
+steps is close to every time constant, so that no current is left to alternate. In a
+trapezoidal run, the charge of an edge into a capacitor, read with `.MEAS INTEG`, is within
+1%, with or without a series resistance, even if TSTEP is far longer than the edge. A small
+rest of up to 0.5% of the peak current can alternate after the edge. If the steps are long,
+a window that ends there can include half a step of it. In Gear and backward Euler runs the
+charge can be several times too large if the step is far longer than the edge and the time
+constant.
+
+Points of a `PWL` source on a straight line are no corners. The total number of corners in
+a run sets how much work each gets:
+
+| Corners | Steps after each corner |
+| --- | --- |
+| Up to 1,000 | A short step, then growing steps. This adds about 10 to 25 steps |
+| Up to 25,000 | One short step, then the usual steps |
+| More | The usual steps. A capacitor current can alternate as described above |
+
+The solver adds no step to a fixed grid. The estimates also damp fast oscillations that the
+source does not drive, but only at corners.
+
 At an [ideal pulse edge](spice-core/tests/integration_transient_jumps.rs),
-the sample at the edge carries the new drive. Circuits with energy storage
-also take a sample just before the edge to limit spurious charging over the
-previous interval. The separation targets one millionth of the smaller of
-the initial step and the adjacent event intervals, subject to floating-point
-resolution. Integration restarts with backward Euler after the jump.
+the sample at the edge carries the new drive. A sample just before the edge
+keeps the old drive. It limits spurious charging over the previous interval,
+and `.MEAS` finds an edge without a duration there. An edge at time 0 has no such
+sample. Each of these samples counts as a step for the step limit. If the step over
+the edge fails, the solver tries again from the sample before both. The
+separation targets one millionth of the smaller of the initial step and the adjacent
+event intervals, subject to floating-point resolution. Integration restarts with
+backward Euler after the jump.
 
 For a circuit with storage and a threshold switch, a trial that changes
 the switch resistance can straddle an edge. The solver bisects the
@@ -1461,6 +1675,78 @@ voltage tolerance.
 start keeps only the requested [output window](spice-core/tests/integration_transient_window.rs)
 with the original absolute times, including both ends. A maximum step applies before
 and during the window.
+
+### Transient step control
+
+`.TRAN TSTEP TSTOP [TSTART [TMAX]]` controls the time steps as follows. A step is the time
+between two accepted samples.
+
+| Rule | Value |
+| --- | --- |
+| First step | `TSTEP` |
+| Minimum step | `TSTEP / 1000`, but at least 1 ps and at most `TSTEP` |
+| Maximum step without `TMAX` | 100 × `TSTEP` |
+| Maximum step with `TMAX` | the smaller of `TMAX` and 100 × `TSTEP` |
+
+After each accepted step, SPICECraft compares all node voltages with the previous sample.
+The *change* is the length of the difference vector (the root of the sum of squares),
+divided by the length of the voltage vector or by 1 V, whichever is larger.
+
+- A change above 0.001 halves the next step.
+- A change below 0.0001 multiplies the next step by 1.5.
+- Any other change keeps the step.
+- A step that the solver cannot solve is repeated with half its length.
+
+Source corners, ramps, sines and switches (all described above) make single steps shorter.
+So do the [startup checks](#integration-methods) after `UIC`. `--tran-min-step` lowers the
+minimum step, and [`--tran-stats`](#transient-step-statistics) prints the number of steps.
+
+**Small signals need `TMAX`.** The change is not an estimate of the error, and no message
+tells that a step was too long. If all voltages change by less than 0.1 mV per step, the step
+grows to 100 × `TSTEP`, however fast the circuit is. A large supply voltage in the same circuit
+raises this limit: beside 400 V it is 40 mV. Set `TMAX` to a small part of the shortest time
+constant or period. This RC circuit has a time constant of 5 µs and a 1 mV step.
+
+```spice
+V1 in 0 PULSE(0 1m 10u 0 0 1 2)
+R1 in o 1k
+C1 o 0 5n
+.tran 1u 200u
+.meas tran v FIND V(o) AT=20u
+```
+
+The exact value is 0.86466 mV. The deck gives 0.86177 mV. With `.tran 1u 200u 0 .1u` it
+gives 0.86467 mV. [#155](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/155) plans an
+estimate of the error.
+
+**A jump at time zero needs `TMAX` too.** The first step is one `TSTEP`, also for a large
+signal. This matters after a `PULSE` edge without a duration at time zero, and after `UIC` in
+a circuit that the [startup checks](#integration-methods) do not cover, such as one with a
+diode, transistor or controlled source. After later edges the steps are shorter. This RC circuit
+has a time constant of 1 µs.
+
+```spice
+V1 a 0 PULSE(0 1 0 0 0 1 2)
+R1 a o 1k
+C1 o 0 1n
+.tran 1u 10u
+.meas tran v FIND V(o) AT=1u
+```
+
+The exact value is 0.63212 V. The deck gives 0.50000 V. With `.tran 1u 10u 0 1n` it gives
+0.63212 V. A `TSTEP` of 10 ns gives 0.63210 V.
+
+**Large signals use many steps.** A node that rings with an amplitude of 1 V needs about
+5,000 steps for each cycle, so this circuit reaches the limit of 100,000 steps after about 19
+cycles, at 118 µs. `TMAX` does not help there, because it cannot make steps longer. Raise
+the limit with [`--tran-max-steps`](#transient-step-statistics) or run a shorter time.
+
+```spice
+I1 0 o PULSE(0 1m 0 1u 1u 1 2)
+L1 o 0 1m
+C1 o 0 1n
+.tran 1u 200u
+```
 
 ### Initial conditions
 
@@ -1529,6 +1815,30 @@ precharges the overlap and makes the drain start at zero.
 floating groups and reversed device order. [Junction tests](spice-core/tests/integration_uic_junction_sharing.rs)
 cover nonlinear charge and prebias.
 
+With `UIC`, a source of more than about 3 V that drives a diode or a base through a
+capacitor can stop the run with `transient solve failed`. A transit time (`TT` or `TF`) can
+raise this limit. From about 2 V the run can also end with a wrong junction voltage and no
+message: with 3 V, 100 pF and `.tran 1n 1u UIC`, a diode reads 0.243 V instead of 0.501 V.
+Add a resistor of 10 Ω in series with the capacitor, or omit `UIC`. The first
+deck stops. With the resistor in the second deck the run ends.
+
+```spice
+V1 a 0 5
+C1 a b 100p
+D1 b 0 DX
+.model DX D(IS=1e-14)
+.tran 1n 1u UIC
+```
+
+```spice
+V1 a 0 5
+R1 a c 10
+C1 c b 100p
+D1 b 0 DX
+.model DX D(IS=1e-14)
+.tran 1n 1u UIC
+```
+
 For netlist behavior, use `AnalysisRequest::Infer`, `AnalysisRequest::TransientDeck`
 or `TransientAnalysis::run_window_with_startup` with
 `TransientStartup::OperatingPoint` or `TransientStartup::UseInitialConditions`.
@@ -1542,7 +1852,8 @@ including zero node voltages in the first sample.
 including mutual inductance. The first step uses backward Euler. Subsequent steps
 use trapezoidal integration by default, or the chosen backward Euler or Gear
 method. Gear uses variable-step BDF2 and restarts with backward Euler after step
-growth above 2×. The [integration tests](spice-core/tests/integration_methods.rs)
+growth above 2×. The first steps after a [source corner](#source-corners) use the
+trapezoidal formula instead. The [integration tests](spice-core/tests/integration_methods.rs)
 check step-size changes, coupled windings, rejected steps and convergence order.
 
 With `UIC`, a capacitor can force a junction far into conduction. A
@@ -1580,7 +1891,8 @@ and `rejected()` gives the difference. A callback that cancels or fails still
 sees a committed sample. A failed solve before commitment counts as rejected.
 `startup_rejections` identifies the subset caused by the passive error check.
 `estimate_solves` counts every private half-step solve attempted separately.
-An unavailable estimate increments `unavailable_estimates`. The counts
+An unavailable estimate increments `unavailable_estimates`. `corner_solves`
+counts the private solves after [source corners](#source-corners). The counts
 remain readable after cancellation and errors.
 
 For [several storage elements](spice-core/tests/coupled_startup.rs), the
@@ -1745,12 +2057,10 @@ Earlier versions ignored these fields in compatibility input and refused
 them in strict input. A compatibility deck that sets one of the four
 currents therefore gives different, corrected results.
 
-With `UIC`, a source of about 3 V or more connected to a base through a
-capacitor without series resistance can stop a transistor with a knee
-current with `transient solve failed`. Add series resistance, such as 10 Ω,
-or omit `UIC`. An ideal voltage source of 2 V straight across the junction can
-do the same without `UIC`. Earlier versions ignored the knee, so such a
-compatibility deck may have run before.
+An ideal voltage source of 2 V straight across the junction of a transistor with
+a knee current can stop the run with `transient solve failed`. Earlier versions
+ignored the knee, so such a compatibility deck may have run before. A
+[`UIC` start](#initial-conditions) through a capacitor can also stop.
 
 In a circuit from a netlist, a transistor with one of the four currents is not a
 `BJT` element, so `downcast_ref::<BJT>()` returns `None` for it.
@@ -2097,6 +2407,11 @@ evaluate to finite constants using the netlist parameters.
 Some forms [depend on the simulator](spice-core/tests/integration_power_signs.rs), and
 strict import asks for parentheses:
 
+- `2*-x+1` gives `2*x-1` in ngspice parameters and `2*(-x)+1` in its B sources and in
+  compatibility import. ngspice refuses `2*-x` alone. A minus before a name, brackets or a
+  call needs parentheses there, as in `2*(-x)+1`. A number needs none, as in `2*-3+x`.
+- `--x+1` gives `-x-1` in ngspice parameters and `x+1` in compatibility import. Two signs
+  with a minus before an operand always need parentheses, as in `-(-x)+1`.
 - `2^3^2` gives 64 in ngspice. Compatibility import reads `2^(3^2)`, or 512.
 - `2*-3^2` gives 18 in ngspice parameters and −18 in its B sources. Compatibility import
   gives the same results. With a name, brackets or a call, as in `2*-x^2`, ngspice
@@ -2104,7 +2419,7 @@ strict import asks for parentheses:
 - `--2^2` gives −4 in ngspice parameters and 4 in compatibility import. `+-2^2` gives 4 in
   ngspice parameters and −4 in compatibility import.
 
-Strict import accepts the last two forms only on a B card.
+On a B card, strict import accepts all these forms except the chain `2^3^2`.
 A negative base with an odd whole exponent keeps its sign: `(-2)^3` is −8, but 8 in ngspice.
 
 - `NetlistDocument::initial_voltages` preserves ordered `.IC` assignments.
@@ -2125,7 +2440,9 @@ A negative base with an odd whole exponent keeps its sign: `(-2)^3` is −8, but
   voltage expression. The `Rise` and `Fall` variants return crossing coordinates.
   `MeasureType::Delay` accepts two `analysis::measure::TimingEvent` values.
 - Explicit DC and AC drives can coexist with SIN, PULSE or PWL waveforms. An explicit
-  DC value takes precedence over the waveform's implicit bias. Malformed independent
+  DC value takes precedence over the waveform's implicit bias. The points of a `PWL`
+  waveform belong in the order of time. The default mode sorts them, ngspice keeps the
+  order of the card, and strict import refuses a time before the last. Malformed independent
   sources now propagate errors through top-level and subcircuit assembly.
 - Global parameter assignments, passive values and controlled-source gains
   must be finite, complete expressions. A missing or malformed operand

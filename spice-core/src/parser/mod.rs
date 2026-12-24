@@ -12,6 +12,7 @@ pub mod expression {
 
 pub use crate::expression::{evaluate_with_params, parse_parameter_value, Expr, ExpressionParser};
 pub use jit::{JitCompiledExpr, JitEvalContext, JitExpressionCache, JitOp, JitOptimizer};
+pub(crate) use parser::strict::locate_refusal;
 pub use parser::strict::IncludeSources;
 pub use parser::{
     AcSweep, AnalysisDirective, ControlBlock, ControlCommand, NetlistParser, ParsedNetlist,
@@ -66,6 +67,15 @@ pub fn parse_prepared_netlist_strict_with_includes(
     includes: &IncludeSources,
 ) -> Result<PreparedNetlist> {
     parser::strict::prepare(input, source_name, Some(includes))
+}
+
+/// Every reason why [strict import](parse_prepared_netlist_strict) refuses a
+/// deck, in order of the checks, with the source line. The default mode ignores
+/// or guesses these inputs. An empty list means that strict import accepts the
+/// deck, unless the first line is a title without a mark. Text after `.END` is
+/// in the list too, because only the default mode reads it.
+pub fn netlist_warnings(input: &str, source_name: &str) -> Vec<String> {
+    parser::strict::warnings(input, source_name)
 }
 
 pub fn parse_netlist_file<R: Read>(mut reader: R) -> Result<Circuit> {

@@ -108,6 +108,7 @@ fn strict_import_checks_the_signs_on_device_cards() {
 fn strict_import_finds_every_unclear_sign_in_a_constant() {
     for (expression, power) in [
         ("2*-3^2", "-3^2"),
+        ("2*-x ^2", "-x ^2"),
         ("2/-3^2", "-3^2"),
         ("2*- 3 ^ 2", "- 3 ^ 2"),
         ("(x)--2^2", "-2^2"),
@@ -138,14 +139,71 @@ fn strict_import_finds_every_unclear_sign_in_a_constant() {
         ("2*(-3^2)", -18.),
         ("max(2,-x^2)", 2.),
         ("(x)-2^2", -1.),
-        ("2*-(3^2)", -18.),
-        ("2*-x+2^2", -2.),
+        ("2*(-(3^2))", -18.),
+        ("2*(-x)+2^2", -2.),
         ("-x*2^2", -12.),
         // Names that look like the start of `2^1e-1`.
         ("2^e-1^2", 7.),
         ("2^x1e-1^2", 7.),
     ] {
         let deck = parameter(&format!("{{{expression}}}")).replace("x=3", "x=3 e=3 x1e=3");
+        let actual = value(SimulationSession::from_netlist_strict(&deck, "t"));
+        assert!((actual - exact).abs() < 1e-7, "{expression}: {actual}");
+    }
+}
+
+#[test]
+fn strict_import_asks_for_brackets_around_a_negative_name() {
+    // ngspice 44.2 gives another value, or refuses the parameter (`None`).
+    // Its B sources and compatibility import give the second value.
+    for (expression, part, ngspice, exact) in [
+        ("2^-x+1", "-x", Some(7.), 1.125),
+        ("3*-x+1", "-x", Some(8.), -8.),
+        ("3 / - x - 1", "- x", Some(2.), -2.),
+        ("3--x+1", "-x", Some(-1.), 7.),
+        ("3*-(x+1)+1", "-(x+1)", Some(11.), -11.),
+        ("3*-sqrt(4)+1", "-sqrt(4)", Some(5.), -5.),
+        ("(1+2*-x+1)*3", "-x", Some(18.), -12.),
+        ("2^-x", "-x", None, 0.125),
+        ("1+3*+-x", "+-x", None, -8.),
+        ("2*-{x}+1", "-{x}", None, -5.),
+        // Two signs before an operand.
+        ("--x+1", "--x", Some(-4.), 4.),
+        ("+-x+1", "+-x", Some(2.), -2.),
+        ("min(--x+1,9)", "--x", Some(-4.), 4.),
+        ("2*--1", "--1", Some(-2.), 2.),
+        ("2---1", "--1", Some(3.), 1.),
+    ] {
+        assert_ne!(ngspice, Some(exact));
+        let deck = parameter(&format!("{{{expression}}}"));
+        let error = SimulationSession::from_netlist_strict(&deck, "t.cir").err();
+        let error = error.expect(expression).to_string();
+        let message = format!("t.cir:2: unclear sign '{part}', add parentheses");
+        assert!(error.contains(&message), "{expression}: {error}");
+        for session in [
+            SimulationSession::from_netlist(&deck),
+            SimulationSession::from_netlist_strict(&source(&expression.replace('x', "3")), "t"),
+        ] {
+            let actual = value(session);
+            assert!((actual - exact).abs() < 1e-7, "{expression}: {actual}");
+        }
+    }
+    // A sign before a number or at the start of an expression is clear.
+    for (expression, exact) in [
+        ("3*-2+x", -3.),
+        ("x*-1", -3.),
+        ("x--1+1", 5.),
+        ("3*-.5*x", -4.5),
+        ("-x+1", -2.),
+        ("max(-x+1,-9)", -2.),
+        ("1-(-x+1)", 3.),
+        ("3*(-x)+1", -8.),
+        ("2^(-x)+1", 1.125),
+        ("3*+x", 9.),
+        ("1--1", 2.),
+        ("-(-x)", 3.),
+    ] {
+        let deck = parameter(&format!("{{{expression}}}"));
         let actual = value(SimulationSession::from_netlist_strict(&deck, "t"));
         assert!((actual - exact).abs() < 1e-7, "{expression}: {actual}");
     }
@@ -235,4 +293,25 @@ fn titles_may_contain_any_text() {
     ] {
         value(SimulationSession::from_netlist_strict(deck, "t"));
     }
+}
+
+#[test]
+fn a_hostile_expression_is_refused_without_a_long_search() {
+    let depth = 50_000;
+    for expression in [
+        format!("{}1{}", "1*-(".repeat(depth), ")^2".repeat(depth)),
+        format!("{}2^2", "-".repeat(200_000)),
+        format!("1*{}(2)^2", "- ".repeat(200_000)),
+    ] {
+        let deck = format!("* t\nV1 a 0 {{{expression}}}\nR1 a 0 1\n");
+        let start = std::time::Instant::now();
+        assert!(SimulationSession::from_netlist_strict(&deck, "t").is_err());
+        // A search from each bracket or sign took more than 20 s.
+        assert!(start.elapsed().as_secs() < 10);
+    }
+    // The deepest expression that the parser reads is still searched.
+    let nested = format!("{}2*-x{}", "(".repeat(60), ")".repeat(60));
+    let error = SimulationSession::from_netlist_strict(&parameter(&format!("{{{nested}}}")), "t");
+    let error = error.err().unwrap().to_string();
+    assert!(error.contains("unclear sign '-x'"), "{error}");
 }

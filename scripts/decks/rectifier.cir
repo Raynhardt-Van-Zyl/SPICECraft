@@ -1,0 +1,19 @@
+Bridge rectifier with a reservoir capacitor, 50 Hz
+V1 a b SIN(0 17 50)
+Rs a a1 0.5
+Rg b 0 10meg
+D1 a1 p DR
+D2 b p DR
+D3 0 a1 DR
+D4 0 b DR
+C1 p 0 470u
+Rl p 0 100
+.model DR D(IS=1n N=1.8 RS=40m)
+.tran 50u 60m
+.meas tran mean AVG V(p) FROM=40m TO=60m
+.meas tran low MIN V(p) FROM=40m TO=60m
+.meas tran peak MAX V(p)
+.end
+* CHECK mean 5e-3
+* CHECK low 5e-3
+* CHECK peak 5e-3

@@ -27,17 +27,17 @@ pub use values::{
 
 use crate::{
     analysis::{
-        measure::BranchTraces, ACAnalysis, ACResult, DCAnalysis, DCSweepAnalysis,
-        DistortionAnalysis, FourierAnalysis, MonteCarloAnalysis, NoiseAnalysis, ParamSweepAnalysis,
-        PoleZeroAnalysis, SeededMonteCarloResult, SensitivityAnalysis, SweepExecutor,
-        TransferFunctionAnalysis, TransientAnalysis, TransientSample, TransientStepCounts,
-        WorstCaseAnalysis,
+        measure::BranchTraces, transient::DEFAULT_MAX_STEPS, ACAnalysis, ACResult, DCAnalysis,
+        DCSweepAnalysis, DistortionAnalysis, FourierAnalysis, MonteCarloAnalysis, NoiseAnalysis,
+        ParamSweepAnalysis, PoleZeroAnalysis, SeededMonteCarloResult, SensitivityAnalysis,
+        SweepExecutor, TransferFunctionAnalysis, TransientAnalysis, TransientResult,
+        TransientSample, TransientStartup, TransientStepCounts, WorstCaseAnalysis,
     },
     circuit::Circuit,
     export::{CsvExporter, RawFileWriter},
     netlist::{assemble_document, AnalysisSpec, NetlistDocument, PreparedNetlist},
     parser::{
-        parse_prepared_netlist, parse_prepared_netlist_strict,
+        locate_refusal, parse_prepared_netlist, parse_prepared_netlist_strict,
         parse_prepared_netlist_strict_with_includes, ControlBlock, IncludeSources, ParsedNetlist,
     },
     Result, SpicError,
@@ -52,6 +52,7 @@ pub struct SimulationSession {
     prepared_origin: Option<PreparedOrigin>,
     sweep_executor: SweepExecutor,
     transient_min_step: Option<f64>,
+    transient_max_steps: Option<usize>,
 }
 
 struct PreparedOrigin {
@@ -61,7 +62,9 @@ struct PreparedOrigin {
 
 impl SimulationSession {
     pub fn from_netlist(netlist_text: &str) -> Result<Self> {
-        Self::from_prepared(parse_prepared_netlist(netlist_text)?)
+        parse_prepared_netlist(netlist_text)
+            .and_then(Self::from_prepared)
+            .map_err(|error| locate_refusal(netlist_text, error))
     }
 
     /// Apply [strict input checks](crate::parser::parse_prepared_netlist_strict)
@@ -102,6 +105,7 @@ impl SimulationSession {
             prepared_origin: None,
             sweep_executor: SweepExecutor::default(),
             transient_min_step: None,
+            transient_max_steps: None,
         })
     }
 
@@ -117,6 +121,7 @@ impl SimulationSession {
             prepared_origin: None,
             sweep_executor: SweepExecutor::default(),
             transient_min_step: None,
+            transient_max_steps: None,
         })
     }
 
@@ -128,6 +133,7 @@ impl SimulationSession {
             prepared_origin: None,
             sweep_executor: SweepExecutor::default(),
             transient_min_step: None,
+            transient_max_steps: None,
         }
     }
 
@@ -175,6 +181,42 @@ impl SimulationSession {
     /// Return the override in seconds, or `None` for the per-request default.
     pub fn transient_min_step(&self) -> Option<f64> {
         self.transient_min_step
+    }
+
+    /// Set the number of accepted steps after which this session's transient
+    /// runs stop with an error. `None` restores the default of 100,000. Zero
+    /// is refused and leaves the setting unchanged.
+    ///
+    /// The limit applies to each transient request, including those used to
+    /// compute reports. It also bounds the source events of the run. A run that
+    /// returns its whole trace keeps every step in memory. Use
+    /// [`Self::visit_transient`] to keep only the values that you need.
+    pub fn set_transient_max_steps(&mut self, steps: Option<usize>) -> Result<()> {
+        if steps == Some(0) {
+            return Err(SpicError::Analysis(
+                "transient step limit must be at least 1".into(),
+            ));
+        }
+        self.transient_max_steps = steps;
+        Ok(())
+    }
+
+    /// Return the limit of accepted steps for transient runs.
+    pub fn transient_max_steps(&self) -> usize {
+        self.transient_max_steps.unwrap_or(DEFAULT_MAX_STEPS)
+    }
+
+    /// Run an analysis from zero with zero initial charge under the step limit.
+    fn run_transient(&self, stop: f64, step: f64) -> Result<TransientResult> {
+        let limit = self.transient_max_steps();
+        self.transient_analysis(stop, step)?.run_window_recording(
+            &self.circuit,
+            0.,
+            None,
+            TransientStartup::Zero,
+            limit,
+            |_| Ok(()),
+        )
     }
 
     fn transient_analysis(&self, stop: f64, step: f64) -> Result<TransientAnalysis> {
@@ -361,11 +403,12 @@ impl SimulationSession {
     ) -> Result<ControlFlow<()>> {
         *counts = TransientStepCounts::default();
         let run = self.transient_run(&request)?;
-        run.analysis.visit_window_with_counts(
+        run.analysis.visit_window_limited(
             &self.circuit,
             run.start,
             run.max_step,
             run.startup,
+            run.max_steps,
             counts,
             visit,
         )
@@ -565,6 +608,7 @@ impl SimulationSession {
                     run.start,
                     run.max_step,
                     run.startup,
+                    run.max_steps,
                     |state| currents.record(state),
                 )?;
                 Ok(RunOutput::Transient {
@@ -726,9 +770,7 @@ impl SimulationSession {
                     ));
                 }
 
-                let transient = self
-                    .transient_analysis(stop_time, time_step)?
-                    .run(&self.circuit)?;
+                let transient = self.run_transient(stop_time, time_step)?;
                 let sample_count = transient.time_points.len();
                 let result = FourierAnalysis::new(fundamental_frequency)
                     .num_harmonics(num_harmonics)
@@ -856,9 +898,7 @@ impl SimulationSession {
                 stop_time,
                 measurements,
             } => {
-                let transient = self
-                    .transient_analysis(stop_time, time_step)?
-                    .run(&self.circuit)?;
+                let transient = self.run_transient(stop_time, time_step)?;
                 let mut results = Vec::with_capacity(measurements.len());
                 for measurement in measurements {
                     if self.circuit.get_node_index(&measurement.node) == Some(0) {

@@ -1,0 +1,8 @@
+* The operating point uses the value at time 0, on the first ramp
+V1 a 0 PWL(-1u 2 1u 4 1u 9 2u 9)
+R1 a b 1k
+R2 b 0 1k
+.op
+.end
+* CSV a,b
+* CSV 3,1.5

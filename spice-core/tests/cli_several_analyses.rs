@@ -146,6 +146,16 @@ fn a_failed_analysis_is_named_and_the_later_ones_still_run() {
 }
 
 #[test]
+fn the_step_limit_applies_to_each_transient_also_with_reports() {
+    let cards = ".op\n.tran 1n 1u\n.tran 1n 2n\n.meas tran x MAX V(out)";
+    let output = cli(&["--tran-max-steps", "20"], &format!("{CIRCUIT}{cards}\n"));
+    assert_eq!(output.status.code(), Some(1));
+    let error = text(output.stderr);
+    assert!(error.contains("analysis 2 of 3 (.TRAN)"), "{error}");
+    assert!(error.contains("--tran-max-steps"), "{error}");
+}
+
+#[test]
 fn a_late_failure_keeps_complete_rows_and_a_separate_next_table() {
     // The huge capacitor overflows the admittance above 10 Hz.
     let circuit = "V1 n 0 DC 1 AC 1\nR1 n 0 1k\nC1 x 0 1e306\n";
@@ -295,6 +305,11 @@ fn an_option_or_report_without_its_analysis_runs_nothing() {
             ".op\n.tran 1n 1u\n.meas tran x MAX V(out)",
             "--tran-probe needs .TRAN without reports",
         ),
+        (
+            &["--tran-max-steps", "50"],
+            ".op\n.ac lin 2 1 2",
+            "--tran-max-steps requires a .TRAN analysis",
+        ),
         (&study, ".op\n.op", "Monte Carlo requires .OP"),
         (
             &[],
@@ -317,6 +332,12 @@ fn an_option_or_report_without_its_analysis_runs_nothing() {
         assert!(output.stdout.is_empty(), "{args:?} {cards}");
         let error = text(output.stderr);
         assert!(error.contains(message), "{error}");
-        assert_eq!(error.lines().count(), 1, "{error}");
+        let is_warning = |line: &&str| line.contains("warning: ");
+        let (warnings, errors): (Vec<_>, Vec<_>) = error.lines().partition(is_warning);
+        assert_eq!(errors.len(), 1, "{error}");
+        assert_eq!(
+            warnings.is_empty(),
+            !cards.contains(".step") || args == ["--strict"]
+        );
     }
 }

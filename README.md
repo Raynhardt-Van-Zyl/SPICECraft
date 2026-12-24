@@ -8,7 +8,8 @@ clients can use `spice_core::engine::SimulationSession` to load a netlist, run a
 read named circuit values. The API is pre-alpha and may change.
 
 Read the [simulation roadmap](ROADMAP.md) for the status, the known limits and the
-order of the remaining work. Follow
+order of the remaining work. The [change log](CHANGELOG.md) lists the changed results since
+`v0.0.1` and the known wrong results. Follow
 [delivery on GitHub](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/31).
 
 ## Run a netlist
@@ -28,7 +29,10 @@ printf 'V1 in 0 9\nR1 in out 1k\nR2 out 0 2k\n.OP\n' | cargo run --locked --quie
 
 The divider gives approximately 9 V at `in` and 6 V at `out`. The command writes a
 header and numeric rows to standard output. Errors go to standard error with a
-nonzero exit status. Run `cargo build --locked --release --bin spicecraft` to build
+nonzero exit status. Without `--strict`, the command also prints a line that starts with
+`spicecraft: warning:` for each card, field or option that it ignores or guesses, and
+still runs. [`netlist_warnings`](spice-core/tests/netlist_warnings.rs) returns the same
+list in Rust. Run `cargo build --locked --release --bin spicecraft` to build
 `target/release/spicecraft` for repeated use.
 
 The command runs the analyses of the deck. It supports `.OP`
@@ -76,11 +80,11 @@ The first letter of a card selects the device.
 | `R` | Resistor | Value with optional `TC1` and `TC2`, or a value and an `R` model with `TC1`, `TC2` and `TNOM` |
 | `C`, `L` | Capacitor, inductor | Value and optional `IC=`. No models |
 | `K` | Coupled inductors | Two inductors per card |
-| `V`, `I` | Independent source | DC, AC, `SIN`, `PULSE` and `PWL`. No `EXP`, `SFFM` or `AM` |
-| `E`, `F`, `G`, `H` | Controlled source | Gain or linear `POLY(n)`. No `VALUE` or `TABLE` |
-| `B` | Behavioral source | `V=` or `I=`, linear in the circuit voltages and currents |
-| `D` | Diode | `D` with [charge](ANALYSES.md#diode-charge-and-reverse-recovery) and [breakdown](ANALYSES.md#reverse-diode-breakdown) |
-| `Q` | Bipolar transistor | `NPN` and `PNP`. No terminal resistances |
+| `V`, `I` | Independent source | See [source forms](#source-forms) |
+| `E`, `F`, `G`, `H` | Controlled source | See [source forms](#source-forms) |
+| `B` | Behavioral source | See [source forms](#source-forms) |
+| `D` | Diode | `D` with [charge](ANALYSES.md#diode-charge-and-reverse-recovery) and [breakdown](ANALYSES.md#reverse-diode-breakdown). No area on the card |
+| `Q` | Bipolar transistor | `NPN` and `PNP`. No terminal resistances and no area on the card |
 | `J` | [JFET](ANALYSES.md#junction-field-effect-transistors) | `NJF` and `PJF`, level 1 only. No terminal resistances |
 | `M` | MOSFET with four terminals | `NMOS` and `PMOS`, level 1 only. No terminal resistances or [depletion devices](ANALYSES.md#mosfet-threshold) |
 | `S`, `W` | Switch controlled by a voltage or a current | `SW` and `CSW` with a [hold band](ANALYSES.md#switch-hysteresis) |
@@ -91,6 +95,36 @@ models and digital parts are not supported. Vendor models often need one of
 these or a model parameter that is not supported. Run a new deck with
 `--strict`. It names the line of an undeclared model or of an unsupported model
 parameter. The [dialect matrix](DIALECT.md) shows the tested forms.
+
+The fields of each model and their [default values](ANALYSES.md#default-values) are in the
+analysis guide. Some defaults and forms [differ from ngspice](NGSPICE.md#known-differences).
+
+### Source forms
+
+Square brackets mark optional parts. Values can be numbers, parameters or expressions in
+braces.
+
+| Source | Form |
+| --- | --- |
+| `V`, `I` constant | `V1 a 0 5` or `V1 a 0 DC 5` |
+| `V`, `I` for `.AC` and `.NOISE` | `AC magnitude [phase]`, phase in degrees |
+| `V`, `I` for `.DISTO` | `DISTOF1 magnitude [phase]` |
+| `V`, `I` sine | `SIN(offset amplitude frequency [delay [damping [phase]]])` |
+| `V`, `I` pulse | `PULSE(first second [delay [rise [fall [width [period]]]]])` |
+| `V`, `I` points | `PWL(time1 value1 [time2 value2 ...])`, in the order of time |
+| `E`, `G` | `E1 p n cp cn gain` or `E1 p n POLY(k) cp1 cn1 ... p0 p1 ...` |
+| `F`, `H` | `F1 p n Vsense gain` or `F1 p n POLY(k) Vsense1 ... p0 p1 ...` |
+| `B` | `B1 p n V=expression` or `I=expression` |
+
+- One `V` or `I` card can have a DC value, an `AC` clause, a `DISTOF1` clause and one waveform.
+- `POLY` sources must be [linear](ANALYSES.md#parser-and-rust-api-notes).
+- An expression of a `B` source can use `V(a)`, `V(a,b)`, `I(source)`, `TIME` and
+  parameters. It must be [linear in the voltages and currents](#subcircuits). Parameters and
+  `TIME` can also stand in `sin`, `cos`, `tan`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `exp`,
+  `ln`, `log`, `log10`, `sqrt`, `abs`, `min`, `max`, `pwr`, `pwrs` and `if(c,a,b)`. `log` is the
+  natural logarithm. `if` gives `a` unless `c` is zero. There are no comparisons such as `<`.
+- Not supported: `EXP`, `SFFM`, `AM`, `SINE`, waveforms without parentheses, a `V` or `I` card
+  without a value, `VALUE`, `TABLE` and `LAPLACE`.
 
 ## Check a deck before simulation
 
@@ -462,6 +496,7 @@ reads as 5 Ω between `in` and `series`.
 - The default mode guesses. It takes an unknown word or a missing or impossible value as
   a title. A diode, transistor or switch is also a title if its name has no number, none
   of its nodes is ground and its model is neither declared nor a type name such as `NPN`.
+  It warns about such a title only if a number follows a letter in the first word.
   `Resistor in series 5` adds a resistor. A line with too few words is a title too, even
   if it names a model or ground. After its name, a diode needs two nodes and a model, a
   BJT three nodes and a model, a MOSFET four nodes and a model, a JFET three nodes and a

@@ -35,6 +35,21 @@ fn charge(v: f64) -> f64 {
     2. * 150e-12 * 0.8 * (1. - (1. - v / 0.8).sqrt()) + TT * current(v)
 }
 
+/// Displacement current of one Euler step from the charge `before`.
+fn euler(drive: f64, rs: f64, before: f64, step: f64) -> f64 {
+    let displacement = |v: f64| (charge(v) - before) / step;
+    let (mut low, mut high) = (-6., 0.);
+    for _ in 0..100 {
+        let v = 0.5 * (low + high);
+        if v + rs * (current(v) + displacement(v)) < drive {
+            low = v;
+        } else {
+            high = v;
+        }
+    }
+    displacement(low)
+}
+
 #[test]
 fn both_polarities_conserve_junction_charge_across_the_reverse_knee() {
     // Prescribe intrinsic voltages, then construct the external drive
@@ -50,20 +65,24 @@ fn both_polarities_conserve_junction_charge_across_the_reverse_knee() {
         IntegrationMethod::Trapezoidal,
         IntegrationMethod::Gear,
     ] {
-        let mut expected = vj.map(current);
-        let mut displacement = 0.;
-        for i in 1..vj.len() {
-            let delta = (q[i] - q[i - 1]) / STEP;
-            displacement = match (i, method) {
-                (1, _) | (_, IntegrationMethod::BackwardEuler) => delta,
-                (_, IntegrationMethod::Trapezoidal) => 2. * delta - displacement,
-                (_, IntegrationMethod::Gear) => {
-                    (3. * q[i] - 4. * q[i - 1] + q[i - 2]) / (2. * STEP)
-                }
-            };
-            expected[i] += displacement;
-        }
         for rs in [0., 47.] {
+            let mut expected = vj.map(current);
+            for i in 1..vj.len() {
+                let delta = (q[i] - q[i - 1]) / STEP;
+                expected[i] += delta;
+                if i == 1 || method == IntegrationMethod::BackwardEuler {
+                    continue;
+                }
+                // Every sample is a source corner. The displacement current
+                // on its right side extrapolates Euler steps over a half and
+                // a whole interval. Then the trapezoidal rule applies.
+                for _ in 0..100 {
+                    let drive = [i - 1, i].map(|n| vj[n] + rs * expected[n]);
+                    let near = euler(0.5 * (drive[0] + drive[1]), rs, q[i - 1], 0.5 * STEP);
+                    let far = euler(drive[1], rs, q[i - 1], STEP);
+                    expected[i] = current(vj[i]) + 2. * delta - (2. * near - far);
+                }
+            }
             let mut deck = String::new();
             for (name, sign) in [("a", 1.), ("b", -1.)] {
                 write!(deck, "V{name} {name} 0 PWL(").unwrap();

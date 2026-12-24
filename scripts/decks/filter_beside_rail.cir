@@ -1,0 +1,12 @@
+Sensor filter beside a 400 V rail
+Vbus bus 0 400
+Rbus bus 0 1meg
+Vs s 0 PULSE(0 1m 10u 1u 1u 1 2)
+R1 s o 1k
+C1 o 0 5n
+.tran 1u 60u
+.meas tran early FIND V(o) AT=16u
+.meas tran late FIND V(o) AT=50u
+.end
+* CHECK early 1e-2
+* CHECK late 1e-3
