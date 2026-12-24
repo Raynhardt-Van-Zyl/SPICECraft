@@ -451,11 +451,14 @@ reads as 5 Ω between `in` and `series`.
 - The default mode guesses. It takes an unknown word or a missing or impossible value as
   a title. A diode, transistor or switch is also a title if its name has no number, none
   of its nodes is ground and its model is neither declared nor a type name such as `NPN`.
-  `Resistor in series 5` adds a resistor. A diode or transistor line too short for a card
-  is a title too, even if it names a model or ground. So is a switch line of up to three
-  words. A longer switch line that is too short for a card is a title only if it names
-  neither, otherwise it is an error. Unclear nodes in a longer line that names a model or
-  ground are an error, and so are grouped nodes, as in `S1 (in,out) (c,0) SX`.
+  `Resistor in series 5` adds a resistor. A line with too few words is a title too, even
+  if it names a model or ground. After its name, a diode needs two nodes and a model, a
+  BJT three nodes and a model, a MOSFET four nodes and a model, a JFET three nodes and a
+  switch three words. A switch line that has these but lacks a control is a title only if it
+  names no model and no ground. Otherwise it is an error, with one exception: `S1 in out SX`
+  with a declared model `SX` is a switch that is always closed. Unclear nodes in a longer
+  line that names a model or ground are an error, and so are grouped nodes, as in
+  `S1 (in,out) (c,0) SX`.
 - Transmission lines (`T` and `O` cards) are not supported. The default mode reads the
   first line as one, and reports an error, in three cases: its second and fourth nodes are
   ground, a `T` card sets `Z0` or `TD` or an `O` card sets `LEN`, or only unsigned values
