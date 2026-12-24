@@ -278,5 +278,13 @@ fn an_edge_that_fails_after_its_sample_is_retried_from_the_step_before_it() {
             let volts = volts[out];
             assert!((volts - levels[level]).abs() < 1e-4, "{time}: {volts}");
         }
+        // At most the retried edge loses its sample.
+        let edges = (0..4).flat_map(|i| [0.0, width].map(|w| 1.3e-6 + w + f64::from(i) * 10e-6));
+        let missing = edges.filter(|edge| {
+            let mut gaps = times.iter().map(|time| edge - time);
+            !gaps.any(|gap| (1e-14..1e-11).contains(&gap))
+        });
+        assert!(missing.count() <= 1, "{times:?}");
+        assert!((times.last().unwrap() - 40e-6).abs() < 1e-12);
     }
 }
