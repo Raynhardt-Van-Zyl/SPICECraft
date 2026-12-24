@@ -304,10 +304,9 @@ impl DCAnalysis {
     }
 
     /// Solve like [`Self::solve_bias`] from the initial state, then try
-    /// continuation if a Newton iteration fails. The last argument of `stamp`
-    /// scales the independent sources. The original error survives a failed
-    /// recovery. A matrix that is singular before the first solve has no
-    /// remedy here.
+    /// continuation if this fails and [`continuation::can_recover`] allows it.
+    /// The last argument of `stamp` scales the independent sources. The
+    /// original error survives a failed recovery.
     pub(super) fn solve_or_continue(
         &self,
         circuit: &Circuit,

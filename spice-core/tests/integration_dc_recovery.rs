@@ -154,6 +154,21 @@ fn a_long_chain_is_biased_from_rest() {
 }
 
 #[test]
+fn a_switch_keeps_its_state_in_a_sweep_beside_a_long_chain() {
+    // The switch closes above 3.7 V and opens below 1.3 V.
+    let deck = inverters(42)
+        + "RZ cc z 1k\nVs s 0 0\nS1 z 0 s 0 SM\n.model SM SW(VT=2.5 VH=1.2 RON=1 ROFF=1g)\n\
+           .dc Vs 5 0 -.5\n";
+    let mut session = SimulationSession::from_netlist(&deck).unwrap();
+    let RunOutput::DcSweep { nodes, result } = session.run(AnalysisRequest::Infer).unwrap() else {
+        panic!("expected a DC sweep")
+    };
+    let z = nodes.iter().position(|name| name == "z").unwrap();
+    let closed: Vec<bool> = result.node_voltages.iter().map(|row| row[z] < 1.).collect();
+    assert_eq!(closed, [[true; 8].as_slice(), &[false; 3]].concat());
+}
+
+#[test]
 fn a_search_does_not_hide_a_loop_of_voltage_sources() {
     for source in ["V2 cc 0 5", "V2 cc 0 4", "E2 cc 0 cc 0 1"] {
         let circuit = parse_netlist(&format!("{}{source}\n", inverters(3))).unwrap();

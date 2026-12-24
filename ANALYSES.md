@@ -2027,6 +2027,9 @@ all transistors amplify at the usual start, and their gains multiply beyond the
 4. Source stepping runs again and starts with all nodes at zero, where no bipolar
    transistor amplifies.
 
+A circuit with several solutions, such as a latch, can end in any of them, also in the
+unstable one between its two states.
+
 Shunt and source stepping start each stage from the device biases of the last one. A
 failed stage is split, up to 60 stages for each. Only a solution of the original
 equations is accepted, never one of a modified circuit. Switches with
