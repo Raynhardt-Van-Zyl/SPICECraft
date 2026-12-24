@@ -108,6 +108,7 @@ fn strict_import_checks_the_signs_on_device_cards() {
 fn strict_import_finds_every_unclear_sign_in_a_constant() {
     for (expression, power) in [
         ("2*-3^2", "-3^2"),
+        ("2*-x ^2", "-x ^2"),
         ("2/-3^2", "-3^2"),
         ("2*- 3 ^ 2", "- 3 ^ 2"),
         ("(x)--2^2", "-2^2"),
@@ -295,12 +296,22 @@ fn titles_may_contain_any_text() {
 }
 
 #[test]
-fn a_hostile_nesting_is_refused_without_a_long_search() {
+fn a_hostile_expression_is_refused_without_a_long_search() {
     let depth = 50_000;
-    let expression = format!("{}1{}", "1*-(".repeat(depth), ")^2".repeat(depth));
-    let deck = format!("* t\nV1 a 0 {{{expression}}}\nR1 a 0 1\n");
-    let start = std::time::Instant::now();
-    assert!(SimulationSession::from_netlist_strict(&deck, "t").is_err());
-    // A search of each level took more than 20 s for this depth.
-    assert!(start.elapsed().as_secs() < 10);
+    for expression in [
+        format!("{}1{}", "1*-(".repeat(depth), ")^2".repeat(depth)),
+        format!("{}2^2", "-".repeat(200_000)),
+        format!("1*{}(2)^2", "- ".repeat(200_000)),
+    ] {
+        let deck = format!("* t\nV1 a 0 {{{expression}}}\nR1 a 0 1\n");
+        let start = std::time::Instant::now();
+        assert!(SimulationSession::from_netlist_strict(&deck, "t").is_err());
+        // A search from each bracket or sign took more than 20 s.
+        assert!(start.elapsed().as_secs() < 10);
+    }
+    // The deepest expression that the parser reads is still searched.
+    let nested = format!("{}2*-x{}", "(".repeat(60), ")".repeat(60));
+    let error = SimulationSession::from_netlist_strict(&parameter(&format!("{{{nested}}}")), "t");
+    let error = error.err().unwrap().to_string();
+    assert!(error.contains("unclear sign '-x'"), "{error}");
 }

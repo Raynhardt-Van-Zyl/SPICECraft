@@ -741,10 +741,12 @@ pub(crate) fn unclear_order(text: &str, sign_first: bool) -> Option<(&'static st
                 });
                 let is_unclear =
                     level.signs > 1 || is_name && !matches!(level.before, Before::Nothing);
-                if sign_first && level.minus && is_unclear {
+                if sign_first && level.minus && is_unclear && !level.in_power {
+                    // The end is the same for every sign before this operand.
                     let stop = exponent_end(text, end);
                     // The power decides below.
-                    if !text[stop..].trim_start().starts_with('^') {
+                    level.in_power = text[stop..].trim_start().starts_with('^');
+                    if !level.in_power {
                         return Some(("sign", &text[level.sign_start..stop]));
                     }
                 }
@@ -799,6 +801,8 @@ struct Level {
     signs: usize,
     minus: bool,
     sign_start: usize,
+    /// A `^` follows the operand after these signs.
+    in_power: bool,
     operand: Option<usize>,
     group: usize,
 }

@@ -37,6 +37,17 @@ fn strict_import_asks_for_the_points_in_order_of_time() {
             "1u",
             "2u",
         ),
+        (
+            "X1 a c q=1u\n.subckt c p q=3u\nv1 p 0 pwl(0 0 2u 1 {q} 2)\n.ends",
+            "{q}",
+            "2u",
+        ),
+        // The card does not use the parameter, so the instance adds nothing.
+        (
+            "X1 a c q=1u\n.subckt c p q=3u\nV1 p 0 PWL(2u 0 1u 1)\nR2 p 0 {q*1e9}\n.ends",
+            "1u",
+            "2u",
+        ),
     ] {
         let deck = deck(card);
         let line = 3 + card
@@ -66,6 +77,23 @@ fn strict_import_asks_for_the_points_in_order_of_time() {
     ] {
         SimulationSession::from_netlist_strict(&deck(card), "t").expect(card);
     }
+}
+
+#[test]
+fn each_card_of_a_nested_instance_is_named_once() {
+    let deck = "* t\nX1 a c\nX2 a c\n.subckt c p\nXin p d t=1u\n.ends\n.subckt d p t=3u\n\
+         V1 p x PWL(0 0 2u 1 {t} 2)\nV2 x 0 PWL(0 0 2u 1 {t} 2)\n.ends\nR1 a 0 1k\n.tran 1u 5u\n";
+    let warnings = netlist_warnings(deck, "t.cir");
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    for (warning, source) in warnings.iter().zip(["V1", "V2"]) {
+        let place = format!("(instance X1.Xin.{source})");
+        assert!(warning.contains(&place), "{warnings:?}");
+    }
+    // Both reviews of the instances meet this error.
+    let recursive = "* t\nX1 a s\n.subckt s p q=1\nV1 p 0 PWL(0 0 {q} 1)\nX2 p s\n.ends";
+    let warnings = netlist_warnings(recursive, "t.cir");
+    let recursion = warnings.iter().filter(|w| w.contains("recursive"));
+    assert_eq!(recursion.count(), 1, "{warnings:?}");
 }
 
 #[test]

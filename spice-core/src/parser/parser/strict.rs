@@ -488,9 +488,14 @@ fn review(
     problems.check(pins)?;
     if !declared.is_empty() {
         let bound = review_instance_models(prepared.document(), &models, problems);
+        // Both reviews expand the subcircuits. Name a failure only once.
+        let expands = bound.is_ok();
         problems.check(bound)?;
-        let sources = review_instance_sources(prepared.document(), &devices, &declared, problems);
-        problems.check(sources)?;
+        if expands {
+            let sources =
+                review_instance_sources(prepared.document(), &devices, &declared, problems);
+            problems.check(sources)?;
+        }
     }
     Ok(prepared)
 }
