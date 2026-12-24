@@ -30,7 +30,9 @@ import tempfile
 from pathlib import Path
 
 DECKS = Path(__file__).resolve().parent / "decks"
-TIME_LIMIT = 60
+# In seconds. ngspice never ends for a random circuit without a bias.
+TIME_LIMIT = 180
+RANDOM_LIMIT = 20
 RESULTS = ("agrees", "second bias", "no reference")
 DAMAGE = ["\0", "\ufeff", "(", ")", "{", "}", "'", '"', "=", "+", "-", "^", ",", "\n+", "\r", "\t",
           "1e999", "-1e999", "nan", "inf", "1e-400", "µ", "GND", ".ends", ".subckt x a\n",
@@ -38,15 +40,15 @@ DAMAGE = ["\0", "\ufeff", "(", ")", "{", "}", "'", '"', "=", "+", "-", "^", ",",
 OPTIONS = ".options reltol=1e-5 abstol=1e-14 vntol=1e-8 chgtol=1e-16"
 
 
-def run(command, text=None, folder=None):
+def run(command, text=None, folder=None, limit=TIME_LIMIT):
     """Return the exit code and both outputs. The code is None after a time-out."""
     try:
         done = subprocess.run(
-            command, input=text, capture_output=True, text=True, timeout=TIME_LIMIT,
+            command, input=text, capture_output=True, text=True, timeout=limit,
             encoding="utf-8", errors="replace", cwd=folder,
         )
     except subprocess.TimeoutExpired:
-        return None, "", f"no result after {TIME_LIMIT} s"
+        return None, "", f"no result after {limit} s"
     return done.returncode, done.stdout, done.stderr
 
 
@@ -60,12 +62,12 @@ def spicecraft(binary, deck):
     return rows
 
 
-def ngspice(program, circuit, commands, folder):
+def ngspice(program, circuit, commands, folder, limit=TIME_LIMIT):
     """Run commands on a circuit in a folder and return what ngspice prints."""
     deck = f"* deck check\n{circuit}\n{OPTIONS}\n.control\n{commands}\nquit\n.endc\n.end\n"
     path = Path(folder, "deck.cir")
     path.write_text(deck, encoding="utf-8")
-    _, output, errors = run([program, "-n", "-b", str(path)], folder=folder)
+    _, output, errors = run([program, "-n", "-b", str(path)], folder=folder, limit=limit)
     return output, errors
 
 
@@ -198,13 +200,15 @@ def random_tables(program, circuit, names):
             "set wr_singlescale", "set numdgt=12",
             "op", "wrdata op.dat " + " ".join(f"v({name})" for name in names),
             "ac dec 2 100 1g", "wrdata ac.dat " + " ".join(parts),
-        ]), folder)
+        ]), folder, RANDOM_LIMIT)
         try:
             bias, signals = ([[float(value) for value in line.split()] for line in
                               Path(folder, file).read_text().splitlines()]
                              for file in ("op.dat", "ac.dat"))
         except OSError:
             return None
+    if not bias or not signals:
+        return None
     return dict(zip(names, bias[0][1:])), signals
 
 
@@ -298,7 +302,9 @@ def check_damaged(binary, pool):
     faults, finished = [], 0
     for (name, _, seed, mode), (code, output, errors) in zip(jobs, pool.map(attempt, jobs)):
         finished += code == 0
-        if code not in (0, 1, 2) or not (errors if code else output).strip():
+        values = output.lower().partition("\n")[2]
+        empty = not (errors if code else values).strip()
+        if code not in (0, 1, 2) or empty or not code and re.search(r"\b(nan|inf)\b", values):
             faults.append(f"{name}, damage seed {seed} {mode}: exit code {code}, "
                           f"{errors.strip()[-300:]}")
     print(f"{len(jobs)} runs of damaged decks, {finished} with a result")
@@ -332,12 +338,15 @@ def main():
     options = parser.parse_args()
     if not options.damaged and not options.ngspice:
         parser.error("choose --damaged or --ngspice")
+    if options.ngspice and not Path(options.ngspice).is_file():
+        parser.error(f"no program at {options.ngspice}")
     faults = []
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         if options.damaged:
             faults += check_damaged(options.binary, pool)
         if options.ngspice:
-            faults += check_values(options.binary, options.ngspice, options.seeds, pool)
+            program = str(Path(options.ngspice).resolve())
+            faults += check_values(options.binary, program, options.seeds, pool)
     for fault in faults:
         print(f"FAULT {fault}", file=sys.stderr)
     return 1 if faults else 0

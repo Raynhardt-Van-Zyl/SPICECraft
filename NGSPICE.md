@@ -28,7 +28,7 @@ compares the bias and the small signals of 300 random circuits with a fixed seed
 with feedback can have several biases. If the two programs find different ones, ngspice must
 keep the bias of SPICECraft when it starts there.
 
-The tests send fixed decks on standard input with `ngspice -n -b` and read named
+The reference tests send fixed decks on standard input with `ngspice -n -b` and read named
 scalars in the C locale. They use no intermediate files or network services.
 The reference run used ngspice 44.2 on Linux. Other versions may differ in their
 control commands or output conventions.

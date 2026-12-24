@@ -90,6 +90,7 @@ class Outcome(unittest.TestCase):
     def test_a_damaged_deck_needs_a_result_or_a_message(self):
         for outcome, wrong in [((0, "a\n1\n", ""), False), ((1, "", "an error"), False),
                                ((0, "", "a warning"), True), ((1, "", " "), True),
+                               ((0, "a,b\n", ""), True), ((0, "a\nNaN\n", ""), True),
                                ((101, "", "a panic"), True), ((None, "", "no result"), True)]:
             with mock.patch.object(deck_check, "run", return_value=outcome), \
                     concurrent.futures.ThreadPoolExecutor(1) as pool:
