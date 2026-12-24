@@ -2396,7 +2396,7 @@ In very short steps, the charge of a saturated transistor can give currents whos
 rounding keeps the voltages from settling. If such a step fails, the solver tries steps
 that are eight times longer each, up to the minimum step. This locates a switching
 instant that much less exactly, and joins source edges that are closer together.
-A run that ends one rounding after an ideal edge can still stop with an error.
+The first and the last sample keep the requested times.
 
 On adaptive runs without an explicit maximum, the next few intervals
 can be shorter than the normal controller minimum. They grow with elapsed

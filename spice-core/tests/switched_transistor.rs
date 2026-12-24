@@ -1,7 +1,7 @@
 //! Very short steps with a saturated transistor whose stored charge sits behind small resistors.
 //!
-//! The solver takes steps down to 1e-22 s where a threshold switch changes or edges of two
-//! sources meet. The charge gives currents there whose rounding moves the voltages by more than
+//! The solver takes steps down to 1e-22 s where a threshold switch changes, edges of two
+//! sources meet or the saved window starts or ends beside an edge. The charge gives currents there whose rounding moves the voltages by more than
 //! the tolerance.
 use spice_core::engine::{AnalysisRequest, RunOutput, SimulationSession};
 use std::ops::ControlFlow::Continue;
@@ -123,32 +123,99 @@ fn very_short_steps_at_source_edges_do_not_stop_a_saturated_transistor() {
     }
 }
 
-#[test]
-fn a_capacitor_current_does_not_alternate_after_an_ideal_edge_that_joins_another() {
+/// Return the times and the currents of `Vg`, with 1 nF at `g`, for these sources and window.
+fn gate_currents(sources: &str, window: &str) -> Vec<(f64, f64)> {
     let deck = format!(
-        "Vcc vcc 0 9\nVin in 0 PULSE(0 5 120n 0 0 250n 1u)\nVg g 0 PULSE(0 5 370n 0 0 200n 1u)\n\
-         CG g 0 1n\nRG g b 10k\nRB in b 1k\nRL vcc c 470\nQ1 c1 b1 e1 QX\nRB1 b b1 1\n\
-         RC1 c c1 .3\nRE1 e1 0 .5\n.model QX NPN({})\n.tran 5n 380n\n",
-        CARDS[0]
+        "Vcc vcc 0 9\n{sources}CG g 0 1n\nRG g b 22k\nRB in b 1k\nRL vcc c 470\n\
+         Q1 c1 b1 e1 QX\nRB1 b b1 1\nRC1 c c1 .3\nRE1 e1 0 .5\n\
+         .model QX NPN({})\n.tran 5n {window}\n",
+        CARDS[1]
     );
     let session = SimulationSession::from_netlist(&deck).unwrap();
     let request = AnalysisRequest::infer_from_specs(session.analyses());
-    let mut currents = Vec::new();
+    let mut samples = Vec::new();
     let flow = session
         .visit_transient(request, |sample| {
-            // The edge itself needs an impulse.
-            if (370.00001e-9..371e-9).contains(&sample.time) {
-                currents.push(sample.branch_currents["vg"]);
-            }
+            samples.push((sample.time, sample.branch_currents["vg"]));
             Ok(Continue(()))
         })
         .unwrap();
     assert!(flow.is_continue());
+    samples
+}
+
+/// The trapezoidal rule repeats an error of the first current with alternating signs.
+fn assert_smooth(currents: &[(f64, f64)]) {
     assert!(currents.len() > 5, "{currents:?}");
     let turns = currents
         .windows(3)
-        .map(|i| [i[1] - i[0], i[2] - i[1]])
+        .map(|i| [i[1].1 - i[0].1, i[2].1 - i[1].1])
         .filter(|[a, b]| a * b < 0.0 && a.abs().min(b.abs()) > 5e-6)
         .count();
     assert!(turns < 3, "{currents:?}");
+}
+
+#[test]
+fn a_capacitor_current_does_not_alternate_after_an_ideal_edge_that_joins_another() {
+    let mut currents = gate_currents(
+        "Vin in 0 PULSE(0 5 120n 0 0 250n 1u)\nVg g 0 PULSE(0 5 370n 0 0 200n 1u)\n",
+        "380n",
+    );
+    // The edge itself needs an impulse.
+    currents.retain(|(time, _)| (370.00001e-9..371e-9).contains(time));
+    assert_smooth(&currents);
+}
+
+#[test]
+fn a_capacitor_current_does_not_alternate_if_the_window_starts_at_a_corner() {
+    // 260 ns and the end of the fall at 140 + 10 + 100 + 10 ns differ by the rounding.
+    let currents = gate_currents(
+        "Vin in 0 PULSE(0 5 40n 10n 10n 1u 5u)\nVg g 0 PULSE(0 5 140n 10n 10n 100n 5u)\n",
+        "360n 260n",
+    );
+    assert_eq!(currents[0].0, 260e-9);
+    assert_smooth(&currents[1..]);
+}
+
+#[test]
+fn the_saved_window_can_start_and_end_beside_an_edge() {
+    for edge in ["10n", "0"] {
+        for delay in (100..400).step_by(20) {
+            let source = format!("PULSE(0 5 {delay}n {edge} {edge} 70n 5u)");
+            // The end of the pulse, whose exact time depends on the rounding of a sum.
+            let end = delay + if edge == "0" { 70 } else { 90 };
+            let sources = format!("Vin in 0 {source}\nVg g 0 0\n");
+            let times = |window: &str| -> Vec<f64> {
+                let samples = gate_currents(&sources, window);
+                samples.iter().map(|(time, _)| *time).collect()
+            };
+            let expected: f64 = format!("{end}e-9").parse().unwrap();
+            for (window, sample) in [
+                (format!("{end}n"), usize::MAX),
+                (format!("{}n {end}n", end + 50), 0),
+            ] {
+                let times = times(&window);
+                assert_eq!(times[sample.min(times.len() - 1)], expected, "{sources}");
+                assert!(times.windows(2).all(|t| t[1] > t[0]), "{sources}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_switch_without_a_consistent_state_is_still_named() {
+    // The closed switch pulls its own control voltage below the threshold.
+    for delay in 100..110 {
+        let deck = format!(
+            "V1 r 0 PULSE(0 5 {delay}n 100n 100n 100n 1u)\nR1 r a 1k\nS1 a 0 a 0 SM\n\
+             .model SM SW(VT=2 VH=.5 RON=1 ROFF=1meg)\n.tran 5n 1u\n"
+        );
+        let mut session = SimulationSession::from_netlist(&deck).unwrap();
+        let error = session.run(AnalysisRequest::Infer).err().unwrap();
+        let text = error.to_string();
+        assert!(
+            text.contains("do not settle in a consistent state"),
+            "{text}"
+        );
+    }
 }
