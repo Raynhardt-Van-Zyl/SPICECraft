@@ -1338,7 +1338,7 @@ the sample at the edge carries the new drive. A sample just before the edge
 keeps the old drive. It limits spurious charging over the previous interval,
 and `.MEAS` finds an edge without a duration there. An edge at time 0 has no such
 sample. Each of these samples counts as a step for the step limit. If the step over
-the edge fails, the solver goes back to the sample before it and leaves it out. The
+the edge fails, the solver tries again from the sample before both. The
 separation targets one millionth of the smaller of the initial step and the adjacent
 event intervals, subject to floating-point resolution. Integration restarts with
 backward Euler after the jump.

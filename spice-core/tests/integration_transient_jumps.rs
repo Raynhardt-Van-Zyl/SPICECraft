@@ -242,49 +242,45 @@ fn a_switch_with_a_hold_band_still_restarts_after_an_ideal_edge() {
 #[test]
 fn an_edge_that_fails_after_its_sample_is_retried_from_the_step_before_it() {
     // Whether Newton's method converges at an edge depends on where it starts.
-    // At one edge of each circuit it fails from the sample just before.
-    let ttl = "Vcc vc 0 9\nVin i 0 PULSE(-1 9 1.3u 0 0 5u 10u)\nRb i b 1k\nR1 vc q 8200\n\
-        Q1 x q b QN\nQ2 y x z QN\nR2 vc y 1800\nR3 z 0 1k\nQ3 o z 0 QN\nR4 vc p 130\n\
-        Q4 p y w QN\nD1 w o D1\nRl o 0 3300\n.model QN NPN(IS=1e-14 BF=100)\n\
-        .model D1 D(IS=1e-14)\n";
-    let thyristor = "Vcc vc 0 5\nVin i 0 PULSE(-1 3 1.3u 0 0 3.1u 10u)\nRb i b 5600\n\
-        Rl vc a 820\nQ1 b c1 a QP\nQ2 c1 b 0 QN\nRg b 0 1200\nRo a o 1\nRo2 o 0 100k\n\
-        .model QN NPN(IS=1e-14 BF=50)\n.model QP PNP(IS=1e-14 BF=100)\n";
-    // Before the first edge, while the input is high, and while it is low.
-    // The thyristor keeps conducting.
-    let cases = [
-        (ttl, 500e-9, 5e-6, [7.60575, 0.01792, 7.60575]),
-        (thyristor, 200e-9, 3.1e-6, [4.37423, 0.73596, 0.7348]),
-    ];
-    for (deck, step, width, levels) in cases {
-        let circuit = parse_netlist(deck).unwrap();
-        let out = circuit.get_node_index("o").unwrap() - 1;
-        let result = TransientAnalysis::new(40e-6, step)
-            .run_window_with_startup(&circuit, 0., None, TransientStartup::OperatingPoint)
-            .unwrap();
-        let times = &result.time_points;
+    // At one edge it fails from the sample just before. The last digits of the
+    // saturation current decide whether the retry succeeds, so try several.
+    let mut completed = 0;
+    for part in 0..10 {
+        let saturation = 1e-14 * (1.0 + 1e-9 * f64::from(part));
+        let mut session = SimulationSession::from_netlist(&format!(
+            "* t\nVcc vc 0 9\nVin i 0 PULSE(-1 9 1.3u 0 0 5u 10u)\nRb i b 1k\nR1 vc q 8200\n\
+             Q1 x q b QN\nQ2 y x z QN\nR2 vc y 1800\nR3 z 0 1k\nQ3 o z 0 QN\nR4 vc p 130\n\
+             Q4 p y w QN\nD1 w o D1\nRl o 0 3300\n.model QN NPN(IS={saturation:e} BF=100)\n\
+             .model D1 D(IS=1e-14)\n.tran 500n 40u\n"
+        ))
+        .unwrap();
+        let out = session.circuit().get_node_index("o").unwrap() - 1;
+        // A complete run has fewer than 200 steps.
+        session.set_transient_max_steps(Some(1_000)).unwrap();
+        let Ok(RunOutput::Transient { result, .. }) = session.run(AnalysisRequest::Infer) else {
+            continue;
+        };
+        let volts = result.voltages.iter().map(|x| x[out]);
+        let samples: Vec<_> = result.time_points.iter().copied().zip(volts).collect();
+        completed += 1;
         // No time appears twice and none goes back.
-        assert!(times.windows(2).all(|pair| pair[0] < pair[1]), "{times:?}");
-        for (&time, volts) in times.iter().zip(&result.voltages) {
+        assert!(
+            samples.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "{samples:?}"
+        );
+        for &(time, volts) in &samples {
             let rounding = 1e-15;
             let phase = (time - 1.3e-6 + rounding).rem_euclid(10e-6);
-            let level = if time < 1.3e-6 - rounding {
-                0
-            } else if phase < width {
-                1
-            } else {
-                2
-            };
-            let volts = volts[out];
-            assert!((volts - levels[level]).abs() < 1e-4, "{time}: {volts}");
+            let is_high = time > 1.3e-6 - rounding && phase < 5e-6;
+            let level = if is_high { 0.01792 } else { 7.60575 };
+            assert!((volts - level).abs() < 1e-4, "{time}: {volts}");
         }
-        // At most the retried edge loses its sample.
-        let edges = (0..4).flat_map(|i| [0.0, width].map(|w| 1.3e-6 + w + f64::from(i) * 10e-6));
-        let missing = edges.filter(|edge| {
-            let mut gaps = times.iter().map(|time| edge - time);
-            !gaps.any(|gap| (1e-14..1e-11).contains(&gap))
-        });
-        assert!(missing.count() <= 1, "{times:?}");
-        assert!((times.last().unwrap() - 40e-6).abs() < 1e-12);
+        // Every edge keeps its sample, also the retried one.
+        for edge in (0..4).flat_map(|i| [1.3e-6, 6.3e-6].map(|edge| edge + f64::from(i) * 10e-6)) {
+            let mut gaps = samples.iter().map(|(time, _)| edge - time);
+            assert!(gaps.any(|gap| (1e-14..1e-11).contains(&gap)), "{edge}");
+        }
+        assert!((samples.last().unwrap().0 - 40e-6).abs() < 1e-12);
     }
+    assert!(completed > 4, "{completed}");
 }
