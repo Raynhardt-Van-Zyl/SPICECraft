@@ -294,8 +294,8 @@ bounded searches follow in this order:
 3. The ordinary iteration runs again and can return a trial that rounding keeps moving.
    The next 100 Newton steps from there move no node voltage by more than 1 mV, and the
    part of the first step that rounding does not explain stays below 50 µV. These steps use
-   rounded numbers. In tests the exact solution was a few millivolts away at most, and
-   up to 0.1 V in circuits with high voltages.
+   rounded numbers, so the exact solution can be some distance away: in most tests up to
+   3 mV, at worst 14 mV with a 5 V supply and 67 mV at 500 V.
 
 Shunt and source stepping start each stage from the device biases of the last one. A
 failed stage is split, up to 60 stages for each. Only a solution of the original
