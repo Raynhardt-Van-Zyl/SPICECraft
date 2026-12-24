@@ -1259,6 +1259,7 @@ status. A request that fails validation before integration has no counts.
 | `estimate_solves` | Additional private half steps attempted during startup |
 | `unavailable_estimates` | Optional estimates that could not be evaluated |
 | `startup_at_minimum` | The adaptive startup check accepted its first interval at or below the minimum step without a half-step check on that interval |
+| `corner_solves` | Private solves for the rates just after a [source corner](#source-corners) |
 
 The time-zero point adds no steps. Private estimates produce no rows and
 do not advance the accepted clock. A minimum-step flag indicates that
@@ -1342,12 +1343,57 @@ edge, even when the ramp starts at zero or ends beyond the stop time.
 Flat parts of the waveform have no ramp cap. Long trains of fast pulses
 can require many steps and remain subject to the run's step budget.
 
+### Source corners
+
+At a corner of a `PULSE` or `PWL` source, or where a delayed `SIN` source
+starts, the slope changes at once. So do the
+currents of capacitors and the voltages of inductors that follow the source.
+A trapezoidal step that starts from the old current would alternate around the
+new one from step to step. For the [first steps after a
+corner](spice-core/tests/integration_source_corners.rs) the solver therefore
+estimates the new currents and voltages. It takes two private Euler steps, over
+half of the next step and over all of it, and extrapolates them back to the
+corner. These first steps use the trapezoidal formula, also in a Gear run, because
+BDF2 would mix the slopes on both sides. If an estimate fails, or right after a
+jump, the step uses backward Euler. `corner_solves` in the [step
+statistics](#transient-step-statistics) counts the private solves. Backward
+Euler runs need none.
+
+The sample at a corner still shows the current of the ramp that ends there, so an
+integral over the samples has an error of half the step that follows. The solver therefore
+starts with a short step. It is at most a tenth of the usual step and a hundredth of the
+edge. Here the edge is the shorter of the times to the source points before and after. Each
+further step is twice as long as the last, until the usual length is reached. Only the first
+three use estimates. After them the trapezoidal formula keeps the charge, and one of the
+steps is close to every time constant, so that no current is left to alternate. In a
+trapezoidal run, the charge of an edge into a capacitor, read with `.MEAS INTEG`, is within
+1%, with or without a series resistance, even if TSTEP is far longer than the edge. A small
+rest of up to 0.5% of the peak current can alternate after the edge. If the steps are long,
+a window that ends there can include half a step of it. In Gear and backward Euler runs the
+charge can be several times too large if the step is far longer than the edge and the time
+constant.
+
+Points of a `PWL` source on a straight line are no corners. The total number of corners in
+a run sets how much work each gets:
+
+| Corners | Steps after each corner |
+| --- | --- |
+| Up to 1,000 | A short step, then growing steps. This adds about 10 to 25 steps |
+| Up to 25,000 | One short step, then the usual steps |
+| More | The usual steps. A capacitor current can alternate as described above |
+
+The solver adds no step to a fixed grid. The estimates also damp fast oscillations that the
+source does not drive, but only at corners.
+
 At an [ideal pulse edge](spice-core/tests/integration_transient_jumps.rs),
-the sample at the edge carries the new drive. Circuits with energy storage
-also take a sample just before the edge to limit spurious charging over the
-previous interval. The separation targets one millionth of the smaller of
-the initial step and the adjacent event intervals, subject to floating-point
-resolution. Integration restarts with backward Euler after the jump.
+the sample at the edge carries the new drive. A sample just before the edge
+keeps the old drive. It limits spurious charging over the previous interval,
+and `.MEAS` finds an edge without a duration there. An edge at time 0 has no such
+sample. Each of these samples counts as a step for the step limit. If the step over
+the edge fails, the solver tries again from the sample before both. The
+separation targets one millionth of the smaller of the initial step and the adjacent
+event intervals, subject to floating-point resolution. Integration restarts with
+backward Euler after the jump.
 
 For a circuit with storage and a threshold switch, a trial that changes
 the switch resistance can straddle an edge. The solver bisects the
@@ -1478,7 +1524,8 @@ including zero node voltages in the first sample.
 including mutual inductance. The first step uses backward Euler. Subsequent steps
 use trapezoidal integration by default, or the chosen backward Euler or Gear
 method. Gear uses variable-step BDF2 and restarts with backward Euler after step
-growth above 2×. The [integration tests](spice-core/tests/integration_methods.rs)
+growth above 2×. The first steps after a [source corner](#source-corners) use the
+trapezoidal formula instead. The [integration tests](spice-core/tests/integration_methods.rs)
 check step-size changes, coupled windings, rejected steps and convergence order.
 
 With `UIC`, a capacitor can force a junction far into conduction. A
@@ -1516,7 +1563,8 @@ and `rejected()` gives the difference. A callback that cancels or fails still
 sees a committed sample. A failed solve before commitment counts as rejected.
 `startup_rejections` identifies the subset caused by the passive error check.
 `estimate_solves` counts every private half-step solve attempted separately.
-An unavailable estimate increments `unavailable_estimates`. The counts
+An unavailable estimate increments `unavailable_estimates`. `corner_solves`
+counts the private solves after [source corners](#source-corners). The counts
 remain readable after cancellation and errors.
 
 For [several storage elements](spice-core/tests/coupled_startup.rs), the

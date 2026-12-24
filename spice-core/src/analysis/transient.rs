@@ -8,7 +8,7 @@ use crate::circuit::elements::{
     VoltageSource, BSIM3, VDMOS,
 };
 use crate::circuit::{Circuit, CurrentControlledSwitch, Latches, VoltageControlledSwitch};
-use crate::solver::integration::BreakpointTable;
+use crate::solver::integration::{BreakpointTable, IntegrationHistory};
 use crate::solver::{mna::TransientWorkspace, IntegrationMethod, MNAMatrix, TimestepController};
 use crate::{Result, SpicError};
 use nalgebra::DVector;
@@ -23,6 +23,16 @@ const LIMIT_ADVICE: &str = "Shorten the run, or raise the limit with --tran-max-
     (in Rust with SimulationSession::set_transient_max_steps)";
 const MAX_RETRIES: usize = 32;
 
+/// The step up to an ideal edge without the sample just before the edge.
+struct WholeStep {
+    time: f64,
+    state: ElementState,
+    solution: DVector<f64>,
+    length: f64,
+    /// The length that the controller continues with.
+    interval: f64,
+}
+
 #[derive(Default)]
 struct SourceEvents<'a> {
     // Only switches in circuits with storage need a step on each side
@@ -34,8 +44,11 @@ struct SourceEvents<'a> {
     reactive: bool,
     switch_bracket: Option<SwitchBracket>,
     breakpoints: BreakpointTable,
-    // Right-continuous source jumps need a sample on each side in a
-    // reactive circuit. Repeated PWL knots already sample the left limit.
+    // Breakpoints at which the slope of a source changes.
+    corners: BreakpointTable,
+    // Right-continuous source jumps need a sample on each side, or a line
+    // between the samples would be a ramp. Repeated PWL knots already sample
+    // the left limit.
     jumps: BreakpointTable,
     // Sines may need a shorter step than the controller floor. Ramps
     // and passive UIC decay retain the ordinary minimum step.
@@ -285,7 +298,8 @@ impl SourceEvents<'_> {
 
     fn before_jump(&self, edge: f64, time: f64, previous: f64, initial_step: f64) -> f64 {
         // A right-endpoint stamp at the edge would integrate the new drive
-        // over a possibly long preceding plateau. Confine it to a millionth
+        // over a possibly long preceding plateau, and a measurement between
+        // the samples would see a ramp. Confine it to a millionth
         // of the requested step or either neighboring interval, whichever
         // is shortest. For a current step that limits extra charge to 1 ppm
         // of one such interval. When time resolution is limiting, allow
@@ -330,6 +344,21 @@ impl SourceEvents<'_> {
             if left != group[group.len() - 1].1 {
                 let end = knots.peek().map_or(stop, |next| next[0].0.min(stop));
                 self.pwl_restarts.push((time, (end - time) * reltol));
+            }
+        }
+    }
+
+    /// Points on a straight line through their neighbours are no corners.
+    fn schedule_pwl_corners(&mut self, points: &[(f64, f64)], stop: f64) {
+        let slope = |i: usize| (points[i + 1].1 - points[i].1) / (points[i + 1].0 - points[i].0);
+        for (i, &(time, _)) in points.iter().enumerate() {
+            let left = if i > 0 { slope(i - 1) } else { 0.0 };
+            let right = if i + 1 < points.len() { slope(i) } else { 0.0 };
+            // A jump has an infinite slope or none, and counts as a corner.
+            let change = (right - left).abs();
+            let is_straight = change.is_finite() && change <= 1e-9 * (right.abs() + left.abs());
+            if !is_straight && time <= stop {
+                self.corners.add_breakpoint(time);
             }
         }
     }
@@ -420,6 +449,8 @@ pub struct TransientStepCounts {
     pub startup_rejections: usize,
     /// Private half-step solves attempted during startup, separate from full intervals.
     pub estimate_solves: usize,
+    /// Private solves that estimate the rates just after a source corner.
+    pub corner_solves: usize,
     /// Optional estimates that could not be evaluated for an otherwise valid step.
     pub unavailable_estimates: usize,
     /// Adaptive UIC for a passive network with multiple storage elements
@@ -704,6 +735,11 @@ impl TransientAnalysis {
         events.bounded.finalize();
         let mut previous_event = 0.0;
         let mut restart: Option<SwitchRestart> = None;
+        let mut unsplit: Option<WholeStep> = None;
+        // An edge that failed after its sample, and the time of that sample.
+        let mut whole: Option<(f64, f64)> = None;
+        // A switch with a hold band restarts after each event instead.
+        let keeps_grid = !events.reactive && !events.latching;
 
         if start_time == 0.0 && visit(&solution_old, &state)?.is_break() {
             return Ok(ControlFlow::Break(()));
@@ -714,6 +750,37 @@ impl TransientAnalysis {
         // A numeric LU survives only for bit-identical coefficient tables.
         let mut workspace = TransientWorkspace::default();
         let latches = Latches::of(circuit);
+        // Estimate the rates again on this many steps after a source corner.
+        // A very fast mode settles during the first one, which leaves its
+        // impulse in the rates of that step. Each one more divides the rest
+        // by the ratio of the step to the time constant.
+        const CORNER_STEPS: usize = 3;
+        const CORNER_FRACTION: f64 = 0.1;
+        const EDGE_FRACTION: f64 = 0.01;
+        // The steps grow by this factor and need no estimate after the third. The
+        // trapezoidal formula keeps the charge. One step is close to every time
+        // constant between the first step and the usual one, so that no mode is
+        // left to alternate.
+        const CORNER_GROWTH: f64 = 2.0;
+        // Runs with many corners take only one short step after each, and those
+        // with very many none. They could exceed the default step limit
+        // otherwise. Another limit must not change the results.
+        let corners = events.corners.len();
+        let (corner_steps, corner_growth) = if corners <= DEFAULT_MAX_STEPS / 100 {
+            (CORNER_STEPS, CORNER_GROWTH)
+        } else if corners <= DEFAULT_MAX_STEPS / 4 {
+            (1, f64::INFINITY)
+        } else {
+            (0, f64::INFINITY)
+        };
+        let mut corner = 0;
+        // Length of the segment before a corner that the next step leaves.
+        let mut left_segment = None;
+        // Length to which the steps after a corner grow back.
+        let mut regrowth = None;
+        // The same length from there on, or a shorter one that the controller
+        // asks for. A clip at a source event must not reduce it.
+        let mut resumed = None;
         while t < self.stop_time {
             if counts.accepted >= max_steps {
                 return Err(SpicError::Analysis(format!(
@@ -735,11 +802,38 @@ impl TransientAnalysis {
             step_limit = step_limit.min(state.integration.initial_discharge_step());
             dt = dt.min(clamp_step(step_limit.max(t.next_up() - t)));
             let event = events.breakpoints.next_breakpoint(t);
+            // The sample at a corner has the currents of its left side. Follow
+            // it closely, so that an integral over the samples loses little of
+            // the step. Keep fixed grids. No step resolves the impulse of an
+            // ideal jump, and the steps after it are short already.
+            if let Some(segment) = left_segment.take() {
+                let edge = event.map_or(segment, |event| (event - t).min(segment));
+                let end = event.map_or(t + dt, |event| event.min(t + dt));
+                let short = ((end - t) * CORNER_FRACTION)
+                    .min(edge * EDGE_FRACTION)
+                    .max(t.next_up() - t);
+                if controller.grow_factor > 1.0
+                    && step_ceiling > controller.min_timestep
+                    && state.integration.previous_step.is_some()
+                    && 2.0 * short < end - t
+                {
+                    // The steps can grow past a cap on the ramp that ended here,
+                    // but not past the short steps after a switch.
+                    regrowth = Some(if restart.is_some() {
+                        dt
+                    } else {
+                        clamp_step(dt)
+                    });
+                    dt = short;
+                }
+            }
             let jump = events.jumps.next_breakpoint(t);
             let mut boundary = event.unwrap_or(self.stop_time);
-            if jump == Some(boundary) {
+            let mut before_edge = None;
+            if jump == Some(boundary) && whole.is_none_or(|(edge, _)| edge != boundary) {
                 boundary =
                     events.before_jump(boundary, t, previous_event, clamp_step(self.time_step));
+                before_edge = Some(boundary);
             }
             if let Some(edge) = &events.switch_bracket {
                 boundary = boundary.min(edge.end);
@@ -768,6 +862,20 @@ impl TransientAnalysis {
             let reaches_boundary = target >= boundary || aligned;
             let t_next = if reaches_boundary { boundary } else { target };
             let step_dt = t_next - t;
+            // The sample before an edge must not shorten the steps after it,
+            // because nothing decays there without storage.
+            if let Some(edge) = jump.filter(|&edge| edge != t_next) {
+                unsplit = (keeps_grid && before_edge == Some(t_next)).then(|| {
+                    let on_grid = (target - edge).abs() <= tolerance;
+                    WholeStep {
+                        time: t,
+                        state: state.clone(),
+                        solution: solution_old.clone(),
+                        length: edge - t,
+                        interval: if on_grid { dt } else { edge - t },
+                    }
+                });
+            }
             if step_dt <= 0.0 {
                 return Err(SpicError::Analysis(format!(
                     "transient step {dt:e} s cannot advance time at t={t:e} s"
@@ -775,6 +883,25 @@ impl TransientAnalysis {
             }
 
             state.integration.damp_initial_discharge(step_dt);
+            if corner > 0
+                && state.integration.previous_step.is_some()
+                && self.method != IntegrationMethod::BackwardEuler
+            {
+                let mut probe = |fraction: f64| {
+                    counts.corner_solves += 1;
+                    let step = step_dt * fraction;
+                    Self::rates_after_corner(circuit, step, &state, nonlinear, &mut workspace)
+                };
+                // A mode that is fast compared with the next step has to decay
+                // in these steps already, so they must not be much shorter.
+                match probe(0.5).and_then(|near| Ok((near, probe(1.0)?))) {
+                    Ok((near, far)) => state.integration.take_rates(&near, &far),
+                    Err(error) => {
+                        log::debug!("Leaving a source corner with an Euler step: {error}");
+                        state.integration.previous_step = None;
+                    }
+                }
+            }
 
             // Only the source evaluation time changes during a trial.
             // Failed solves leave the accepted device histories untouched.
@@ -855,13 +982,19 @@ impl TransientAnalysis {
                             continue;
                         }
                     }
-                    let error = controller.compute_error(&sol, &solution_old, step_dt);
                     // Only a genuine clip should change the controller's dt.
-                    let interval = if reaches_boundary && !aligned {
-                        step_dt
-                    } else {
-                        dt
-                    };
+                    let (error, interval) =
+                        if let Some(step) = unsplit.take_if(|_| jump == Some(t_next)) {
+                            let error = controller.compute_error(&sol, &step.solution, step.length);
+                            (error, step.interval)
+                        } else {
+                            let is_clipped = reaches_boundary && !aligned;
+                            let interval = if is_clipped { step_dt } else { dt };
+                            (
+                                controller.compute_error(&sol, &solution_old, step_dt),
+                                interval,
+                            )
+                        };
                     roundoff = if reaches_boundary {
                         0.0
                     } else {
@@ -891,9 +1024,35 @@ impl TransientAnalysis {
                     } else {
                         clamp_step(suggested)
                     };
+                    // Grow back to the step before the corner. From the smallest
+                    // step on, a request for shorter steps comes first.
+                    let may_grow = step_dt < controller.min_timestep
+                        || suggested >= step_dt * (1.0 - f64::EPSILON.sqrt());
+                    if !may_grow {
+                        resumed = resumed.map(|whole: f64| whole.min(suggested));
+                    }
+                    if event == Some(t_next) {
+                        dt = dt.max(resumed.unwrap_or(0.0));
+                    }
+                    if let Some(whole) = regrowth.take().filter(|_| may_grow) {
+                        dt = whole.min(corner_growth * step_dt);
+                        if dt < whole {
+                            regrowth = Some(whole);
+                        } else {
+                            resumed = Some(whole);
+                        }
+                    }
                     // Step growth on a flat plateau says nothing about the
                     // slope on the other side of a source corner. Resume at
                     // most at the initial step without growing a shorter retry.
+                    corner =
+                        if corner_steps > 0 && events.corners.next_breakpoint(t) == Some(t_next) {
+                            left_segment = Some(t_next - previous_event);
+                            regrowth = None;
+                            corner_steps
+                        } else {
+                            corner.saturating_sub(1)
+                        };
                     if event == Some(t_next) {
                         previous_event = t_next;
                         dt = dt.min(clamp_step(self.time_step));
@@ -901,6 +1060,10 @@ impl TransientAnalysis {
                     retries = 0;
                     t = t_next;
                     let edge = events.switch_bracket.take_if(|edge| edge.end == t);
+                    if switched {
+                        regrowth = None;
+                        resumed = None;
+                    }
                     if switched && !events.reactive {
                         // Nothing decays after the edge without storage.
                         // Resume at the step that first crossed it.
@@ -924,6 +1087,15 @@ impl TransientAnalysis {
                 }
                 Err(e @ SpicError::Analysis(_)) => return Err(e),
                 Err(e) => {
+                    if let Some(step) = unsplit.take_if(|_| jump == Some(t_next)) {
+                        // The short step after the sample leaves no room for
+                        // a retry, so try the whole step and its parts.
+                        whole = Some((t_next, t));
+                        (t, state, solution_old) = (step.time, step.state, step.solution);
+                        dt = step.length;
+                        roundoff = 0.;
+                        continue;
+                    }
                     state.time = t;
                     // Shrink the actual attempted interval, including steps
                     // clipped to a source breakpoint or the requested stop time.
@@ -951,7 +1123,8 @@ impl TransientAnalysis {
                 counts.startup_at_minimum = passive.is_some() && step_dt <= controller.min_timestep;
             }
             counts.accepted += 1;
-            if t >= start_time && visit(&solution_old, &state)?.is_break() {
+            let is_new = whole.is_none_or(|(_, visited)| t > visited);
+            if t >= start_time && is_new && visit(&solution_old, &state)?.is_break() {
                 return Ok(ControlFlow::Break(()));
             }
             // A resolved switch can keep the controller at the clock
@@ -997,6 +1170,31 @@ impl TransientAnalysis {
         let mut dc = DCAnalysis::new();
         dc.newton.vntol = 1e-9;
         dc
+    }
+
+    /// Capacitor currents and inductor voltages jump where a source changes
+    /// its slope, and the accepted sample holds those of the left side. Take
+    /// a private Euler step to find them on the right side.
+    fn rates_after_corner(
+        circuit: &Circuit,
+        step: f64,
+        accepted: &ElementState,
+        nonlinear: bool,
+        workspace: &mut TransientWorkspace,
+    ) -> Result<IntegrationHistory> {
+        let mut probe = accepted.clone();
+        probe.time = accepted.time + step;
+        let step = probe.time - accepted.time;
+        probe.integration.previous_step = None;
+        let solution = if nonlinear {
+            let (solution, bias) = Self::solve_nonlinear_step(circuit, step, &probe)?;
+            probe = bias;
+            solution
+        } else {
+            Self::solve_linear_step(circuit, step, &mut probe, workspace)?
+        };
+        Self::update_device_state(circuit, &solution, step, &mut probe, false)?;
+        Ok(probe.integration)
     }
 
     fn solve_linear_step(
@@ -1204,8 +1402,14 @@ impl TransientAnalysis {
                 } else {
                     waveform.breakpoints_until(self.stop_time)
                 };
-                if reactive || latching {
-                    events.schedule_jumps(waveform, &times);
+                events.schedule_jumps(waveform, &times);
+                if reactive {
+                    match waveform {
+                        SourceWaveform::Pwl { points } => {
+                            events.schedule_pwl_corners(points, self.stop_time)
+                        }
+                        _ => events.corners.add_breakpoints(&times),
+                    }
                 }
                 let bp = &mut events.breakpoints;
                 bp.add_breakpoints(&times);
@@ -1221,6 +1425,7 @@ impl TransientAnalysis {
             }
         }
         events.breakpoints.finalize();
+        events.corners.finalize();
         events.jumps.finalize();
         events.pwl_restarts.sort_by(|a, b| b.0.total_cmp(&a.0));
         events.sines.finalize();
@@ -1332,7 +1537,7 @@ impl TransientAnalysis {
             }
         }
         if state.time > 0.0 {
-            state.integration.previous_step = Some(dt);
+            state.integration.accept_step(dt);
         }
         Ok(())
     }

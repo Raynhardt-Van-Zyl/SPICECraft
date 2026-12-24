@@ -1,5 +1,6 @@
 use spice_core::{
     analysis::{TransientAnalysis, TransientResult},
+    engine::{AnalysisRequest, RunOutput, SimulationSession},
     parser::parse_netlist,
     solver::IntegrationMethod,
 };
@@ -131,4 +132,155 @@ fn junction_storage_alone_preserves_continuity_at_an_ideal_edge() {
     }
     assert!(trace.voltages[at(&trace, 100e-6)][base].abs() < 1e-8);
     assert!((trace.voltages[at(&trace, 110e-6)][base] + 0.1).abs() < 1e-5);
+}
+
+/// Without storage, each edge used to be a ramp from the last sample before it.
+#[test]
+fn an_ideal_pulse_without_storage_has_no_ramp_before_its_edges() {
+    let circuit = parse_netlist("V1 a 0 PULSE(0 1 1u 0 0 1u 10u)\nR1 a 0 1k\n").unwrap();
+    let node = circuit.get_node_index("a").unwrap() - 1;
+    for (step, count) in [(0.5e-6, 54), (0.3e-6, 0), (7e-6, 0)] {
+        let trace = TransientAnalysis::new(40e-6, step).run(&circuit).unwrap();
+        for cycle in 0..4 {
+            for (edge, before) in [(1e-6, 0.), (2e-6, 1.)] {
+                let index = trace
+                    .time_points
+                    .partition_point(|&t| t < edge + f64::from(cycle) * 10e-6 - 1e-15);
+                let [left, right] = [index - 1, index].map(|i| trace.voltages[i][node]);
+                assert_eq!([left, right], [before, 1. - before], "{step} {edge}");
+                let gap = trace.time_points[index] - trace.time_points[index - 1];
+                assert!(gap < 1.1e-12, "{gap}");
+            }
+        }
+        if count > 0 {
+            assert_eq!(trace.time_points.len(), count);
+        }
+    }
+}
+
+#[test]
+fn measurements_between_the_samples_see_an_ideal_edge() {
+    let deck = "V1 a 0 PULSE(0 1 1u 0 0 1u 10u)\nR1 a 0 1k\n.tran .5u 4u\n\
+        .meas tran before FIND V(a) AT=.9u\n.meas tran inside FIND V(a) AT=1.9u\n\
+        .meas tran width TRIG V(a) VAL=.5 RISE=1 TARG V(a) VAL=.5 FALL=1\n";
+    let mut session = SimulationSession::from_netlist(deck).unwrap();
+    let RunOutput::Measurements { results, .. } = session.run(AnalysisRequest::Infer).unwrap()
+    else {
+        panic!("expected measurements");
+    };
+    assert_eq!(results.len(), 3);
+    for (result, expected) in results.iter().zip([0., 1., 1e-6]) {
+        assert!((result.value - expected).abs() < 1e-11, "{result:?}");
+    }
+}
+
+/// The sample before an edge must not shift the grid after it. A corner of a
+/// marker source in place of the edge gives the same times.
+#[test]
+fn the_grid_after_an_ideal_edge_is_the_one_after_a_corner() {
+    for (edge, count) in [("5n", 1251), ("5.002n", 3126)] {
+        let times = |source: &str| {
+            let deck = format!("V1 a 0 {source}\nR1 a 0 1k\n");
+            let mut analysis = TransientAnalysis::new(10e-9, 8e-12);
+            analysis.timestep_controller.grow_factor = 1.;
+            analysis
+                .run(&parse_netlist(&deck).unwrap())
+                .unwrap()
+                .time_points
+        };
+        let corner = times(&format!("PWL(0 0 {edge} 0 1 0)"));
+        assert_eq!(corner.len(), count, "{edge}");
+        let mut jump = times(&format!("PULSE(0 1u {edge} 0 0 1 2)"));
+        let index = jump.partition_point(|&t| t < 4.9999999e-9);
+        let index = index + usize::from(edge != "5n");
+        jump.remove(index);
+        assert_eq!(jump, corner, "{edge}");
+    }
+}
+
+#[test]
+fn a_ramp_beside_an_ideal_edge_keeps_its_short_steps() {
+    // The pulse is not connected to the diode. The step after an edge follows
+    // from the change over the whole step before it, not over the last part.
+    let circuit = parse_netlist(
+        "V1 s 0 PULSE(0 1m 10u 0 0 10u 20u)\nR1 s 0 1k\nV2 x 0 PWL(0 0 100u 5)\n\
+         R3 x o 1k\nD1 o 0 DM\n.model DM D(IS=1e-14)\n",
+    )
+    .unwrap();
+    let out = circuit.get_node_index("o").unwrap() - 1;
+    let result = TransientAnalysis::new(100e-6, 10e-6).run(&circuit).unwrap();
+    let sample = result
+        .time_points
+        .partition_point(|&t| t < 15e-6 * (1. - 1e-12));
+    assert!((result.time_points[sample] - 15e-6).abs() < 1e-18);
+    // ngspice 44.2 gives 0.605146 V.
+    let volts = result.voltages[sample][out];
+    assert!((volts - 0.605151).abs() < 1e-5, "{volts}");
+}
+
+#[test]
+fn a_switch_with_a_hold_band_still_restarts_after_an_ideal_edge() {
+    let circuit = parse_netlist(
+        "V1 c 0 PULSE(0 1m 0 0 .1u .5u 5u)\nR1 c 0 1k\nV2 a 0 1\nR2 a b 1k\nS1 b 0 c 0 SM\n\
+         .model SM SW(VT=.3 VH=.2)\n",
+    )
+    .unwrap();
+    let times = TransientAnalysis::new(10e-6, 0.5e-6)
+        .run(&circuit)
+        .unwrap()
+        .time_points;
+    let edge = times.partition_point(|&t| t < 5e-6 * (1. - 1e-12));
+    assert!((times[edge] - 5e-6).abs() < 1e-18);
+    assert!(times[edge] - times[edge - 1] < 1e-12);
+    assert!(
+        times[edge + 1] - times[edge] < 0.05e-6,
+        "{:?}",
+        &times[edge..]
+    );
+}
+
+#[test]
+fn an_edge_that_fails_after_its_sample_is_retried_from_the_step_before_it() {
+    // Whether Newton's method converges at an edge depends on where it starts.
+    // At one edge it fails from the sample just before. The last digits of the
+    // saturation current decide whether the retry succeeds, so try several.
+    let mut completed = 0;
+    for part in 0..10 {
+        let saturation = 1e-14 * (1.0 + 1e-9 * f64::from(part));
+        let mut session = SimulationSession::from_netlist(&format!(
+            "* t\nVcc vc 0 9\nVin i 0 PULSE(-1 9 1.3u 0 0 5u 10u)\nRb i b 1k\nR1 vc q 8200\n\
+             Q1 x q b QN\nQ2 y x z QN\nR2 vc y 1800\nR3 z 0 1k\nQ3 o z 0 QN\nR4 vc p 130\n\
+             Q4 p y w QN\nD1 w o D1\nRl o 0 3300\n.model QN NPN(IS={saturation:e} BF=100)\n\
+             .model D1 D(IS=1e-14)\n.tran 500n 40u\n"
+        ))
+        .unwrap();
+        let out = session.circuit().get_node_index("o").unwrap() - 1;
+        // A complete run has fewer than 200 steps.
+        session.set_transient_max_steps(Some(1_000)).unwrap();
+        let Ok(RunOutput::Transient { result, .. }) = session.run(AnalysisRequest::Infer) else {
+            continue;
+        };
+        let volts = result.voltages.iter().map(|x| x[out]);
+        let samples: Vec<_> = result.time_points.iter().copied().zip(volts).collect();
+        completed += 1;
+        // No time appears twice and none goes back.
+        assert!(
+            samples.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "{samples:?}"
+        );
+        for &(time, volts) in &samples {
+            let rounding = 1e-15;
+            let phase = (time - 1.3e-6 + rounding).rem_euclid(10e-6);
+            let is_high = time > 1.3e-6 - rounding && phase < 5e-6;
+            let level = if is_high { 0.01792 } else { 7.60575 };
+            assert!((volts - level).abs() < 1e-4, "{time}: {volts}");
+        }
+        // Every edge keeps its sample, also the retried one.
+        for edge in (0..4).flat_map(|i| [1.3e-6, 6.3e-6].map(|edge| edge + f64::from(i) * 10e-6)) {
+            let mut gaps = samples.iter().map(|(time, _)| edge - time);
+            assert!(gaps.any(|gap| (1e-14..1e-11).contains(&gap)), "{edge}");
+        }
+        assert!((samples.last().unwrap().0 - 40e-6).abs() < 1e-12);
+    }
+    assert!(completed > 4, "{completed}");
 }
