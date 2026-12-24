@@ -24,7 +24,7 @@ use std::{
 const HELP: &str = "\
 Usage: spicecraft [--strict] [--workers N] [--ac-probe EXPR]... <netlist.cir | ->
        spicecraft [--strict] [--workers N] [--tran-min-step SECONDS]
-                  [--tran-stats] [--tran-probe EXPR]... <netlist.cir | ->
+                  [--tran-max-steps N] [--tran-stats] [--tran-probe EXPR]... <netlist.cir | ->
        spicecraft [--strict] [--workers N] --monte-carlo NODE --runs N
                   --tolerance FRACTION --seed U64 [--upper-limit VOLTS] <netlist.cir | ->
        spicecraft --strict --include NAME=FILE [--include NAME=FILE]... [OPTIONS] <netlist.cir | ->
@@ -56,6 +56,8 @@ Use --tran-min-step SECONDS to lower the default minimum step, preserving
 the requested TSTEP and maximum. Supply positive seconds such as 1e-13.
 Use --tran-stats to print step counts to stderr. Both options require
 one .TRAN without reports and work with or without selected columns.
+Use --tran-max-steps N for long runs. A run stops with an error after N accepted
+steps (default 100000). It requires a .TRAN, also with .MEAS or .FOUR.
 Use one probe mode with one matching analysis and no reports.
 CSV rows stream in order. A late error can leave partial output.
 
@@ -98,6 +100,7 @@ struct Request<'a> {
     tran_probes: Vec<&'a str>,
     tran_stats: bool,
     tran_min_step: Option<f64>,
+    tran_max_steps: Option<usize>,
     study: Option<TrialStudy<'a>>,
 }
 
@@ -185,6 +188,7 @@ impl<'a> Request<'a> {
                     | b"--tran-probe"
                     | b"--tran-stats"
                     | b"--tran-min-step"
+                    | b"--tran-max-steps"
                     | b"--monte-carlo"
                     | b"--runs"
                     | b"--seed"
@@ -199,6 +203,7 @@ impl<'a> Request<'a> {
         let mut tran_probes = Vec::new();
         let mut tran_stats = false;
         let mut tran_min_step = None;
+        let mut tran_max_steps = None;
         let mut strict = false;
         let mut includes = Vec::new();
         let mut workers = None;
@@ -226,6 +231,19 @@ impl<'a> Request<'a> {
                         .filter(|value| value.is_finite() && *value > 0.)
                         .ok_or("spicecraft: --tran-min-step requires finite positive seconds")?;
                     tran_min_step = Some(seconds);
+                }
+                Some("--tran-max-steps") => {
+                    if tran_max_steps.is_some() {
+                        return Err("spicecraft: duplicate option --tran-max-steps".into());
+                    }
+                    let steps = options
+                        .next()
+                        .and_then(|arg| arg.to_str())
+                        .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .filter(|&steps| steps > 0)
+                        .ok_or("spicecraft: --tran-max-steps requires a positive integer")?;
+                    tran_max_steps = Some(steps);
                 }
                 Some(flag @ ("--ac-probe" | "--tran-probe")) => {
                     let expr = options
@@ -275,6 +293,12 @@ impl<'a> Request<'a> {
                     .into(),
             );
         }
+        if tran_max_steps.is_some() && (!ac_probes.is_empty() || trials.is_some()) {
+            return Err(
+                "spicecraft: --tran-max-steps cannot be combined with AC probes or Monte Carlo"
+                    .into(),
+            );
+        }
         if tran_stats && (!ac_probes.is_empty() || trials.is_some()) {
             return Err(
                 "spicecraft: --tran-stats cannot be combined with AC probes or Monte Carlo".into(),
@@ -296,6 +320,7 @@ impl<'a> Request<'a> {
             tran_probes,
             tran_stats,
             tran_min_step,
+            tran_max_steps,
         })
     }
 }
@@ -392,6 +417,24 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
         }
         session
             .set_transient_min_step(Some(minimum))
+            .map_err(io::Error::other)?;
+    }
+    if request.tran_max_steps.is_some() {
+        let is_transient = session.analyses().iter().any(|analysis| {
+            matches!(
+                analysis,
+                AnalysisSpec::Transient { .. }
+                    | AnalysisSpec::TransientWindow { .. }
+                    | AnalysisSpec::TransientUic { .. }
+            )
+        });
+        if !is_transient {
+            return Err(io::Error::other(
+                "--tran-max-steps requires a .TRAN analysis",
+            ));
+        }
+        session
+            .set_transient_max_steps(request.tran_max_steps)
             .map_err(io::Error::other)?;
     }
     session

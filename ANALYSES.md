@@ -1285,8 +1285,15 @@ A transient run must reach its requested stop time. It allows 100,000 accepted s
 after the initial sample and up to 32 retries per step. A failed solve must make a
 strictly smaller retry possible. The requested step initializes the adaptive
 controller. A source corner limits the next step to at most the initial step,
-subject to the controller bounds. A run that would exceed the step budget
-returns an error.
+subject to the controller bounds.
+
+A run that needs more accepted steps than the limit stops with an error. Shorten the run,
+or raise the limit with `--tran-max-steps N` or
+[`SimulationSession::set_transient_max_steps`](spice-core/tests/transient_step_limit.rs).
+The limit also bounds the number of source events. A run keeps each source event and each
+saved step in memory. For the steps, use `--tran-probe` or
+`SimulationSession::visit_transient`. A larger `TSTEP` does not always reduce the number of
+steps, because the error check, the source corners and the sine sources limit them too.
 
 An active sine drive limits each interval to 1/16 of a cycle and to
 `sqrt(8 × reltol) / hypot(2πf, α)`, where `α` is the damping rate in s⁻¹.
