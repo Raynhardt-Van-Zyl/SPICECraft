@@ -46,7 +46,7 @@ print v(c)
     let mut warnings = netlist_warnings(deck, "a.cir");
     warnings.sort_by_key(|warning| warning.split(':').nth(1).unwrap().parse::<usize>().unwrap());
     let expected = [
-        "1: the first line 'Resistor in series 5' is read as a card, start a title with .TITLE or '*'",
+        "1: 'Resistor in series 5' is read as a card, start a title with .TITLE or '*'",
         "5: unsupported option '2' on 'Q1'",
         "6: unsupported option 'TEMP' on 'M1'",
         "6: unsupported option 'NRD' on 'M1'",
@@ -174,6 +174,7 @@ fn a_plain_title_needs_no_warning() {
     for title in [
         "RC low pass filter",
         "Diode clamp test circuit",
+        "555 timer",
         "* t",
         ".title R1 a 0 1",
     ] {
@@ -185,8 +186,150 @@ fn a_plain_title_needs_no_warning() {
     let warnings = netlist_warnings(&format!("D1 clamp test\n{rest}"), "a");
     assert_eq!(
         warnings,
-        ["a:1: the first line 'D1 clamp test' is read as the title"]
+        ["a:1: 'D1 clamp test' is read as the title, not as a card"]
     );
+}
+
+/// A comment above it already is the title, so any device line is a card.
+#[test]
+fn a_card_that_becomes_the_title_after_a_comment_is_named() {
+    for card in ["VDD vdd 5", "Zfet out g 0 IRFZ44", "U1 out 0 5"] {
+        let deck = format!("* supply\n{card}\nR1 vdd out 1k\nR2 out 0 1k\n");
+        assert_eq!(
+            netlist_warnings(&deck, "a"),
+            [format!("a:2: '{card}' is read as the title, not as a card")]
+        );
+    }
+}
+
+/// Values that depend on a call are only known for its instance.
+#[test]
+fn a_model_field_with_a_parameter_is_named_once_with_its_line() {
+    let deck = "* t
+V1 a 0 1
+R1 a b 1k
+X1 b qa r=1
+X2 b qa r=2
+X3 b qp
+X4 b dd v=1
+X5 b dd
+.subckt qa c r=5
+Q1 c c 0 QA
+.model QA NPN(IS=1f RB={r} VJS=1
++ RE={r/100})
+.ends
+.subckt qp c r=5
+.model OTHER D(IS=1f)
+Q1 c c 0 QA
+.model QA NPN(IS=1f ITF={r})
+.ends
+.subckt dd c v=0
+D1 c 0 DM
+.model DM D(IS=1f BV={v} IBV=-1)
+.ends
+";
+    let expected = [
+        (
+            "11: .SUBCKT qa: .MODEL 'QA': unsupported NPN model parameter 'VJS'",
+            "",
+        ),
+        (
+            "11: .SUBCKT qa: .MODEL 'QA': unsupported NPN model parameter 'RB'",
+            " (instance X1)",
+        ),
+        (
+            "12: .SUBCKT qa: .MODEL 'QA': unsupported NPN model parameter 'RE'",
+            " (instance X1)",
+        ),
+        (
+            "17: .SUBCKT qp: .MODEL 'QA': unsupported NPN model parameter 'ITF'",
+            " (instance X3)",
+        ),
+        (
+            "21: .SUBCKT dd: .MODEL 'DM': diode parameter IBV must be finite and positive",
+            " (instance X4)",
+        ),
+        (
+            "21: .SUBCKT dd: .MODEL 'DM': diode parameter BV must be finite and positive",
+            " (instance X5)",
+        ),
+    ];
+    let expected: Vec<_> = expected.iter().map(|(a, b)| format!("a:{a}{b}")).collect();
+    let warnings = netlist_warnings(deck, "a");
+    assert_eq!(warnings, expected, "{warnings:#?}");
+}
+
+#[test]
+fn every_call_with_a_floating_ground_pin_is_named() {
+    let deck = "* t
+V1 a 0 5
+R1 a b 1k
+X1 a b c1
+X2 b a c1
+X3 b 0 c1
+.subckt c1 p GND
+R1 p GND 1k
+.ends
+";
+    let warnings = netlist_warnings(deck, "a");
+    let start = "connects its pin 'GND' to";
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].starts_with(&format!("a:4: subcircuit instance 'X1' {start} 'b'")));
+    assert!(warnings[1].starts_with(&format!("a:5: subcircuit instance 'X2' {start} 'a'")));
+}
+
+/// A check must not end with the first problem that it finds.
+#[test]
+fn the_checks_continue_after_each_problem() {
+    let cases: [(&str, &[&str]); 11] = [
+        (".param z=10a\nD1 a 0 NOPE\n", &["unclear suffix", "'NOPE'"]),
+        (".ends\nD1 a 0 NOPE\n", &["unmatched '.ends'", "'NOPE'"]),
+        (
+            ".subckt\nD1 a 0 NOPE\n",
+            &["missing .SUBCKT name", "'NOPE'"],
+        ),
+        (
+            "D1 a 0 NOPE\n.subckt c p\nR1 p 0 1\n",
+            &[".SUBCKT c missing .ENDS", "'NOPE'"],
+        ),
+        (
+            ".model DM D\n.model DM D(BVX=1)\n",
+            &["duplicate .MODEL 'DM'", "'BVX'"],
+        ),
+        (".subckt c p x=1 y\nD1 p 0 NOPE\n.ends\n", &["y", "'NOPE'"]),
+        (
+            ".subckt c p\n.op\nD1 p 0 NOPE\n.ends\n",
+            &["directive '.op' inside a subcircuit", "'NOPE'"],
+        ),
+        (
+            "D1 a 0 NOPE 10a\n",
+            &["unclear suffix", "option '10a'", "'NOPE'"],
+        ),
+        (
+            "Q1 a a 0 NOPE 2 3\n",
+            &["option '2'", "option '3'", "'NOPE'"],
+        ),
+        (
+            "M1 a a 0 0 NOPE TEMP=1\n",
+            &["undefined model 'NOPE'", "option 'TEMP'"],
+        ),
+        ("X1 a 0 nosub\n", &["undefined subcircuit 'nosub'"]),
+    ];
+    for (cards, expected) in cases {
+        let warnings = netlist_warnings(&format!("* t\nV1 a 0 1\n{cards}"), "a");
+        assert_eq!(warnings.len(), expected.len(), "{cards}: {warnings:#?}");
+        for (warning, part) in warnings.iter().zip(expected) {
+            assert!(warning.contains(part), "{cards}: {warning}");
+        }
+    }
+    // The name of a missing definition gets a hint only if it is elsewhere.
+    let plain = netlist_warnings("* t\nX1 a 0 nosub\n", "a");
+    assert!(
+        plain[0].ends_with("undefined subcircuit 'nosub'"),
+        "{plain:?}"
+    );
+    // An error of the default mode is the last entry.
+    assert_eq!(netlist_warnings("+ 1k\nR1 a 0 1\n", "a").len(), 1);
 }
 
 #[test]
@@ -227,4 +370,23 @@ fn the_command_prints_warnings_beside_an_unchanged_result() {
     assert_eq!(run(&["--strict"], deck).1, "");
     let (success, _, messages) = run(&[], &deck.replace(".op", ".if (1)"));
     assert!(!success && !messages.contains("warning"), "{messages}");
+}
+
+#[test]
+fn a_closed_standard_error_does_not_stop_the_run() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spicecraft"))
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stderr.take());
+    let deck = "* t\nV1 a 0 5\nR1 a 0 1k\n.options gmin=1\n.op\n";
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(deck.as_bytes()).unwrap();
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "a\n5e0\n");
 }
