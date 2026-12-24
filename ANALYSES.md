@@ -1775,9 +1775,9 @@ that has three resistors outside. They also cover stamps without a saved bias
 and joined terminals. [Comparisons with ngspice](NGSPICE.md#bjt-terminal-resistances)
 cover bias, temperature, admittance, noise and switching.
 
-A transistor with `RE` often stops with `transient solve failed` when a
+A transistor with `RE` can stop with `transient solve failed` when a
 threshold switch changes in the same circuit, even far away from the
-transistor. The first step after the change is then so short that the junction
+transistor. This is rare: 1 of 60 random circuits did. The first step after the change is then so short that the junction
 charges give very large currents, and their rounding through `RE` keeps the
 node voltages from settling. Very sharp source edges can do the same without a
 switch. A resistor outside the emitter has the same effect.

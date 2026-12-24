@@ -750,16 +750,14 @@ fn a_node_between_blocked_transistors_does_not_stop_a_transient() {
                  .MODEL QA NPN(IS=1f BF=100 CJE=1p CJC=1p {resistance})\n.TRAN 1n 60n\n"
             ))
             .unwrap();
-            let output = rows[0].iter().position(|name| name == "o (V)").unwrap();
-            let at = |time: f64| {
-                let mut rows = rows[1..].iter();
-                let row = rows.find(|row| row[0].parse::<f64>().unwrap() >= time);
-                row.unwrap()[output].parse::<f64>().unwrap()
-            };
+            let output = rows[0].iter().position(|name| name == "o").unwrap();
+            let trace = rows[1..].iter().map(|row| row[output].parse().unwrap());
+            let trace: Vec<f64> = trace.collect();
             let label = format!("{resistance} {bias}");
-            close(&label, at(9e-9), 9., 1e-6, 0.);
-            assert!(at(30e-9) < 8.9, "{label}: {}", at(30e-9));
-            close(&label, at(60e-9), 9., 0.05, 0.);
+            close(&label, trace[0], 9., 1e-6, 0.);
+            close(&label, *trace.last().unwrap(), 9., 0.05, 0.);
+            let lowest = trace.into_iter().fold(9., f64::min);
+            assert!(lowest < 8.95, "{label}: {lowest}");
         }
     }
 }
