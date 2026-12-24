@@ -953,11 +953,7 @@ impl Card<'_> {
             // The default mode finds the model of a transistor by its position:
             // the last word, or inside a definition the one after the substrate.
             let last = fields.len() - 1;
-            let used = if self.scope.is_some() {
-                last.min(5)
-            } else {
-                last
-            };
+            let used = if self.scope.is_some() { 5 } else { last };
             for (position, option) in fields.iter().enumerate().skip(index + 1) {
                 if position > index + 1 || !is_switch || !is_state(option) {
                     let mut message = format!("unsupported option '{option}' on '{name}'");
