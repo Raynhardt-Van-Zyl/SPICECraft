@@ -364,6 +364,12 @@ fn review(
                 )))?;
             }
             _ if !keyword.starts_with("..") && NetlistParser::is_analysis_directive(name) => {
+                if keyword == ".OP" {
+                    if let Some(extra) = parts.next() {
+                        let message = format!("unsupported operand '{extra}' on '{name}'");
+                        problems.add(card.field_error(extra, message))?;
+                    }
+                }
                 // These cards belong to another analysis. Only one of the
                 // others would run.
                 if !matches!(keyword.as_str(), ".STEP" | ".MEAS" | ".MEASURE" | ".FOUR") {
@@ -396,10 +402,7 @@ fn review(
     let mut kinds = ModelKinds::new();
     let catalog = parser.collect_catalog_impl(true, |index, parsed| {
         let model = parsed.map_err(|(fragment, error)| match error {
-            // The default mode stops here too, with its own message.
-            SpicError::Parse(message) if !problems.collect => {
-                models[index].field_error(fragment, message)
-            }
+            SpicError::Parse(message) => models[index].field_error(fragment, message),
             other => other,
         })?;
         let Some(card) = models.get(index) else {
@@ -525,8 +528,8 @@ fn review_instance_models(
         }
         let review = |scope: &InstanceScope| {
             for model in scope.models.iter().flat_map(|models| models.iter()) {
-                let card = cards.iter().find(|card| card.is_model(scope, &model.name));
                 for (key, reason) in model_fields::problems(&model.kind, &model.parameters, true) {
+                    let card = cards.iter().find(|card| card.is_model(scope, &model.name));
                     let error = match card {
                         Some(card) => card.model_error(&model.name, &key, &reason),
                         None => SpicError::Parse(format!(".MODEL '{}': {reason}", model.name)),
@@ -958,12 +961,15 @@ impl Card<'_> {
             }
             Diode => (3, &["D", "DIODE"]),
             // `Q1 c b 0 QM 2` has an option after the model, no fourth node.
-            Bjt if fields.len() == 6
-                && (lookup(fields[5]).is_some() || lookup(fields[4]).is_none()) =>
-            {
-                (5, &["NPN", "PNP"])
+            Bjt => {
+                let declared = |i: usize| fields.get(i).is_some_and(|m| lookup(m).is_some());
+                let has_substrate = if fields.len() == 6 {
+                    declared(5) || !declared(4)
+                } else {
+                    declared(5) && !declared(4)
+                };
+                (if has_substrate { 5 } else { 4 }, &["NPN", "PNP"])
             }
-            Bjt => (4, &["NPN", "PNP"]),
             Mosfet => (5, &["NMOS", "PMOS"]),
             Jfet => {
                 let names = if has_area_placeholder(&fields) { 5 } else { 4 };
@@ -1019,8 +1025,13 @@ impl Card<'_> {
             };
             for (position, option) in fields[index + 1..].iter().enumerate() {
                 if position > 0 || !is_switch || !is_state(option) {
-                    problems
-                        .add(self.error(format!("unsupported option '{option}' on '{name}'")))?;
+                    let mut message = format!("unsupported option '{option}' on '{name}'");
+                    if component == Bjt && index + 2 + position == fields.len() {
+                        message.push_str(&format!(
+                            ", the default mode reads it as the model instead of '{model}'"
+                        ));
+                    }
+                    problems.add(self.error(message))?;
                 }
             }
         }

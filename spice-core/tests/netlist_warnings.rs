@@ -47,7 +47,7 @@ print v(c)
     warnings.sort_by_key(|warning| warning.split(':').nth(1).unwrap().parse::<usize>().unwrap());
     let expected = [
         "1: 'Resistor in series 5' is read as a card, start a title with .TITLE or '*'",
-        "5: unsupported option '2' on 'Q1'",
+        "5: unsupported option '2' on 'Q1', the default mode reads it as the model instead of 'QM'",
         "6: unsupported option 'TEMP' on 'M1'",
         "6: unsupported option 'NRD' on 'M1'",
         "7: 'D1' references undefined model 'DUNDEF'",
@@ -116,6 +116,32 @@ fn one_fault_gives_one_warning() {
         warnings(&format!("Q1 a b 0 QM QM\nR1 QM b 1k\n{model}")),
         none
     );
+    // The default mode takes the last word as the model.
+    let note = "the default mode reads it as the model instead of 'QM'";
+    for (card, options) in [
+        ("Q1 a b 0 0 QM 2", vec!["2"]),
+        ("Q1 a b 0 QM area=2", vec!["area=2"]),
+        ("Q1 a b 0 QM 2 OFF", vec!["2", "OFF"]),
+    ] {
+        let mut expected: Vec<_> = options
+            .iter()
+            .map(|option| format!("a:3: unsupported option '{option}' on 'Q1'"))
+            .collect();
+        expected.last_mut().unwrap().push_str(&format!(", {note}"));
+        assert_eq!(warnings(&format!("{card}\nR1 b 0 1k\n{model}")), expected);
+    }
+    assert_eq!(
+        warnings("D1 a 0 DM OFF\n.model DM D\n"),
+        ["a:3: unsupported option 'OFF' on 'D1'"]
+    );
+    assert_eq!(
+        warnings(".op foo\n"),
+        ["a:3: unsupported operand 'foo' on '.op'"]
+    );
+    // This one also stops the default mode.
+    let unread = warnings("D1 a 0 DM\n.model DM D(IS=1f foo)\n");
+    assert_eq!(unread.len(), 1, "{unread:?}");
+    assert!(unread[0].starts_with("a:4: "), "{unread:?}");
     // An unsupported field may be the missing one of the pair.
     assert_eq!(
         warnings("D1 a 0 DM\n.model DM D(IBV=1m BVX=5)\n"),

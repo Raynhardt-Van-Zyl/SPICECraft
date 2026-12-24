@@ -56,8 +56,10 @@ entry points skip unknown directives other than `.IF`, `.ELSEIF`, `.ELSE`, `.END
 after `.END` (one third of a volt at `y` above).
 [`parser::netlist_warnings`](spice-core/tests/netlist_warnings.rs) lists every reason why
 strict import refuses such a deck, and the command prints them as warnings. The list has one
-entry per card, field or option, with its line. It does not change a result. No function
-that imports a deck prints or returns it by itself.
+entry per card, field or option, with its line. It leaves out only an
+unmarked first line without a number in its name, such as `VDD vdd 5`, if the default mode
+and ngspice both read it as the title. The list does not change a result. No function that
+imports a deck prints or returns it by itself.
 Neither mode loads external netlists.
 
 ### Supplied includes
@@ -765,7 +767,7 @@ The Level 1 model covers enhancement devices. `VTO` is zero or positive for an
 NMOS and zero or negative for a PMOS. The device equations use its magnitude,
 so they cannot describe a depletion device, which conducts at zero gate
 voltage. Strict import refuses the other sign and names the model line. If a
-subcircuit call sets the value, the message names the instance instead. `VT0` is
+subcircuit call sets the value, the message names the instance too. `VT0` is
 the same parameter. ngspice uses the last of the two, and strict import refuses both.
 Compatibility import still reads the magnitude. A parameter sweep that moves a
 valid threshold through zero is an error in both modes.
