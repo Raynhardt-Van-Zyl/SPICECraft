@@ -1,7 +1,10 @@
 mod startup;
 pub use startup::TransientStartup;
 
-use crate::analysis::{dc::Accept, DCAnalysis, TransientResult};
+use crate::analysis::{
+    dc::{Accept, UNSETTLED},
+    DCAnalysis, TransientResult,
+};
 use crate::circuit::elements::{
     junction_capacitors, uses_nonlinear_bias, Capacitor, CapacitorKey, CurrentSource, Diode,
     ElementState, ElementStateKey, ElementStateSlot, Inductor, MosfetState, SourceWaveform,
@@ -22,6 +25,9 @@ pub(crate) const DEFAULT_MAX_STEPS: usize = 100_000;
 const LIMIT_ADVICE: &str = "Shorten the run, or raise the limit with --tran-max-steps \
     (in Rust with SimulationSession::set_transient_max_steps)";
 const MAX_RETRIES: usize = 32;
+// Limit of the longer steps that follow a failed very short one, in seconds.
+// They pass source edges, and a pulse must not disappear in them.
+const LONGEST_DELAY: f64 = 1e-12;
 
 /// The step up to an ideal edge without the sample just before the edge.
 struct WholeStep {
@@ -786,7 +792,11 @@ impl TransientAnalysis {
         // The same length from there on, or a shorter one that the controller
         // asks for. A clip at a source event must not reduce it.
         let mut resumed = None;
+        // The run needs a sample at the start and the end of the saved window.
+        // A step too short to solve delays it, but not its reported time.
+        let mut window = [start_time, self.stop_time];
         while t < self.stop_time {
+            let is_saving = t >= start_time;
             if counts.accepted >= max_steps {
                 return Err(SpicError::Analysis(format!(
                     "transient reached the {max_steps} step limit at t={t:e} s before stop time {:e} s. {LIMIT_ADVICE}",
@@ -833,7 +843,7 @@ impl TransientAnalysis {
                 }
             }
             let jump = events.jumps.next_breakpoint(t);
-            let mut boundary = event.unwrap_or(self.stop_time);
+            let mut boundary = event.unwrap_or(window[1]);
             let mut before_edge = None;
             if jump == Some(boundary) && whole.is_none_or(|(edge, _)| edge != boundary) {
                 boundary =
@@ -843,8 +853,8 @@ impl TransientAnalysis {
             if let Some(edge) = &events.switch_bracket {
                 boundary = boundary.min(edge.end);
             }
-            if t < start_time {
-                boundary = boundary.min(start_time);
+            if t < window[0] {
+                boundary = boundary.min(window[0]);
             }
             // Compensated addition cannot recover the precision lost when
             // a clipped interval (boundary - t) becomes the next dt. Its
@@ -1117,6 +1127,32 @@ impl TransientAnalysis {
                         reduced = step_dt;
                         stuck = false;
                     }
+                    let later = t + (8.0 * step_dt).min(clamp_step(0.0)).min(LONGEST_DELAY);
+                    let unsettled = matches!(&e, SpicError::Solver(text) if text == UNSETTLED);
+                    if stuck && !unsettled && later > t_next {
+                        // In a very short step, the charges give currents whose
+                        // rounding can keep the voltages from settling. A longer
+                        // step has smaller ones. Before a switch changes, that
+                        // locates the change less exactly.
+                        reduced = later - t;
+                        if let Some(edge) = &mut events.switch_bracket {
+                            edge.end = edge.end.max(later);
+                            edge.resolution = edge.resolution.max(reduced);
+                        }
+                        // Edges of two sources that meet can differ by the
+                        // rounding of their times. Take them together.
+                        for table in [
+                            &mut events.breakpoints,
+                            &mut events.corners,
+                            &mut events.jumps,
+                        ] {
+                            table.delay(t, later);
+                        }
+                        // The same holds for the ends of the saved window.
+                        window = window.map(|end| if end > t { end.max(later) } else { end });
+                        roundoff = 0.0;
+                        stuck = false;
+                    }
                     if retries >= MAX_RETRIES || stuck || t + reduced <= t {
                         return Err(SpicError::Solver(format!(
                             "transient solve failed at t={t_next:e} s (step {step_dt:e} s, {retries} retries): {e}"
@@ -1133,8 +1169,16 @@ impl TransientAnalysis {
             }
             counts.accepted += 1;
             let is_new = whole.is_none_or(|(_, visited)| t > visited);
-            if t >= start_time && is_new && visit(&solution_old, &state)?.is_break() {
-                return Ok(ControlFlow::Break(()));
+            if t >= start_time && is_new {
+                state.time = if is_saving {
+                    t.min(self.stop_time)
+                } else {
+                    start_time
+                };
+                if visit(&solution_old, &state)?.is_break() {
+                    return Ok(ControlFlow::Break(()));
+                }
+                state.time = t;
             }
             // A resolved switch can keep the controller at the clock
             // spacing for several intervals after the Euler restart.
