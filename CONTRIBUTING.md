@@ -45,5 +45,13 @@ off by default. When a change can alter a result, also compare with
 NGSPICE=/path/to/ngspice scripts/check.sh --reference
 ```
 
+This also compares the [user decks](scripts/decks) and 300 random circuits with ngspice. When
+a deck of a user gives a wrong result, add a short form of it there with its limits. The limits
+stand before the first comparison. If a difference has to stay, record its range and its issue.
+
+Every device that a deck can create needs a physical check in DC, AC and transient analysis,
+such as a closed form, a conserved charge or a comparison with ngspice. A new device or model
+parameter without these checks is not complete.
+
 Contributions are distributed under the [MIT License](LICENSE). Record the source and licence
 of any third-party code or fixtures included in a contribution.
