@@ -10,16 +10,18 @@ use globals::GlobalBindings;
 use models::ModelBindings;
 
 use super::{
-    assembler::{assemble_with_trial, behavioral::BehavioralSignal},
+    assembler::{assemble_checked, assemble_with_trial, behavioral::BehavioralSignal},
+    fault::Fault,
     AssemblyResult, ComponentKind, ComponentPayload, ControlSpec, NetlistDocument, ResistorSpec,
     SwitchControlSpec,
 };
 use crate::{
     expression::{affine::uses_circuit_references, EvalContext, Expr},
-    parser::NetlistParser,
+    parser::{parser::origin::Origin, NetlistParser},
     Result, SpicError,
 };
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// A native netlist with retained expressions for DC parameter trials.
 ///
@@ -27,6 +29,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Clone, Debug)]
 pub struct PreparedNetlist {
     document: NetlistDocument,
+    origin: Arc<Origin>,
     step: std::result::Result<Option<ParameterStep>, String>,
     bindings: std::result::Result<Bindings, String>,
     malformed_analysis: Option<String>,
@@ -35,6 +38,7 @@ pub struct PreparedNetlist {
 impl PreparedNetlist {
     pub(crate) fn from_parsed(
         document: NetlistDocument,
+        origin: Origin,
         declarations: std::result::Result<Vec<Vec<String>>, String>,
         step: std::result::Result<Option<ParameterStep>, String>,
         malformed_analysis: Option<String>,
@@ -45,10 +49,25 @@ impl PreparedNetlist {
         });
         Self {
             document,
+            origin: Arc::new(origin),
             step,
             bindings,
             malformed_analysis,
         }
+    }
+
+    /// Say where the card at fault was written.
+    pub(crate) fn locate(&self, fault: Fault) -> SpicError {
+        self.origin.locate(&self.document, fault)
+    }
+
+    /// Say which card a run could not use.
+    pub(crate) fn locate_run(&self, error: SpicError) -> SpicError {
+        self.origin.locate_run(&self.document, error)
+    }
+
+    pub(crate) fn assemble(&self) -> Result<AssemblyResult> {
+        assemble_checked(&self.document).map_err(|fault| self.locate(fault))
     }
 
     pub(crate) fn validate_inferred_analysis(&self) -> Result<()> {
@@ -202,7 +221,7 @@ impl PreparedNetlist {
             overrides,
             behavioral,
         };
-        assemble_with_trial(&self.document, Some(&values))
+        assemble_with_trial(&self.document, Some(&values)).map_err(|fault| self.locate(fault))
     }
 
     fn target_bindings(&self, name: &str) -> Result<&Bindings> {

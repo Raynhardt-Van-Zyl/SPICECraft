@@ -1,8 +1,7 @@
 use super::nodes::{get_or_create_node, two_terminal_nodes};
 use crate::{
     circuit::{elements::Mosfet, Circuit},
-    netlist::{assembler::models::ModelRegistry, ComponentPayload},
-    Result,
+    netlist::{assembler::models::ModelRegistry, fault::Checked, ComponentPayload},
 };
 use std::collections::HashMap;
 
@@ -13,7 +12,7 @@ pub(super) fn add_diode(
     name: &str,
     pins: &[String],
     model_name: Option<&str>,
-) -> Result<()> {
+) -> Checked<()> {
     let (node_p, node_n) = two_terminal_nodes(circuit, node_map, pins)?;
     let diode = model_registry.diode(name, node_p, node_n, model_name)?;
     circuit.add_element(Box::new(diode));
@@ -28,11 +27,11 @@ pub(super) fn add_mosfet(
     pins: &[String],
     model_name: &str,
     parameters: &HashMap<String, f64>,
-) -> Result<()> {
+) -> Checked<()> {
     if pins.len() < 4 {
-        return Err(crate::SpicError::Circuit(
-            "MOSFET component requires four pins".to_string(),
-        ));
+        return Err(
+            crate::SpicError::Circuit("MOSFET component requires four pins".to_string()).into(),
+        );
     }
     let node_d = get_or_create_node(circuit, node_map, &pins[0]);
     let node_g = get_or_create_node(circuit, node_map, &pins[1]);
@@ -52,11 +51,12 @@ pub(super) fn add_bjt(
     pins: &[String],
     substrate: &str,
     model_name: Option<&str>,
-) -> Result<()> {
+) -> Checked<()> {
     if pins.len() < 3 {
         return Err(crate::SpicError::Circuit(
             "BJT component requires collector, base, and emitter pins".to_string(),
-        ));
+        )
+        .into());
     }
     let node_c = get_or_create_node(circuit, node_map, &pins[0]);
     let node_b = get_or_create_node(circuit, node_map, &pins[1]);
@@ -74,11 +74,12 @@ pub(super) fn add_jfet(
     name: &str,
     pins: &[String],
     payload: &ComponentPayload,
-) -> Result<()> {
+) -> Checked<()> {
     if pins.len() != 3 {
         return Err(crate::SpicError::Circuit(format!(
             "JFET '{name}' requires drain, gate, and source pins"
-        )));
+        ))
+        .into());
     }
     let node_d = get_or_create_node(circuit, node_map, &pins[0]);
     let node_g = get_or_create_node(circuit, node_map, &pins[1]);

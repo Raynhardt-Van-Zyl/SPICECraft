@@ -2,8 +2,9 @@
 //! Fields here end at spaces only, so `(a` would become a node of its own.
 use super::NetlistParser;
 use crate::{
+    circuit::is_ground,
     netlist::{ComponentKind, SubcircuitSpec},
-    Result, SpicError,
+    SpicError,
 };
 
 /// Split the grouped nodes of a device card, given its fields. All other
@@ -302,12 +303,37 @@ pub(super) fn is_parameter(field: &str) -> bool {
 }
 
 impl NetlistParser<'_> {
+    /// Number of nodes, sources and models that a device names before its values.
+    pub(super) fn name_count(component: &ComponentKind, fields: &[&str]) -> usize {
+        use ComponentKind::*;
+        match component {
+            // An expression follows the output nodes of an unused definition.
+            _ if expression_control(fields).is_some() => 2,
+            Jfet if has_area_placeholder(fields) => 5,
+            CurrentControlledCurrentSource | CurrentControlledVoltageSource | Diode => 3,
+            VoltageControlledVoltageSource
+            | VoltageControlledCurrentSource
+            | CurrentControlledSwitch
+            | Jfet => 4,
+            LosslessTransmissionLine | LossyTransmissionLine => 4,
+            Mosfet | VoltageControlledSwitch | Bjt => 5,
+            SubcircuitInstance => Self::port_count(&fields[1..]),
+            _ => 2,
+        }
+    }
+
     /// Fields of a card before any comment, with one node in each field. A
     /// card that [`split_card`] refuses stays as written.
     pub(crate) fn split_card_before_comment(line: &str) -> Vec<&str> {
         let fields = Self::split_line_before_comment(line);
         split_card(&fields).unwrap_or(fields)
     }
+}
+
+/// `J1 d g s 0 JX` has a zero before the model.
+pub(super) fn has_area_placeholder(fields: &[&str]) -> bool {
+    fields.get(4).is_some_and(|node| is_ground(node))
+        && fields.get(5).is_some_and(|field| !field.contains('='))
 }
 
 /// Read the fields of a device card. A failure returns the field to locate
@@ -348,7 +374,10 @@ pub(crate) fn grouping_message(owner: &str, field: &str) -> String {
     format!("invalid field '{field}' on '{owner}', write nodes as 'a b', '(a b)' or 'a,b' and then a space")
 }
 
-pub(super) fn check_definition(definition: &SubcircuitSpec) -> Result<()> {
+/// A failure returns the position of the card in the body, or none for the ports.
+pub(super) fn check_definition(
+    definition: &SubcircuitSpec,
+) -> Result<(), (Option<usize>, SpicError)> {
     let name = &definition.name;
     let ports: Vec<&str> = definition
         .external_nodes
@@ -361,13 +390,13 @@ pub(super) fn check_definition(definition: &SubcircuitSpec) -> Result<()> {
         .find(|port| name_length(port) != Some(port.len()))
     {
         let message = grouping_message(&format!(".SUBCKT {name}"), port);
-        return Err(SpicError::Parse(message));
+        return Err((None, SpicError::Parse(message)));
     }
-    for card in &definition.body {
+    for (index, card) in definition.body.iter().enumerate() {
         let fields: Vec<&str> = card.fields.iter().map(String::as_str).collect();
         if let Err(node) = split_card(&fields) {
             let message = grouping_message(fields[0], node);
-            return Err(SpicError::Parse(format!(".SUBCKT {name}: {message}")));
+            return Err((Some(index), SpicError::Parse(message)));
         }
     }
     Ok(())

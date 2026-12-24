@@ -1,8 +1,14 @@
 use super::types::*;
-use super::{node_fields::split_ports, ControlBlock, NetlistParser};
+use super::{
+    node_fields::split_ports,
+    origin::{DefinitionOrigin, Origin},
+    source::message_of,
+    ControlBlock, NetlistParser,
+};
 use crate::circuit::is_ground;
 use crate::expression::EvalContext;
 use crate::netlist::{
+    fault::Place,
     subcircuit::parameters::{declared_names, HEADER},
     ModelSpec, SubcircuitSpec,
 };
@@ -23,11 +29,12 @@ pub(crate) struct NetlistCatalog {
     pub(crate) step_directives: Vec<Vec<String>>,
     pub(crate) incompatible_step_analysis: Option<String>,
     pub(super) malformed_analysis: Option<String>,
+    pub(super) origin: Origin,
 }
 
 impl<'a> NetlistParser<'a> {
     pub(crate) fn collect_catalog(&self) -> Result<NetlistCatalog> {
-        let catalog = self.collect_catalog_impl(false, super::models::unlocated)?;
+        let catalog = self.collect_catalog_impl(false, |_, model| Ok(model))?;
         if let Some(message) = catalog.malformed_analysis {
             return Err(SpicError::Parse(message));
         }
@@ -35,13 +42,28 @@ impl<'a> NetlistParser<'a> {
     }
 
     pub(super) fn collect_prepared_catalog(&self) -> Result<NetlistCatalog> {
-        self.collect_catalog_impl(true, super::models::unlocated)
+        self.collect_catalog_impl(true, |_, model| Ok(model))
     }
 
     pub(super) fn collect_catalog_impl(
         &self,
         prepared: bool,
-        review_model: impl FnMut(usize, super::models::ModelResult<'_>) -> Result<ModelSpec>,
+        review_model: impl FnMut(usize, ModelSpec) -> Result<ModelSpec>,
+    ) -> Result<NetlistCatalog> {
+        let mut card = None;
+        self.read_catalog(prepared, review_model, &mut card)
+            .map_err(|error| match card {
+                Some(card) => self.locate(card, None, error),
+                None => error,
+            })
+    }
+
+    /// Keep `card` at the one that an error would be about.
+    fn read_catalog(
+        &self,
+        prepared: bool,
+        mut review_model: impl FnMut(usize, ModelSpec) -> Result<ModelSpec>,
+        card: &mut Option<usize>,
     ) -> Result<NetlistCatalog> {
         let mut params: HashMap<String, f64> = HashMap::new();
         let mut subcircuit_defs = Vec::new();
@@ -62,10 +84,13 @@ impl<'a> NetlistParser<'a> {
         let mut step_directives = Vec::new();
         let mut incompatible_step_analysis = None;
         let mut malformed_analysis = None;
+        let mut origin = Origin::new(self.source.clone());
+        let mut definition = DefinitionOrigin::default();
 
         let lines = self.logical_lines()?;
         let title = lines.iter().position(|line| !line.trim().is_empty());
         for (index, line) in lines.iter().enumerate() {
+            *card = Some(index);
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('*') {
                 continue;
@@ -84,14 +109,20 @@ impl<'a> NetlistParser<'a> {
             {
                 return Err(SpicError::Parse(format!(
                     "unsupported directive '{keyword}' on line {}",
-                    self.physical_line(index)
+                    self.source.authored_line(index)
                 )));
+            }
+            let is_kept = directive.is_some_and(|name| {
+                matches!(name, ".IC" | ".TEMP") || Self::is_analysis_directive(name)
+            });
+            if is_kept && !in_control && !in_subckt {
+                origin.directives.push((index, trimmed.to_owned()));
             }
             if !in_control && directive == Some(".IC") {
                 if in_subckt {
                     return Err(SpicError::Parse(".IC must be a top-level directive".into()));
                 }
-                initial_conditions.push(trimmed);
+                initial_conditions.push((index, trimmed));
                 continue;
             }
             if !in_control && (keyword == Some(".TEMP") || sweep_keyword == Some(".TEMP")) {
@@ -108,7 +139,7 @@ impl<'a> NetlistParser<'a> {
                         ".TEMP requires one temperature in °C".into(),
                     ));
                 };
-                temperature = Some(*operand);
+                temperature = Some((index, *operand));
                 continue;
             }
             let non_dc_analysis = sweep_keyword.filter(|keyword| {
@@ -118,14 +149,18 @@ impl<'a> NetlistParser<'a> {
             if let Some(keyword) = sweep_keyword {
                 if parameter_declarations.is_ok() {
                     if keyword == ".SUBCKT" {
-                        parameter_declarations = Err(format!(
-                            "parameter sweep does not support subcircuits (found '{keyword}')"
+                        parameter_declarations = Err(self.locate_message(
+                            index,
+                            format!(
+                                "parameter sweep does not support subcircuits (found '{keyword}')"
+                            ),
                         ));
                     } else if keyword.starts_with('.')
                         && !supports_parameter_sweep_directive(keyword)
                     {
-                        parameter_declarations = Err(format!(
-                            "parameter sweep does not support directive '{keyword}'"
+                        parameter_declarations = Err(self.locate_message(
+                            index,
+                            format!("parameter sweep does not support directive '{keyword}'"),
                         ));
                     }
                 }
@@ -137,13 +172,16 @@ impl<'a> NetlistParser<'a> {
             if keyword == Some(".PARAM") {
                 if in_subckt {
                     subcircuit_lines.push(trimmed.to_string());
+                    definition.body.push(index);
                     continue;
                 }
                 let operands = Self::parse_param_line(trimmed, &mut params)?;
                 if let Ok(declarations) = &mut parameter_declarations {
                     if in_control {
-                        parameter_declarations =
-                            Err("parameter sweeps do not support .PARAM inside .CONTROL".into());
+                        parameter_declarations = Err(self.locate_message(
+                            index,
+                            "parameter sweeps do not support .PARAM inside .CONTROL".into(),
+                        ));
                     } else {
                         declarations.push(operands);
                     }
@@ -168,7 +206,7 @@ impl<'a> NetlistParser<'a> {
                             "only one top-level .PRINT DISTO is supported".into(),
                         ));
                     }
-                    disto_output = Some(node.to_owned());
+                    disto_output = Some((index, node.to_owned()));
                     continue;
                 }
             }
@@ -191,12 +229,14 @@ impl<'a> NetlistParser<'a> {
             }
 
             if in_control && directive == Some(".MODEL") && parameter_declarations.is_ok() {
-                parameter_declarations =
-                    Err("parameter sweeps do not support .MODEL inside .CONTROL".into());
+                parameter_declarations = Err(self.locate_message(
+                    index,
+                    "parameter sweeps do not support .MODEL inside .CONTROL".into(),
+                ));
             }
             if keyword == Some(".MODEL") || sweep_keyword == Some(".MODEL") {
                 let definition = in_subckt.then_some(subcircuit_defs.len());
-                model_lines.push((trimmed, definition));
+                model_lines.push((trimmed, index, definition));
                 continue;
             }
 
@@ -216,7 +256,7 @@ impl<'a> NetlistParser<'a> {
                         Self::scalar_value(value, &params).map_err(|error| {
                             SpicError::Parse(format!(
                                 "invalid value '{value}' on 'AC', line {}: {error}",
-                                self.physical_line(index)
+                                self.source.authored_line(index)
                             ))
                         })?;
                     }
@@ -233,14 +273,19 @@ impl<'a> NetlistParser<'a> {
                 Err(SpicError::Parse(message))
                     if matches!(sweep_keyword, Some(".AC" | ".TRAN" | ".TRANS")) =>
                 {
-                    malformed_analysis.get_or_insert(message);
+                    if malformed_analysis.is_none() {
+                        malformed_analysis = Some(self.locate_message(index, message));
+                    }
                 }
                 Err(error) => return Err(error),
                 Ok(None) => {}
             }
             if let Some(keyword) = non_dc_analysis.filter(|_| parameter_declarations.is_ok()) {
-                parameter_declarations = Err(format!(
-                    "parameter sweep does not support malformed analysis directive '{keyword}'"
+                parameter_declarations = Err(self.locate_message(
+                    index,
+                    format!(
+                        "parameter sweep does not support malformed analysis directive '{keyword}'"
+                    ),
                 ));
             }
 
@@ -284,9 +329,14 @@ impl<'a> NetlistParser<'a> {
                     let ports = split_ports(ports).unwrap_or_else(|_| ports.to_vec());
                     current_subckt_nodes = ports.iter().map(|s| s.to_string()).collect();
                     subcircuit_lines.clear();
+                    definition = DefinitionOrigin {
+                        header: (index, trimmed.to_owned()),
+                        ..DefinitionOrigin::default()
+                    };
                     if !defaults.is_empty() {
                         let defaults = strip_params_keyword(&defaults.join(" ")).to_owned();
                         subcircuit_lines.push(format!("{HEADER} {defaults}"));
+                        definition.body.push(index);
                     }
                 }
                 continue;
@@ -299,25 +349,30 @@ impl<'a> NetlistParser<'a> {
                         std::mem::take(&mut current_subckt_nodes),
                         std::mem::take(&mut subcircuit_lines),
                     ));
+                    origin.definitions.push(std::mem::take(&mut definition));
                     in_subckt = false;
                 }
                 continue;
             }
 
-            if in_subckt {
+            if in_subckt && !trimmed.starts_with(';') {
                 subcircuit_lines.push(trimmed.to_string());
+                definition.body.push(index);
             }
         }
+        *card = None;
 
         // A bare .MODEL in a prepared parameter deck has no model to
         // assemble. Record a sweep rejection while allowing the
         // nominal operating point. Never discard a named or malformed model.
         if prepared && (!params.is_empty() || !step_directives.is_empty()) {
-            model_lines.retain(|(line, _)| {
+            model_lines.retain(|(line, index, _)| {
                 let named = !directive_operands(line).is_empty();
                 if !named && parameter_declarations.is_ok() {
-                    parameter_declarations =
-                        Err("parameter sweep requires a name and device type in .MODEL".into());
+                    parameter_declarations = Err(self.locate_message(
+                        *index,
+                        "parameter sweep requires a name and device type in .MODEL".into(),
+                    ));
                 }
                 named
             });
@@ -326,9 +381,17 @@ impl<'a> NetlistParser<'a> {
         // Resolve once for both the typed and source assembly paths.
         // Keep source order through review so strict diagnostics can recover
         // the original card, including continuation lines, in any scope.
-        let locals = model_lines.iter().any(|(_, scope)| scope.is_some());
+        let locals = model_lines.iter().any(|(_, _, scope)| scope.is_some());
         let declared = if locals {
-            declared_names(&subcircuit_defs)?
+            declared_names(&subcircuit_defs).map_err(|fault| {
+                if let Some(Place::Definition { name, card: at, .. }) = fault.place.as_deref() {
+                    let mut specs = subcircuit_defs.iter();
+                    let spec = specs.position(|spec| spec.name == *name);
+                    let origin = spec.and_then(|index| origin.definitions.get(index));
+                    *card = origin.and_then(|origin| origin.body.get((*at)?).copied());
+                }
+                fault.error
+            })?
         } else {
             HashSet::new()
         };
@@ -339,18 +402,30 @@ impl<'a> NetlistParser<'a> {
         let parsed = Self::parse_models(
             model_lines
                 .iter()
-                .map(|&(line, scope)| (line, scope.is_some())),
+                .map(|&(line, _, scope)| (line, scope.is_some())),
             &context,
             &declared,
-            review_model,
+            |model, parsed| {
+                let (line, index, _) = model_lines[model];
+                let parsed = parsed.map_err(|(fragment, error)| {
+                    let offset = line.substr_range(fragment).map(|range| range.start);
+                    self.locate(index, offset, error)
+                })?;
+                review_model(model, parsed)
+            },
         )?;
-        let models = if model_lines.iter().all(|(_, scope)| scope.is_none()) {
+        let models = if !locals {
+            origin.models = model_lines.iter().map(|&(_, index, _)| index).collect();
             parsed
         } else {
             let mut globals = Vec::new();
-            for ((_, scope), model) in model_lines.into_iter().zip(parsed) {
-                if let Some(index) = scope {
-                    let definition = subcircuit_defs.get_mut(index).ok_or_else(|| {
+            for ((_, index, scope), model) in model_lines.into_iter().zip(parsed) {
+                if let Some(definition) = scope {
+                    *card = Some(index);
+                    if let Some(origin) = origin.definitions.get_mut(definition) {
+                        origin.models.push(index);
+                    }
+                    let definition = subcircuit_defs.get_mut(definition).ok_or_else(|| {
                         SpicError::Parse(format!(
                             "missing .ENDS after local model '{}' in '{current_subckt_name}'",
                             model.name
@@ -358,12 +433,14 @@ impl<'a> NetlistParser<'a> {
                     })?;
                     definition.models.push(model);
                 } else {
+                    origin.models.push(index);
                     globals.push(model);
                 }
             }
             globals
         };
-        if let Some(node) = disto_output {
+        if let Some((index, node)) = disto_output {
+            *card = Some(index);
             let mut sweeps = analyses.iter_mut().filter_map(|analysis| match analysis {
                 AnalysisDirective::DistoSweep(sweep) => Some(sweep),
                 _ => None,
@@ -376,25 +453,28 @@ impl<'a> NetlistParser<'a> {
             sweep.reference_signal = Some(node);
         }
         let temperature_c = temperature
-            .map(|operand| {
-                let temperature = Self::scalar_value(operand, &params)
-                    .map_err(|message| SpicError::Parse(format!("invalid .TEMP: {message}")))?;
+            .map(|(index, operand)| {
+                *card = Some(index);
+                let temperature = Self::scalar_value(operand, &params).map_err(|message| {
+                    SpicError::Parse(format!("invalid .TEMP '{operand}': {message}"))
+                })?;
                 if !temperature.is_finite() || temperature <= -273.15 {
-                    return Err(SpicError::Parse(
-                        ".TEMP must be finite and above absolute zero".into(),
-                    ));
+                    return Err(SpicError::Parse(format!(
+                        ".TEMP '{operand}' must be finite and above absolute zero"
+                    )));
                 }
                 Ok(temperature)
             })
             .transpose()?;
         let mut initial_voltages = Vec::new();
-        for card in initial_conditions {
-            Self::parse_initial_voltages(card, &params, &mut initial_voltages)?;
+        for (index, line) in initial_conditions {
+            *card = Some(index);
+            Self::parse_initial_voltages(line, &params, &mut initial_voltages)?;
         }
         Ok(NetlistCatalog {
             params,
             temperature_c,
-            temperature_operand: temperature.map(str::to_owned),
+            temperature_operand: temperature.map(|(_, operand)| operand.to_owned()),
             initial_voltages,
             subcircuit_defs,
             control_block,
@@ -405,7 +485,13 @@ impl<'a> NetlistParser<'a> {
             step_directives,
             incompatible_step_analysis,
             malformed_analysis,
+            origin,
         })
+    }
+
+    /// Locate an error that only matters for some analyses.
+    fn locate_message(&self, card: usize, message: String) -> String {
+        message_of(&self.locate(card, None, SpicError::Parse(message)))
     }
 }
 

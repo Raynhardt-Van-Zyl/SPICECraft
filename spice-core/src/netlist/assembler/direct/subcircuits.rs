@@ -7,6 +7,7 @@ use crate::{
         Circuit,
     },
     netlist::{
+        fault::Checked,
         subcircuit::{parameters::Scope, InstanceScope, ScopeNames, SubcircuitLibrary},
         ComponentSpec, SubcircuitBodyKind, SubcircuitBodySpec,
     },
@@ -23,7 +24,7 @@ pub(super) fn assemble_typed_subcircuit_instance(
     parameters: &mut Scope,
     circuit: &mut Circuit,
     names: &mut ScopeNames,
-) -> Result<()> {
+) -> Checked<()> {
     subcircuit_library.expand_instance(
         component,
         parameters,
@@ -56,7 +57,7 @@ impl SubcircuitAssembler<'_, '_> {
         &mut self,
         scope: &mut InstanceScope,
         element: &SubcircuitBodySpec,
-    ) -> Result<()> {
+    ) -> Checked<()> {
         let name = scope.element_name(&element.name);
         let fields = element
             .fields
@@ -65,7 +66,7 @@ impl SubcircuitAssembler<'_, '_> {
             .collect::<Vec<_>>();
 
         if let Some(signal) = BehavioralSignal::polynomial(&fields, self.params) {
-            return self.add_polynomial(scope, &name, &fields, signal?);
+            return Ok(self.add_polynomial(scope, &name, &fields, signal?)?);
         }
         match element.kind {
             SubcircuitBodyKind::Passive(kind) => {
@@ -118,7 +119,8 @@ impl SubcircuitAssembler<'_, '_> {
                     if is_current {
                         return Err(SpicError::Circuit(format!(
                             "subcircuit element '{name}' cannot sense behavioral current source '{branch}'"
-                        )));
+                        ))
+                        .into());
                     }
                 }
                 let signal = if sense.kind == SubcircuitBodyKind::VoltageSource {
@@ -209,11 +211,12 @@ impl SubcircuitAssembler<'_, '_> {
             }
             SubcircuitBodyKind::Unsupported {
                 designator: 'T' | 'O',
-            } => return Err(unsupported_transmission_line(&name)),
+            } => return Err(unsupported_transmission_line(&name).into()),
             SubcircuitBodyKind::Unsupported { designator } => {
                 return Err(SpicError::Circuit(format!(
                     "subcircuit element '{name}' with designator '{designator}' is not directly assembled yet"
-                )));
+                ))
+                .into());
             }
         }
         Ok(())
@@ -255,7 +258,7 @@ impl SubcircuitAssembler<'_, '_> {
         })
     }
 
-    fn add_bjt(&mut self, scope: &mut InstanceScope, name: &str, fields: &[&str]) -> Result<()> {
+    fn add_bjt(&mut self, scope: &mut InstanceScope, name: &str, fields: &[&str]) -> Checked<()> {
         let (substrate, model_name) = if fields.len() >= 6 {
             (fields[4], fields[5])
         } else {
@@ -267,7 +270,12 @@ impl SubcircuitAssembler<'_, '_> {
         Ok(())
     }
 
-    fn add_mosfet(&mut self, scope: &mut InstanceScope, name: &str, fields: &[&str]) -> Result<()> {
+    fn add_mosfet(
+        &mut self,
+        scope: &mut InstanceScope,
+        name: &str,
+        fields: &[&str],
+    ) -> Checked<()> {
         let [drain, gate, source, body] =
             self.bind_nodes(scope, [fields[1], fields[2], fields[3], fields[4]]);
         let mut mosfet = Mosfet::new(name, drain, gate, source, body);

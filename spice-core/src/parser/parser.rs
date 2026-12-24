@@ -5,9 +5,11 @@ mod directives;
 mod lines;
 mod models;
 pub(crate) mod node_fields;
+pub(crate) mod origin;
 mod polynomial;
 mod prepass;
 mod resistors;
+mod source;
 mod sources;
 pub(super) mod strict;
 pub(crate) mod types;
@@ -18,44 +20,61 @@ pub use types::{AcSweep, AnalysisDirective, ParsedNetlist};
 
 use crate::circuit::{is_ground, Circuit};
 use crate::netlist::{
-    analysis_specs_to_directives, assemble_document, AnalysisSpec, ComponentKind, ComponentPayload,
+    analysis_specs_to_directives, assemble_checked, AnalysisSpec, ComponentKind, ComponentPayload,
     ComponentSpec, ControlSpec, ModelSpec, NetlistDocument, ParameterSet, PreparedNetlist,
     SwitchControlSpec,
 };
-use crate::Result;
+use crate::{Result, SpicError};
+use origin::Origin;
+use source::{CardText, Source, SourceMap};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub struct NetlistParser<'a> {
     input: &'a str,
     lines: std::result::Result<Vec<Cow<'a, str>>, String>,
+    source: Arc<Source>,
 }
 
 impl<'a> NetlistParser<'a> {
     pub fn new(input: &'a str) -> Self {
+        Self::named(input, "")
+    }
+
+    /// Name the source in errors, for example by its path.
+    pub(super) fn named(input: &'a str, source_name: &str) -> Self {
         let input = lines::without_byte_order_mark(input);
+        Self::from_expanded(input, SourceMap::single(source_name))
+    }
+
+    fn from_expanded(input: &'a str, map: SourceMap) -> Self {
+        let (lines, source) = Source::read(input, map);
         Self {
             input,
-            lines: lines::logical_lines(input),
+            lines,
+            source: Arc::new(source),
         }
     }
 
     fn logical_lines(&self) -> Result<&[Cow<'a, str>]> {
         self.lines
             .as_deref()
-            .map_err(|message| crate::SpicError::Parse(message.clone()))
+            .map_err(|message| SpicError::Parse(message.clone()))
     }
 
-    /// One-based line of the input on which a card starts.
-    fn physical_line(&self, card: usize) -> usize {
-        let mut first = 0;
-        // The input was split without an error before.
-        let _ = lines::located_lines(self.input, |index, start, line| {
-            if index == card && start == 0 {
-                first = line;
-            }
-        });
-        first
+    /// Say where a card was written. Prefer the offset of the wrong field.
+    fn locate(&self, card: usize, offset: Option<usize>, error: SpicError) -> SpicError {
+        let Ok(lines) = self.logical_lines() else {
+            return error;
+        };
+        let card = CardText {
+            card,
+            text: &lines[card],
+            scope: open_definition(&lines[..card]),
+            instance: None,
+        };
+        self.source.locate(&card, offset, error)
     }
 
     // Share the title decision with the legacy assembler and its source prepasses.
@@ -105,7 +124,7 @@ impl<'a> NetlistParser<'a> {
     }
 
     pub fn parse_document(&mut self) -> Result<NetlistDocument> {
-        self.build_document(self.collect_catalog()?)
+        Ok(self.build_document(self.collect_catalog()?)?.0)
     }
 
     pub fn parse_prepared_document(&mut self) -> Result<PreparedNetlist> {
@@ -128,12 +147,16 @@ impl<'a> NetlistParser<'a> {
         let temperature_operand = catalog.temperature_operand.take();
         if catalog.params.is_empty() && matches!(step, Ok(None)) {
             if let Some(message) = malformed_analysis {
-                return Err(crate::SpicError::Parse(message));
+                return Err(SpicError::Parse(message));
             }
         }
-        let document = self.build_document(catalog)?;
+        let (document, origin) = self.build_document(catalog)?;
+        let step = step.map_err(|message| {
+            source::message_of(&origin.locate_run(&document, SpicError::Analysis(message)))
+        });
         Ok(PreparedNetlist::from_parsed(
             document,
+            origin,
             declarations,
             step,
             malformed_analysis,
@@ -141,7 +164,11 @@ impl<'a> NetlistParser<'a> {
         ))
     }
 
-    fn build_document(&self, catalog: catalog::NetlistCatalog) -> Result<NetlistDocument> {
+    fn build_document(
+        &self,
+        catalog: catalog::NetlistCatalog,
+    ) -> Result<(NetlistDocument, Origin)> {
+        let mut origin = catalog.origin;
         // Preserve the physical source for editing and fallback assembly.
         // Keep the existing normalized line endings and omit the final newline.
         let mut source_text = self.input.replace("\r\n", "\n");
@@ -153,19 +180,19 @@ impl<'a> NetlistParser<'a> {
             models.any(|model| model.name.eq_ignore_ascii_case(name))
         };
         let (title, body) = self.title_and_body(&catalog.params, &is_model)?;
-        for definition in &catalog.subcircuit_defs {
-            node_fields::check_definition(definition)?;
+        for (definition, cards) in catalog.subcircuit_defs.iter().zip(&origin.definitions) {
+            node_fields::check_definition(definition).map_err(|(body, error)| {
+                let card = body.and_then(|body| cards.body.get(body));
+                self.locate(*card.unwrap_or(&cards.header.0), None, error)
+            })?;
         }
 
         let lines = self.logical_lines()?;
-        let first = first_line(lines).unwrap_or_default();
-        let first = lines
-            .get(first)
-            .map_or(std::ptr::null(), std::ptr::from_ref);
+        let first = first_line(lines);
         let mut in_control_block = false;
         let mut in_subcircuit = false;
         let mut components = Vec::new();
-        for line in body {
+        for (index, line) in lines.iter().enumerate().skip(lines.len() - body.len()) {
             let trimmed = line.trim();
             let upper = trimmed.to_uppercase();
             if upper.starts_with(".CONTROL") {
@@ -197,11 +224,17 @@ impl<'a> NetlistParser<'a> {
             let Some(&name) = fields.first() else {
                 continue;
             };
-            let fields = node_fields::device_fields(&fields, true, std::ptr::eq(line, first))
-                .map_err(|(_, message)| crate::SpicError::Parse(message))?;
+            let fields = node_fields::device_fields(&fields, true, first == Some(index)).map_err(
+                |(field, message)| {
+                    let offset = line.substr_range(field).map(|range| range.start);
+                    self.locate(index, offset, SpicError::Parse(message))
+                },
+            )?;
             let kind = ComponentKind::from_designator(name);
             let pins = component_pins(&kind, &fields);
-            let payload = component_payload(&kind, &fields, &catalog.params, &catalog.models)?;
+            let payload = component_payload(&kind, &fields, &catalog.params, &catalog.models)
+                .map_err(|error| self.locate(index, None, error))?;
+            origin.components.push(index);
             components.push(ComponentSpec {
                 name: name.to_string(),
                 kind,
@@ -228,7 +261,7 @@ impl<'a> NetlistParser<'a> {
             }
         }
 
-        Ok(NetlistDocument {
+        let document = NetlistDocument {
             title: title.to_string(),
             components,
             models: catalog.models,
@@ -245,18 +278,35 @@ impl<'a> NetlistParser<'a> {
                 scalars: catalog.params,
             },
             source_text,
-        })
+        };
+        Ok((document, origin))
     }
 
     pub fn parse_full(&mut self) -> Result<ParsedNetlist> {
-        let document = self.parse_document()?;
-        let assembly = assemble_document(&document)?;
+        let (document, origin) = self.build_document(self.collect_catalog()?)?;
+        let assembly =
+            assemble_checked(&document).map_err(|fault| origin.locate(&document, fault))?;
         Ok(ParsedNetlist {
             circuit: assembly.circuit,
             analyses: analysis_specs_to_directives(assembly.analyses),
             control_block: assembly.control_block,
         })
     }
+}
+
+/// The definition that is open behind these lines.
+fn open_definition<'l>(lines: &'l [Cow<'_, str>]) -> Option<&'l str> {
+    let mut open = None;
+    for line in lines.iter().filter(|line| line.starts_with('.')) {
+        let words = NetlistParser::split_line_before_comment(line);
+        let keyword = words[0].to_ascii_uppercase();
+        if keyword == ".SUBCKT" && open.is_none() {
+            open = words.get(1).copied();
+        } else if keyword == ".ENDS" || keyword == ".ENDE" {
+            open = None;
+        }
+    }
+    open
 }
 
 /// Index of the first line with text, which ngspice takes as the title.
@@ -511,7 +561,7 @@ fn component_payload(
         }
         ComponentKind::VoltageSource | ComponentKind::CurrentSource if fields.len() >= 4 => {
             let signal = NetlistParser::parse_independent_source(&fields[3..], parameters)
-                .map_err(|err| crate::SpicError::Parse(format!("source '{}': {err}", fields[0])))?;
+                .map_err(|err| SpicError::Parse(format!("source '{}': {err}", fields[0])))?;
             ComponentPayload::IndependentSource { signal }
         }
         ComponentKind::Diode if fields.len() >= 4 => ComponentPayload::Diode {

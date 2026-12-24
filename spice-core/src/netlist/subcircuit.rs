@@ -1,5 +1,6 @@
 pub(crate) mod parameters;
 
+use super::fault::{Checked, Fault, Place};
 use super::{ComponentSpec, ModelSpec, SubcircuitBodyKind, SubcircuitBodySpec, SubcircuitSpec};
 use crate::{
     circuit::is_ground,
@@ -100,17 +101,24 @@ pub(crate) struct SubcircuitLibrary<'a> {
 }
 
 impl<'a> SubcircuitLibrary<'a> {
-    pub(crate) fn from_specs(subcircuits: &'a [SubcircuitSpec]) -> Result<Self> {
+    pub(crate) fn from_specs(subcircuits: &'a [SubcircuitSpec]) -> Checked<Self> {
         let mut definitions = HashMap::new();
         for definition in subcircuits {
             if definitions
                 .insert(definition.name.to_uppercase(), Definition::new(definition)?)
                 .is_some()
             {
-                return Err(SpicError::Circuit(format!(
+                return Err(Fault::from(SpicError::Circuit(format!(
                     "subcircuit '{}' is defined more than once",
                     definition.name
-                )));
+                )))
+                .at(|| {
+                    Some(Place::Definition {
+                        name: definition.name.clone(),
+                        card: None,
+                        instance: None,
+                    })
+                }));
             }
         }
         let declared: HashSet<_> = definitions.values().flat_map(Definition::names).collect();
@@ -125,20 +133,35 @@ impl<'a> SubcircuitLibrary<'a> {
         component: &ComponentSpec,
         parameters: &mut Scope,
         names: &mut ScopeNames,
-        emit: impl FnMut(&mut InstanceScope, &Scope, &SubcircuitBodySpec) -> Result<()>,
-    ) -> Result<()> {
+        emit: impl FnMut(&mut InstanceScope, &Scope, &SubcircuitBodySpec) -> Checked<()>,
+    ) -> Checked<()> {
         self.walk_instance(component, parameters, names, |_| Ok(()), emit)
     }
 
     /// Like [`Self::expand_instance`], and also visit each call before its body.
+    /// An error without a place is about the call itself.
     pub(crate) fn walk_instance(
         &self,
         component: &ComponentSpec,
         parameters: &mut Scope,
         names: &mut ScopeNames,
-        mut enter: impl FnMut(&InstanceScope) -> Result<()>,
-        mut emit: impl FnMut(&mut InstanceScope, &Scope, &SubcircuitBodySpec) -> Result<()>,
-    ) -> Result<()> {
+        enter: impl FnMut(&InstanceScope) -> Checked<()>,
+        emit: impl FnMut(&mut InstanceScope, &Scope, &SubcircuitBodySpec) -> Checked<()>,
+    ) -> Checked<()> {
+        let mut frames = Vec::new();
+        self.walk_frames(component, parameters, names, enter, emit, &mut frames)
+            .map_err(|fault| fault.at(|| frames.last()?.current()))
+    }
+
+    fn walk_frames<'s>(
+        &'s self,
+        component: &ComponentSpec,
+        parameters: &mut Scope,
+        names: &mut ScopeNames,
+        mut enter: impl FnMut(&InstanceScope) -> Checked<()>,
+        mut emit: impl FnMut(&mut InstanceScope, &Scope, &SubcircuitBodySpec) -> Checked<()>,
+        frames: &mut Vec<ExpansionFrame<'a>>,
+    ) -> Checked<()> {
         names.claim_component(&component.name, ComponentOrigin::Expanded)?;
         let fields = component.raw_fields.get(1..).unwrap_or_default();
         let call = self.resolve_call(&component.name, fields, Some(&component.pins))?;
@@ -152,7 +175,7 @@ impl<'a> SubcircuitLibrary<'a> {
                 .clone()
         })?;
         enter(&scope)?;
-        let mut frames = vec![ExpansionFrame::new(scope)];
+        frames.push(ExpansionFrame::new(scope));
         let mut active_definitions = HashSet::from([call.definition.spec.name.as_str()]);
 
         // The frame stack limits the active call path to one instance per definition
@@ -163,9 +186,10 @@ impl<'a> SubcircuitLibrary<'a> {
                 break;
             };
             let Some(body_element) = frame.body.next() else {
-                names.claim_private_nodes(&frame.scope)?;
-                active_definitions.remove(frame.scope.definition.name.as_str());
+                // Nothing is left to read, so an error is about the call.
                 if let Some(frame) = frames.pop() {
+                    names.claim_private_nodes(&frame.scope)?;
+                    active_definitions.remove(frame.scope.definition.name.as_str());
                     parameters.leave(frame.scope.hidden);
                 }
                 continue;
@@ -195,7 +219,8 @@ impl<'a> SubcircuitLibrary<'a> {
                     .join(" -> ");
                 return Err(SpicError::Circuit(format!(
                     "recursive subcircuit instance '{element_name}' ({cycle})"
-                )));
+                ))
+                .into());
             }
 
             let scope = InstanceScope::new(element_name, &call, parameters, |pin| {
@@ -299,6 +324,18 @@ impl<'a> ExpansionFrame<'a> {
             scope,
         }
     }
+
+    /// The card read last.
+    fn current(&self) -> Option<Place> {
+        let read = self.scope.definition.body.len() - self.body.len();
+        let card = read.checked_sub(1)?;
+        let name = &self.scope.definition.body[card].name;
+        Some(Place::Definition {
+            name: self.scope.definition.name.clone(),
+            card: Some(card),
+            instance: Some(self.scope.element_name(name)),
+        })
+    }
 }
 
 pub(crate) struct InstanceScope<'a> {
@@ -323,7 +360,7 @@ impl<'a> InstanceScope<'a> {
         call: &SubcircuitCall<'_, 'a>,
         parameters: &mut Scope,
         mut parent_node_name: impl FnMut(&str) -> String,
-    ) -> Result<Self> {
+    ) -> Checked<Self> {
         // F and H may precede their controlling voltage source. Resolve only
         // against this definition, even when an outer scope has the same name.
         // The assembler checks a B card's output kind with its normal parser.
@@ -342,11 +379,11 @@ impl<'a> InstanceScope<'a> {
             })
             .map(|element| (element.name.to_ascii_lowercase(), element))
             .collect();
-        let located = |error| match error {
-            SpicError::Circuit(message) => {
-                SpicError::Circuit(format!("subcircuit instance '{path}': {message}"))
+        let located = |mut fault: Fault| {
+            if let SpicError::Circuit(message) = &mut fault.error {
+                *message = format!("subcircuit instance '{path}': {message}");
             }
-            other => other,
+            fault
         };
         let hidden = parameters
             .enter(call.definition, call.parameters)
@@ -373,10 +410,17 @@ impl<'a> InstanceScope<'a> {
                 .insert(formal_pin.to_ascii_uppercase(), bound_node)
                 .is_some()
             {
-                return Err(SpicError::Circuit(format!(
+                return Err(Fault::from(SpicError::Circuit(format!(
                     "subcircuit '{}' instance '{}' repeats formal pin '{formal_pin}' or uses ground as a formal pin",
                     definition.name, scope.path
-                )));
+                )))
+                .at(|| {
+                    Some(Place::Definition {
+                        name: definition.name.clone(),
+                        card: None,
+                        instance: Some(scope.path.clone()),
+                    })
+                }));
             }
         }
         // A pin called GND keeps the net of the caller.
@@ -571,7 +615,10 @@ mod tests {
             })
         };
         expand(MAX_NESTED_COMPONENTS - 2).unwrap();
-        let error = expand(MAX_NESTED_COMPONENTS - 1).unwrap_err().to_string();
+        let error = expand(MAX_NESTED_COMPONENTS - 1)
+            .unwrap_err()
+            .error
+            .to_string();
         assert!(
             error.contains("1000000 components at 'X1.X1.R2'"),
             "{error}"

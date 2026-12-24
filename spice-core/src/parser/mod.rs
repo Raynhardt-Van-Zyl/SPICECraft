@@ -48,6 +48,12 @@ pub fn parse_prepared_netlist(input: &str) -> Result<PreparedNetlist> {
     NetlistParser::new(input).parse_prepared_document()
 }
 
+/// Like [`parse_prepared_netlist`], and start each error with the name of the
+/// source and the line. `source_name` is a label. No file is opened.
+pub fn parse_prepared_netlist_named(input: &str, source_name: &str) -> Result<PreparedNetlist> {
+    NetlistParser::named(input, source_name).parse_prepared_document()
+}
+
 /// Prepare a self-contained deck, rejecting unsupported directives and
 /// undeclared or unsupported models before returning a reusable document.
 /// The first .END terminates the input. `source_name` labels diagnostics

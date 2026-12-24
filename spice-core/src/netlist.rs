@@ -1,8 +1,10 @@
 pub(crate) mod assembler;
+pub(crate) mod fault;
 mod parameter_sweep;
 pub(crate) mod subcircuit;
 
 pub(crate) use assembler::analysis_specs_to_directives;
+pub(crate) use assembler::assemble_checked;
 pub use assembler::{assemble_document, assemble_document_with_source_fallback, AssemblyResult};
 pub use parameter_sweep::{ParameterStep, PreparedNetlist};
 

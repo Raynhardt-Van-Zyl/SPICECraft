@@ -8,7 +8,9 @@ mod sources;
 mod subcircuits;
 
 use super::{
-    parameter_sweep::TrialValues, AnalysisSpec, ComponentKind, ComponentPayload, NetlistDocument,
+    fault::{Checked, Fault, Place},
+    parameter_sweep::TrialValues,
+    AnalysisSpec, ComponentKind, ComponentPayload, NetlistDocument, SubcircuitBodySpec,
     SubcircuitPassiveKind,
 };
 use crate::{
@@ -94,13 +96,18 @@ impl SubcircuitPassiveKind {
 }
 
 pub fn assemble_document(document: &NetlistDocument) -> Result<AssemblyResult> {
+    Ok(assemble_checked(document)?)
+}
+
+/// Like [`assemble_document`], and say which card an error is about.
+pub(crate) fn assemble_checked(document: &NetlistDocument) -> Checked<AssemblyResult> {
     assemble_with_trial(document, None)
 }
 
 pub(super) fn assemble_with_trial(
     document: &NetlistDocument,
     trial: Option<&TrialValues>,
-) -> Result<AssemblyResult> {
+) -> Checked<AssemblyResult> {
     direct::assemble_typed_document(document, trial)
         .unwrap_or_else(|| Err(unsupported_document(document)))
 }
@@ -112,18 +119,28 @@ pub(crate) fn unsupported_transmission_line(name: &str) -> SpicError {
     ))
 }
 
-fn unsupported_document(document: &NetlistDocument) -> SpicError {
-    let Some(component) = document
-        .components
-        .iter()
-        .find(|component| !direct::supports_direct_assembly(component, &component.payload))
+fn unsupported_document(document: &NetlistDocument) -> Fault {
+    let mut components = document.components.iter().enumerate();
+    let Some((index, component)) = components
+        .find(|(_, component)| !direct::supports_direct_assembly(component, &component.payload))
     else {
-        return SpicError::Circuit("netlist contains no components".into());
+        return SpicError::Circuit("netlist contains no components".into()).into();
     };
-    SpicError::Circuit(format!(
-        "typed document contains component kinds or incomplete cards that cannot be assembled, starting with '{}'",
-        component.name
-    ))
+    let name = &component.name;
+    let expected = match component.kind {
+        // Inside a definition the generic diode needs no model name.
+        ComponentKind::Diode => 4,
+        _ => SubcircuitBodySpec::parse(name).map_or(0, |card| card.kind.minimum_fields()),
+    };
+    let actual = component.raw_fields.len();
+    let error = SpicError::Circuit(if (1..expected).contains(&actual) {
+        format!("'{name}' expects at least {expected} fields, got {actual}")
+    } else {
+        format!(
+            "typed document contains component kinds or incomplete cards that cannot be assembled, starting with '{name}'"
+        )
+    });
+    Fault::from(error).at(|| Some(Place::Component(index)))
 }
 
 /// Try the original source only if the typed assembler declines the document.
@@ -132,10 +149,10 @@ pub fn assemble_document_with_source_fallback(
     document: &NetlistDocument,
 ) -> Result<AssemblyResult> {
     if let Some(result) = direct::assemble_typed_document(document, None) {
-        return result;
+        return Ok(result?);
     }
 
-    let typed_error = unsupported_document(document);
+    let typed_error = unsupported_document(document).error;
     if document.source_text.trim().is_empty() {
         return Err(typed_error);
     }

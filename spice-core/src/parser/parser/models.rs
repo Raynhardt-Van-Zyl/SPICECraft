@@ -6,13 +6,9 @@ use crate::{
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-// Preserve the failing fragment as a slice of the joined card. Strict input
+// Preserve the failing fragment as a slice of the joined card. The parser
 // can map it back to the physical source even for repeated model assignments.
 pub(super) type ModelResult<'a> = std::result::Result<ModelSpec, (&'a str, SpicError)>;
-
-pub(super) fn unlocated(_: usize, result: ModelResult<'_>) -> Result<ModelSpec> {
-    result.map_err(|(_, error)| error)
-}
 
 fn is_junction_geometry(key: &str) -> bool {
     matches!(key, "AD" | "AS" | "PD" | "PS")

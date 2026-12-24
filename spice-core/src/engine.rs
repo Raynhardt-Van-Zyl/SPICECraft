@@ -33,9 +33,9 @@ use crate::{
     },
     circuit::Circuit,
     export::{CsvExporter, RawFileWriter},
-    netlist::{assemble_document, AnalysisSpec, NetlistDocument, PreparedNetlist},
+    netlist::{assemble_document, AnalysisSpec, AssemblyResult, NetlistDocument, PreparedNetlist},
     parser::{
-        parse_prepared_netlist, parse_prepared_netlist_strict,
+        parse_prepared_netlist, parse_prepared_netlist_named, parse_prepared_netlist_strict,
         parse_prepared_netlist_strict_with_includes, ControlBlock, IncludeSources, ParsedNetlist,
     },
     Result, SpicError,
@@ -63,6 +63,12 @@ impl SimulationSession {
         Self::from_prepared(parse_prepared_netlist(netlist_text)?)
     }
 
+    /// Like [`Self::from_netlist`], and start each error of the import with
+    /// the name of the source and the line. Pass a display path or a label.
+    pub fn from_netlist_named(netlist_text: &str, source_name: &str) -> Result<Self> {
+        Self::from_prepared(parse_prepared_netlist_named(netlist_text, source_name)?)
+    }
+
     /// Apply [strict input checks](crate::parser::parse_prepared_netlist_strict)
     /// before assembly. Pass a display path or a label such as `<stdin>`.
     pub fn from_netlist_strict(netlist_text: &str, source_name: &str) -> Result<Self> {
@@ -84,7 +90,7 @@ impl SimulationSession {
 
     /// Keeps the typed netlist so parameter sweeps can assemble independent DC trials.
     pub fn from_prepared(prepared: PreparedNetlist) -> Result<Self> {
-        let mut session = Self::from_document(prepared.document())?;
+        let mut session = Self::from_assembly(prepared.assemble()?);
         session.prepared_origin = Some(PreparedOrigin {
             netlist: prepared,
             circuit_matches: true,
@@ -93,16 +99,14 @@ impl SimulationSession {
     }
 
     pub fn from_document(document: &NetlistDocument) -> Result<Self> {
-        let assembly = assemble_document(document)?;
-        Ok(Self {
-            circuit: assembly.circuit,
-            analyses: assembly.analyses,
+        Ok(Self::from_assembly(assemble_document(document)?))
+    }
+
+    fn from_assembly(assembly: AssemblyResult) -> Self {
+        Self {
             control_block: assembly.control_block,
-            prepared_origin: None,
-            sweep_executor: SweepExecutor::default(),
-            transient_min_step: None,
-            transient_max_steps: None,
-        })
+            ..Self::new(assembly.circuit, assembly.analyses)
+        }
     }
 
     pub fn from_parsed(parsed_netlist: ParsedNetlist) -> Result<Self> {
@@ -483,25 +487,35 @@ impl SimulationSession {
         self.run_recording(request, &mut BranchTraces::default())
     }
 
+    fn run_inferred(&mut self) -> Result<RunOutput> {
+        if let Some(output) = self.infer_parameter_sweep()? {
+            return Ok(output);
+        }
+        if let Some(output) = self.infer_temperature_sweep()? {
+            return Ok(output);
+        }
+        if let Some(output) = self.infer_report()? {
+            return Ok(output);
+        }
+        let inferred = AnalysisRequest::infer_from_specs(&self.analyses);
+        self.run(inferred)
+    }
+
+    /// Say which card of the deck the analysis could not use.
+    fn locate(&self, error: SpicError) -> SpicError {
+        match &self.prepared_origin {
+            Some(origin) => origin.netlist.locate_run(error),
+            None => error,
+        }
+    }
+
     fn run_recording(
         &mut self,
         request: AnalysisRequest,
         currents: &mut BranchTraces,
     ) -> Result<RunOutput> {
         match request {
-            AnalysisRequest::Infer => {
-                if let Some(output) = self.infer_parameter_sweep()? {
-                    return Ok(output);
-                }
-                if let Some(output) = self.infer_temperature_sweep()? {
-                    return Ok(output);
-                }
-                if let Some(output) = self.infer_report()? {
-                    return Ok(output);
-                }
-                let inferred = AnalysisRequest::infer_from_specs(&self.analyses);
-                self.run(inferred)
-            }
+            AnalysisRequest::Infer => self.run_inferred().map_err(|error| self.locate(error)),
             AnalysisRequest::OperatingPoint => {
                 let voltages = DCAnalysis::new().run(&self.circuit)?;
                 Ok(RunOutput::OperatingPoint {

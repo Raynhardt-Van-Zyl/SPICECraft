@@ -197,7 +197,8 @@ R2 out 0 1k
             assert!(error.to_string().contains(expected), "{error}");
             assert_eq!(
                 String::from_utf8_lossy(&serial.stderr),
-                format!("spicecraft: {error}\n")
+                // The command also names the source of a line.
+                format!("spicecraft: {error}\n").replace("error: line ", "error: <stdin>:")
             );
             assert_eq!(session.circuit().ambient_temperature_c(), Some(55.));
             assert_eq!(DCAnalysis::new().run(session.circuit()).unwrap(), nominal);

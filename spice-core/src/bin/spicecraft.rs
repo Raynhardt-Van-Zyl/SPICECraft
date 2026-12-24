@@ -412,7 +412,7 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
     } else if request.strict {
         SimulationSession::from_netlist_strict(&text, &source_name)
     } else {
-        let session = SimulationSession::from_netlist(&text);
+        let session = SimulationSession::from_netlist_named(&text, &source_name);
         if session.is_ok() {
             for warning in netlist_warnings(&text, &source_name) {
                 // A closed standard error must not stop the run.
