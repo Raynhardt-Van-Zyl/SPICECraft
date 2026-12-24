@@ -216,7 +216,12 @@ parts/z.inc:4: .SUBCKT cell: subcircuit element 'X1.I1': Parse error: unsupporte
   and a measurement that fails at its `.MEAS` card. A wrong device is reported at its own card, also
   if other cards name it. If the message names neither a field nor a
   device, such as a reached step limit, the line is that of the analysis card.
-  A request from Rust, or a probe option of the command, has no card, so its error has no line.
+- A device that has no valid value at a temperature is reported at its own card or at its
+  `.MODEL` card, not at the card that sets the temperature. This also applies if the device is valid at 27 °C and only `.TEMP`,
+  `.STEP TEMP` or `.DC TEMP` makes it wrong. A temperature that is not above absolute zero is
+  reported at the card that sets it.
+- An explicit request from Rust, a probe option and a Monte Carlo option have no card, so their
+  errors have no line. A device that fails in a seeded Monte Carlo study is reported at its card.
 - An error of a run has no line if it does not lead to one card. This is the case if the default mode
   read two devices of the same name, or after a change of the circuit from Rust.
 - The default mode stops at the first `T` or `O` card. If more cards have its name, the message ends
