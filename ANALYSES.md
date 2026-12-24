@@ -511,8 +511,26 @@ this study, even if nothing is changed.
 Other sessions and `MonteCarloAnalysis::run_seeded` use the live circuit
 serially. Custom scalar devices participate through `get_value` and
 `set_value`. Scalar values are restored after success or error. The existing
-`AnalysisRequest::MonteCarlo` and `MonteCarloAnalysis::run` stay unseeded
-and serial.
+`AnalysisRequest::MonteCarlo` and `MonteCarloAnalysis::run` draw one random
+seed for the whole run and stay serial. Their result does not contain the seed.
+`MonteCarloAnalysis::run_with_random_seed` returns it, so that `run_seeded` can
+repeat the trials.
+
+### Worst case
+
+`WorstCaseAnalysis` and `AnalysisRequest::WorstCase` move the same values as a
+Monte Carlo study to the ends of their tolerance. They change one value at a time
+to see which end lowers the output and which end raises it. Then they solve the
+circuit with all the lowering ends (`best_case`, `best_value`) and with all the
+raising ends (`worst_case`, `worst_value`). A divider with 10 V, two 1 kΩ resistors
+and a tolerance of 0.2 gives [3.2 V and
+7.2 V](spice-core/tests/integration_analysis_correctness.rs).
+
+These limits are exact only if the output always rises or always falls with each
+value, whatever the other values are. Otherwise a value between the ends, or another
+combination, can give a larger spread. In a balanced bridge, for example, the supply
+has no effect at the nominal values, so the two sets can miss its worst end. A Monte
+Carlo study can show a larger spread, but it can also miss the limits.
 
 ### Incremental AC results
 
