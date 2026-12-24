@@ -9,7 +9,10 @@ use crate::circuit::elements::{
 };
 use crate::circuit::{Circuit, CurrentControlledSwitch, Latches, VoltageControlledSwitch};
 use crate::solver::integration::{BreakpointTable, IntegrationHistory};
-use crate::solver::{mna::TransientWorkspace, IntegrationMethod, MNAMatrix, TimestepController};
+use crate::solver::{
+    mna::{JumpDetector, TransientWorkspace},
+    IntegrationMethod, MNAMatrix, TimestepController,
+};
 use crate::{Result, SpicError};
 use nalgebra::DVector;
 use std::{collections::HashMap, f64::consts::TAU, ops::ControlFlow};
@@ -38,6 +41,8 @@ struct SourceEvents<'a> {
     // Only switches in circuits with storage need a step on each side
     // of a conductance change. Keep the ordinary resistive grid intact.
     switches: Vec<Switch<'a>>,
+    // Behavioral sources with a condition jump in the same circuits.
+    jumping: Vec<JumpDetector<'a>>,
     // A switch with hysteresis remembers a missed crossing, even in a
     // resistive circuit. Locate its transitions with or without storage.
     latching: bool,
@@ -920,7 +925,11 @@ impl TransientAnalysis {
                             || events
                                 .switches
                                 .iter()
-                                .any(|s| s.resistance(&state) != s.resistance(&bias));
+                                .any(|s| s.resistance(&state) != s.resistance(&bias))
+                            || events
+                                .jumping
+                                .iter_mut()
+                                .any(|source| source.jumps((t, &state), (t_next, &bias)));
                         // A converged right endpoint does not locate the
                         // topology change. Bisect before accepting any of
                         // its voltages, branch currents or device history.
@@ -1130,7 +1139,8 @@ impl TransientAnalysis {
             // A resolved switch can keep the controller at the clock
             // spacing for several intervals after the Euler restart.
             // Guard accepted proposals only, never failed trials or retries.
-            let guarded = !events.switches.is_empty() || !latches.is_empty();
+            let guarded =
+                !events.switches.is_empty() || !events.jumping.is_empty() || !latches.is_empty();
             let adjacent = guarded && step_dt <= t.next_up() - t;
             if (reaches_boundary || adjacent) && t < self.stop_time {
                 roundoff = 0.;
@@ -1330,6 +1340,9 @@ impl TransientAnalysis {
                 || junction_capacitors(element.as_ref(), id).next().is_some()
         });
         events.reactive = reactive;
+        if reactive {
+            events.jumping = JumpDetector::all(circuit);
+        }
         for element in circuit.elements() {
             if reactive {
                 let device = element.as_ref() as &dyn std::any::Any;
