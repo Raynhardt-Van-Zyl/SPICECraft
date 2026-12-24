@@ -30,7 +30,8 @@ The divider gives approximately 9 V at `in` and 6 V at `out`. The command writes
 header and numeric rows to standard output. Errors go to standard error with a
 nonzero exit status. Without `--strict`, the command also prints a line that starts with
 `spicecraft: warning:` for each card, field or option that it ignores or guesses, and
-still runs. [`netlist_warnings`](spice-core/tests/netlist_warnings.rs) returns the same
+still runs. An import error starts with the file and the line in both modes and names the
+wrong field. [`netlist_warnings`](spice-core/tests/netlist_warnings.rs) returns the same
 list in Rust. Run `cargo build --locked --release --bin spicecraft` to build
 `target/release/spicecraft` for repeated use.
 

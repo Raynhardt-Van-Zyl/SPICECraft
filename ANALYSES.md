@@ -44,10 +44,8 @@ deck, so a refusal never reaches the CLI's CSV writer.
   `.PRINT DISTO V(node)`.
 - A second analysis card, such as `.TRAN` beside `.OP`, fails because only one
   analysis would run.
-- Strict diagnostics identify the source and one-based physical line.
-  Model errors inside devices identify the definition and, when reachable,
-  a representative instance path. Solver and existing analysis diagnostics
-  retain their own formats.
+- Every error about the deck names its source, line and wrong field, see
+  [import errors](#import-errors).
 
 These checks cover input structure and model binding. Passing them does
 not certify all device options or numerical accuracy. The compatibility
@@ -100,14 +98,44 @@ gives 5.140889 V, the same as one file with the parts pasted in.
   in the deck. An include inside a definition can supply local models.
 - Include errors and strict checks name the source and its original line,
   followed by the chain of include cards, as in
-  `parts/z.inc:4: … (included from bench.cir:3)`. A value that fails to
-  parse usually keeps its existing message without a line.
+  `parts/z.inc:4: … (included from bench.cir:3)`.
 - One deck can nest 16 levels, expand 1,024 include cards and add 1,000,000
   lines or 16 MiB of text, counting repeated texts each time. A cycle fails
   at the card that closes it.
 
 `.LIB` sections, conditional cards and `.CONTROL` remain unsupported inside
 supplied texts. The compatibility parser ignores includes as before.
+
+### Import errors
+
+An error about the deck starts with the source and the one-based line, in strict import and
+in the default mode:
+
+```text
+bench.cir:4: invalid passive value '1,000' for 'R1': expected a finite scalar or parameter expression
+bench.cir:7: .SUBCKT cell: BJT CJE must be finite and nonnegative in model 'Qx', check CJE=-1 (instance X1.Q1)
+parts/z.inc:4: .SUBCKT cell: unsupported waveform 'EXP', use SIN, PULSE or PWL (included from bench.cir:3)
+```
+
+- The line is the one that contains the wrong field, also on a `+` line. If a card writes
+  the wrong text twice, the line of the first one is given, or of the last one for a repeated name.
+- In a definition the message names the definition, and the device or call with its path if
+  the values of a call matter.
+- A model that a device cannot use is reported at the `.MODEL` card if one parameter
+  explains the failure. `check IS=-1` names a parameter without which the device is valid.
+- If two cards disagree, such as a call and a definition with another number of pins, the
+  line is that of the card that uses the other one.
+- An analysis that runs from the cards of the deck reports a wrong source or node at its card.
+  A request from Rust, or a probe option of the command, has no card, so its error has no line.
+- A failure to converge, a singular matrix and other solver errors describe the
+  whole circuit and have no line.
+
+`SimulationSession::from_netlist_named` and `parser::parse_prepared_netlist_named` take the
+name of the source for the default mode. Without a name, as in `from_netlist`, an error starts with
+`line 4:`, unless its text has the line already. The kind of an error, such as
+`SpicError::Circuit`, is the same as before.
+[Tests](spice-core/tests/located_errors.rs) damage each field of each kind of card in the decks of the
+[dialect matrix](DIALECT.md) and check the line.
 
 ### Subcircuit parameters
 
@@ -146,7 +174,7 @@ multiply the cell. A definition can declare a name only once. A default or
 caller has that name. Every parameter needs a default.
 
 Cards and local models that use a parameter are checked with the values of each call,
-so their errors name the instance instead of the line, and a definition without calls
+so their errors name the line and the instance, and a definition without calls
 is not checked. In `SubcircuitSpec.models`, values that use a parameter are missing. The
 [parameter tests](spice-core/tests/integration_subcircuit_parameters.rs)
 cover these rules. Calls inside definitions can expand to at most 1,000,000 components.
