@@ -427,6 +427,10 @@ const RUN_FAILURES: &[(&str, &str)] = &[
         "V1 a 0 1\nR1 a b 1k\nC1 b 0 1n\n.ic V(a)=1\n.tran 1u 1m\n>.ic V(b)=0 V(A)=2",
     ),
     (
+        "expected 2 V, got 1 V",
+        "V1 a 0 1\nR1 a b 1k\nC1 b 0 1n\n.tran 1u 1m\n.ic V(a)=1 V(b)=0\n>+ V(a)=2",
+    ),
+    (
         "invalid .IC",
         "V1 a 0 1\nR1 a 0 1k\n.ic V(0)=0\n>.ic V(0)=1",
     ),
@@ -468,6 +472,10 @@ const RUN_FAILURES: &[(&str, &str)] = &[
     ("'q'", "V1 a 0 1\nR1 a b 1\nR2 b 0 1\n>.sens V(q)"),
     ("'R1'", "V1 a 0 1\nR1 a b 1\nR2 b 0 1\n>.sens I(R1)"),
     ("'q'", "V1 a 0 1\nR1 a b 1\nR2 b 0 1\n>.pz a 0 q 0 vol pz"),
+    // The missing node has the name of a device.
+    ("'R1'", "V1 a 0 1\nR1 a 0 1\n>.tf V(R1) V1"),
+    ("'R1'", "V1 a 0 AC 1\nR1 a 0 1\n>.noise V(R1) V1 dec 1 1 10"),
+    ("'R1'", "V1 a 0 1\nR1 a 0 1\n>.sens V(R1)"),
     (".SENS requires one", "Vsense a 0 1\nR1 a 0 1\n>.sens foo"),
     // The output node of an analysis has the name of the device at fault.
     (
