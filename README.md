@@ -52,7 +52,7 @@ ones still run and the exit status is 1. See
 [several analyses](ANALYSES.md#several-analyses-in-one-deck) for reports, probes and the Rust API.
 
 Use `--raw FILE` to write an ASCII RAW file for a waveform viewer instead of CSV. It holds one plot
-for each analysis, with the node voltages and the currents of sources and inductors, such as `i(V1)`.
+for each analysis, with the node voltages and the currents of voltage sources and inductors, such as `i(V1)`.
 
 ```sh
 cargo run --locked --quiet --bin spicecraft -- --raw rc_lowpass.raw spice-core/examples/rc_lowpass.cir

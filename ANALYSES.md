@@ -2101,7 +2101,7 @@ separate reader and compare every number with the CSV output. ngspice 44.2 also
   is text in UTF-8 and larger than a binary one. The run keeps the samples of an analysis
   in memory until it ends.
 - ngspice reads lines of up to 511 bytes. A longer title loses its end, and a longer
-  variable name is an error. Some viewers show only the first plot of a file.
+  variable name is an error.
 
 ## Parser and Rust API notes
 
