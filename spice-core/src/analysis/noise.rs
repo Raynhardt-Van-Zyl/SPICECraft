@@ -95,7 +95,7 @@ impl NoiseAnalysis {
 
     /// Output-referred, uncorrelated white noise in V/√Hz between the two named nodes.
     /// The requested number of samples spans the full logarithmic range.
-    /// Time-independent affine behavioral sources transfer noise through
+    /// Time-independent behavioral sources transfer noise through
     /// their small-signal gains and contribute no intrinsic noise.
     pub fn run(&self, circuit: &Circuit) -> Result<Vec<NoiseResult>> {
         self.solve_frequencies(circuit, None, |output, _, _| Ok(output))

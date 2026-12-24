@@ -3,6 +3,7 @@ use super::{
     Circuit, CurrentSource, DCAnalysis, DCSweepAnalysis, MNAMatrix, NewtonRaphson, Port, Result,
     SpicError, VoltageSource,
 };
+use crate::solver::mna::require_slopes;
 
 #[derive(Debug, Clone)]
 pub struct TFResult {
@@ -117,6 +118,7 @@ impl TransferFunctionAnalysis {
             newton: self.newton,
         };
         let (_, state) = dc.operating_point_state(circuit)?;
+        require_slopes(circuit, &state)?;
         let mut matrix = MNAMatrix::stamp_operating_point(circuit, &state);
         let mut system = matrix.fixed_dc();
         let response = input.drive_fixed(&mut system)?;

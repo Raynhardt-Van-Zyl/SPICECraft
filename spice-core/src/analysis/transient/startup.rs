@@ -46,33 +46,34 @@ impl TransientStartup {
         let mut dc = DCAnalysis::new();
         dc.newton.vntol = 1e-9;
         let stamp = |bias: &ElementState, previous: Option<&DVector<f64>>, drive: f64| {
-            let mut matrix = MNAMatrix::stamp_real(circuit, Some(0.0), |id, element, eq| {
-                let device = element.as_any();
-                if let Some(v) = device.downcast_ref::<VoltageSource>() {
-                    v.stamp_value(eq, drive * initial_drive(v.waveform.as_ref(), v.value));
-                    return;
-                }
-                if let Some(i) = device.downcast_ref::<CurrentSource>() {
-                    i.stamp_value(eq, drive * initial_drive(i.waveform.as_ref(), i.value));
-                    return;
-                }
-                if uic {
-                    if let Some(l) = device.downcast_ref::<Inductor>() {
-                        stamp_current(eq, l);
+            let mut matrix =
+                MNAMatrix::stamp_real(circuit, Some(0.0), Some(bias), |id, element, eq| {
+                    let device = element.as_any();
+                    if let Some(v) = device.downcast_ref::<VoltageSource>() {
+                        v.stamp_value(eq, drive * initial_drive(v.waveform.as_ref(), v.value));
                         return;
                     }
-                    if let Some(d) = device.downcast_ref::<Diode>() {
-                        if d.has_storage() && d.rs > 0.0 {
-                            // A specified junction voltage is behind Rs.
-                            // The terminal current is (Vterminal − Vj) / Rs.
-                            let vj = circuit.initial_difference(d.node_p, d.node_n);
-                            eq.stamp_capacitor(d.node_p, d.node_n, d.rs.recip(), vj / d.rs);
+                    if let Some(i) = device.downcast_ref::<CurrentSource>() {
+                        i.stamp_value(eq, drive * initial_drive(i.waveform.as_ref(), i.value));
+                        return;
+                    }
+                    if uic {
+                        if let Some(l) = device.downcast_ref::<Inductor>() {
+                            stamp_current(eq, l);
                             return;
                         }
+                        if let Some(d) = device.downcast_ref::<Diode>() {
+                            if d.has_storage() && d.rs > 0.0 {
+                                // A specified junction voltage is behind Rs.
+                                // The terminal current is (Vterminal − Vj) / Rs.
+                                let vj = circuit.initial_difference(d.node_p, d.node_n);
+                                eq.stamp_capacitor(d.node_p, d.node_n, d.rs.recip(), vj / d.rs);
+                                return;
+                            }
+                        }
                     }
-                }
-                element.stamp_operating_point(eq, bias, id);
-            });
+                    element.stamp_operating_point(eq, bias, id);
+                });
             // Select the constraints from the first time-zero linearization
             // and keep the same unknowns throughout the Newton iteration.
             let active = match &mut constraints {

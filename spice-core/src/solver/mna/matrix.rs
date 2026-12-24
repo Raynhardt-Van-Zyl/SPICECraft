@@ -302,11 +302,11 @@ impl MNAMatrix {
     }
 
     pub fn stamp_dc(circuit: &Circuit) -> Self {
-        Self::stamp_real(circuit, None, |_, element, eq| element.stamp_dc(eq))
+        Self::stamp_real(circuit, None, None, |_, element, eq| element.stamp_dc(eq))
     }
 
     pub fn stamp_operating_point(circuit: &Circuit, state: &ElementState) -> Self {
-        Self::stamp_real(circuit, None, |id, element, eq| {
+        Self::stamp_real(circuit, None, Some(state), |id, element, eq| {
             element.stamp_operating_point(eq, state, id);
         })
     }
@@ -320,7 +320,8 @@ impl MNAMatrix {
         bias: &ElementState,
     ) -> Result<Self> {
         let mut trial = Ok(());
-        let mut matrix = Self::stamp_real(circuit, Some(state.time), |id, elem, eq| {
+        let time = Some(state.time);
+        let mut matrix = Self::stamp_real(circuit, time, Some(bias), |id, elem, eq| {
             if trial.is_err() {
                 return;
             }
@@ -340,13 +341,15 @@ impl MNAMatrix {
         Ok(matrix)
     }
 
+    /// Nonlinear behavioral sources need the `bias` of their trial.
     pub(crate) fn stamp_real(
         circuit: &Circuit,
         transient_time: Option<f64>,
+        bias: Option<&ElementState>,
         mut stamp_device: impl FnMut(usize, &dyn crate::circuit::Element, &mut EquationSystem),
     ) -> Self {
         let mut matrix = Self::new_for_circuit(circuit);
-        let behavioral = match prepare_real_stamps(circuit, &mut matrix.eq, transient_time) {
+        let behavioral = match prepare_real_stamps(circuit, &mut matrix.eq, transient_time, bias) {
             Ok(stamps) => stamps,
             Err(message) => {
                 matrix.stamp_error = Some(message);
@@ -395,7 +398,7 @@ impl MNAMatrix {
     pub(crate) fn validate_dc_references(circuit: &Circuit) -> Result<()> {
         if first_live_source_name(circuit).is_some() {
             let mut matrix = Self::new_for_circuit(circuit);
-            prepare_real_stamps(circuit, &mut matrix.eq, None)
+            prepare_real_stamps(circuit, &mut matrix.eq, None, Some(&ElementState::new()))
                 .map_err(crate::SpicError::Analysis)?;
         }
         Ok(())
@@ -648,7 +651,7 @@ impl MNAMatrixComplex {
         let mut matrix = Self::new(matrix_size);
         matrix.stamp_error =
             prepare_devices(circuit, |name| matrix.eq.register_branch_current(name));
-        let behavioral = match prepare_ac_stamps(circuit, &mut matrix.eq) {
+        let behavioral = match prepare_ac_stamps(circuit, &mut matrix.eq, state) {
             Ok(stamps) => stamps,
             Err(message) => {
                 matrix.stamp_error = Some(message);

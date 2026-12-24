@@ -57,6 +57,9 @@ pub struct ElementState {
     // On states of hysteretic switches by element. Missing entries use
     // the initial state of the switch.
     pub(crate) switch_latches: HashMap<usize, bool>,
+    // Circuit quantities at which each nonlinear behavioral source was
+    // linearized, in the order of its references.
+    pub(crate) behavioral_points: HashMap<usize, Vec<f64>>,
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +128,7 @@ impl ElementState {
             fet_junction_biases: HashMap::new(),
             bjt_states: HashMap::new(),
             switch_latches: HashMap::new(),
+            behavioral_points: HashMap::new(),
         }
     }
 

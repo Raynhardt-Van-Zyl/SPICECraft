@@ -102,12 +102,12 @@ fn scalar_voltage_keeps_its_series_resistance_and_has_a_signed_branch() {
 }
 
 #[test]
-fn invalid_and_non_affine_references_report_the_source_and_sample_time() {
+fn invalid_references_report_the_source_and_sample_time() {
     for (expr, reason, time) in [
         ("I(R1)", "supported transient branch current", "1e0"),
         ("0*I(Missing)", "unknown device", "1e0"),
         ("V(absent)-V(absent)", "unknown node", "1e0"),
-        ("V(in)*V(out)", "non-affine", "1e0"),
+        ("V(in)*V(out)*V(absent)", "unknown node", "1e0"),
         ("V(in)/(2-TIME)", "division by zero", "2e0"),
         ("1/(2-TIME)", "division by zero", "2e0"),
         ("EXP(500*TIME)*V(in)", "non-finite", "2e0"),

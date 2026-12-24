@@ -6,7 +6,10 @@ use crate::{
         },
         Circuit, ElementType,
     },
-    solver::{mna::first_live_source_name, MNAMatrix},
+    solver::{
+        mna::{first_live_source_name, require_slopes},
+        MNAMatrix,
+    },
     Result, SpicError,
 };
 use nalgebra::DVector;
@@ -122,6 +125,7 @@ impl SensitivityAnalysis {
                 newton: self.newton,
             };
             let (bias, state) = dc.operating_point_state(circuit)?;
+            require_slopes(circuit, &state)?;
             let matrix = MNAMatrix::stamp_operating_point(circuit, &state);
             // The nonlinear solution separates branch currents from the
             // node vector. Read both from the same accepted Newton step.

@@ -1,4 +1,4 @@
-//! Compiled affine stamps, branch ownership and ordinary-path guards.
+//! Compiled behavioral stamps, branch ownership and ordinary-path guards.
 use super::*;
 use crate::{
     analysis::{ACAnalysis, ACSweepMode, SweepExecutor},
@@ -84,7 +84,7 @@ fn invalid_live_references_and_malformed_branches_keep_ordinary_diagnostics() {
         ("V(absent)-V(absent)", "unknown node"),
         ("I(Bload)", "supported AC branch current"),
         ("V(time)*TIME", "TIME-dependent"),
-        ("V(time)^2", "non-affine"),
+        ("V(time)^2", "needs a DC operating point"),
         ("V(time)*1e308*1e308", "non-finite"),
     ] {
         let expr = parse_behavioral_expr(expression).unwrap();
@@ -109,6 +109,42 @@ fn invalid_live_references_and_malformed_branches_keep_ordinary_diagnostics() {
             Box::new(BehavioralVoltageSource::new(name, p, 0, Expr::Number(1.))),
             reason,
         );
+    }
+}
+
+#[test]
+fn nonlinear_sources_keep_the_slopes_of_their_bias() {
+    let mut deck = String::from(
+        "Vin a 0 DC 0.5 AC 1\nVb b 0 DC 2\n\
+         Bmix out 0 V={V(a)*V(b)+ln(V(b))*1k*I(Vs)}\nRs a s 1k\nVs s 0 0\n\
+         Rout out c 1k\nCout c 0 1n\n\
+         Bload c 0 I={1m*V(c)^2}\nBflat c 0 I={V(a) > 1 ? V(c) : 0}\n",
+    );
+    for i in 0..100 {
+        writeln!(deck, "Rpad{i} p{i} 0 1k").unwrap();
+    }
+    let circuit = parse_netlist(&deck).unwrap();
+    let state = crate::analysis::DCAnalysis::new()
+        .operating_point_state(&circuit)
+        .unwrap()
+        .1;
+    // The slopes need a bias.
+    assert!(AcPlan::compile(&circuit).is_none());
+    let plan = AcPlan::compile_with_bias(&circuit, Some(&state)).unwrap();
+    let mut workspace = SparseSolver::default();
+    let column = |node| circuit.get_node_index(node).unwrap() - 1;
+    for omega in [0., 1e5, 1e7] {
+        let solution = plan.solve(omega, &mut workspace).unwrap();
+        check_point(&circuit, &state, &plan, omega, &solution);
+        // I(Vs) = V(a) / 1k, so V(out) has the slope V(b) + ln(V(b)).
+        let gain = 2. + 2_f64.ln();
+        let out = solution[column("out")];
+        assert!((out - gain).norm() < 1e-9, "{out}");
+        // c + c² = V(out) at DC with 1 kΩ and 1 mA/V².
+        let bias = ((1. + 4. * gain * 0.5).sqrt() - 1.) / 2.;
+        let load = Complex64::new(1. + 2. * bias, 1e3 * omega * 1e-9);
+        let c = solution[column("c")];
+        assert!((c - gain / load).norm() < 1e-7, "{c} vs {}", gain / load);
     }
 }
 

@@ -7,7 +7,10 @@ mod real_equilibration;
 mod real_residual;
 
 pub use crate::stamping::{ComplexEquationSystem, EquationSystem};
-pub(crate) use behavioral::{first_live_source_name, require_no_live_references};
+pub(crate) use behavioral::{
+    first_live_source_name, is_nonlinear_source, require_no_live_references, require_slopes,
+    JumpDetector, TrialPoints,
+};
 pub use config::SolverConfig;
 pub(crate) use matrix::{FixedDc, TransientWorkspace};
 pub use matrix::{MNAMatrix, MNAMatrixComplex};

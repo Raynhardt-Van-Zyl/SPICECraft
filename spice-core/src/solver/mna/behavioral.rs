@@ -1,10 +1,14 @@
+mod newton;
+
+pub(crate) use newton::{is_nonlinear_source, require_slopes, JumpDetector, TrialPoints};
+
 use crate::{
     circuit::{
         elements::{BehavioralCurrentSource, BehavioralVoltageSource},
-        Circuit, Element,
+        Circuit, Element, ElementState,
     },
     expression::{
-        affine::{lower, uses_circuit_references, uses_time, CircuitReference},
+        affine::{lower, uses_circuit_references, uses_time, CircuitReference, LowerError},
         EvalContext, Expr,
     },
     stamping::{ComplexEquationSystem, EquationSystem},
@@ -17,6 +21,9 @@ enum StampSystem<'a> {
     Real(&'a mut EquationSystem, Option<f64>),
     Ac(&'a mut ComplexEquationSystem),
 }
+
+/// The state that holds the trial point of every nonlinear source.
+type Bias<'a> = Option<&'a ElementState>;
 
 impl StampSystem<'_> {
     fn register_branch(&mut self, name: &str) -> usize {
@@ -46,20 +53,23 @@ pub(super) fn prepare_real_stamps(
     circuit: &Circuit,
     equations: &mut EquationSystem,
     transient_time: Option<f64>,
+    bias: Bias<'_>,
 ) -> Result<HashMap<usize, BehavioralStamp>, String> {
-    prepare_stamps(circuit, StampSystem::Real(equations, transient_time))
+    prepare_stamps(circuit, StampSystem::Real(equations, transient_time), bias)
 }
 
 pub(super) fn prepare_ac_stamps(
     circuit: &Circuit,
     equations: &mut ComplexEquationSystem,
+    bias: Bias<'_>,
 ) -> Result<HashMap<usize, BehavioralStamp>, String> {
-    prepare_stamps(circuit, StampSystem::Ac(equations))
+    prepare_stamps(circuit, StampSystem::Ac(equations), bias)
 }
 
 fn prepare_stamps(
     circuit: &Circuit,
     mut system: StampSystem<'_>,
+    bias: Bias<'_>,
 ) -> Result<HashMap<usize, BehavioralStamp>, String> {
     let sources = circuit
         .elements()
@@ -100,7 +110,8 @@ fn prepare_stamps(
     registered
         .into_iter()
         .map(|(index, source, branch)| {
-            BehavioralStamp::new(source, branch, &names, &system).map(|stamp| (index, stamp))
+            let bias = bias.map(|state| (index, state));
+            BehavioralStamp::new(source, branch, &names, &system, bias).map(|stamp| (index, stamp))
         })
         .collect()
 }
@@ -148,26 +159,28 @@ struct BehavioralSource<'a> {
 }
 
 impl<'a> BehavioralSource<'a> {
+    fn read(element: &'a dyn Element) -> Option<Self> {
+        if let Some(source) = element.as_any().downcast_ref::<BehavioralVoltageSource>() {
+            return Some(Self {
+                name: &source.name,
+                terminals: [source.node_p, source.node_n],
+                expression: &source.expression,
+                params: &source.params,
+                kind: SourceKind::Voltage { scalar: false },
+            });
+        }
+        let source = element.as_any().downcast_ref::<BehavioralCurrentSource>()?;
+        Some(Self {
+            name: &source.name,
+            terminals: [source.node_p, source.node_n],
+            expression: &source.expression,
+            params: &source.params,
+            kind: SourceKind::Current,
+        })
+    }
+
     fn from_element(element: &'a dyn Element, system: Option<&StampSystem<'_>>) -> Option<Self> {
-        let mut source =
-            if let Some(source) = element.as_any().downcast_ref::<BehavioralVoltageSource>() {
-                Self {
-                    name: &source.name,
-                    terminals: [source.node_p, source.node_n],
-                    expression: &source.expression,
-                    params: &source.params,
-                    kind: SourceKind::Voltage { scalar: false },
-                }
-            } else {
-                let source = element.as_any().downcast_ref::<BehavioralCurrentSource>()?;
-                Self {
-                    name: &source.name,
-                    terminals: [source.node_p, source.node_n],
-                    expression: &source.expression,
-                    params: &source.params,
-                    kind: SourceKind::Current,
-                }
-            };
+        let mut source = Self::read(element)?;
 
         // An invalid programmatic expression must reach validation even if
         // it has no live references. Never descend into it to find out.
@@ -277,6 +290,7 @@ impl BehavioralStamp {
         branch: Option<(usize, f64)>,
         names: &CircuitNames<'_>,
         system: &StampSystem<'_>,
+        bias: Option<(usize, &ElementState)>,
     ) -> Result<Self, String> {
         if source
             .terminals
@@ -330,8 +344,17 @@ impl BehavioralStamp {
                 0.0
             }
         };
-        let affine =
-            lower(source.expression, source.params, time).map_err(|error| source.error(error))?;
+        let affine = match lower(source.expression, source.params, time) {
+            Err(LowerError::NonAffine(_)) => {
+                let Some((id, state)) = bias else {
+                    return Err(source.error("a nonlinear expression needs a DC operating point"));
+                };
+                let is_trial = matches!(system, StampSystem::Real(..));
+                newton::tangent_line(&source, time, names, (id, state), is_trial)
+                    .map_err(|error| source.error(error))?
+            }
+            affine => affine.map_err(|error| source.error(error))?,
+        };
         let mut coefficients = BTreeMap::new();
         for reference in affine.references {
             let column = match reference {
@@ -370,8 +393,7 @@ impl BehavioralStamp {
     }
 
     pub(super) fn stamp_ac(&self, equations: &mut ComplexEquationSystem) {
-        // An affine source's small-signal derivative is its real coefficient
-        // matrix. Offsets affect the DC bias and supply no phasor excitation.
+        // The coefficients are the small-signal derivative at the bias. Offsets affect the DC bias and supply no phasor excitation.
         self.stamp_coefficients(|row, col, value| equations.add_matrix(row, col, value.into()));
     }
 

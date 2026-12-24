@@ -4,7 +4,7 @@ use crate::circuit::elements::{
     VoltageSource, JFET,
 };
 use crate::circuit::{Circuit, ElementState};
-use crate::solver::MNAMatrixComplex;
+use crate::solver::{mna::is_nonlinear_source, MNAMatrixComplex};
 use crate::stamping::ComplexEquationSystem;
 use crate::{Result, SpicError};
 use nalgebra::DVector;
@@ -106,6 +106,7 @@ impl DistortionAnalysis {
                     | ElementType::VoltageControlledSwitch
                     | ElementType::CurrentControlledSwitch
             ) || element.as_any().is::<NonlinearMagneticCore>()
+                || is_nonlinear_source(element.as_ref())
             {
                 return Err(SpicError::Analysis(format!(
                     "distortion does not support nonlinear element '{}'",
