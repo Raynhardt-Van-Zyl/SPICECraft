@@ -2067,11 +2067,14 @@ spicecraft --strict --raw filter.raw filter.cir
 ```
 
 The file has one plot for each analysis in the order of the cards, one after the other
-as in ngspice. Its title is the title of the deck. With several analyses it starts with
-the same words as the [CSV title](#several-analyses-in-one-deck), as in
-`analysis 2 of 3 (.AC): Filter`. [Tests](spice-core/tests/cli_raw.rs) read the files with a
-separate reader and compare every number with the CSV output. ngspice 44.2 also
-[loads them](NGSPICE.md#raw-files) with the same values and units.
+as in ngspice. Its title is the text of `.TITLE` or, without `--strict`, of a first line
+that is not a card. Otherwise it is `untitled`, also when the deck starts with a `*` line.
+With several analyses it starts with the same words as the
+[CSV title](#several-analyses-in-one-deck), as in `analysis 2 of 3 (.AC): Filter`.
+
+[Tests](spice-core/tests/cli_raw.rs) read the files with a separate reader and compare
+every number with the CSV output. ngspice 44.2 also [loads them](NGSPICE.md#raw-files) with
+the same values and units.
 
 | Analysis | Variables and types |
 | --- | --- |
@@ -2093,15 +2096,21 @@ separate reader and compare every number with the CSV output. ngspice 44.2 also
   fails too.
 - `FILE` changes only after every analysis has succeeded. If one fails, the later ones
   still run and are checked, the exit status is 1, and an earlier file keeps its contents.
-  Until the end the results are in a file beside it, such as `filter.raw.1234-0.partial`.
-  An interrupted run leaves only that file.
+  Until the end the results are in a file beside it, such as
+  `spicecraft-1234-0.partial`. An interrupted run leaves only that file.
 - An earlier file is replaced without a question, unless it is read-only, an input of the
-  run or not a regular file. A symbolic link stays and its target is replaced.
+  run or not a regular file. The command does not know which file a deck on standard input
+  comes from, so `--raw a.cir - < a.cir` replaces the deck.
+- A symbolic link stays and its target is replaced or created. The folder of `FILE` must
+  exist, and a `FILE` that ends with `/` is an error.
 - The numbers have 17 significant digits, so a reader gets the same binary value. The file
   is text in UTF-8 and larger than a binary one. The run keeps the samples of an analysis
   in memory until it ends.
-- ngspice reads lines of up to 511 bytes. A longer title loses its end, and a longer
-  variable name is an error.
+- ngspice reads lines of up to 511 bytes. A title of more than 400 bytes is cut there and
+  ends with `...`. A variable name that does not fit in the line is an error.
+- A node cannot have the name of the scale. `.DC` over one voltage source refuses a node
+  `v-sweep`, and a nested `.DC` over `V1` refuses a node `V1-sweep`. Rename the node or
+  write CSV.
 
 ## Parser and Rust API notes
 
