@@ -81,7 +81,7 @@ pub(super) fn recover(
         unsettled: None,
         stamp,
     };
-    search.run().or_else(|| {
+    let found = search.run().or_else(|| {
         let mut switched = initial.clone();
         switched.switch_latches = search.unsettled.take()?;
         *search.progress = Progress {
@@ -91,7 +91,9 @@ pub(super) fn recover(
         };
         search.initial = switched;
         search.run()
-    })
+    });
+    // The weakest evidence comes last, so it never replaces another bias.
+    found.or_else(|| search.solve_despite_rounding(Accept::Near))
 }
 
 struct Search<'a, F> {
@@ -117,10 +119,7 @@ where
                 let bias = self.raise_sources(self.initial.clone())?;
                 self.accept(bias)
             })
-            .or_else(|| {
-                let bias = self.solve_despite_rounding()?;
-                self.accept(bias)
-            })
+            .or_else(|| self.solve_despite_rounding(Accept::Exact))
             .or_else(|| {
                 let bias = self.raise_sources(self.at_rest())?;
                 self.accept(bias)
@@ -130,13 +129,15 @@ where
     /// Rounding can move a node that only leakage holds in every trial, so
     /// that no stage settles. Repeat the ordinary solve and take a trial close
     /// to the solution.
-    fn solve_despite_rounding(&mut self) -> Option<Bias> {
+    fn solve_despite_rounding(&mut self, accept: Accept) -> Option<Bias> {
         let (initial, stamp) = (self.initial.clone(), &mut self.stamp);
-        self.analysis
-            .solve_held(Accept::Exact, self.circuit, initial, |bias, previous| {
+        let bias = self
+            .analysis
+            .solve_held(accept, self.circuit, initial, |bias, previous| {
                 stamp(bias, previous, 1.0)
             })
-            .ok()
+            .ok()?;
+        self.accept(bias)
     }
 
     fn solve(&mut self, seed: &ElementState, stage: Stage) -> Option<Bias> {

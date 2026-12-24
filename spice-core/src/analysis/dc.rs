@@ -160,6 +160,9 @@ pub(super) enum Accept {
     /// Like `Solved`, but the whole remaining step is small, with the part that
     /// rounding explains. For a first bias, which no earlier sample supports.
     Exact,
+    /// Like `Exact`, but the steps ahead may go as far as [`WIDE_REACH`]. For
+    /// a first bias that no other search finds.
+    Near,
 }
 
 /// The trials from this one are checked, unless [`Accept::Settled`] applies.
@@ -167,9 +170,14 @@ const FIRST_CHECK: usize = 100;
 /// The largest remaining Newton step, in volts. It must stay far below the
 /// thermal voltage: a trial far from the solution can step by that much too.
 const CHECKED_ERROR: f64 = 5e-5;
-/// The same with the part that rounding explains, for [`Accept::Exact`].
+/// The same with the part that rounding explains, for [`Accept::Exact`] and
+/// [`Accept::Near`].
 const WHOLE_ERROR: f64 = 1e-3;
-/// The Newton steps that must stay this close to a trial for [`Accept::Exact`].
+/// The steps ahead for [`Accept::Near`] may go this far, in volts. Rounding
+/// often moves a node that only leakage holds by 1 to 3 mV around a right bias.
+/// A limit of 10 mV would let wrong ones pass.
+const WIDE_REACH: f64 = 3e-3;
+/// The Newton steps that must stay close to a trial for [`Accept::Exact`].
 /// So many halvings take any overdrive of a MOSFET below its leakage.
 const STEPS_AHEAD: usize = 100;
 /// Steps that go this far from a settled trial, in volts, lead to another
@@ -638,7 +646,7 @@ impl DCAnalysis {
         if equations.node_solution(&step).amax() > CHECKED_ERROR {
             return None;
         }
-        if accept == Accept::Exact {
+        if accept != Accept::Solved {
             // A high gain can turn a rounding error into a large voltage.
             let step = equations.newton_step(full)?;
             if equations.node_solution(&step).amax() > WHOLE_ERROR {
@@ -687,13 +695,17 @@ impl DCAnalysis {
         state: &ElementState,
         stamp: &mut impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
     ) -> bool {
-        let is_exact = accept == Accept::Exact;
-        let reach = if is_exact { WHOLE_ERROR } else { LEFT };
+        let has_settled = accept == Accept::Settled;
+        let reach = match accept {
+            Accept::Exact => WHOLE_ERROR,
+            Accept::Near => WIDE_REACH,
+            Accept::Settled | Accept::Solved => LEFT,
+        };
         let mut ahead = state.clone();
         let mut channels = Self::threshold_channels(circuit, state);
         for _ in 0..STEPS_AHEAD {
             // A trial that settled has only its channels left to follow.
-            if !is_exact && channels.is_empty() {
+            if has_settled && channels.is_empty() {
                 break;
             }
             let next = stamp(&ahead, Some(nodes)).and_then(|mut mna| mna.solve_dc());
@@ -710,7 +722,8 @@ impl DCAnalysis {
             let rests = |(old, new): (&(usize, f64), &(usize, f64))| {
                 old.0 == new.0 && (old.1 - new.1).abs() <= f64::max(0.1 * new.1.abs(), 1e-12)
             };
-            if !is_exact && last.len() == channels.len() && last.iter().zip(&channels).all(rests) {
+            if has_settled && last.len() == channels.len() && last.iter().zip(&channels).all(rests)
+            {
                 break;
             }
         }
@@ -1303,6 +1316,63 @@ mod tests {
         assert!((run(Accept::Solved, once).unwrap().0[0] - 1.0).abs() < 2e-5);
         assert!(run(Accept::Settled, once).is_err());
         assert!(run(Accept::Solved, |_| 1e-3).is_err());
+    }
+
+    #[test]
+    fn a_trial_that_moves_by_3_mv_is_only_taken_if_no_other_search_helps() {
+        let source = |volts: f64| parse_netlist(&format!("V1 a 0 {volts}\nR1 a 0 1\n")).unwrap();
+        let noise = |trial: usize| {
+            let size = 1e-5 + 1e-7 * trial as f64;
+            [size, -size][trial % 2]
+        };
+        // The first checked trial has number 101. The steps ahead go `way(trial)`
+        // volts from it. `rest` tells whether the start with all nodes at zero works.
+        type Case = (fn(usize) -> f64, bool, Option<f64>);
+        let cases: [Case; 6] = [
+            (|_| 5e-4, false, Some(1. + noise(101))),
+            (|_| 2e-3, false, Some(1. + noise(101))),
+            (|_| 4e-3, false, None),
+            // A trial that moves by less than 1 mV wins, although it comes later.
+            (
+                |trial| if trial < 110 { 2e-3 } else { 5e-4 },
+                false,
+                Some(1. + noise(110)),
+            ),
+            // The start at rest comes between the two limits.
+            (|_| 5e-4, true, Some(1. + noise(101))),
+            (|_| 2e-3, true, Some(1.)),
+        ];
+        for (i, (way, rest, expected)) in cases.into_iter().enumerate() {
+            let (mut trial, mut ahead, mut at_rest) = (0, 0, false);
+            let bias = continuation::recover(
+                &DCAnalysis::new(),
+                &source(1.),
+                &ElementState::default(),
+                &mut Progress::default(),
+                |state, previous, drive| {
+                    let has_nodes = !state.node_voltages.is_empty();
+                    if previous.is_none() {
+                        (trial, at_rest) = (0, has_nodes);
+                    }
+                    let volts = if at_rest && rest {
+                        drive
+                    } else if at_rest || !has_nodes {
+                        (trial, ahead) = (trial + 1, 0);
+                        1. + noise(trial)
+                    } else {
+                        // Only the check of a trial sets the node voltages.
+                        ahead += 1;
+                        1. + if ahead > 1 { way(trial) } else { 0. }
+                    };
+                    STAMP(state, &source(volts))
+                },
+            );
+            let found = bias.map(|(nodes, _)| nodes[0]);
+            assert_eq!(found.is_some(), expected.is_some(), "{i}");
+            if let (Some(found), Some(expected)) = (found, expected) {
+                assert!((found - expected).abs() < 1e-9, "{i}: {found}");
+            }
+        }
     }
 
     #[test]

@@ -374,6 +374,64 @@ fn a_node_that_rounding_moves_does_not_stop_the_start() {
     }
 }
 
+/// A transistor that only its base connects. Rounding of the voltage across
+/// `resistance` gives currents that move `x` and `e`, and more so the smaller it is.
+fn open_transistor(resistance: &str, tail: &str) -> String {
+    format!("Vb b 0 5\nQ1 x b e QN\nR1 x y {resistance}\n.model QN NPN(IS=1f BF=100)\n{tail}")
+}
+
+/// Voltages at the base, `e` and `x`, from a solution with 50 digits.
+const OPEN: [[f64; 3]; 5] = [
+    [5., 4.745688, 4.752950],
+    [6., 5.740768, 5.748031],
+    [7., 6.736633, 6.743897],
+    [8., 7.733067, 7.740332],
+    [9., 8.729933, 8.737198],
+];
+
+#[test]
+fn rounding_by_up_to_3_mv_does_not_stop_a_bias() {
+    // The steps ahead stay within 1 mV of a trial at few of these voltages.
+    let mut session =
+        SimulationSession::from_netlist(&open_transistor("1m", ".dc Vb 5 9 1\n")).unwrap();
+    let RunOutput::DcSweep { nodes, result } = session.run(AnalysisRequest::Infer).unwrap() else {
+        panic!("expected a DC sweep")
+    };
+    let [b, e, x] = ["b", "e", "x"].map(|name| nodes.iter().position(|n| n == name).unwrap());
+    assert_eq!(result.node_voltages.len(), OPEN.len());
+    for (row, exact) in result.node_voltages.iter().zip(OPEN) {
+        for (node, exact) in [b, e, x].into_iter().zip(exact) {
+            assert!((row[node] - exact).abs() < 3e-3, "{row:?}");
+        }
+    }
+    let circuit = parse_netlist(&open_transistor("1m", "")).unwrap();
+    let bias = DCAnalysis::new().run(&circuit).unwrap();
+    let trace = TransientAnalysis::new(2e-9, 1e-9)
+        .run_window_with_startup(&circuit, 0., None, TransientStartup::OperatingPoint)
+        .unwrap();
+    for nodes in std::iter::once(&bias).chain(&trace.voltages) {
+        for (name, exact) in ["b", "e", "x"].into_iter().zip(OPEN[0]) {
+            let value = voltage(&circuit, nodes, name);
+            assert!((value - exact).abs() < 3e-3, "{name}: {value}");
+        }
+    }
+}
+
+#[test]
+fn rounding_by_much_more_than_3_mv_gives_no_wrong_bias() {
+    // With a limit of 10 mV, some of these were 15 mV wrong.
+    for [base, e, x] in OPEN {
+        let deck = open_transistor("0.1m", "").replace("Vb b 0 5", &format!("Vb b 0 {base}"));
+        let circuit = parse_netlist(&deck).unwrap();
+        if let Ok(nodes) = DCAnalysis::new().run(&circuit) {
+            for (name, exact) in [("e", e), ("x", x)] {
+                let value = voltage(&circuit, &nodes, name);
+                assert!((value - exact).abs() < 3e-3, "{base}: {name} {value}");
+            }
+        }
+    }
+}
+
 /// The steps below 1 µV at a threshold once ended the ordinary solve volts away.
 #[test]
 fn two_equal_trials_at_a_threshold_are_no_bias() {
