@@ -350,7 +350,6 @@ R1 p GND 1k
     assert!(warnings[1].starts_with(&format!("a:5: subcircuit instance 'X2' {start} 'a'")));
 }
 
-/// A check must not end with the first problem that it finds.
 /// Without parameters, a card without a name also stops the default mode.
 #[test]
 fn a_model_card_without_a_name_keeps_its_line() {
@@ -367,8 +366,21 @@ fn a_model_card_without_a_name_keeps_its_line() {
         assert_eq!(warnings[0], format!("{place}{message}"));
         assert!(warnings[1].starts_with(message), "{warnings:?}");
     }
+    // The default mode also reads the models of a control block.
+    for (before, after) in [
+        ("", ""),
+        (".model DX D(IS=1n)\n", ""),
+        ("", ".model DX D\n"),
+    ] {
+        let block = format!("{before}.control\n.model\n.endc\n{after}");
+        let deck = format!("* t\nV1 a 0 1\n{block}{rest}");
+        let warnings = netlist_warnings(&deck, "t");
+        let expected = ".MODEL needs a name and device type: '.model'";
+        assert_eq!(warnings.last().unwrap(), expected);
+    }
 }
 
+/// A check must not end with the first problem that it finds.
 #[test]
 fn the_checks_continue_after_each_problem() {
     let cases: [(&str, &[&str]); 11] = [

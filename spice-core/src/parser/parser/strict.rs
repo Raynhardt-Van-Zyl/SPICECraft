@@ -341,9 +341,13 @@ fn review(
         if in_control {
             // Report the block once, not each command in it.
             in_control = !keyword.starts_with(".ENDC");
-            if keyword == ".MODEL" && !card.is_bare() {
+            if keyword == ".MODEL" {
                 // The default mode reads this card.
-                models.push(card);
+                if card.is_bare() {
+                    is_nameless = true;
+                } else {
+                    models.push(card);
+                }
             }
             continue;
         }
@@ -476,10 +480,11 @@ fn review(
     let mut kinds = ModelKinds::new();
     let catalog = parser.collect_catalog_impl(true, |index, parsed| {
         let model = parsed.map_err(|(fragment, error)| match error {
-            // A card without a name is reported above and is not in the table.
-            SpicError::Parse(message) if !is_nameless => {
-                models[index].field_error(fragment, message)
-            }
+            // A card without a name is not in the table, so an index can be wrong.
+            SpicError::Parse(message) if !is_nameless => match models.get(index) {
+                Some(card) => card.field_error(fragment, message),
+                None => SpicError::Parse(message),
+            },
             other => other,
         })?;
         let Some(card) = models.get(index) else {
