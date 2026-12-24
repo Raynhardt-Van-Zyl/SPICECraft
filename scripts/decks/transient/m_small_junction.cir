@@ -8,5 +8,5 @@ D1 b 0 DJ
 * PROBE V(b)
 * CHECK steps 600
 * CHECK error 10e-3
-* STOPS error 10e-3 after 4e-9 #155
+* STOPS error 10e-3 after 5.3e-9 #155
 * FINE .tran 1n 100n 0 5p

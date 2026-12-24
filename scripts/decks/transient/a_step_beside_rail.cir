@@ -10,5 +10,5 @@ Rr r 0 1meg
 * PROBE V(out)
 * CHECK steps 900
 * CHECK error 5e-3
-* KNOWN error 0.03 0.05 #155
+* KNOWN error 0.038 0.04 #155
 * FINE .tran 10u 2m 0 0.2u

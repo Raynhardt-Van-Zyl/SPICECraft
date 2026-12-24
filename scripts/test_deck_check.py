@@ -215,6 +215,15 @@ class CompareTrace(unittest.TestCase):
         with mock.patch.object(deck_check, "check_cycles", side_effect=RuntimeError("cycles")):
             self.assert_fault("cycles", flat)
 
+    def test_a_known_period_replaces_the_check_of_the_cycles(self):
+        wave = [math.cos(2 * math.pi * i / 40) for i in range(161)]
+        note = NOTES.replace("steps 4", "steps 160").replace("error 0.1", "period 0.1 of 0.7")
+        note += "* KNOWN period 0.25 0.35 #155\n"
+        for values, wrong in ((wave, 0), ([1] * 161, 1),
+                              ([math.cos(2 * math.pi * i / 28) for i in range(161)], 1)):
+            samples = [(i / 40, value) for i, value in enumerate(values)]
+            self.assertEqual(len(self.faults(note, samples)), wrong)
+
     def test_a_known_error_must_stay_in_its_range_beyond_the_limit(self):
         note = NOTES + "* KNOWN error 0.2 0.4 #155\n"
         self.assertEqual(self.faults(note, [(0, 1.3), (4, 1)]), [])
@@ -305,7 +314,10 @@ class CompareTrace(unittest.TestCase):
                       NOTES + "* KNOWN error 0.1 0.2 #1\n", NOTES + "* KNOWN error 0.3 0.2 #1\n",
                       NOTES + "* KNOWN error 0.2 0.3 #1\n* KNOWN error 0.2 0.4 #1\n",
                       NOTES + "* KNOWN mean 0.2 0.3 #1\n", NOTES + "* STOPS step limit #1\n",
-                      NOTES + "* STOPS error 0.2 after 1\n", NOTES + "* STOPS error 0.2 #1\n", NOTES + "* STOPS error x after 1 #1\n",
+                      NOTES + "* STOPS error 0.2 after 1\n", NOTES + "* STOPS error 0.2 #1\n",
+                      *(NOTES + f"* STOPS error 0.2 after {least} #1\n"
+                        for least in ("x", "nan", "0", "-1", "3", "inf")),
+                      NOTES + "* STOPS error x after 1 #1\n",
                       NOTES + "* STOPS error 0.2 after 1 #1\n* STOPS error 0.2 after 1 #1\n",
                       NOTES + "* STOPS error 0.2 after 1 #1\n* KNOWN error 0.2 0.3 #1\n"):
             self.assertIn("a wrong note", "".join(self.faults(notes)), notes)

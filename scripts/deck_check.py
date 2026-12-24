@@ -27,7 +27,8 @@ A deck in `decks/transient` names one voltage and has one limit for each of its 
     * CHECK mean 0.01 of 2.502  largest difference from this mean voltage. In the same way
                                 `crossing` is the first time at 2.5 V, and `period` the mean
                                 time between two upward crossings of 0 V. With `period`, the
-                                table must also have as many cycles as the reference
+                                table must also have as many cycles as the reference,
+                                unless a KNOWN note has its present value
     * KNOWN error 0.03 0.05 #1  the present value, which is beyond the limit, and its issue
     * STOPS error 10e-3 after 9e-6 #1
                                 the run reaches its step limit today, but not before 9 us.
@@ -175,6 +176,8 @@ def trace_notes(deck):
     stop, unit = re.fullmatch(r"\.tran \S+ ([\d.]+)([mun]?) 0 .+", fine).groups()
     end = float(stop) * {"": 1, "m": 1e-3, "u": 1e-6, "n": 1e-9}[unit]
     stops = [(name, float(limit), float(least), issue) for name, limit, least, issue in stops]
+    if not all(0 < least < end for _, _, least, _ in stops):
+        raise ValueError(f"wrong note STOPS {texts['STOPS'][0]}")
     return texts["PROBE"][0], limits, known, stops, (fine, end)
 
 
@@ -215,8 +218,10 @@ def check_cycles(times, values, reference, points, period):
         raise RuntimeError(f"the first cycle begins at {first[0]:.3g} s, not at {right[0]:.3g} s")
 
 
-def trace_values(times, values, limits, reference, points):
-    """Return the distance of each checked value from its reference."""
+def trace_values(times, values, limits, reference, points, known=()):
+    """Return the distance of each checked value from its reference.
+
+    A known difference of the period moves the cycles, so only its range is checked."""
     result = {}
     if "steps" in limits:
         result["steps"] = len(times) - 1
@@ -232,7 +237,8 @@ def trace_values(times, values, limits, reference, points):
         first = min((time for time, _ in crossings(times, values, 2.5)), default=math.inf)
         result["crossing"] = abs(first - limits["crossing"][1])
     if "period" in limits:
-        check_cycles(times, values, reference, points, limits["period"][1])
+        if "period" not in known:
+            check_cycles(times, values, reference, points, limits["period"][1])
         starts = rising(times, values, 0)
         mean = (starts[-1] - starts[0]) / (len(starts) - 1) if len(starts) > 1 else math.inf
         result["period"] = abs(mean - limits["period"][1])
@@ -319,7 +325,7 @@ def compare_trace(path, binary, program=None):
             goal = mean_value(part, [reference(time) for time in part]) if key == "mean" else 0.0
             limits, known = {key: (limit, goal)}, {key: (0.0, limit, issue)}
             name += f" stops after {steps} steps at {end:.3g} s,"
-        found = trace_values(times, values, limits, reference, points)
+        found = trace_values(times, values, limits, reference, points, known)
     except RuntimeError as error:
         return [], [f"{name}: {error}"]
     lines, faults = [], []

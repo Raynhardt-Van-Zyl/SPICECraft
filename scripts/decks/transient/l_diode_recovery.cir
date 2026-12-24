@@ -8,5 +8,5 @@ D1 b 0 DR
 * PROBE V(b)
 * CHECK steps 1500
 * CHECK error 50e-3
-* KNOWN error 5 9 #155
+* KNOWN error 6.7 7 #155
 * FINE .tran 50n 1.3u 0 5p
