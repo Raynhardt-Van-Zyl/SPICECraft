@@ -987,9 +987,9 @@ ngspice 44.2 ignores `ON` on `W`. Without a band they have no effect. `IC=` and 
 The solver finds the states in two steps:
 
 1. It solves the circuit and keeps each switch in the state that it starts with.
-2. When the circuit has converged, the solver looks for switches whose control lies outside
-   their band. It changes all of them and solves again. This repeats until no switch has to
-   change.
+2. When the circuit has converged, an open switch closes if its control is above the band. A
+   closed switch opens if its control is below the band. All these switches change together,
+   and the solver solves again. This repeats until no switch has to change.
 
 An intermediate Newton iterate does not latch a switch in these steps. In ngspice it can. If
 several settled states exist, the result is the one reached from the flags. The solver does
@@ -1006,8 +1006,8 @@ the circuit settles with fewer changes. If either of two switches can keep its f
 listed first keeps it. One case remains: some switches can stay closed only because they hold
 each other, if other switches must also change.
 
-A transient step uses the two steps only. If the circuit has no solution there, it returns the
-convergence error.
+In a transient run, each time step uses only the two steps above. If the circuit has no
+solution there, the step fails and the run tries a shorter one.
 
 The [hysteresis tests](spice-core/tests/switch_hysteresis.rs) check both directions of
 a sweep, trials in different orders and worker counts, and an oscillator against its
