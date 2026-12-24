@@ -29,8 +29,9 @@ struct SourceEvents<'a> {
     reactive: bool,
     switch_bracket: Option<SwitchBracket>,
     breakpoints: BreakpointTable,
-    // Right-continuous source jumps need a sample on each side in a
-    // reactive circuit. Repeated PWL knots already sample the left limit.
+    // Right-continuous source jumps need a sample on each side, or a line
+    // between the samples would be a ramp. Repeated PWL knots already sample
+    // the left limit.
     jumps: BreakpointTable,
     // Sines may need a shorter step than the controller floor. Ramps
     // and passive UIC decay retain the ordinary minimum step.
@@ -280,7 +281,8 @@ impl SourceEvents<'_> {
 
     fn before_jump(&self, edge: f64, time: f64, previous: f64, initial_step: f64) -> f64 {
         // A right-endpoint stamp at the edge would integrate the new drive
-        // over a possibly long preceding plateau. Confine it to a millionth
+        // over a possibly long preceding plateau, and a measurement between
+        // the samples would see a ramp. Confine it to a millionth
         // of the requested step or either neighboring interval, whichever
         // is shortest. For a current step that limits extra charge to 1 ppm
         // of one such interval. When time resolution is limiting, allow
@@ -667,6 +669,8 @@ impl TransientAnalysis {
         events.bounded.finalize();
         let mut previous_event = 0.0;
         let mut restart: Option<SwitchRestart> = None;
+        // Step up to an ideal edge without the sample just before it.
+        let mut unsplit = None;
 
         if start_time == 0.0 && visit(&solution_old, &state)?.is_break() {
             return Ok(ControlFlow::Break(()));
@@ -700,9 +704,11 @@ impl TransientAnalysis {
             let event = events.breakpoints.next_breakpoint(t);
             let jump = events.jumps.next_breakpoint(t);
             let mut boundary = event.unwrap_or(self.stop_time);
+            let mut before_edge = None;
             if jump == Some(boundary) {
                 boundary =
                     events.before_jump(boundary, t, previous_event, clamp_step(self.time_step));
+                before_edge = Some(boundary).filter(|&before| jump != Some(before));
             }
             if let Some(edge) = &events.switch_bracket {
                 boundary = boundary.min(edge.end);
@@ -731,6 +737,12 @@ impl TransientAnalysis {
             let reaches_boundary = target >= boundary || aligned;
             let t_next = if reaches_boundary { boundary } else { target };
             let step_dt = t_next - t;
+            // The sample before an edge must not shorten the steps after it,
+            // because nothing decays there without storage.
+            if let Some(edge) = jump.filter(|_| !events.reactive && before_edge == Some(t_next)) {
+                let on_grid = (target - edge).abs() <= tolerance;
+                unsplit = Some(if on_grid { dt } else { edge - t });
+            }
             if step_dt <= 0.0 {
                 return Err(SpicError::Analysis(format!(
                     "transient step {dt:e} s cannot advance time at t={t:e} s"
@@ -820,7 +832,9 @@ impl TransientAnalysis {
                     }
                     let error = controller.compute_error(&sol, &solution_old, step_dt);
                     // Only a genuine clip should change the controller's dt.
-                    let interval = if reaches_boundary && !aligned {
+                    let interval = if let Some(whole) = unsplit.take_if(|_| jump == Some(t_next)) {
+                        whole
+                    } else if reaches_boundary && !aligned {
                         step_dt
                     } else {
                         dt
@@ -1163,9 +1177,7 @@ impl TransientAnalysis {
                 } else {
                     waveform.breakpoints_until(self.stop_time)
                 };
-                if reactive || latching {
-                    events.schedule_jumps(waveform, &times);
-                }
+                events.schedule_jumps(waveform, &times);
                 let bp = &mut events.breakpoints;
                 bp.add_breakpoints(&times);
                 if bp.len() > MAX_STEPS {
