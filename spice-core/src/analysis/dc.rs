@@ -710,6 +710,8 @@ impl DCAnalysis {
             let Ok(next) = next else {
                 return false;
             };
+            // The transistors behind series resistances move too.
+            ahead.intrinsic_voltages = mna.eq.intrinsic_voltages(&next);
             let next = mna.node_solution(&next);
             if (&next - nodes).amax() > reach {
                 return false;
@@ -1294,6 +1296,37 @@ mod tests {
                 assert_eq!(state.intrinsic_voltages[&2][1], trial[2]);
             }
         }
+    }
+
+    #[test]
+    fn the_steps_ahead_also_move_a_transistor_behind_its_resistances() {
+        let deck = "V1 b 0 0.7\nV2 c 0 2\nQ1 c b 0 Q\n.model Q NPN(IS=1f BF=100 RB=1k)\n";
+        let circuit = parse_netlist(deck).unwrap();
+        let (nodes, bias) = DCAnalysis::new()
+            .solve_bias(&circuit, ElementState::default(), |state, _| {
+                STAMP(state, &circuit)
+            })
+            .unwrap();
+        let matrix = STAMP(&bias, &circuit).unwrap();
+        // Sources hold all public nodes, so only the private base can move.
+        let mut start = bias.clone();
+        start.intrinsic_voltages.get_mut(&2).unwrap()[1] -= 0.01;
+        DCAnalysis::update_device_state(&circuit, &nodes, &mut start);
+        let vbe = |state: &ElementState| state.bjt_state(2).unwrap().vbe;
+        let mut last = vbe(&start);
+        assert!(vbe(&bias) - last > 9e-3);
+        assert!(DCAnalysis::stays(
+            Accept::Exact,
+            &circuit,
+            &matrix,
+            &nodes,
+            &start,
+            &mut |state: &ElementState, _: Option<&DVector<f64>>| {
+                last = vbe(state);
+                STAMP(state, &circuit)
+            },
+        ));
+        assert!((last - vbe(&bias)).abs() < 1e-9, "{last}");
     }
 
     #[test]
