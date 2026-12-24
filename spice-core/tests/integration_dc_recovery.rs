@@ -294,6 +294,82 @@ fn a_node_that_rounding_moves_does_not_stop_the_start() {
     }
 }
 
+/// The steps below 1 µV at a threshold once ended the ordinary solve volts away.
+#[test]
+fn two_equal_trials_at_a_threshold_are_no_bias() {
+    const MODELS: &str = ".model MP PMOS(VTO=-1 KP=100)\n.model QN NPN(IS=1f BF=100)\n\
+                          .model DX D(IS=10f)\n";
+    // Most trials stopped just above the threshold, those at 3.4 V just below.
+    for supply in [3.0, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6] {
+        let deck = format!(
+            "Vcc cc 0 {supply}\nVb b 0 .953\nD0 cc x0 DX\nR0 x0 y0 .1\nQ1 x b y0 QN\n\
+             R1 x y1 .01\nM2 0 b y1 y1 MP W=100u L=100u\n{MODELS}"
+        );
+        let circuit = parse_netlist(&deck).unwrap();
+        let bias = DCAnalysis::new().run(&circuit).unwrap();
+        let x = voltage(&circuit, &bias, "x");
+        assert!((x - 0.780718).abs() < 1e-3, "{supply}: {x}");
+    }
+    // Here the drain end of M0 passes its threshold. The exact V(x) is 10 V.
+    let circuit = parse_netlist(
+        "Vcc cc 0 12\nM0 x y1 cc cc MP W=100u L=100u\nR0 x y0 .01\nM1 y0 x1 x1 x1 MN W=100u L=100u\n\
+         R1 x1 y1 .01\nM9 cc x1 y1 y1 MP W=100u L=100u\n.model MN NMOS(VTO=2 KP=100)\n\
+         .model MP PMOS(VTO=-2 KP=100)\n",
+    )
+    .unwrap();
+    if let Ok(bias) = DCAnalysis::new().run(&circuit) {
+        let x = voltage(&circuit, &bias, "x");
+        assert!((x - 10.).abs() < 1e-2, "{x}");
+    }
+    // The clamp D0 holds the node at the supply.
+    let circuit = parse_netlist(
+        "Vcc cc 0 3.3\nVb b 0 3.925\nD0 x0 cc DX\nR0 x0 y0 .1\nD1 y0 x DX\nR1 x y1 1\n\
+         J2 0 b y1 JP\n.model JP PJF(VTO=-.5 BETA=100k)\n.model DX D(IS=1n)\n",
+    )
+    .unwrap();
+    let bias = DCAnalysis::new().run(&circuit).unwrap();
+    let x = voltage(&circuit, &bias, "x");
+    assert!((x - 3.3).abs() < 1e-3, "{x}");
+}
+
+/// Rounding moves V(y) by millivolts here, and the bias is right.
+#[test]
+fn rounding_at_a_threshold_does_not_refuse_a_bias() {
+    let circuit = parse_netlist(
+        "Vcc cc 0 12\nVb b 0 12.1\nQ0 cc b x0 QN\nR0 x0 y .1\nM1 x1 cc y y MN\nR1 x1 y1 1m\n\
+         .model MN NMOS(VTO=2 KP=100)\n.model QN NPN(IS=1f BF=100)\n",
+    )
+    .unwrap();
+    let bias = DCAnalysis::new().run(&circuit).unwrap();
+    for (name, exact) in [("y", 11.82389), ("x1", 10.)] {
+        let value = voltage(&circuit, &bias, name);
+        assert!((value - exact).abs() < 1e-3, "{name}: {value}");
+    }
+}
+
+/// The thresholds lie 0.02 mV above and below V(x), so the first trials can
+/// have the switch in the wrong state.
+#[test]
+fn the_steps_ahead_also_move_a_switch() {
+    for (resistance, threshold, exact) in
+        [("0.01", "2.282386", 9.), ("0.03", "2.282266", 9. / 1001.)]
+    {
+        let switch =
+            format!("RZ cc z 1k\nS1 z 0 x 0 SM\n.model SM SW(VT={threshold} VH=0 RON=1 ROFF=1g)\n");
+        let circuit = parse_netlist(&blocking_stack(resistance, &switch)).unwrap();
+        let trace = TransientAnalysis::new(1e-9, 1e-9).run_window_with_startup(
+            &circuit,
+            0.,
+            None,
+            TransientStartup::OperatingPoint,
+        );
+        for nodes in trace.iter().flat_map(|trace| &trace.voltages) {
+            let z = voltage(&circuit, nodes, "z");
+            assert!((z - exact).abs() < 1e-3, "{threshold}: {z}");
+        }
+    }
+}
+
 #[test]
 fn a_loop_that_amplifies_rounding_has_no_wrong_bias() {
     // V(g) must supply 3.42 pA to RL through Q1. The exact value is 3.6586 V.
@@ -361,4 +437,53 @@ fn a_failure_does_not_blame_switches_that_would_settle() {
     let reason = "moved from a solved bias to states in which the ordinary solve failed";
     assert!(report.contains(reason), "{report}");
     assert!(!report.contains("do not settle"), "{report}");
+}
+
+/// Just above its threshold a MOSFET carries less than rounding hides, and
+/// each Newton step only halves the overdrive. So one small step there does not
+/// show that the bias is near.
+#[test]
+fn a_small_step_at_a_mosfet_threshold_is_no_bias() {
+    const MODELS: &str = ".model MN NMOS(VTO=2 KP=20m)\n.model MP PMOS(VTO=-2 KP=20m)\n\
+                          .model QN NPN(IS=1f BF=100)\n";
+    // The exact voltages of `x`. A trial 2 V above or below them must not count.
+    for (exact, cards) in [
+        (0., "Vcc cc 0 5\nVb b 0 3.3\nM0 x 0 0 0 MN\nR0 x y .01\nM1 z 0 y y MN\nR1 z w .01\nQ2 w b cc QN\n"),
+        (22., "Vcc cc 0 24\nVb b 0 12\nM0 x cc cc cc MN\nR0 x y .01\nM1 y b z z MP\nR1 z w 1m\nM2 v cc w w MP\nRL v 0 1k\n"),
+        (23.7394, "Vcc cc 0 24\nQ0 x cc cc QN\nR0 x y 1m\nM1 y cc 0 0 MP\n"),
+        (0., "Vcc cc 0 12\nM0 x cc 0 0 MP\nM1 x cc z z MP\nR1 z w .01\nQ2 w cc cc QN\n"),
+    ] {
+        let circuit = parse_netlist(&format!("{cards}{MODELS}")).unwrap();
+        let trace = TransientAnalysis::new(1e-9, 1e-9).run_window_with_startup(
+            &circuit,
+            0.,
+            None,
+            TransientStartup::OperatingPoint,
+        );
+        let bias = DCAnalysis::new().run(&circuit).ok();
+        for nodes in bias.iter().chain(trace.iter().flat_map(|trace| &trace.voltages)) {
+            let x = voltage(&circuit, nodes, "x");
+            assert!((x - exact).abs() < 1e-3, "{x}\n{cards}");
+        }
+    }
+}
+
+/// With a large gain the overdrive needs many more halvings to reach the leakage.
+#[test]
+fn a_small_step_at_the_threshold_of_a_power_mosfet_is_no_bias() {
+    const QN: &str = ".model QN NPN(IS=1f BF=100)\n";
+    for (exact, cards) in [
+        (3.955759, "Vcc cc 0 5\nVb b 0 4.17\nD0 x0 cc DX\nR0 x0 y0 1m\nQ1 x b y0 QN\nR1 x y1 1\nM2 y1 b cc cc MP\n.model MP PMOS(VTO=-2 KP=1000)\n.model DX D(IS=1n N=1.5)\n"),
+        (0.780718, "Vcc cc 0 3.3\nVb b 0 .953\nD0 cc x0 DX\nR0 x0 y0 .1\nQ1 x b y0 QN\nR1 x y1 .01\nM2 0 b y1 y1 MP W=100u L=100u\n.model MP PMOS(VTO=-1 KP=100)\n.model DX D(IS=10f)\n"),
+        (1.804063, "Vcc cc 0 3.3\nVb b 0 1.998\nD0 cc x0 DX\nR0 x0 y0 .01\nQ1 x b y0 QN\nR1 x y1 .1\nM2 0 b y1 y1 MP W=100u L=100u\n.model MP PMOS(VTO=-2 KP=200)\n.model DX D(IS=1f)\n"),
+    ] {
+        let circuit = parse_netlist(&format!("{cards}{QN}")).unwrap();
+        let trace = TransientAnalysis::new(1e-9, 1e-9)
+            .run_window_with_startup(&circuit, 0., None, TransientStartup::OperatingPoint)
+            .unwrap();
+        for nodes in &trace.voltages {
+            let x = voltage(&circuit, nodes, "x");
+            assert!((x - exact).abs() < 1e-3, "{x}\n{cards}");
+        }
+    }
 }

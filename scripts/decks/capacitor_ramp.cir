@@ -1,0 +1,9 @@
+* Gate charge of a power switch, modelled as a capacitor
+Vdrv g 0 PWL(0 0 1u 0 1.5u 10 6u 10 6.4u 0 10u 0)
+Cg g 0 2.2n
+.tran 50n 10u
+.meas tran charge INTEG I(Vdrv) FROM=0.5u TO=3u
+.meas tran heat RMS I(Vdrv) FROM=0 TO=10u
+.end
+* CHECK charge 1e-2
+* CHECK heat 2e-2

@@ -1,0 +1,14 @@
+Zener regulator over its input range
+V1 in 0 15
+R1 in z 470
+D1 0 z DZ
+Rl z 0 2.2k
+.model DZ D(IS=1e-14 N=1.1 BV=5.1 IBV=5m RS=5)
+.dc V1 4 20 0.5
+.meas dc low FIND V(z) AT=5
+.meas dc nominal FIND V(z) AT=15
+.meas dc high FIND V(z) AT=20
+.end
+* CHECK low 1e-4
+* CHECK nominal 1e-4
+* CHECK high 1e-4
