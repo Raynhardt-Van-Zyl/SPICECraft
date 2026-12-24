@@ -1142,9 +1142,10 @@ and returns volts RMS. Ideal independent sources generate no noise.
 Thermal noise uses the selected ambient temperature in kelvin. With no ambient
 setting it defaults to 300 K. The white-noise model includes resistor thermal
 noise, diode shot and series resistance noise, independent BJT base and
-collector shot noise, thermal noise of the BJT terminal resistances, and the long-channel MOSFET saturation approximation
-with γ = 2/3. Each enabled MOSFET body junction also contributes shot noise
-of `2q × |I|` in A²/Hz. It omits flicker noise and correlations.
+collector shot noise, thermal noise of the BJT terminal resistances, and the
+long-channel MOSFET saturation approximation with γ = 2/3. Each enabled MOSFET
+body junction also contributes shot noise of `2q × |I|` in A²/Hz. It omits
+flicker noise and correlations.
 [JFET channel noise](spice-core/tests/integration_jfet_noise.rs) uses
 `4kT × (2/3) × |gm|` in A²/Hz at the DC bias, matching the level 1 NLEV=2
 approximation without a separate gate shot-noise term.
@@ -1704,8 +1705,17 @@ The [tests](spice-core/tests/integration_bjt_series_resistance.rs) solve the
 static equations behind the resistances, check the terminal admittances against
 differences of the junction currents and charges, and compare DC, `.TF`,
 `.SENS`, `.PZ`, AC, noise, distortion and transient results with a transistor
-that has three resistors outside. [Comparisons with ngspice](NGSPICE.md#bjt-terminal-resistances)
+that has three resistors outside. They also cover stamps without a saved bias
+and joined terminals. [Comparisons with ngspice](NGSPICE.md#bjt-terminal-resistances)
 cover bias, temperature, admittance, noise and switching.
+
+A transistor with `RE` often stops with `transient solve failed` when a
+threshold switch changes in the same circuit, even far away from the
+transistor. The first step after the change is then so short that the junction
+charges give very large currents, and their rounding through `RE` keeps the
+node voltages from settling. Very sharp source edges can do the same without a
+switch. A resistor outside the emitter has the same effect.
+Earlier versions ignored `RE`, so such a compatibility deck may have run before.
 
 Earlier versions ignored these fields in compatibility input and refused them
 in strict input. A compatibility deck that sets one of them therefore gives
