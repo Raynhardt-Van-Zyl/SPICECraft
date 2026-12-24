@@ -1285,8 +1285,15 @@ A transient run must reach its requested stop time. It allows 100,000 accepted s
 after the initial sample and up to 32 retries per step. A failed solve must make a
 strictly smaller retry possible. The requested step initializes the adaptive
 controller. A source corner limits the next step to at most the initial step,
-subject to the controller bounds. A run that would exceed the step budget
-returns an error.
+subject to the controller bounds.
+
+A run that needs more accepted steps than the limit stops with an error. Shorten the run,
+or raise the limit with `--tran-max-steps N` or
+[`SimulationSession::set_transient_max_steps`](spice-core/tests/transient_step_limit.rs).
+The limit also bounds the number of source events. A run keeps each source event and each
+saved step in memory. For the steps, use `--tran-probe` or
+`SimulationSession::visit_transient`. A larger `TSTEP` does not always reduce the number of
+steps, because the error check, the source corners and the sine sources limit them too.
 
 An active sine drive limits each interval to 1/16 of a cycle and to
 `sqrt(8 × reltol) / hypot(2πf, α)`, where `α` is the damping rate in s⁻¹.
@@ -1695,15 +1702,25 @@ A differential `V(a,b)` retains its sign in DC and transient measurements.
 In AC the evaluator subtracts the two complex phasors before computing the
 requested magnitude, phase or component.
 
+### Fourier reports
+
 Use `FourierAnalysis::try_run` or `try_run_with_signal` for checked results.
 The legacy methods return a default result on invalid input. Fourier analysis uses the
-latest complete cycles, interpolating adaptive samples onto a uniform grid. Phase is
-relative to the first retained sample. Only harmonics below Nyquist are reported.
-A rectangular window is used when the requested window would mix adjacent harmonic
-bins. Sampling density still limits accuracy.
+latest complete cycles. It joins the samples of a transient trace with straight lines
+and integrates each line exactly against the sine and cosine of every harmonic. A pulse
+counts in full, however short it is. [Pulses with a duty of 1%, 5% and
+25%](spice-core/tests/integration_fourier.rs) agree with their formula within 10⁻⁹ of
+their height. Evenly spaced samples of whole cycles use a discrete Fourier transform
+instead, which is exact for sine waves.
+
+Phase is relative to the start of the retained cycles. Harmonics are reported only while
+the retained samples give each more than two samples per period on average. A rectangular
+window is used when the requested window would mix adjacent harmonics. The spacing of the
+samples still limits the accuracy of curved waveforms.
 
 `dc_component` is signed. `total_rms` covers the reported AC harmonics and
-`signal_rms` includes DC. THD is the root sum of squared higher harmonic amplitudes
+`signal_rms` includes DC. In a report on a transient run, the DC value is the same as
+`.MEAS TRAN ... AVG` over the same cycles. THD is the root sum of squared higher harmonic amplitudes
 divided by the fundamental amplitude. The [tests](spice-core/tests/integration_fourier.rs)
 include a pure sine and a three-tone signal with 50% THD.
 
@@ -1940,7 +1957,8 @@ Either endpoint may instead use `AT=time`, a fixed reference time that
 can lie outside the recorded interval.
 
 Use one `.FOUR 1k V(out)` with a `.TRAN` analysis for a Fourier report
-instead of measurements. It reports up to ten harmonics below Nyquist.
+instead of measurements. It reports up to ten harmonics of the [latest complete
+cycles](#fourier-reports).
 The CSV includes peak amplitude, cosine phase in degrees, DC component,
 THD in percent, RMS of the reported harmonics and full signal RMS.
 [Report tests](spice-core/tests/parser_reports.rs) check differential inputs,
