@@ -15,14 +15,14 @@ These changes come after those of the [next section](#v003-not-released).
 
 ## v0.0.3, not released
 
-These changes come after those of the [next section](#v002-not-released). They correct errors of the
-time steps, and no option restores the old values.
+These changes come after those of the [next section](#v002-not-released). The changed
+results correct errors of the time steps and of operating points. No option restores the old values.
 
 ### Changed results
 
 - A capacitor current or an inductor voltage no longer alternates after a corner of a `PULSE` or `PWL` source. `.MEAS RMS` of a current of 1 A gave 1156 A, now 1.000 A. ([#147](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/147), [#201](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/201))
 - A `PULSE` edge without a duration is a jump in every circuit. In a circuit without a capacitor or inductor, `.MEAS` 0.1 µs before such an edge gave 0.27 V, now 1 V. ([#200](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/200))
-- An operating point with a MOSFET or JFET at its threshold could be volts wrong. With a `PMOS(VTO=-1 KP=100)` behind a diode and a bipolar transistor a node had 1.953 V, now 0.780 V. A few such circuits now stop with an error instead. ([#213](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/213))
+- An operating point with a MOSFET or JFET at its threshold could be volts wrong. With a `PMOS(VTO=-1 KP=100)` behind a diode and a bipolar transistor a node had 1.953 V, now 0.780 V. A few such circuits now stop with an error, and a few can still be wrong. ([#213](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/213))
 
 ### Corrected faults
 
@@ -59,7 +59,7 @@ Values and nodes
 Device models
 
 - `BV`, `IBV` and `NBV` give a diode reverse breakdown. A 5.1 V clamp on 10 V gave 10 V, now 5.141 V. For the old result, remove the three fields. ([#96](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/96))
-- `IKF`, `IKR`, `ISE` and `ISC` act on bipolar transistors. A 2N3904 with a 10 Ω load gave 3.702 V, now 4.568 V. For the old result, remove the four fields. ([#135](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/135))
+- `IKF`, `IKR`, `ISE` and `ISC` act on bipolar transistors. A 2N3904 with a 10 Ω load gave 3.702 V, now 4.568 V. For the old result, remove the four fields. A deck with an ideal source of 2 V straight across a junction of such a transistor can now stop with `transient solve failed`. ([#135](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/135))
 - A `.MODEL` inside a subcircuit is local. Two cells with their own `DX` gave 0.752 V twice, now 0.397 V and 0.752 V. For one shared model, declare it at top level. ([#100](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/100))
 - An omitted `ROFF` is 1 TΩ instead of 1 GΩ. An open switch into 1 GΩ gave 0.5 V, now 0.998 mV. For the old value, write `ROFF=1g`. ([#126](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/126))
 - A `W` switch senses the current that enters the positive terminal of its source, as F and H do. A switch at 1 mA was open (4.995 V), now it is closed (4.995 mV). For the old sense, exchange the terminals of the sensing source. ([#126](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/126))
@@ -127,6 +127,7 @@ In both modes, without a message
 - A switch can miss a control pulse that is shorter than a time step. Of ten pulses, five had an effect. Set `TMAX`. ([#157](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/157))
 - Couplings of three or more coils that are impossible together are accepted. With 0.9, 0.9 and −0.9, a voltage reached −5.7e28 V. ([#160](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/160))
 - A current source without a path to ground gives a voltage such as 1e9 V. ([#159](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/159))
+- An operating point can be volts wrong if a MOSFET with a large gain (`KP`·W/L from about 5 A/V²) rests at its threshold and only leakage currents flow there. A `.DC` sweep and analyses such as `.AC` that start from this bias are also wrong. A node has 1.953 V instead of 0.781 V with 3.2 V across a diode, a bipolar transistor and a `PMOS(VTO=-1 KP=100)` with W = L. `version/v0.0.3` corrects most cases. A resistor of 1 GΩ from this node to ground also helped, and gives 0.626 V there. ([#213](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/213))
 - The middle node of two blocking diodes in series, and a junction at the start of a `UIC` run, have [other voltages than in ngspice](NGSPICE.md#device-models). ([#163](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/163))
 
 The run stops with an error, although the circuit is valid
