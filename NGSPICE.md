@@ -150,7 +150,9 @@ two integrators choosing different time grids.
 This list gives the cases in which SPICECraft and ngspice 44.2 read the same deck in a
 different way or give a different result. Each deck ran in both programs. "SPICECraft"
 means the default mode, unless the text names strict mode. For ngspice, add a title line
-before each deck, except for the first one.
+before each deck, except for the first one. Put the analysis, the `print` commands and the
+measurements in a `.control` block. In batch mode without this block, ngspice does not give
+the value for some decks, such as those with `.AC`, `.NOISE` or `.MEAS DC`.
 
 An issue number means that a later version can change this behavior. Faults that
 make SPICECraft give a wrong result in strict mode, such as a time step that is too long for
@@ -296,8 +298,9 @@ a small signal, are in the [known wrong results](CHANGELOG.md#known-wrong-result
   R3 y 0 1k
   ```
 
-- **Undeclared model.** The default mode uses the default values, with a warning. Strict
-  mode and ngspice stop. SPICECraft: 0.6294 V. ngspice: error.
+- **Undeclared model of a diode, bipolar transistor or MOSFET.** The default mode uses the
+  default values, with a warning. Strict mode and ngspice stop. For a JFET or a switch, both
+  modes stop, as ngspice does. SPICECraft: 0.6294 V. ngspice: error.
 
   ```spice
   V1 a 0 1

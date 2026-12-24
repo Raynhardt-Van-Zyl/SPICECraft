@@ -66,7 +66,7 @@ In both modes. The value in parentheses is the result of `v0.0.1` for a small de
 
 In strict mode only. Strict mode is new ([#49](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/49)). The default mode still runs these decks and prints a warning.
 
-- A diode, transistor or switch without a declared model. The default mode uses the default values (0.629 V for a diode at 1 V and 1 kΩ). ([#49](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/49))
+- A diode, bipolar transistor or MOSFET without a declared model. The default mode uses the default values (0.629 V for a diode at 1 V and 1 kΩ). ([#49](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/49))
 - A word after `.OP`, such as `.op 5`. The default mode ignores the word. ([#205](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/205))
 - Unknown directives such as `.OPTIONS`, and `.INCLUDE` without a supplied text. The default mode ignores the card. ([#49](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/49), [#125](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/125))
 - A second analysis card. The default mode runs only the first one. ([#188](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/188))
@@ -89,6 +89,7 @@ In both modes, without a message
 - After a corner of a `PULSE` or `PWL` source, a capacitor current or an inductor voltage can alternate until the end of the run. `.MEAS RMS` of a current of 1 A gives 1156 A. `version/v0.0.3` corrects this. ([#147](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/147), [#201](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/201))
 - In a circuit without a capacitor or inductor, `.MEAS` is wrong near a `PULSE` edge without a duration. 0.1 µs before the end of a 1 V pulse it gives 0.27 V. `version/v0.0.3` corrects this. ([#200](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/200))
 - Small signals can be wrong if `.TRAN` has no maximum step. Beside a 400 V supply, a voltage of 0.994 V reads 1.016 V. Set [`TMAX`](ANALYSES.md#transient-step-control). ([#155](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/155))
+- Large signals can be wrong at the start of a run without a maximum step. After a `PULSE` edge without a duration at time zero, or a `UIC` start with a diode, transistor or controlled source, the first step is one `TSTEP`. If `TSTEP` is as long as the time constant, a voltage of 0.632 V reads 0.5 V. Set [`TMAX`](ANALYSES.md#transient-step-control). ([#155](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/155), [#187](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/187))
 - A switch can miss a control pulse that is shorter than a time step. Of ten pulses, five had an effect. Set `TMAX`. ([#157](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/157))
 - Couplings of three or more coils that are impossible together are accepted. With 0.9, 0.9 and −0.9, a voltage reached −5.7e28 V. ([#160](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/160))
 - A current source without a path to ground gives a voltage such as 1e9 V. ([#159](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/159))
@@ -97,6 +98,7 @@ In both modes, without a message
 The run stops with an error, although the circuit is valid
 
 - The transient run of a rectifier bridge whose winding has no path to ground can stop with `Convergence failed after 200 iterations` while the bridge blocks. `version/v0.0.3` corrects this. For a 325 V bridge, 10 MΩ from the winding to ground also helped. ([#204](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/204))
+- A `UIC` run can stop with `transient solve failed` if a source of more than about 3 V drives a diode or a base through a capacitor without series resistance. Add [10 Ω in series](ANALYSES.md#initial-conditions). ([#135](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/135), [#163](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/163))
 - A transient run stops after 100,000 steps. `version/v0.0.3` adds an option for a higher limit. ([#149](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/149), [#199](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/199))
 
 In the default mode only, with a warning. Strict mode refuses these decks.
@@ -104,6 +106,7 @@ In the default mode only, with a warning. Strict mode refuses these decks.
 - `RB`, `RC` and `RE` of a bipolar transistor have no effect. A collector is at 0.023 V instead of 2.117 V. ([#164](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/164))
 - An area on the card of a diode or bipolar transistor is not used. On a `Q` card, SPICECraft reads it as the model name and uses a transistor with default values. ([#165](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/165))
 - A depletion MOSFET works as an enhancement MOSFET. ([#167](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/167))
+- `TEMP` on a MOSFET card has no effect. An output is at 4 V instead of 4.21 V. ([#191](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/191))
 - A subcircuit call with the definition name before the nodes is not connected. ([#172](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/172))
 
 ### New features
@@ -116,6 +119,7 @@ In the default mode only, with a warning. Strict mode refuses these decks.
 - `--ac-probe` and `--tran-probe` write only the selected voltages and currents, while the analysis runs. ([#65](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/65), [#78](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/78))
 - `--tran-stats` prints step counts, and `--tran-min-step` sets the minimum time step. ([#103](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/103), [#109](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/109))
 - Subcircuits accept parameters with default values and local `.PARAM` cards. `v0.0.1` stopped with an error. ([#134](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/134))
+- `.STEP PARAM` accepts decks with switches. ([#127](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/127))
 - Subcircuits accept `S` and `W` switches. ([#128](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/128))
 - E, F, G and H sources accept linear `POLY(n)` forms. ([#130](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/130))
 - `I(B1)` gives the current of a behavioral voltage source, and F and H sources in a subcircuit can sense it. ([#71](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/71), [#75](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/75))
@@ -155,11 +159,12 @@ Changes of behavior
 Additions
 
 - `SimulationSession::from_netlist_strict` and `from_netlist_strict_with_includes`, with `parser::IncludeSources`. ([#49](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/49), [#125](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/125))
+- `parser::parse_prepared_netlist_strict` and `parse_prepared_netlist_strict_with_includes` do the same checks and return the prepared netlist. ([#49](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/49), [#125](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/125))
 - `parser::netlist_warnings` lists what the default mode ignores or guesses. ([#205](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/205))
-- `SimulationSession::set_sweep_workers`, and `analysis::SweepExecutor` for single analyses. ([#45](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/45))
+- `SimulationSession::set_sweep_workers`, and `analysis::SweepExecutor` for single analyses with `ACAnalysis::run_with_executor`, `ParamSweepAnalysis::sweep_prepared_with_executor` and `sweep_step_with_executor`. ([#45](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/45))
 - `visit_ac`, `visit_transient` and `visit_transient_with_counts` pass each result to a callback, which can stop the run. ([#63](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/63), [#74](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/74), [#103](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/103))
 - `MonteCarloAnalysis::run_with_random_seed` also returns its seed. ([#197](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/197))
-- `set_transient_min_step`, `run_seeded_monte_carlo` and `MonteCarloAnalysis::run_seeded`. ([#81](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/81), [#109](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/109))
+- `set_transient_min_step`, `run_seeded_monte_carlo` and `MonteCarloAnalysis::run_seeded`. The last two return `SeededMonteCarloResult`. ([#81](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/81), [#109](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/109))
 - `analysis::dc::voltage_source_loop` and `convergence_failure` give the cause of a failed operating point. ([#66](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/66), [#129](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/129))
 - `export` functions that write selected AC and transient signals, step counts and Monte Carlo trials. ([#65](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/65), [#78](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/78), [#92](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/92), [#103](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/103))
 - `circuit::HystereticSwitch`. ([#127](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/127))

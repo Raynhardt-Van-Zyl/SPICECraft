@@ -277,6 +277,7 @@ ngspice. Set `VTO`, `W` and `L` to get the same result. See
 | `TCV`, `BEX` | 0 | |
 | area, `M` (device options) | 1, 1 | |
 
+ngspice 44.2 calculates with `XTI=0` if the field is omitted, although `showmod` prints 3.
 See [junction field-effect transistors](#junction-field-effect-transistors).
 
 ### Switches (`SW`, `CSW`)
@@ -1562,6 +1563,23 @@ The exact value is 0.86466 mV. The deck gives 0.86177 mV. With `.tran 1u 200u 0 
 gives 0.86467 mV. [#155](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/155) plans an
 estimate of the error.
 
+**A jump at time zero needs `TMAX` too.** The first step is one `TSTEP`, also for a large
+signal. This matters after a `PULSE` edge without a duration at time zero, and after `UIC` in
+a circuit that the [startup checks](#integration-methods) do not cover, such as one with a
+diode, transistor or controlled source. After later edges the steps are shorter. This RC circuit
+has a time constant of 1 µs.
+
+```spice
+V1 a 0 PULSE(0 1 0 0 0 1 2)
+R1 a o 1k
+C1 o 0 1n
+.tran 1u 10u
+.meas tran v FIND V(o) AT=1u
+```
+
+The exact value is 0.63212 V. The deck gives 0.50000 V. With `.tran 1u 10u 0 1n` it gives
+0.63212 V. A `TSTEP` of 10 ns gives 0.63210 V.
+
 **Large signals use many steps.** A node that rings with an amplitude of 1 V needs about
 5,000 steps for each cycle, so this circuit reaches the limit of 100,000 steps after about 19
 cycles, at 118 µs. `TMAX` does not help there, because it cannot make steps longer. Run a
@@ -1640,6 +1658,28 @@ precharges the overlap and makes the drain start at zero.
 [Sharing tests](spice-core/tests/integration_uic_charge_sharing.rs) cover
 floating groups and reversed device order. [Junction tests](spice-core/tests/integration_uic_junction_sharing.rs)
 cover nonlinear charge and prebias.
+
+With `UIC`, a source of more than about 3 V that drives a diode or a base through a
+capacitor can stop the run with `transient solve failed`. A transit time (`TT` or `TF`) can
+raise this limit. Add a resistor of 10 Ω in series with the capacitor, or omit `UIC`. The first
+deck stops. With the resistor in the second deck the run ends.
+
+```spice
+V1 a 0 5
+C1 a b 100p
+D1 b 0 DX
+.model DX D(IS=1e-14)
+.tran 1n 1u UIC
+```
+
+```spice
+V1 a 0 5
+R1 a c 10
+C1 c b 100p
+D1 b 0 DX
+.model DX D(IS=1e-14)
+.tran 1n 1u UIC
+```
 
 For netlist behavior, use `AnalysisRequest::Infer`, `AnalysisRequest::TransientDeck`
 or `TransientAnalysis::run_window_with_startup` with
@@ -1857,12 +1897,10 @@ Earlier versions ignored these fields in compatibility input and refused
 them in strict input. A compatibility deck that sets one of the four
 currents therefore gives different, corrected results.
 
-With `UIC`, a source of about 3 V or more connected to a base through a
-capacitor without series resistance can stop a transistor with a knee
-current with `transient solve failed`. Add series resistance, such as 10 Ω,
-or omit `UIC`. An ideal voltage source of 2 V straight across the junction can
-do the same without `UIC`. Earlier versions ignored the knee, so such a
-compatibility deck may have run before.
+An ideal voltage source of 2 V straight across the junction of a transistor with
+a knee current can stop the run with `transient solve failed`. Earlier versions
+ignored the knee, so such a compatibility deck may have run before. A
+[`UIC` start](#initial-conditions) through a capacitor can also stop.
 
 In a circuit from a netlist, a transistor with one of the four currents is not a
 `BJT` element, so `downcast_ref::<BJT>()` returns `None` for it.
