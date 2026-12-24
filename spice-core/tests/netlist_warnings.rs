@@ -301,7 +301,6 @@ D1 c 0 DM
     assert_eq!(warnings, expected, "{warnings:#?}");
 }
 
-/// The same bad field in another definition or model is another fault.
 /// The default mode keeps the result of these decks. ngspice 44.2 ignores ITH.
 #[test]
 fn impossible_switches_are_named_and_still_solved() {
@@ -343,6 +342,7 @@ fn impossible_switches_are_named_and_still_solved() {
     }
 }
 
+/// The same bad field in another definition or model is another fault.
 #[test]
 fn a_field_is_named_for_each_definition_and_model() {
     let deck = "* t
