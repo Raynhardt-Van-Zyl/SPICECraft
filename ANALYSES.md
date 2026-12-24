@@ -184,8 +184,16 @@ round block solves differently on highly connected networks.
 
 The default DC iteration limit is 200 and the absolute voltage tolerance is 1 µV.
 Rust callers can set `newton.max_iterations` and `newton.vntol` on the DC analysis.
-Exhausting the iteration budget returns `SpicError::ConvergenceFailed`. Voltage and
-current switches select their resistance from the previous bias and must settle before
+Exhausting the iteration budget returns `SpicError::ConvergenceFailed`.
+
+Rounding can move a node by more than the tolerance in every iteration. An example is the
+floating winding before a [rectifier bridge](spice-core/tests/integration_bridge_rectifier.rs)
+that blocks, which only the leakage of the diodes holds. After ten iterations the solver
+estimates this movement from the terms of each equation. It accepts a solution when no node
+moved by more than four times the estimate, but never a movement above 0.1 % of the largest
+node voltage (1 mV below 1 V). This holds for operating points and transient steps.
+
+Voltage and current switches select their resistance from the previous bias and must settle before
 the solver accepts the operating point. A current switch compares `IT` with
 `I(V)` of its sensing source, which is positive when current enters the source's positive
 terminal. This is the direction that F and H sources and `.MEAS` use. Put a 0 V source in

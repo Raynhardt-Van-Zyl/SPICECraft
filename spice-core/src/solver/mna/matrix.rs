@@ -16,6 +16,8 @@ use std::collections::HashMap;
 
 #[cfg(test)]
 mod fixed_dc_tests;
+#[cfg(test)]
+mod noise_tests;
 
 // Allocate every named branch before resolving controls, independent of the
 // netlist order. Unnamed CCVS sensing uses the resistive companion instead.
@@ -459,6 +461,33 @@ impl MNAMatrix {
         solve_real_verified(original, factor, |scaled| {
             RealFactor::new(scaled, solver)?.solve(&scaled.rhs)
         })
+    }
+
+    /// Estimate how far rounding can move each unknown: the response to one
+    /// rounding error in every equation. A rectifier bridge that blocks holds
+    /// its secondary winding with nanosiemens beside siemens, so the last
+    /// digits of the large terms move that winding.
+    ///
+    /// Elimination can combine an equation with any other node voltage, so
+    /// weigh the coefficients of the nodes with the largest. A trial can drive
+    /// an absurd current through one ideal source. That must not count in the
+    /// equations of other sources.
+    pub(crate) fn rounding_noise(&mut self, solution: &DVector<f64>) -> Result<DVector<f64>> {
+        let nodes = self.eq.node_unknowns;
+        let largest = solution.rows(0, nodes).amax();
+        let mut terms = DVector::zeros(solution.len());
+        for (row, column, value) in self.eq.sparse_entries() {
+            let scale = if column < nodes {
+                largest
+            } else {
+                solution[column].abs()
+            };
+            terms[row] += value.abs() * scale;
+        }
+        let rhs = std::mem::replace(&mut self.eq.rhs, terms * f64::EPSILON);
+        let noise = self.solve_dc();
+        self.eq.rhs = rhs;
+        noise.map(|noise| noise.abs())
     }
 
     pub fn invalidate_sparse(&mut self) {
