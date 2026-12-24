@@ -1,5 +1,5 @@
 use spice_core::{
-    analysis::{TransientAnalysis, TransientResult, TransientStartup},
+    analysis::{TransientAnalysis, TransientResult},
     engine::{AnalysisRequest, RunOutput, SimulationSession},
     parser::parse_netlist,
     solver::IntegrationMethod,
