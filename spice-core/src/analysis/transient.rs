@@ -1108,6 +1108,20 @@ impl TransientAnalysis {
                         reduced = step_dt;
                         stuck = false;
                     }
+                    let grown = (8.0 * step_dt).min(clamp_step(0.0));
+                    if retries < MAX_RETRIES && stuck && grown > step_dt {
+                        // In a very short step, the charges give currents whose
+                        // rounding can keep the voltages from settling. A longer
+                        // step has smaller ones. Before a switch changes, that
+                        // locates the change less exactly.
+                        if let Some(edge) = &mut events.switch_bracket {
+                            edge.end = edge.end.max(t + grown);
+                            edge.resolution = edge.resolution.max(grown);
+                        }
+                        roundoff = 0.0;
+                        reduced = grown;
+                        stuck = false;
+                    }
                     if retries >= MAX_RETRIES || stuck || t + reduced <= t {
                         return Err(SpicError::Solver(format!(
                             "transient solve failed at t={t_next:e} s (step {step_dt:e} s, {retries} retries): {e}"

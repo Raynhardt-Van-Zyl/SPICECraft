@@ -1,0 +1,87 @@
+//! A threshold switch beside a transistor whose stored charge sits behind small resistors.
+//!
+//! The solver locates each change of the switch with steps down to 1e-17 s. The charge gives
+//! currents there whose rounding moves the voltages by more than the tolerance.
+use spice_core::engine::{AnalysisRequest, RunOutput, SimulationSession};
+
+const CARDS: [&str; 2] = [
+    "IS=1.8E-14 BF=400 VAF=80 IKF=.1 ISE=5E-14 NE=1.46 BR=35.5 CJE=1.3E-11 CJC=4E-12 TF=6.4E-10 TR=5.07E-8",
+    "IS=6.7E-15 BF=416 VAF=74 IKF=.066 ISE=6.7E-15 NE=1.26 BR=.74 CJE=4.5E-12 CJC=3.6E-12 TF=3E-10 TR=2.4E-7",
+];
+// Rise and fall time of the input and end of the run, in seconds.
+const EDGE: f64 = 20e-9;
+const STOP: f64 = 1.2e-6;
+
+/// Return the times and the voltages at one node of two inverters in a row.
+fn run(card: &str, switch: &str, node: &str) -> (Vec<f64>, Vec<f64>) {
+    let deck = format!(
+        "Vcc vcc 0 9\nVin in 0 PULSE(0 5 100n {EDGE} {EDGE} 400n 1u)\nRB in b 1k\nRL vcc c 470\n\
+         Q1 c1 b1 e1 QX\nRB1 b b1 .56\nRC1 c c1 .25\nRE1 e1 0 .6\n\
+         RD c d 3k\nRM vcc m 900\n\
+         Q2 c2 b2 e2 QX\nRB2 d b2 .56\nRC2 m c2 .25\nRE2 e2 0 .6\n\
+         .model QX NPN({card})\n{switch}.tran 5n {STOP}\n"
+    );
+    let mut session = SimulationSession::from_netlist(&deck).unwrap();
+    let output = session.run(AnalysisRequest::Infer);
+    let RunOutput::Transient { result, nodes, .. } =
+        output.unwrap_or_else(|error| panic!("{error}\n{deck}"))
+    else {
+        panic!("expected a transient trace")
+    };
+    let column = nodes.iter().position(|name| name == node).unwrap();
+    let values = result.voltages.iter().map(|row| row[column]).collect();
+    (result.time_points, values)
+}
+
+/// The voltage on the straight lines through the samples.
+fn at((times, values): &(Vec<f64>, Vec<f64>), time: f64) -> f64 {
+    let end = times
+        .partition_point(|&t| t < time)
+        .clamp(1, times.len() - 1);
+    let part = (time - times[end - 1]) / (times[end] - times[end - 1]);
+    values[end - 1] + part * (values[end] - values[end - 1])
+}
+
+#[test]
+fn an_unrelated_switch_does_not_stop_or_change_saturated_transistors() {
+    for card in CARDS {
+        let alone = run(card, "", "m");
+        for (threshold, band) in [
+            (0.4, ""),
+            (0.88, "VH=.05"),
+            (2.5, ""),
+            (3.48, ""),
+            (4.6, "VH=.1"),
+        ] {
+            let switch = format!(
+                "S1 z 0 in 0 SM\nRZ vcc z 1k\n.model SM SW(VT={threshold} {band} RON=1 ROFF=1meg)\n"
+            );
+            let beside = run(card, &switch, "m");
+            let points = 2400;
+            let mean = (0..=points)
+                .map(|i| STOP * f64::from(i) / f64::from(points))
+                .map(|time| (at(&alone, time) - at(&beside, time)).abs())
+                .sum::<f64>()
+                / f64::from(points);
+            assert!(mean < 2e-3, "{card} {threshold}: {mean} V");
+            assert!(
+                beside.0.len() < 4 * alone.0.len(),
+                "{} samples",
+                beside.0.len()
+            );
+
+            // The switch still closes where the ramp passes the upper limit.
+            let limit = threshold + band.trim_start_matches("VH=").parse().unwrap_or(0.0);
+            let exact = 100e-9 + EDGE * limit / 5.0;
+            let (times, values) = run(card, &switch, "z");
+            let closed = values.iter().position(|&v| v < 1.0).unwrap();
+            assert!(values[closed - 1] > 8.0);
+            let [before, after] = [times[closed - 1], times[closed]];
+            assert!(after - before < 1e-14, "{before} to {after}");
+            assert!(
+                (before - 1e-15..=after + 1e-15).contains(&exact),
+                "{exact}: {before} to {after}"
+            );
+        }
+    }
+}
