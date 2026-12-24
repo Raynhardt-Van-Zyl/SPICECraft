@@ -327,9 +327,7 @@ Q2 p p 0 QN
     .map(|(place, call)| {
         format!("a:{place}: unsupported NPN model parameter 'RB' (instance {call})")
     });
-    let mut warnings = netlist_warnings(deck, "a");
-    // The order of the models of one definition is not fixed here.
-    warnings.sort_by_key(|text| expected.iter().position(|wanted| wanted == text));
+    let warnings = netlist_warnings(deck, "a");
     assert_eq!(warnings, expected, "{warnings:#?}");
 }
 
