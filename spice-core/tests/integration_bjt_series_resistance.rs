@@ -505,12 +505,13 @@ fn each_resistance_adds_its_own_thermal_noise() {
 #[test]
 fn the_step_size_follows_a_charge_that_no_public_node_shows() {
     // Two ideal sources hold every public node. The base step then charges
-    // the fixed 10 pF behind 1 kΩ, with a time constant of 10 ns.
+    // the fixed 10 pF behind 1 kΩ, with a time constant of 10 ns. Steps
+    // that ignore the private base would be wrong by about 1 µA.
     for (kind, s, sign) in [("NPN", "", 1.), ("PNP", "-", -1.)] {
         // Nothing refines the first step of UIC, so give it a small one.
-        for (startup, start, step) in [
-            (TransientStartup::OperatingPoint, 0.1, 5e-9),
-            (TransientStartup::UseInitialConditions, 0., 0.5e-9),
+        for (startup, start, step, limit) in [
+            (TransientStartup::OperatingPoint, 0.1, 5e-9, 1e-8),
+            (TransientStartup::UseInitialConditions, 0., 0.5e-9, 5e-7),
         ] {
             let circuit = parse_netlist(&format!(
                 "Vb b 0 PULSE({s}0.1 {s}0.3 20n 1p 1p 1 2)\nVc c 0 {s}0.1\nQ1 c b 0 QX\n\
@@ -536,7 +537,7 @@ fn the_step_size_follows_a_charge_that_no_public_node_shows() {
                         &format!("{kind} {startup:?} {t:e}"),
                         current,
                         expected,
-                        4e-6,
+                        limit,
                         0.,
                     );
                     Ok(Continue(()))
@@ -661,20 +662,29 @@ fn bias_dependent_base_resistance_stays_refused_in_strict_input() {
 
 #[test]
 fn a_private_base_shares_the_startup_charge_of_both_junctions() {
-    // Uncharged junctions of 30 pF and 10 pF divide the collector step of
-    // 1 V. The private base starts at 0.25 V and settles at 0.3 V over RB.
-    let circuit = parse_netlist(
-        "Vb b 0 .3\nVc c 0 1\nQ1 c b 0 QX\n\
-         .MODEL QX NPN(IS=1e-30 RB=1k CJE=30p MJE=0 CJC=10p MJC=0)\n",
-    )
-    .unwrap();
-    let startup = TransientStartup::UseInitialConditions;
-    let _ = TransientAnalysis::new(100e-9, 0.5e-9)
-        .visit_window(&circuit, 0., Some(0.5e-9), startup, |sample| {
-            let expected = 0.05 / 1000. * (-sample.time / 40e-9).exp();
-            let actual = -sample.branch_currents["vb"];
-            close(&format!("{:e}", sample.time), actual, expected, 1e-8, 0.);
-            Ok(Continue(()))
-        })
+    // Junctions of 30 pF and 10 pF divide the step of the collector to 1 V.
+    // The private base settles at 0.3 V over RB. An .IC voltage between the
+    // terminals gives the charge that each junction has before the step.
+    for (initial, base) in [("", 0.25), (".IC V(b)=.1 V(c)=.6\n", 0.2)] {
+        let circuit = parse_netlist(&format!(
+            "Vb b 0 .3\nVc c 0 1\nQ1 c b 0 QX\n{initial}\
+             .MODEL QX NPN(IS=1e-30 RB=1k CJE=30p MJE=0 CJC=10p MJC=0)\n"
+        ))
         .unwrap();
+        let startup = TransientStartup::UseInitialConditions;
+        let _ = TransientAnalysis::new(100e-9, 0.5e-9)
+            .visit_window(&circuit, 0., Some(0.5e-9), startup, |sample| {
+                let expected = (0.3 - base) / 1000. * (-sample.time / 40e-9).exp();
+                let actual = -sample.branch_currents["vb"];
+                close(
+                    &format!("{base} {:e}", sample.time),
+                    actual,
+                    expected,
+                    1e-8,
+                    0.,
+                );
+                Ok(Continue(()))
+            })
+            .unwrap();
+    }
 }
