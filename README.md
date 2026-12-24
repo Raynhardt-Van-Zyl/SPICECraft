@@ -259,7 +259,8 @@ SPICE
 ```
 
 CSV goes to standard output. The [step counts](ANALYSES.md#transient-step-statistics)
-go to standard error. If `startup_at_minimum=true`, the controller
+go to standard error, with the largest [estimated errors](ANALYSES.md#estimated-errors)
+of a step. If `startup_at_minimum=true`, the controller
 reached its minimum step before it could check the accepted initial
 interval. Repeat with a finer initial step and compare the results.
 The [winding study](workflows/winding_study) checks voltages and signed

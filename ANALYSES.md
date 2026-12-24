@@ -68,6 +68,7 @@ They do not establish compatibility with every SPICE dialect or process model.
   - [Selected AC columns](#selected-ac-columns)
   - [Selected transient columns](#selected-transient-columns)
   - [Transient step statistics](#transient-step-statistics)
+    - [Estimated errors](#estimated-errors)
   - [Result files](#result-files)
 - [Numerical methods](#numerical-methods)
   - [Convergence limits](#convergence-limits)
@@ -1450,9 +1451,10 @@ divided by the length of the voltage vector or by 1 V, whichever is larger.
 [Source corners](#source-corners), [ramps, sines](#steps-for-sine-sources-and-ramps) and
 [switches](#switching-instants) make single steps shorter.
 So do the [startup checks](#integration-methods) after `UIC`. `--tran-min-step` lowers the
-minimum step, and [`--tran-stats`](#transient-step-statistics) prints the number of steps.
+minimum step, and [`--tran-stats`](#transient-step-statistics) prints the number of steps
+and an estimate of their errors.
 
-**Small signals need `TMAX`.** The change is not an estimate of the error, and no message
+**Small signals need `TMAX`.** The change is not an estimate of the error, and no warning
 tells that a step was too long. If all voltages change by less than 0.1 mV per step, the step
 grows to 100 × `TSTEP`, however fast the circuit is. A large supply voltage in the same circuit
 raises this limit: beside 400 V it is 40 mV. Set `TMAX` to a small part of the shortest time
@@ -1467,8 +1469,10 @@ C1 o 0 5n
 ```
 
 The exact value is 0.86466 mV. The deck gives 0.86177 mV. With `.tran 1u 200u 0 .1u` it
-gives 0.86467 mV. [#155](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/155) plans an
-estimate of the error.
+gives 0.86467 mV. [`--tran-stats`](#estimated-errors) shows the difference: 12 of 37 steps
+have an estimated error above the limit in the first run, and none in the second. The
+estimate does not change the steps yet
+([#155](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/155)).
 
 **A jump at time zero needs `TMAX` too.** The first step is one `TSTEP`, also for a large
 signal. This matters after a `PULSE` edge without a duration at time zero, and after `UIC` in
@@ -1891,7 +1895,8 @@ truncate a row. The CLI exits nonzero on a solver or probe error.
 ### Transient step statistics
 
 `spicecraft --tran-stats file.cir` streams the ordinary all-node CSV and
-writes one space-separated line of counters to standard error. Add
+writes two space-separated lines to standard error. The first has the
+counters below, the second the [estimated errors](#estimated-errors). Add
 `--tran-probe` to select columns. Both forms require a single transient
 analysis without reports or a control block. A later failure can leave a
 partial CSV and the work counts up to the failure. Always check the exit
@@ -1914,6 +1919,57 @@ the accepted interval went unchecked. It does not quantify voltage error.
 Check convergence using the [winding study](benchmarks/passive_mutual.md)
 as a guide.
 
+#### Estimated errors
+
+The second line of `--tran-stats` tells how well the steps follow the curves:
+
+```text
+estimate integration_ratio=7.51e0 integration_time=4.61293775254488e-5 integration_at=C1 line_ratio=5.34e0 line_time=2.7424808418750765e-5 line_at=C1 steps_above_limit=12
+```
+
+| Field | Meaning |
+| --- | --- |
+| `integration_ratio` | Largest error of the integration method in one step, divided by its limit |
+| `line_ratio` | Largest error of a straight line between two samples, divided by its limit |
+| `integration_time`, `line_time` | End of that step in seconds |
+| `integration_at`, `line_at` | Name of the element, or `V(node)` |
+| `steps_above_limit` | Accepted steps with at least one ratio above 1 |
+
+The estimate only observes. It changes no step, sample, warning or exit status. A run
+without `--tran-stats` does not calculate it.
+
+SPICECraft estimates the error of each step from the differences between the last samples.
+`h` is the length of the step, `h₁` that of the step before it, and `x` the value.
+
+| Error | Formula | Checked for |
+| --- | --- | --- |
+| Trapezoidal step | `h³/12 · x'''` | capacitor voltages, junction and gate charges, inductor currents |
+| Gear step | `h² (h + h₁)² / (6 (2h + h₁)) · x'''` | the same |
+| Backward Euler step | `h²/2 · x''` | the same |
+| Straight line | `h²/8 · x''` | the same and all node voltages |
+
+The limit is 0.001 (`RELTOL` of the step control) times the recent range of the value, plus
+1 µV or 1 nA. The recent range contains the present value. With each accepted step, the
+distance from its ends to the present value shrinks by 2 %. The limit for a charge is the limit
+for the voltage of its junction times the present capacitance, plus 1 pA times `h`. Without
+the 1 pA, a blocking diode that has `TT` but no `CJO` would report large errors of a charge
+that does not matter.
+
+Read the numbers with care:
+
+- **They are errors of single steps, not of the result.** Errors of many steps can add up, for
+  example to a wrong phase after many cycles. In a circuit with damping they decay.
+- The formulas hold for steps that are short compared with the time constants. For longer
+  steps, a ratio above 1 tells that the step is too long, but not how large the error is.
+- The first steps after a start have a small recent range and thus a strict limit.
+- The history begins again after a source corner, a jump of a source and a change of a switch.
+  An Euler or straight-line error needs two steps, the other errors three steps in a row
+  without an Euler step. Steps in shorter parts are not checked. Neither is a step that ends in
+  a jump or in which a switch changes.
+- Branch currents between the samples are not checked, except those of inductors.
+- In a part of the circuit that hardly connects to ground, such as the winding of a blocking
+  rectifier bridge, the voltages have rounding noise. The estimate reports that as an error too.
+
 For one transient run without reports or controls, use
 `--tran-min-step SECONDS` with or without probes and counters. The
 argument is a positive finite decimal number in seconds, for example
@@ -1935,6 +1991,9 @@ Rust callers can pass a mutable `TransientStepCounts` to
 `export::write_transient_csv_with_counts` or
 `export::write_transient_probe_csv_with_counts`. Each call resets the
 counts and leaves them available after early cancellation or failure.
+The fields `integration_error`, `line_error` and `steps_above_limit` hold
+the [estimated errors](#estimated-errors). `TransientStepError` has the
+methods `ratio`, `time` and `name`.
 
 ### Result files
 
