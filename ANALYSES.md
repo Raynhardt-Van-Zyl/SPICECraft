@@ -1680,7 +1680,8 @@ In a circuit from a netlist, a transistor with one of the four currents is not a
 `RB`, `RC` and `RE` are the base, collector and emitter resistances in ohms.
 They are nonnegative and default to zero. They do not depend on bias or
 temperature, as in ngspice for a card without `RBM`, `IRB` and temperature
-coefficients. Strict input refuses `RBM` and `IRB`.
+coefficients. Strict input refuses `RBM` and `IRB`. Compatibility input ignores
+them and keeps `RB` at every bias.
 
 Each nonzero resistance adds a private node to the equations. All currents and
 charges of the transistor, including the `TF` and `TR` charge, are behind the
@@ -1701,8 +1702,9 @@ towards the 512 unknowns of `.PZ`.
 
 The [tests](spice-core/tests/integration_bjt_series_resistance.rs) solve the
 static equations behind the resistances, check the terminal admittances against
-differences of the junction currents and charges, and compare every analysis
-with a transistor that has three resistors outside. [Comparisons with ngspice](NGSPICE.md#bjt-terminal-resistances)
+differences of the junction currents and charges, and compare DC, `.TF`,
+`.SENS`, `.PZ`, AC, noise, distortion and transient results with a transistor
+that has three resistors outside. [Comparisons with ngspice](NGSPICE.md#bjt-terminal-resistances)
 cover bias, temperature, admittance, noise and switching.
 
 Earlier versions ignored these fields in compatibility input and refused them
