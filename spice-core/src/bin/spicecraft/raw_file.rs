@@ -1,6 +1,6 @@
 //! A result file that is either complete or not there.
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     fmt::Display,
     fs::{self, File},
     io::{self, BufWriter, Write},
@@ -24,31 +24,37 @@ impl<'a> RawFile<'a> {
     /// must not replace one of its `inputs`.
     pub fn create(target: &'a OsStr, inputs: &[&OsStr]) -> io::Result<Self> {
         let refuse = |reason: &dyn Display| Err(describe(target, reason));
-        let destination = match fs::canonicalize(target) {
-            Ok(path) => {
+        let destination = match fs::metadata(target) {
+            Ok(present) => {
+                if !present.is_file() {
+                    return refuse(&"the RAW output must be a regular file");
+                }
+                let path = fs::canonicalize(target).map_err(|error| describe(target, error))?;
                 let is_input = |input: &&OsStr| fs::canonicalize(input).is_ok_and(|p| p == path);
                 if inputs.iter().any(is_input) {
                     return refuse(&"the RAW file cannot replace an input");
-                }
-                let present = fs::metadata(&path).map_err(|error| describe(target, error))?;
-                if !present.is_file() {
-                    return refuse(&"the RAW output must be a regular file");
                 }
                 if present.permissions().readonly() {
                     return refuse(&"the file is read-only");
                 }
                 path
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => PathBuf::from(target),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                follow_links(target).map_err(|error| describe(target, error))?
+            }
             Err(error) => return refuse(&error),
         };
-        let Some(name) = destination.file_name() else {
+        // `file_name` takes `sub/` and `sub/.` for a file with the name `sub`.
+        let spelling = destination.as_os_str().as_encoded_bytes();
+        let name = destination.file_name();
+        if !name.is_some_and(|name| spelling.ends_with(name.as_encoded_bytes())) {
             return refuse(&"the RAW output must be a regular file");
-        };
+        }
         // An interrupted run leaves its partial file. Never reuse that name.
         for number in 0..100 {
-            let mut partial = OsString::from(name);
-            partial.push(format!(".{}-{number}.partial", process::id()));
+            // Without the name of the target, which can have the full length
+            // that the file system allows.
+            let partial = format!("spicecraft-{}-{number}.partial", process::id());
             let partial = destination.with_file_name(partial);
             match File::options().write(true).create_new(true).open(&partial) {
                 Ok(file) => {
@@ -126,6 +132,21 @@ impl Write for RawFile<'_> {
             describe(self.target, error)
         })
     }
+}
+
+/// The missing file that a chain of symbolic links leads to.
+fn follow_links(target: &OsStr) -> io::Result<PathBuf> {
+    let mut path = PathBuf::from(target);
+    // More links than any system follows, in case they change meanwhile.
+    for _ in 0..64 {
+        if !fs::symlink_metadata(&path).is_ok_and(|entry| entry.is_symlink()) {
+            return Ok(path);
+        }
+        let next = fs::read_link(&path)?;
+        path.pop();
+        path.push(next);
+    }
+    Err(io::Error::other("too many symbolic links"))
 }
 
 fn describe(target: &OsStr, reason: impl Display) -> io::Error {

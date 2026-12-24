@@ -545,6 +545,7 @@ fn a_failed_analysis_leaves_the_earlier_file_and_no_other() {
     // A single analysis has the message of its CSV output.
     for deck in [
         "V1 a 0 1\n.dc V9 0 1 1\n",
+        "V1 a 0 1\nV2 a 0 2\nR1 a 0 1\n",
         "R1 a 0 1\nR2 a 0 1\n.pz a 0 a 0 cur pz\n",
     ] {
         let input = folder.write("deck.cir", deck);
@@ -684,6 +685,8 @@ fn a_target_that_is_not_an_ordinary_output_file_stays_as_it_is() {
         (&protected, "the file is read-only"),
         (&folder.0, "the RAW output must be a regular file"),
         (&folder.0.join("missing").join("out.raw"), "os error"),
+        (&folder.0.join("sub/"), "must be a regular file"),
+        (&folder.0.join("sub/."), "must be a regular file"),
     ] {
         let output = raw_cli(&args, target, &input);
         assert_eq!(output.status.code(), Some(1), "{reason}");
@@ -700,6 +703,16 @@ fn a_target_that_is_not_an_ordinary_output_file_stays_as_it_is() {
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
     fs::set_permissions(&protected, permissions).unwrap();
+}
+
+#[test]
+fn a_file_name_can_have_the_full_length() {
+    let folder = Folder::new("long");
+    let input = folder.write("deck.cir", "V1 a 0 1\nR1 a 0 1\n");
+    let name = format!("{}.raw", "n".repeat(251));
+    let output = raw_cli(&[], &folder.0.join(&name), &input);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(folder.names(), ["deck.cir", &name]);
 }
 
 #[cfg(windows)]
@@ -779,6 +792,42 @@ fn a_replaced_file_keeps_its_link_and_its_permissions() {
     let mode = fs::metadata(&target).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o640);
 
-    let output = raw_cli(&[], Path::new("/dev/null"), &input);
-    assert!(error(&output).contains("must be a regular file"));
+    // The standard output is a pipe here, which has no path of its own.
+    for device in ["/dev/null", "/dev/stdout"] {
+        let output = raw_cli(&[], Path::new(device), &input);
+        assert!(error(&output).contains("must be a regular file"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_missing_file_stays_and_the_file_is_created() {
+    use std::os::unix::fs::symlink;
+    let folder = Folder::new("dangling");
+    let input = folder.write("deck.cir", "V1 a 0 1\nR1 a 0 1\n");
+    fs::create_dir(folder.0.join("results")).unwrap();
+    let link = folder.0.join("link.raw");
+    symlink("results/link.raw", &link).unwrap();
+    // The second link is relative to its own folder.
+    symlink("out.raw", folder.0.join("results/link.raw")).unwrap();
+    let output = raw_cli(&[], &link, &input);
+    assert!(output.status.success(), "{output:?}");
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    let results = folder.0.join("results");
+    let second = fs::symlink_metadata(results.join("link.raw")).unwrap();
+    assert!(second.is_symlink());
+    let created = results.join("out.raw");
+    assert!(fs::symlink_metadata(&created).unwrap().is_file());
+    assert_eq!(read_plots(&fs::read_to_string(&created).unwrap()).len(), 1);
+    assert_eq!(fs::read_dir(&results).unwrap().count(), 2);
+    assert_eq!(folder.names(), ["deck.cir", "link.raw", "results"]);
+
+    // A link into a missing folder fails and stays.
+    let lost = folder.0.join("lost.raw");
+    symlink("missing/out.raw", &lost).unwrap();
+    let output = raw_cli(&[], &lost, &input);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(fs::symlink_metadata(&lost).unwrap().is_symlink());
+    let names = ["deck.cir", "link.raw", "lost.raw", "results"];
+    assert_eq!(folder.names(), names);
 }
