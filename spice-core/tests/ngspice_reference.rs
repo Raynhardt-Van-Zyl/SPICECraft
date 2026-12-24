@@ -11,6 +11,8 @@ mod jfet_forward;
 mod meas_current;
 #[path = "ngspice_reference/mos_body.rs"]
 mod mos_body;
+#[path = "ngspice_reference/nonlinear_sources.rs"]
+mod nonlinear_sources;
 #[path = "ngspice_reference/polynomial.rs"]
 mod polynomial;
 #[path = "ngspice_reference/sens_outputs.rs"]

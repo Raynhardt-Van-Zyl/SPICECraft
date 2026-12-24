@@ -1,6 +1,6 @@
 # Comparing SPICECraft with ngspice
 
-The 151 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,440 scalar
+The 155 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,586 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -112,6 +112,10 @@ control commands or output conventions.
 | Scalar behavioral voltage and explicit series equivalent | 1 fV absolute on DC voltage and 0.1 nA on DC current and each AC current component |
 | E source with a 1 µΩ load, including its signed AC branch current | 1e−8 relative per DC, AC and transient component |
 | Affine voltage source with current feedback at 200 Hz | 2 nV on output voltage and 2 pA on sense current, per component |
+| Functions, conditions and comparisons in B sources, 24 expressions at five inputs | Larger of 10 pV and 1e−11 relative |
+| B sources in a feedback loop: junction, square-law transistor, amplifier between rails, divider and `cos(V(c))` at its own output | 50 nV absolute |
+| Gains of nonlinear B sources at 10 Hz, 1 kHz and 100 kHz | 3e−8 relative per component |
+| RC voltage behind a squared sine and behind a comparator, eight samples | 5 µV absolute |
 | RLC conjugate poles, RC ladder poles and finite zero | Larger of 1e−6 rad/s and 1e−7 relative per component |
 | Netlist `.PZ` with grounded voltage or current input and a differential RC network | Larger of 1e−6 rad/s and 1e−7 relative per component |
 | Biased diode RC pole | Larger of 1e−6 rad/s and 100 ppm relative per component |
@@ -461,6 +465,10 @@ even a small output resistance measurable. A 1 µV DC input must produce
 2 µV across the load. At 1 kHz the same input amplitude has a 45° phase
 shift and the source supplies 2 A peak. The transient input changes from
 2 µV to −1 µV between 1 µs and 2 µs.
+
+The function check for B sources avoids `if()` and `limit()`, which the
+default mode of ngspice does not know or sets to zero. The same expressions
+written as `c ? x : y` and `min(max(x,a),b)` are compared instead.
 
 The scalar behavioral voltage check uses a 2 µV offset and a 1 µΩ feed
 resistor. The reference deck represents the SPICECraft model with an ideal
