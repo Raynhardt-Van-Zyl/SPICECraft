@@ -290,18 +290,24 @@ channels without body diodes. It requires a nonzero current drive, distinct
 ground-referenced voltage sources and fixed gate and bulk voltages. It
 leaves source values intact.
 
-If this retry fails, or ordinary Newton iteration misses any other bias, two
+If this retry fails, or ordinary Newton iteration misses any other bias, these
 bounded searches follow in this order:
 
 1. Shunt stepping adds a conductance from every node to ground and lowers it to
    1 pS. It starts at 10 mS, or up to 1 S if that is not enough.
 2. Source stepping raises all independent sources from zero.
+3. The ordinary iteration runs again and can return a trial that rounding keeps moving.
+   The next 100 Newton steps from there move no node voltage by more than 1 mV, and the
+   part of the first step that rounding does not explain stays below 50 µV. These steps use
+   rounded numbers, so the exact solution can be some distance away, in most tests up to
+   3 mV. Where picoamperes or a fraction of a millivolt decide whether a transistor or a
+   switch conducts, other nodes can be volts away.
 
-Each stage starts from the device biases of the last one. A failed stage is
-split, up to 60 stages for each search. Only a solution of the original
+Shunt and source stepping start each stage from the device biases of the last one. A
+failed stage is split, up to 60 stages for each. Only a solution of the original
 equations is accepted, never one of a modified circuit. Switches with
 hysteresis keep their states during a search and settle afterwards. If they
-settle in states without an ordinary solution, both searches run once more
+settle in states without an ordinary solution, the searches run once more
 there. Every DC sweep point, trial and transient start is recovered by itself.
 Its result does not depend on its neighbors, except for the switch states that
 a `.DC` sweep carries along. A singular first matrix, transient Newton trials and
@@ -326,10 +332,10 @@ CMOS follower with eight transistors over its input range and an operational
 amplifier macromodel with a loop gain above 100,000. ngspice
 [gives the same voltages](NGSPICE.md#dc-recovery).
 
-If both searches fail, the original error remains. For
+If all searches fail, the original error remains. For
 `SpicError::ConvergenceFailed` the CLI adds the node that still moved most in the
 last iteration of the failed ordinary solve, the elements connected to it, the
-reach of each search, any refused voltage and switches that leave a solved bias. Rust
+reach of the first two searches, any refused voltage and switches that leave a solved bias. Rust
 callers get this text from
 `spice_core::analysis::dc::convergence_failure(session.circuit())`. The call repeats
 the solve at the nominal DC values, which the text states. After a failed sweep point,
