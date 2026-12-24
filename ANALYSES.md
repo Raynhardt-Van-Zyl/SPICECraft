@@ -2012,6 +2012,8 @@ strict import asks for parentheses:
 - `2*-x+1` gives `2*x-1` in ngspice parameters and `2*(-x)+1` in its B sources and in
   compatibility import. ngspice refuses `2*-x` alone. A minus before a name, brackets or a
   call needs parentheses there, as in `2*(-x)+1`. A number needs none, as in `2*-3+x`.
+- `--x+1` gives `-x-1` in ngspice parameters and `x+1` in compatibility import. Two signs
+  before an operand always need parentheses, as in `-(-x)+1`.
 - `2^3^2` gives 64 in ngspice. Compatibility import reads `2^(3^2)`, or 512.
 - `2*-3^2` gives 18 in ngspice parameters and −18 in its B sources. Compatibility import
   gives the same results. With a name, brackets or a call, as in `2*-x^2`, ngspice
@@ -2019,7 +2021,7 @@ strict import asks for parentheses:
 - `--2^2` gives −4 in ngspice parameters and 4 in compatibility import. `+-2^2` gives 4 in
   ngspice parameters and −4 in compatibility import.
 
-Strict import accepts all these forms except the chain `2^3^2` on a B card.
+On a B card, strict import accepts all these forms except the chain `2^3^2`.
 A negative base with an odd whole exponent keeps its sign: `(-2)^3` is −8, but 8 in ngspice.
 
 - `NetlistDocument::initial_voltages` preserves ordered `.IC` assignments.

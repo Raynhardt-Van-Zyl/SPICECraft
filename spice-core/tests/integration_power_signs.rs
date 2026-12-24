@@ -165,6 +165,13 @@ fn strict_import_asks_for_brackets_around_a_negative_name() {
         ("(1+2*-x+1)*3", "-x", Some(18.), -12.),
         ("2^-x", "-x", None, 0.125),
         ("1+3*+-x", "+-x", None, -8.),
+        ("2*-{x}+1", "-{x}", Some(5.), -5.),
+        // Two signs before an operand.
+        ("--x+1", "--x", Some(-4.), 4.),
+        ("+-x+1", "+-x", Some(2.), -2.),
+        ("min(--x+1,9)", "--x", Some(-4.), 4.),
+        ("2*--1", "--1", Some(-2.), 2.),
+        ("2---1", "--1", Some(3.), 1.),
     ] {
         assert_ne!(ngspice, Some(exact));
         let deck = parameter(&format!("{{{expression}}}"));
@@ -192,6 +199,8 @@ fn strict_import_asks_for_brackets_around_a_negative_name() {
         ("3*(-x)+1", -8.),
         ("2^(-x)+1", 1.125),
         ("3*+x", 9.),
+        ("1--1", 2.),
+        ("-(-x)", 3.),
     ] {
         let deck = parameter(&format!("{{{expression}}}"));
         let actual = value(SimulationSession::from_netlist_strict(&deck, "t"));
@@ -283,4 +292,15 @@ fn titles_may_contain_any_text() {
     ] {
         value(SimulationSession::from_netlist_strict(deck, "t"));
     }
+}
+
+#[test]
+fn a_hostile_nesting_is_refused_without_a_long_search() {
+    let depth = 50_000;
+    let expression = format!("{}1{}", "1*-(".repeat(depth), ")^2".repeat(depth));
+    let deck = format!("* t\nV1 a 0 {{{expression}}}\nR1 a 0 1\n");
+    let start = std::time::Instant::now();
+    assert!(SimulationSession::from_netlist_strict(&deck, "t").is_err());
+    // A search of each level took more than 20 s for this depth.
+    assert!(start.elapsed().as_secs() < 10);
 }

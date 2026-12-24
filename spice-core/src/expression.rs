@@ -699,12 +699,13 @@ pub fn parse_parameter_value(s: &str) -> Option<f64> {
     }
 }
 
-/// Find a part that ngspice 44.2 reads in another way. This is a chain such
-/// as `2^3^2`. With `sign_first` it is also a minus between an operator and the
-/// base of a power, as in `2*-3^2`, or a double sign before it. A minus between
-/// an operator and anything but a number counts too, as in `2*-x`. Depending on
-/// what follows, ngspice refuses it, negates too much or gives the same value.
-pub(crate) fn unclear_order(text: &str, sign_first: bool) -> Option<&str> {
+/// Find a part that ngspice 44.2 reads in another way, and whether a power or
+/// a sign is unclear. This is a chain such as `2^3^2`. With `sign_first` it is
+/// also a minus between an operator and the base of a power, as in `2*-3^2`.
+/// A minus between an operator and anything but a number counts too, as in
+/// `2*-x`, and so does a second sign, as in `--x`. Depending on what follows,
+/// ngspice refuses these, negates too much or gives the same value.
+pub(crate) fn unclear_order(text: &str, sign_first: bool) -> Option<(&'static str, &str)> {
     let mut levels = vec![Level::default()];
     let mut index = 0;
     while let Some(c) = text[index..].chars().next() {
@@ -723,7 +724,7 @@ pub(crate) fn unclear_order(text: &str, sign_first: bool) -> Option<&str> {
                     _ => None,
                 };
                 if let Some(first) = first {
-                    return Some(&text[first..exponent_end(text, end)]);
+                    return Some(("power", &text[first..exponent_end(text, end)]));
                 }
                 *level = Level::after(Before::Power(start));
             }
@@ -738,12 +739,13 @@ pub(crate) fn unclear_order(text: &str, sign_first: bool) -> Option<&str> {
                 let is_name = operand.starts_with(|c: char| {
                     matches!(c, '(' | '{') || in_word(c) && !c.is_ascii_digit() && c != '.'
                 });
-                if sign_first && level.minus && is_name && !matches!(level.before, Before::Nothing)
-                {
+                let is_unclear =
+                    level.signs > 1 || is_name && !matches!(level.before, Before::Nothing);
+                if sign_first && level.minus && is_unclear {
                     let stop = exponent_end(text, end);
                     // The power decides below.
                     if !text[stop..].trim_start().starts_with('^') {
-                        return Some(&text[level.sign_start..stop]);
+                        return Some(("sign", &text[level.sign_start..stop]));
                     }
                 }
             }
@@ -752,6 +754,10 @@ pub(crate) fn unclear_order(text: &str, sign_first: bool) -> Option<&str> {
                 // A name just before the bracket belongs to the call.
                 level.group = level.operand.unwrap_or(index);
                 levels.push(Level::default());
+                if levels.len() > MAX_EXPRESSION_DEPTH + 1 {
+                    // The parser refuses it. Do not search every level again.
+                    return None;
+                }
             }
             ')' | '}' => {
                 levels.pop();

@@ -20,9 +20,20 @@ fn strict_import_asks_for_the_points_in_order_of_time() {
             "1u",
             "2u",
         ),
-        // The value of `d` belongs to the caller, both other times are known.
+        // The value of `d` belongs to the caller. Two calls give one warning.
         (
-            "X1 a c d=1u\n.subckt c p d=0\nV1 p 0 PWL(2u 0 {d} 1 1u 1)\n.ends",
+            "X1 a c d=1u\nX2 a c d=.5u\n.subckt c p d=3u\nV1 p 0 PWL(2u 0 {d} 1)\n.ends",
+            "{d}",
+            "2u",
+        ),
+        (
+            "X1 a c d=1u\n.subckt c p d=0 e=2u\nI1 p 0 PWL(0 0 {e} 1 {d} 5 4u 5)\n.ends",
+            "{d}",
+            "{e}",
+        ),
+        // Only the definition declares `d`, so the card waits for the instance.
+        (
+            "X1 a c\n.subckt c p\n.param d=9u\nV1 p 0 PWL(2u 0 1u 1 {d} 1)\n.ends",
             "1u",
             "2u",
         ),
@@ -50,6 +61,8 @@ fn strict_import_asks_for_the_points_in_order_of_time() {
         "V1 a 0 PWL(0 3 1u 2 2u 1)",
         // The global `t` hides behind the parameter of the definition.
         "X1 a c\n.subckt c p t=3u\nV1 p 0 PWL(2u 0 {t} 1)\n.ends",
+        // The call corrects the default.
+        "X1 a c d=3u\n.subckt c p d=0\nV1 p 0 PWL(2u 0 {d} 1)\n.ends",
     ] {
         SimulationSession::from_netlist_strict(&deck(card), "t").expect(card);
     }
