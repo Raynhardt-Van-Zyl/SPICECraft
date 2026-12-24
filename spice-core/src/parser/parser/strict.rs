@@ -18,7 +18,6 @@ use crate::{
 use include::SourceMap;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::rc::Rc;
 
 // A scope borrows its name from the opening .SUBCKT card. None is global.
 type ModelKinds<'a> = HashMap<Option<&'a str>, HashMap<String, String>>;
@@ -73,6 +72,14 @@ impl Card<'_> {
             self.location.line_at(offset),
             format_args!("{scope}{message}"),
         )
+    }
+
+    /// Whether this is the .MODEL card behind a model of an instance.
+    fn is_model(&self, instance: &InstanceScope<'_>, name: &str) -> bool {
+        let own = NetlistParser::split_card_before_comment(self.text);
+        self.scope
+            .is_some_and(|scope| scope.eq_ignore_ascii_case(&instance.definition.name))
+            && own.get(1).is_some_and(|own| own.eq_ignore_ascii_case(name))
     }
 
     /// Look for a name outside its possible use as a parameter too. That
@@ -141,6 +148,17 @@ impl Problems {
 
     fn check(&mut self, result: Result<()>) -> Result<()> {
         result.or_else(|error| self.add(error))
+    }
+
+    fn has(&self, message: &str) -> bool {
+        self.found.iter().any(|error| error.to_string() == message)
+    }
+}
+
+fn in_instance(error: SpicError, path: &str) -> SpicError {
+    match error {
+        SpicError::Parse(message) => SpicError::Parse(format!("{message} (instance {path})")),
+        other => other,
     }
 }
 
@@ -309,9 +327,10 @@ fn review(
                 problems.add(card.error(message))?;
             }
             ".SUBCKT" => {
-                let sub = parts
-                    .next()
-                    .ok_or_else(|| card.error("missing .SUBCKT name"))?;
+                let Some(sub) = parts.next() else {
+                    problems.add(card.error("missing .SUBCKT name"))?;
+                    continue;
+                };
                 let fields: Vec<&str> = parts.collect();
                 let count = NetlistParser::port_count(&fields);
                 if let Err(node) = node_fields::split_ports(&fields[..count]) {
@@ -424,15 +443,15 @@ fn review(
         let is_grouped = is_first && card.has_unclear_nodes();
         let may_be_a_title = is_title_line && card.may_be_a_title(&devices);
         let is_title = *index < start;
-        // `Low pass filter` needs no warning, but `D1 clamp test` may be a card.
-        let is_plain = problems.collect
-            && is_title
-            && !card
-                .text
-                .trim()
-                .split(' ')
+        // `Low pass filter` and `555 timer` need no warning on the first line,
+        // but `D1 clamp test` may be a card.
+        let name = card.text.trim_start();
+        let is_word = name.starts_with(|c: char| c.is_ascii_digit())
+            || !name
+                .split_whitespace()
                 .next()
                 .is_some_and(|name| name.contains(|c: char| c.is_ascii_digit()));
+        let is_plain = problems.collect && is_title && is_title_line && is_word;
         if !is_grouped && !is_plain && (is_title || may_be_a_title) {
             problems.add(card.ambiguous_first_line(is_title, problems.collect))?;
         }
@@ -452,22 +471,24 @@ fn review(
             &mut own,
         );
         for mut error in own.found.into_iter().chain(checked.err()) {
-            if let (Some(scope), SpicError::Parse(message)) = (card.scope, &mut error) {
+            if let Some(scope) = card.scope {
                 let path = paths
                     .entry(scope)
                     .or_insert_with(|| instance_path(scope, &devices));
                 if let Some(path) = path {
                     let device = card.text.split_whitespace().next().unwrap_or_default();
-                    message.push_str(&format!(" (instance {path}.{device})"));
+                    error = in_instance(error, &format!("{path}.{device}"));
                 }
             }
             problems.add(error)?;
         }
     }
     let prepared = parser.prepare_catalog(catalog)?;
-    problems.check(review_ground_pins(prepared.document(), &devices))?;
+    let pins = review_ground_pins(prepared.document(), &devices, problems);
+    problems.check(pins)?;
     if !declared.is_empty() {
-        problems.check(review_instance_models(prepared.document()))?;
+        let bound = review_instance_models(prepared.document(), &models, problems);
+        problems.check(bound)?;
     }
     Ok(prepared)
 }
@@ -482,37 +503,38 @@ impl Declared {
 }
 
 /// A call can give a local model values that its defaults do not have.
-fn review_instance_models(document: &NetlistDocument) -> Result<()> {
+fn review_instance_models(
+    document: &NetlistDocument,
+    cards: &[Card<'_>],
+    problems: &mut Problems,
+) -> Result<()> {
     let library = SubcircuitLibrary::from_specs(&document.subcircuits)?;
     let mut parameters = Scope::new(document.parameters.scalars.clone());
     let mut names = ScopeNames::default();
+    let mut reported = HashSet::new();
     for component in &document.components {
         if component.kind != ComponentKind::SubcircuitInstance {
             continue;
         }
-        // Keep the last models alive. A freed list can give its address to the
-        // models of the next call, which would then look reviewed.
-        let mut reviewed: Option<Rc<_>> = None;
-        library.expand_instance(component, &mut parameters, &mut names, |scope, _, _| {
-            let Some(models) = scope.models.clone() else {
-                return Ok(());
-            };
-            if reviewed
-                .as_ref()
-                .is_some_and(|last| Rc::ptr_eq(last, &models))
-            {
-                return Ok(());
-            }
-            reviewed = Some(Rc::clone(&models));
-            for model in models.iter() {
-                let problems = model_fields::problems(&model.kind, &model.parameters, true);
-                if let Some((_, reason)) = problems.first() {
-                    return Err(SpicError::Parse(format!(
-                        "model '{}': {reason}",
-                        scope.element_name(&model.name)
-                    )));
+        let review = |scope: &InstanceScope| {
+            for model in scope.models.iter().flat_map(|models| models.iter()) {
+                let card = cards.iter().find(|card| card.is_model(scope, &model.name));
+                for (key, reason) in model_fields::problems(&model.kind, &model.parameters, true) {
+                    let error = match card {
+                        Some(card) => card.model_error(&model.name, &key, &reason),
+                        None => SpicError::Parse(format!(".MODEL '{}': {reason}", model.name)),
+                    };
+                    // Name each field once, also if the definition did.
+                    let message = error.to_string();
+                    if reported.insert(message.clone()) && !problems.has(&message) {
+                        let path = scope.element_name("");
+                        problems.add(in_instance(error, path.trim_end_matches('.')))?;
+                    }
                 }
             }
+            Ok(())
+        };
+        library.walk_instance(component, &mut parameters, &mut names, review, |_, _, _| {
             Ok(())
         })?;
     }
@@ -521,7 +543,11 @@ fn review_instance_models(document: &NetlistDocument) -> Result<()> {
 
 /// A pin called GND means node 0 in ngspice. Accept it only if both readings
 /// agree, so every call has to tie it to ground.
-fn review_ground_pins(document: &NetlistDocument, devices: &[(usize, Card<'_>)]) -> Result<()> {
+fn review_ground_pins(
+    document: &NetlistDocument,
+    devices: &[(usize, Card<'_>)],
+    problems: &mut Problems,
+) -> Result<()> {
     let is_pin = |node: &String| node.eq_ignore_ascii_case("GND");
     let has_pin = |definition: &SubcircuitSpec| definition.external_nodes.iter().any(is_pin);
     if !document.subcircuits.iter().any(has_pin) {
@@ -544,7 +570,7 @@ fn review_ground_pins(document: &NetlistDocument, devices: &[(usize, Card<'_>)])
                 "subcircuit instance '{path}' connects its pin 'GND' to '{net}', use node 0 or \
                  rename the pin"
             );
-            Err(match instance_card(path, devices) {
+            problems.add(match instance_card(path, devices) {
                 Some(card) => card.error(message),
                 None => SpicError::Parse(message),
             })
@@ -715,10 +741,10 @@ impl Card<'_> {
         let text = self.text.trim();
         self.error(match (guessed, is_title) {
             (false, _) => format!("ambiguous first card '{text}', use .TITLE for a title"),
-            (true, true) => format!("the first line '{text}' is read as the title"),
-            (true, false) => format!(
-                "the first line '{text}' is read as a card, start a title with .TITLE or '*'"
-            ),
+            (true, true) => format!("'{text}' is read as the title, not as a card"),
+            (true, false) => {
+                format!("'{text}' is read as a card, start a title with .TITLE or '*'")
+            }
         })
     }
 
