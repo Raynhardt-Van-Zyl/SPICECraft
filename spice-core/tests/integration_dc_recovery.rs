@@ -282,16 +282,16 @@ fn a_node_that_rounding_moves_does_not_stop_the_start() {
             check(resistance, &circuit, nodes);
         }
     }
-    // The search keeps the switch as it is before the start: open above 4 V
-    // only after it was closed, and closed from 6 V.
-    let switched = blocking_stack(
-        "0.01",
-        "RZ cc z 1k\nS1 z 0 cc 0 SM\n.model SM SW(VT=5 VH=1 RON=1 ROFF=1g)\n",
-    );
-    let circuit = parse_netlist(&switched).unwrap();
-    let nodes = DCAnalysis::new().run(&circuit).unwrap();
-    check("switch", &circuit, &nodes);
-    assert!((voltage(&circuit, &nodes, "z") - 9. / 1001.).abs() < 1e-6);
+    // Each search must keep the switch closed, as it starts.
+    let switch = "RZ cc z 1k\nS1 z 0 cc 0 SM\n.model SM SW(VT=5 VH=1 RON=1 ROFF=1g)\n";
+    let circuit = parse_netlist(&blocking_stack("0.01", switch)).unwrap();
+    let trace = TransientAnalysis::new(2e-9, 1e-9)
+        .run_window_with_startup(&circuit, 0., None, TransientStartup::OperatingPoint)
+        .unwrap();
+    for nodes in &trace.voltages {
+        check("switch", &circuit, nodes);
+        assert!((voltage(&circuit, nodes, "z") - 9. / 1001.).abs() < 1e-6);
+    }
 }
 
 #[test]
@@ -361,4 +361,33 @@ fn a_failure_does_not_blame_switches_that_would_settle() {
     let reason = "moved from a solved bias to states in which the ordinary solve failed";
     assert!(report.contains(reason), "{report}");
     assert!(!report.contains("do not settle"), "{report}");
+}
+
+/// Just above its threshold a MOSFET carries less than rounding hides, and
+/// each Newton step only halves the overdrive. So one small step there does not
+/// show that the bias is near.
+#[test]
+fn a_small_step_at_a_mosfet_threshold_is_no_bias() {
+    const MODELS: &str = ".model MN NMOS(VTO=2 KP=20m)\n.model MP PMOS(VTO=-2 KP=20m)\n\
+                          .model QN NPN(IS=1f BF=100)\n";
+    // The exact voltages of `x`. A trial 2 V above or below them must not count.
+    for (exact, cards) in [
+        (0., "Vcc cc 0 5\nVb b 0 3.3\nM0 x 0 0 0 MN\nR0 x y .01\nM1 z 0 y y MN\nR1 z w .01\nQ2 w b cc QN\n"),
+        (22., "Vcc cc 0 24\nVb b 0 12\nM0 x cc cc cc MN\nR0 x y .01\nM1 y b z z MP\nR1 z w 1m\nM2 v cc w w MP\nRL v 0 1k\n"),
+        (23.7394, "Vcc cc 0 24\nQ0 x cc cc QN\nR0 x y 1m\nM1 y cc 0 0 MP\n"),
+        (0., "Vcc cc 0 12\nM0 x cc 0 0 MP\nM1 x cc z z MP\nR1 z w .01\nQ2 w cc cc QN\n"),
+    ] {
+        let circuit = parse_netlist(&format!("{cards}{MODELS}")).unwrap();
+        let trace = TransientAnalysis::new(1e-9, 1e-9).run_window_with_startup(
+            &circuit,
+            0.,
+            None,
+            TransientStartup::OperatingPoint,
+        );
+        let bias = DCAnalysis::new().run(&circuit).ok();
+        for nodes in bias.iter().chain(trace.iter().flat_map(|trace| &trace.voltages)) {
+            let x = voltage(&circuit, nodes, "x");
+            assert!((x - exact).abs() < 1e-3, "{x}\n{cards}");
+        }
+    }
 }

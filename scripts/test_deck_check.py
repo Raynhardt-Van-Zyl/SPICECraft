@@ -372,10 +372,25 @@ class Outcome(unittest.TestCase):
         for outcome, wrong in [((0, "a\n1\n", ""), False), ((1, "", "an error"), False),
                                ((0, "", "a warning"), True), ((1, "", " "), True),
                                ((0, "a,b\n", ""), True), ((0, "a\nNaN\n", ""), True),
+                               ((0, "a\n-inf\n", ""), True), ((1, "a\ninf\n", "an error"), False),
                                ((101, "", "a panic"), True), ((None, "", "no result"), True)]:
             with mock.patch.object(deck_check, "run", return_value=outcome), \
                     concurrent.futures.ThreadPoolExecutor(1) as pool:
                 self.assertEqual(bool(deck_check.check_damaged("", pool)), wrong, outcome)
+
+    def test_a_cut_table_is_no_reference(self):
+        whole = {"op.dat": "0 1 2\n", "ac.dat": "100 1 0 2 0\n1000 1 0 2 0\n"}
+        for changes, usable in [({}, True), ({"op.dat": ""}, False), ({"ac.dat": ""}, False),
+                                ({"op.dat": "0 1\n"}, False), ({"ac.dat": "100 1 0 2\n"}, False),
+                                ({"ac.dat": "100 1 0 2 9.1e-"}, False), ({"op.dat": "\n"}, False)]:
+            def write(_, circuit, commands, folder, limit, files={**whole, **changes}):
+                self.assertEqual(limit, deck_check.RANDOM_LIMIT)
+                for name, text in files.items():
+                    Path(folder, name).write_text(text, encoding="utf-8")
+
+            with mock.patch.object(deck_check, "ngspice", side_effect=write):
+                tables = deck_check.random_tables("", "", ["in", "a"])
+            self.assertEqual(tables is not None, usable, changes)
 
 
 if __name__ == "__main__":
