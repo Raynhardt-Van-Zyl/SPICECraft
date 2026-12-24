@@ -3,7 +3,10 @@
 use spice_core::{
     engine::{AnalysisRequest, SimulationSession},
     netlist::{assemble_document_with_source_fallback, NetlistDocument},
-    parser::{parse_netlist, parse_netlist_document, parse_prepared_netlist, IncludeSources},
+    parser::{
+        parse_netlist, parse_netlist_document, parse_prepared_netlist,
+        parse_prepared_netlist_strict, IncludeSources,
+    },
 };
 
 const FILE: &str = "one.cir";
@@ -62,10 +65,28 @@ fn strict_import_refuses_a_second_analysis_only_with_a_step() {
                 );
             }
         }
+        // A third card does not change the pair that the message names.
+        let deck = format!("{RC}{card}\n.tran 1n 1u\n.op\n.step temp 0 20 10\n");
+        assert!(refusal(&deck).contains(&format!("{FILE}:6: ")));
+        assert!(refusal(&deck).contains(&format!("'.tran' follows '{name}' on line 5")));
+
         // The first analysis is the inferred one after compatibility import.
         let mut session = SimulationSession::from_netlist(&format!("{RC}.op\n{card}\n")).unwrap();
         assert_eq!(session.run(AnalysisRequest::Infer).unwrap().kind(), "dc");
     }
+}
+
+#[test]
+fn a_bare_document_has_no_strict_mark() {
+    // The refusal belongs to the prepared netlist. Its document is plain data
+    // for either mode, and run_all still runs every card.
+    let prepared = parse_prepared_netlist_strict(&format!("{RC}.op\n.tran 1n 1u\n"), FILE);
+    let prepared = prepared.unwrap();
+    let mut session = SimulationSession::from_document(prepared.document()).unwrap();
+    assert_eq!(session.run(AnalysisRequest::Infer).unwrap().kind(), "dc");
+    assert_eq!(session.run_all().unwrap().len(), 2);
+    let mut session = SimulationSession::from_prepared(prepared).unwrap();
+    assert!(session.run(AnalysisRequest::Infer).is_err());
 }
 
 #[test]

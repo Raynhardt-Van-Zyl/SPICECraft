@@ -70,7 +70,8 @@ impl PreparedNetlist {
         Ok(())
     }
 
-    /// Returns the nominal typed document.
+    /// Returns the nominal typed document. It does not record strict import, so
+    /// build a session of a strict deck with `SimulationSession::from_prepared`.
     pub fn document(&self) -> &NetlistDocument {
         &self.document
     }

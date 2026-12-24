@@ -205,6 +205,8 @@ A deck with one analysis has no title and keeps its plain CSV.
 - A `.MEAS` card belongs to every analysis of its type, a `.FOUR` card to every
   `.TRAN`. These analyses then give a [report](#netlist-reports) instead of a
   waveform. A report without a matching analysis fails before anything runs.
+- `.PRINT DISTO` selects the output of every `.DISTO`.
+- The default mode also runs analysis cards after `.END`. Strict mode ignores them.
 - A deck with `.STEP` can have no analysis other than `.OP`.
 - `--ac-probe` applies to every `.AC`. `--tran-probe`, `--tran-stats` and
   `--tran-min-step` apply to every `.TRAN`. The other analyses keep their full
@@ -213,11 +215,15 @@ A deck with one analysis has no title and keeps its plain CSV.
 - Monte Carlo options need a deck with one `.OP` or no analysis.
 
 If an analysis fails, the command names it on standard error, as in
-`spicecraft: analysis 2 of 3 (.DC): Analysis error: DC target 'V9' not found`, and runs
-the later ones. The last line then counts the failures and the exit status is 1. The failed analysis has
-no title and no table, except that a streamed table keeps the rows before a late
-error. The numbers in the titles are those of the deck, so a gap shows. If the
-output cannot be written, no later analysis runs.
+`spicecraft: analysis 2 of 3 (.DC): Analysis error: DC target 'V9' not found`,
+and runs the later ones. The last line then counts the failures and the exit
+status is 1. The failed analysis has no title and no table, except that a
+streamed table keeps the rows before a late error. The numbers in the titles are
+those of the deck, so a gap shows.
+
+If the output cannot be written, no later analysis runs. A full disk is an error
+with exit status 1. A reader that closes a pipe early, such as `head`, is not an
+error by itself, but the exit status stays 1 if an analysis failed before.
 
 In Rust, `run_all` returns one result for each analysis, and a failure stays with
 its analysis:
@@ -242,7 +248,8 @@ fn main() -> spice_core::Result<()> {
 dropped before the next run. During the call the session holds only the cards of that
 analysis, and the probe writers accept it. `deck_analyses` lists them without a run.
 `AnalysisRequest::Infer` still means one analysis. It takes the first one of a deck from
-the default import, and fails for a strict deck that has several.
+the default import, and fails for a strict deck that has several. A session made from
+`prepared.document()` does not know that the deck was strict. Use `from_prepared`.
 
 ## DC operating point and sweeps
 
@@ -1794,8 +1801,8 @@ include a pure sine and a three-tone signal with 50% THD.
 The [diode example](spice-core/examples/diode_distortion.cir) runs a sweep with
 `.DISTO DEC 2 100 100k` and selects the output with `.PRINT DISTO V(junction)`.
 Omitting the probe selects `out`, then `output`, then the first non-ground node.
-The CSV identifies the selected node. One voltage probe can be paired with one
-sweep. The fundamental amplitude at the probe must be nonzero.
+The CSV identifies the selected node. A deck can have one voltage probe, which
+applies to each of its sweeps. The fundamental amplitude at the probe must be nonzero.
 
 - Specify `DISTOF1 magnitude [phase]` on independent voltage or current sources.
   Magnitudes are peak values, phases are degrees and default to zero. At least
