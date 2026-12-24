@@ -1,0 +1,14 @@
+* E: a MOS inverter with a load capacitor
+Vdd vdd 0 5
+Vg g 0 PULSE(0 5 0 10n 10n 490n 1u)
+RD vdd d 1k
+M1 d g 0 0 NM W=100u L=1u
+C1 d 0 100p
+.model NM NMOS(LEVEL=1 VTO=1 KP=100u)
+.tran 10n 10u
+.end
+* PROBE V(d)
+* CHECK steps 4000
+* CHECK error 20e-3
+* STOPS error 20e-3 after 4e-7 #155
+* FINE .tran 10n 10u 0 0.1n

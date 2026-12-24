@@ -1,0 +1,16 @@
+* J: a MOS inverter behind an RC filter
+Vdd vdd 0 5
+RD vdd d 1k
+M1 d g 0 0 NM W=100u L=1u
+.model NM NMOS(LEVEL=1 VTO=1 KP=100u)
+Va a 0 5
+RG a g 200k
+CG g 0 1n IC=0
+.tran 1u 1m uic
+.end
+* PROBE V(d)
+* CHECK steps 1500
+* CHECK error 15e-3
+* CHECK crossing 0.1e-6 of 83.53e-6
+* STOPS error 15e-3 after 9e-5 #155
+* FINE .tran 1u 1m 0 0.05u uic

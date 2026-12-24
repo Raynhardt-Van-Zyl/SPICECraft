@@ -1,0 +1,15 @@
+* B: a 1 mV tank with an idle diode
+L1 a 0 1m
+C1 a 0 1u IC=1m
+R1 a 0 1meg
+D1 a 0 D
+.model D D
+.tran 10u 5m uic
+.end
+* PROBE V(a)
+* CHECK steps 2000
+* CHECK error 0.3e-3
+* CHECK period 0.4e-6 of 198.69e-6
+* KNOWN error 1.9e-3 1.98e-3 #155
+* KNOWN period 17e-6 17.8e-6 #155
+* FINE .tran 10u 5m 0 0.2u uic

@@ -1,0 +1,14 @@
+* I: a MOS inverter without storage
+Vdd vdd 0 5
+Vg g 0 PWL(0 0 1m 5)
+RD vdd d 1k
+M1 d g 0 0 NM W=100u L=1u
+.model NM NMOS(LEVEL=1 VTO=1 KP=100u)
+.tran 1u 1m
+.end
+* PROBE V(d)
+* CHECK steps 1500
+* CHECK error 5e-3
+* CHECK crossing 0.1e-6 of 341.42e-6
+* STOPS error 5e-3 after 3e-4 #155
+* FINE .tran 1u 1m 0 0.1u
