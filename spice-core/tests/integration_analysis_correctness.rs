@@ -74,15 +74,49 @@ fn worst_case_trials_use_passive_values_and_restore_the_divider() {
         .run(&mut circuit, "out")
         .unwrap();
 
-    // One element varies at a time. Raising RUP or lowering RDOWN lowers the
-    // output, while the input voltage trials give the global sample extrema.
+    // Raising RUP or lowering RDOWN lowers the output. The values belong to
+    // the returned sets: 8 V * 0.8 / 2 and 12 V * 1.2 / 2.
     assert_eq!(result.best_case["RUP"], 1200.0);
     assert_eq!(result.best_case["RDOWN"], 800.0);
     assert_eq!(result.worst_case["RUP"], 800.0);
     assert_eq!(result.worst_case["RDOWN"], 1200.0);
-    near(result.best_value, 4.0, 1e-8);
-    near(result.worst_value, 6.0, 1e-8);
+    near(result.best_value, 3.2, 1e-8);
+    near(result.worst_value, 7.2, 1e-8);
     assert_eq!(element_values(&circuit), [10.0, 1_000.0, 1_000.0]);
+}
+
+#[test]
+fn a_random_seed_repeats_its_trials() {
+    let mut circuit = parse_netlist(DIVIDER).unwrap();
+    let study = MonteCarloAnalysis::new().with_runs(50).with_tolerance(0.2);
+    let first = study
+        .run_with_random_seed(&mut circuit, "out", Some(5.))
+        .unwrap();
+    let again = study
+        .run_seeded(&mut circuit, "out", Some(5.), first.seed)
+        .unwrap();
+    assert_eq!(first, again);
+    let other = study
+        .run_with_random_seed(&mut circuit, "out", Some(5.))
+        .unwrap();
+    assert_ne!(first.seed, other.seed);
+    assert_ne!(first.voltages, other.voltages);
+    assert_eq!(element_values(&circuit), [10.0, 1_000.0, 1_000.0]);
+
+    // Linked draws of both resistors would leave the ratio at one half.
+    let deck = ".TITLE Divider\nV1 in 0 10\nR1 in out 1k\nR2 out 0 1k\n";
+    let mut circuit = parse_netlist(deck).unwrap();
+    let result = MonteCarloAnalysis::new()
+        .with_runs(4000)
+        .with_tolerance(0.1);
+    let another = result.run(&mut circuit, "out", None).unwrap();
+    let result = result.run(&mut circuit, "out", None).unwrap();
+    assert_ne!(another.mean, result.mean);
+    // Each uniform value has a relative deviation of 0.1 / sqrt(3). The source
+    // counts fully and each resistor by one half: sqrt(1 + 1/4 + 1/4) * 5 V.
+    let expected = 5. * 0.1 / 3_f64.sqrt() * 1.5_f64.sqrt();
+    near(result.std_dev, expected, 0.03);
+    near(result.mean, 5., 0.04);
 }
 
 #[test]
@@ -430,4 +464,12 @@ fn a_failed_later_worst_case_trial_restores_the_circuit() {
     assert!(matches!(error, SpicError::Solver(_)));
     assert_eq!(observed_values(&circuit), [8.0, 12.0]);
     assert_eq!(element_values(&circuit), [10.0]);
+
+    // Each single trial is finite, but both raised values together are not.
+    let deck = ".TITLE Overflow\nI1 0 out 1.5e305\nR1 out 0 1k\n";
+    let mut circuit = parse_netlist(deck).unwrap();
+    let before = element_values(&circuit);
+    let study = WorstCaseAnalysis::new().with_tolerance(0.15);
+    assert!(study.run(&mut circuit, "out").is_err());
+    assert_eq!(element_values(&circuit), before);
 }
