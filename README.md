@@ -69,7 +69,7 @@ The first letter of a card selects the device.
 | `E`, `F`, `G`, `H` | Controlled source | Gain or linear `POLY(n)`. No `VALUE` or `TABLE` |
 | `B` | Behavioral source | `V=` or `I=`, linear in the circuit voltages and currents |
 | `D` | Diode | `D` with [charge](ANALYSES.md#diode-charge-and-reverse-recovery) and [breakdown](ANALYSES.md#reverse-diode-breakdown) |
-| `Q` | Bipolar transistor | `NPN` and `PNP`. No terminal resistances |
+| `Q` | Bipolar transistor | `NPN` and `PNP` with [knee currents](ANALYSES.md#bipolar-knee-currents-and-base-leakage) and constant [terminal resistances](ANALYSES.md#bipolar-terminal-resistances). No bias dependence of `RB` or `TF` |
 | `J` | [JFET](ANALYSES.md#junction-field-effect-transistors) | `NJF` and `PJF`, level 1 only. No terminal resistances |
 | `M` | MOSFET with four terminals | `NMOS` and `PMOS`, level 1 only. No terminal resistances or [depletion devices](ANALYSES.md#mosfet-threshold) |
 | `S`, `W` | Switch controlled by a voltage or a current | `SW` and `CSW` with a [hold band](ANALYSES.md#switch-hysteresis) |

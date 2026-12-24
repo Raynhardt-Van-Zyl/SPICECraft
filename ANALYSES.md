@@ -1142,7 +1142,7 @@ and returns volts RMS. Ideal independent sources generate no noise.
 Thermal noise uses the selected ambient temperature in kelvin. With no ambient
 setting it defaults to 300 K. The white-noise model includes resistor thermal
 noise, diode shot and series resistance noise, independent BJT base and
-collector shot noise, and the long-channel MOSFET saturation approximation
+collector shot noise, thermal noise of the BJT terminal resistances, and the long-channel MOSFET saturation approximation
 with γ = 2/3. Each enabled MOSFET body junction also contributes shot noise
 of `2q × |I|` in A²/Hz. It omits flicker noise and correlations.
 [JFET channel noise](spice-core/tests/integration_jfet_noise.rs) uses
@@ -1658,8 +1658,8 @@ under reverse bias.
 - [Comparisons with ngspice](NGSPICE.md#bjt-knee-currents-and-base-leakage)
   include Gummel and output curves of a 2N3904 card.
 - `.DISTO` returns an error for a transistor with any of the four currents.
-- Terminal resistances `RB`, `RC` and `RE` and the bias dependence of `TF`
-  through `XTF`, `VTF` and `ITF` are not modeled. Strict input refuses them.
+- The bias dependence of `TF` through `XTF`, `VTF` and `ITF` is not modeled.
+  Strict input refuses these fields.
 
 Earlier versions ignored these fields in compatibility input and refused
 them in strict input. A compatibility deck that sets one of the four
@@ -1674,6 +1674,41 @@ compatibility deck may have run before.
 
 In a circuit from a netlist, a transistor with one of the four currents is not a
 `BJT` element, so `downcast_ref::<BJT>()` returns `None` for it.
+
+### Bipolar terminal resistances
+
+`RB`, `RC` and `RE` are the base, collector and emitter resistances in ohms.
+They are nonnegative and default to zero. They do not depend on bias or
+temperature, as in ngspice for a card without `RBM`, `IRB` and temperature
+coefficients. Strict input refuses `RBM` and `IRB`.
+
+Each nonzero resistance adds a private node to the equations. All currents and
+charges of the transistor, including the `TF` and `TR` charge, are behind the
+resistances. The private nodes have no name. They do not appear in results,
+node counts or CSV files, and have no 1 pS shunt to ground. They do count
+towards the 512 unknowns of `.PZ`.
+
+- All analyses that support the transistor support its resistances, with the
+  same limits. `.DISTO` still refuses knee currents and leakage. `.SENS` lists
+  sources and resistors, but no transistor parameters.
+- Each resistance has [thermal noise](spice-core/tests/integration_bjt_series_resistance.rs)
+  of `4kT/R` in A²/Hz between its terminals.
+- The transient step size also follows the voltages at the private nodes.
+- With `UIC`, an `.IC` voltage between two terminals sets the junction behind
+  the resistances.
+- A value below 1 µΩ counts as zero. Rounding of the node voltages would
+  otherwise hide the currents.
+
+The [tests](spice-core/tests/integration_bjt_series_resistance.rs) solve the
+static equations behind the resistances, check the terminal admittances against
+differences of the junction currents and charges, and compare every analysis
+with a transistor that has three resistors outside. [Comparisons with ngspice](NGSPICE.md#bjt-terminal-resistances)
+cover bias, temperature, admittance, noise and switching.
+
+Earlier versions ignored these fields in compatibility input and refused them
+in strict input. A compatibility deck that sets one of them therefore gives
+different, corrected results. In a circuit from a netlist, such a transistor is
+not a `BJT` element for `downcast_ref::<BJT>()`.
 
 ### Behavioral sources and measurements
 
