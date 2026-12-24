@@ -42,7 +42,9 @@ Correct results and clear errors come first, then features, then speed.
 | [v1.0](#v10--qualified-simulation-platform) | [Qualified simulation platform](https://github.com/Raynhardt-Van-Zyl/SPICECraft/milestone/7) | Move a named workflow from ngspice with published evidence | [#42](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/42) |
 | [Later](#later--parallel-hardware-and-parked-ideas) | [Parallel hardware and parked ideas](https://github.com/Raynhardt-Van-Zyl/SPICECraft/milestone/18) | Nothing is promised here | [#40](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/40) |
 
-The first link goes to the exit checks below, the second to the open issues. v0.2 brings
+The first link goes to the exit checks below, the second to the open issues. `main` holds the
+earliest open version. Each later one has its own branch, such as `version/v0.3`, see
+[Choose the branch](CONTRIBUTING.md#choose-the-branch). v0.2 brings
 the first 20 external decks. Their results can change the order of v0.3 to v0.7.
 
 ## Starting point
