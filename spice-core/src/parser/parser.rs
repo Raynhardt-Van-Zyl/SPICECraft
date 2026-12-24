@@ -16,7 +16,7 @@ mod values;
 pub use control::{ControlBlock, ControlCommand};
 pub use types::{AcSweep, AnalysisDirective, ParsedNetlist};
 
-use crate::circuit::Circuit;
+use crate::circuit::{is_ground, Circuit};
 use crate::netlist::{
     analysis_specs_to_directives, assemble_document, AnalysisSpec, ComponentKind, ComponentPayload,
     ComponentSpec, ControlSpec, ModelSpec, NetlistDocument, ParameterSet, PreparedNetlist,
@@ -301,7 +301,6 @@ fn looks_like_title_line(
     // nodes are unclear, any declared model marks a card, whose check then
     // names them.
     let ungrouped = node_fields::split_card(&fields);
-    let is_ground = |field: &str| field == "0" || field.eq_ignore_ascii_case("GND");
     let is_known = |field: &str| is_model(field) || is_built_in(&kind, field);
     let names_a_node_or_model = || {
         let words = fields.iter().skip(1);
@@ -346,6 +345,11 @@ fn looks_like_title_line(
         // `SW in out SWITCH` without controls stays closed.
         VoltageControlledSwitch => return is_switch_title(6) || undeclared(3) && undeclared(5),
         CurrentControlledSwitch => return is_switch_title(5) || undeclared(4),
+        // Import refuses both lines. On the first line a card needs clear
+        // evidence, so that `Two stage amplifier with feedback` is a title.
+        LosslessTransmissionLine | LossyTransmissionLine if first => {
+            return !is_line_card(&kind, ungrouped.as_ref().unwrap_or(&fields));
+        }
         LossyTransmissionLine => return fields.len() < 5,
         // Two winding names identify a K card even if its coefficient is
         // missing or misspelled and none of the names contains a digit.
@@ -417,6 +421,37 @@ fn looks_like_title_line(
     !is_value(value)
         && !(matches!(kind, Resistor | Capacitor | Inductor)
             && fields.last().is_some_and(|last| is_value(last)))
+}
+
+/// Whether the first line of a deck describes a transmission line.
+///
+/// Titles can contain any word, so ask for a grounded port or for values.
+fn is_line_card(kind: &ComponentKind, fields: &[&str]) -> bool {
+    let Some(operands) = fields.get(5..) else {
+        return false;
+    };
+    let keys: &[&str] = match kind {
+        ComponentKind::LosslessTransmissionLine => &["Z0", "TD"],
+        _ => &["LEN"],
+    };
+    // The key and its sign may be one field or two.
+    let has_key = (0..operands.len()).any(|index| {
+        let (key, rest) = operands[index].split_once('=').map_or_else(
+            || (operands[index], operands.get(index + 1).copied()),
+            |(key, _)| (key, Some("=")),
+        );
+        rest.is_some_and(|rest| rest.starts_with('='))
+            && keys.iter().any(|name| name.eq_ignore_ascii_case(key))
+    });
+    let starts_a_value = |c: char| c.is_ascii_digit() || ".{'".contains(c);
+    // One number can end a title, like `TL072 inverting amplifier with gain 10`.
+    // Both kinds of line need two values.
+    let has_values = operands.len() > 1
+        && operands
+            .iter()
+            .all(|field| field.starts_with(starts_a_value));
+    let is_grounded = is_ground(fields[2]) && is_ground(fields[4]);
+    has_key || is_grounded || has_values
 }
 
 fn component_pins(kind: &ComponentKind, fields: &[&str]) -> Vec<String> {

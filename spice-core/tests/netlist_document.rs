@@ -4,10 +4,7 @@ use common::{component, dc_voltage_source, model_spec, pulse_voltage_source, swi
 use spice_core::{
     analysis::{DCAnalysis, TransientAnalysis},
     circuit::{
-        elements::{
-            BJTPolarity, Diode, LosslessTransmissionLine, LossyTransmissionLine, Mosfet,
-            MosfetPolarity, MutualInductor, BJT, JFET,
-        },
+        elements::{BJTPolarity, Diode, Mosfet, MosfetPolarity, MutualInductor, BJT, JFET},
         CurrentControlledSwitch, VoltageControlledSwitch,
     },
     netlist::{
@@ -734,7 +731,7 @@ fn parser_builds_typed_lossy_transmission_payload() {
 }
 
 #[test]
-fn assembler_lowers_typed_transmission_and_mutual_elements_without_source_text() {
+fn assembler_lowers_typed_mutual_elements_without_source_text() {
     let mut document = NetlistDocument::new("");
     document.components = vec![
         component(
@@ -749,6 +746,34 @@ fn assembler_lowers_typed_transmission_and_mutual_elements_without_source_text()
             ["c", "d"],
             ComponentPayload::Passive { value: 4e-3 },
         ),
+        component(
+            "K1",
+            ComponentKind::MutualInductor,
+            [],
+            ComponentPayload::MutualInductor {
+                primary: "L1".to_string(),
+                secondary: "L2".to_string(),
+                coupling: 0.5,
+            },
+        ),
+    ];
+
+    let assembly = assemble_document(&document).expect("typed document should assemble");
+    let mutual = assembly
+        .circuit
+        .elements()
+        .iter()
+        .find_map(|element| element.as_any().downcast_ref::<MutualInductor>())
+        .expect("mutual inductor should assemble");
+
+    assert_eq!(assembly.circuit.elements().len(), 3);
+    assert_eq!(mutual.coupling_factor, 0.5);
+    assert_eq!(mutual.mutual_inductance, Some(1e-3));
+}
+
+#[test]
+fn typed_transmission_lines_are_refused_by_name() {
+    let lines = vec![
         component(
             "T1",
             ComponentKind::LosslessTransmissionLine,
@@ -771,43 +796,15 @@ fn assembler_lowers_typed_transmission_and_mutual_elements_without_source_text()
                 length: 2.0,
             },
         ),
-        component(
-            "K1",
-            ComponentKind::MutualInductor,
-            [],
-            ComponentPayload::MutualInductor {
-                primary: "L1".to_string(),
-                secondary: "L2".to_string(),
-                coupling: 0.5,
-            },
-        ),
     ];
-
-    let assembly = assemble_document(&document).expect("typed document should assemble");
-    let lossless = assembly
-        .circuit
-        .elements()
-        .iter()
-        .find_map(|element| element.as_any().downcast_ref::<LosslessTransmissionLine>())
-        .expect("lossless line should assemble");
-    let lossy = assembly
-        .circuit
-        .elements()
-        .iter()
-        .find_map(|element| element.as_any().downcast_ref::<LossyTransmissionLine>())
-        .expect("lossy line should assemble");
-    let mutual = assembly
-        .circuit
-        .elements()
-        .iter()
-        .find_map(|element| element.as_any().downcast_ref::<MutualInductor>())
-        .expect("mutual inductor should assemble");
-
-    assert_eq!(assembly.circuit.elements().len(), 5);
-    assert_eq!(lossless.z0, 50.0);
-    assert_eq!(lossless.td, 2e-9);
-    assert_eq!(lossy.r, 10.0);
-    assert_eq!(lossy.length, 2.0);
-    assert_eq!(mutual.coupling_factor, 0.5);
-    assert_eq!(mutual.mutual_inductance, Some(1e-3));
+    for line in lines {
+        let name = line.name.clone();
+        let mut document = NetlistDocument::new("");
+        document.components = vec![line];
+        let error = assemble_document(&document).err().unwrap().to_string();
+        assert!(
+            error.contains(&name) && error.contains("transmission lines"),
+            "{error}"
+        );
+    }
 }

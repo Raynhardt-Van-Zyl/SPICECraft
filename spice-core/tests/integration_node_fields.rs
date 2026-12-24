@@ -31,7 +31,7 @@ fn check(deck: &str, node: &str, owner: &str, line: usize) {
     assert!(permissive.contains(&message), "{message}\n{permissive}");
 }
 
-const CARDS: [&str; 30] = [
+const CARDS: [&str; 28] = [
     "R1 @ 1k",
     "R1 @ RX 1k",
     "C1 @ 1n",
@@ -57,8 +57,6 @@ const CARDS: [&str; 30] = [
     "Q1 s 0 @ QX",
     "M1 s o @ MX L=1u W=1u",
     "J1 s @ JX",
-    "T1 s 0 @ Z0=50 TD=1n",
-    "O1 s 0 @ R=1 L=1u C=1p LEN=1",
     "X1 @ cell",
     "X1 s @ three",
     "X1 @ cell k=2",
@@ -137,7 +135,6 @@ fn a_grouped_card_equals_its_spaced_form() {
         ("E1 (o 0) (a 0) .5", "E1 o 0 a 0 .5"),
         ("S1 (o,0) (a,0) SX", "S1 o 0 a 0 SX"),
         ("M1 (s a o 0) MX", "M1 s a o 0 MX"),
-        ("T1 (s 0) (a 0) Z0=50 TD=1n", "T1 s 0 a 0 Z0=50 TD=1n"),
     ] {
         let fields = |card: &str| {
             let deck = deck_with(card);

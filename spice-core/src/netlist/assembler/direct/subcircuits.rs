@@ -1,4 +1,6 @@
-use super::super::{behavioral::BehavioralSignal, models::ModelRegistry};
+use super::super::{
+    behavioral::BehavioralSignal, models::ModelRegistry, unsupported_transmission_line,
+};
 use crate::{
     circuit::{
         elements::{Mosfet, CCCS, CCVS, VCCS, VCVS},
@@ -205,6 +207,9 @@ impl SubcircuitAssembler<'_, '_> {
                     initially_on,
                 )?);
             }
+            SubcircuitBodyKind::Unsupported {
+                designator: 'T' | 'O',
+            } => return Err(unsupported_transmission_line(&name)),
             SubcircuitBodyKind::Unsupported { designator } => {
                 return Err(SpicError::Circuit(format!(
                     "subcircuit element '{name}' with designator '{designator}' is not directly assembled yet"
