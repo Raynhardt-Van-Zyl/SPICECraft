@@ -5,7 +5,7 @@
 //! sources of ngspice 44.2, or they are refused by name.
 use super::{
     affine::{
-        collect_references, is_reference_function, legacy_reference, reference_error,
+        collect_references, is_reference_function, legacy_reference, named_values, reference_error,
         uses_circuit_references, CircuitReference,
     },
     limit, operate, sign, EvalContext, Expr,
@@ -48,17 +48,9 @@ impl<'a> Nonlinear<'a> {
     pub(crate) fn new(expression: &'a Expr, params: &HashMap<String, f64>, time: f64) -> Self {
         let mut references = BTreeSet::new();
         collect_references(expression, &mut references);
-        let params = params
-            .iter()
-            .map(|(name, &value)| (name.to_uppercase(), value))
-            .collect();
         Self {
             expression,
-            context: EvalContext {
-                time,
-                params,
-                ..EvalContext::default()
-            },
+            context: named_values(expression, params, time),
             references: references.into_iter().collect(),
         }
     }

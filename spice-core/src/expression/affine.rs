@@ -196,15 +196,38 @@ pub(crate) fn lower<'a>(
     expression
         .check_limits()
         .map_err(|error| error.to_string())?;
-    let context = EvalContext {
+    lower_in_context(expression, &named_values(expression, params, time))
+}
+
+/// The parameters that the expression names. A source is linearized in every
+/// trial, so do not copy the parameters of the whole deck each time.
+pub(super) fn named_values(
+    expression: &Expr,
+    params: &HashMap<String, f64>,
+    time: f64,
+) -> EvalContext {
+    fn collect(expression: &Expr, params: &HashMap<String, f64>, named: &mut HashMap<String, f64>) {
+        if let Expr::Parameter(name) = expression {
+            let name = name.to_uppercase();
+            let value = params.get(&name).copied().or_else(|| {
+                // Rust callers may have used another case.
+                let mut others = params.iter();
+                others.find_map(|(other, &value)| (other.to_uppercase() == name).then_some(value))
+            });
+            if let Some(value) = value {
+                named.insert(name, value);
+            }
+        }
+        for child in expression.children() {
+            collect(child, params, named);
+        }
+    }
+    let mut context = EvalContext {
         time,
-        params: params
-            .iter()
-            .map(|(name, &value)| (name.to_uppercase(), value))
-            .collect(),
         ..EvalContext::default()
     };
-    lower_in_context(expression, &context)
+    collect(expression, params, &mut context.params);
+    context
 }
 
 fn lower_in_context<'a>(
