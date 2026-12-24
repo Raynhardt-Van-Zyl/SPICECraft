@@ -61,7 +61,7 @@ A full review on 23 December 2026 found these limits on `main`:
 - The transient step control has no local error estimate for each storage
   element. Small signals need an explicit maximum step.
 - After a source ramp, a capacitor current or an inductor voltage can alternate
-  from step to step, and `.FOUR` can miss a short pulse. See
+  from step to step. See
   [v0.0.3](#v003--correct-waveforms-and-statistics).
 - Strict import refuses many vendor model cards, for example bipolar RB, RC and
   RE, MOSFET LEVEL above 1 and VDMOS. The default mode ignores some of these
