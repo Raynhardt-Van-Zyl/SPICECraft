@@ -275,13 +275,13 @@ fn cli_rejects_malformed_options_before_reading_a_deck() {
 }
 
 #[test]
-fn cli_requires_one_transient_and_rejects_oversize_before_any_output() {
+fn cli_requires_a_plain_transient_and_rejects_oversize_before_any_output() {
     for spec in [
         "",
         ".op",
         ".ac lin 2 1 2",
-        ".tran 1 2\n.tran 1 3",
-        ".tran 1 2\n.op",
+        ".op\n.ac lin 2 1 2",
+        ".op\n.tran 1 2\n.meas tran peak MAX V(p)",
         ".tran 1 2\n.meas tran peak MAX V(p)",
         ".tran 1 2\n.four 1 V(p)",
         ".tran 1 2\n.control\nrun\n.endc",

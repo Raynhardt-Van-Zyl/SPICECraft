@@ -1,4 +1,5 @@
-//! Cards that a run would ignore: a second analysis, `.IF` and `.GLOBAL`.
+//! Cards that a run would ignore: a second analysis beside `.STEP`, `.IF`
+//! and `.GLOBAL`. See integration_several_analyses.rs for the accepted ones.
 use spice_core::{
     engine::{AnalysisRequest, SimulationSession},
     netlist::{assemble_document_with_source_fallback, NetlistDocument},
@@ -29,30 +30,41 @@ const ANALYSES: [&str; 11] = [
 ];
 
 #[test]
-fn strict_import_refuses_a_second_analysis() {
+fn strict_import_refuses_a_second_analysis_only_with_a_step() {
     for card in ANALYSES {
-        let deck = format!("{RC}{card}\n");
-        SimulationSession::from_netlist_strict(&deck, FILE)
-            .unwrap_or_else(|error| panic!("{card}: {error}"));
         let name = card.split(' ').next().unwrap();
-        for (deck, pair) in [
+        for (cards, pair) in [
             (
-                format!("{RC}{card}\n* x\n.tran 1n\n+ 1u\n"),
+                format!("{card}\n* x\n.tran 1n\n+ 1u\n"),
                 format!("'.tran' follows '{name}'"),
             ),
             (
-                format!("{RC}.tran 1n 1u\n* x\n{card}\n"),
+                format!(".tran 1n 1u\n* x\n{card}\n"),
                 format!("'{name}' follows '.tran'"),
             ),
         ] {
-            assert_eq!(
-                refusal(&deck),
-                format!("Parse error: {FILE}:7: only one analysis can run, {pair} on line 5")
-            );
+            let deck = format!("{RC}{cards}");
+            let mut session = SimulationSession::from_netlist_strict(&deck, FILE)
+                .unwrap_or_else(|error| panic!("{card}: {error}"));
+            // A request for one analysis must not ignore the other silently.
+            let error = session.run(AnalysisRequest::Infer).unwrap_err().to_string();
+            assert!(error.contains("2 analyses") && error.contains("run_all"));
+            assert_eq!(session.run_all().unwrap().len(), 2);
+
+            let step = ".step temp 0 20 10\n";
+            for deck in [format!("{deck}{step}"), format!("{deck}* x\n{step}.op\n")] {
+                assert_eq!(
+                    refusal(&deck),
+                    format!(
+                        "Parse error: {FILE}:7: only one analysis can run with .STEP, \
+                         {pair} on line 5"
+                    )
+                );
+            }
         }
-        // Compatibility import still runs the first card.
+        // The first analysis is the inferred one after compatibility import.
         let mut session = SimulationSession::from_netlist(&format!("{RC}.op\n{card}\n")).unwrap();
-        session.run(AnalysisRequest::Infer).unwrap();
+        assert_eq!(session.run(AnalysisRequest::Infer).unwrap().kind(), "dc");
     }
 }
 
@@ -73,14 +85,16 @@ fn steps_and_reports_may_accompany_one_analysis() {
 }
 
 #[test]
-fn a_second_analysis_in_an_include_names_both_places() {
+fn a_second_analysis_beside_a_step_names_both_places() {
     let mut includes = IncludeSources::new();
     includes.insert("run", "* x\n.ac lin 2 1 2\n").unwrap();
-    let deck = format!("{RC}.op\n.inc run\n");
+    let deck = format!("{RC}.op\n.inc run\n.step temp 0 20 10\n");
     let session = SimulationSession::from_netlist_strict_with_includes(&deck, FILE, &includes);
     let error = session.err().unwrap().to_string();
     assert!(
-        error.starts_with("Parse error: run:2: only one analysis can run, '.ac' follows '.op'"),
+        error.starts_with(
+            "Parse error: run:2: only one analysis can run with .STEP, '.ac' follows '.op'"
+        ),
         "{error}"
     );
     assert!(error.contains("one.cir:5"), "{error}");

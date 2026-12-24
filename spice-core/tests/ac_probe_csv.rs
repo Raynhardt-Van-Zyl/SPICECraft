@@ -127,7 +127,6 @@ fn bad_options_probes_and_ambiguous_decks_never_write_headers() {
     for spec in [
         ".op",
         ".ac lin 2 1 10\n.meas ac peak max v(out)",
-        ".ac lin 2 1 10\n.ac lin 2 2 20",
         ".tran 1u 1m",
     ] {
         let output = run(&["--ac-probe", "V(out)"], &format!("V1 out 0 AC 1\n{spec}"));

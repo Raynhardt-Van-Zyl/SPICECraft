@@ -1,7 +1,7 @@
 # SPICECraft strict dialect profile v1
 
 Use this matrix to check a self-contained discrete analog deck before
-migration. It covers the strict parser, one inferred analysis and CSV
+migration. It covers the strict parser, the analyses of a deck and CSV
 output. Each link opens an executable input. The profile version identifies
 the cases and their expected behavior, independent of the crate version.
 
@@ -44,13 +44,16 @@ and the CLI must emit no CSV. Unlisted forms are unqualified.
 | Transmission line | Rejected | — | [transmission-line](spice-core/tests/dialect/v1/transmission-line.cir) | `T1 a 0 b 0 50 1n` fails at the card. The device model does not connect the two ends yet. |
 | Lossy transmission line | Rejected | — | [lossy-line](spice-core/tests/dialect/v1/lossy-line.cir) | `O1` with inline `R`, `L`, `C` and `LEN` fails at the card for the same reason. |
 | Table function | Rejected | — | [table-function](spice-core/tests/dialect/v1/table-function.cir) | `table(V(s),0,0,1,10)` in a `B` source fails at the card, also in a definition that no call uses. |
-| Second analysis | Partial | [step-op](spice-core/tests/dialect/v1/step-op.cir) | [analysis-second](spice-core/tests/dialect/v1/analysis-second.cir) | `.STEP` with `.OP` divides 6 V to 3 V and 2 V. `.TRAN` beside `.OP` fails, because only the first would run. |
+| Several analyses | Supported | [analysis-second](spice-core/tests/dialect/v1/analysis-second.cir) | — | `.OP`, `.DC` and `.AC` of one divider by 2/3 give three tables in the order of the cards. 6 V gives 4 V, 3 V and 0 V give 2 V and 0 V, and an AC drive of 3 V gives 2 V. |
+| Parameter step | Partial | [step-op](spice-core/tests/dialect/v1/step-op.cir) | [step-second](spice-core/tests/dialect/v1/step-second.cir) | `.STEP` with `.OP` divides 6 V to 3 V and 2 V. A `.TRAN` beside them fails, because a step repeats only an operating point. |
 | Global nodes | Rejected | — | [global-node](spice-core/tests/dialect/v1/global-node.cir) | `.global vdd` fails, since a definition would use its own `vdd`. |
 | Conditional cards | Rejected | — | [conditional](spice-core/tests/dialect/v1/conditional.cir) | `.if` fails before either branch can supply a load. |
 
 Earlier revisions of this unreleased profile rejected `BV`. The
 [breakdown model](ANALYSES.md#reverse-diode-breakdown) now accepts
-`BV` with optional `IBV` and `NBV` on standalone diodes.
+`BV` with optional `IBV` and `NBV` on standalone diodes. They also
+rejected a second analysis, which now gives
+[its own table](ANALYSES.md#several-analyses-in-one-deck).
 
 Every case runs without supplied files, so `.include` stays in the rejected
 rows. With `--include NAME=FILE` the same checks apply to a deck split over
@@ -69,7 +72,7 @@ cargo run --locked --quiet --bin spicecraft -- --strict spice-core/tests/dialect
 
 The test reads this table and runs each deck through
 `SimulationSession::from_netlist_strict` and `spicecraft --strict`. It
-reports imported decks, completed analyses, agreement with analytical
+reports imported decks, completed decks, agreement with analytical
 expectations and expected refusals separately. These cases use hand-derived
 targets. See the [ngspice comparisons](NGSPICE.md) for external simulator
 evidence and the [analysis guide](ANALYSES.md) for wider model limits.
@@ -84,7 +87,8 @@ deck, keeping each file runnable as ordinary SPICE input.
 - `* CSV ` precedes the exact header and each expected numeric row. The
   runner compares every finite value within `1e-12 + 1e-8 × abs(expected)`
   in the displayed units, allowing for rounding and 1 pS node shunts.
-  It checks the CLI and library output byte for byte.
+  It checks the CLI and library output byte for byte. With several
+  analyses, the title line of each table comes before its header.
 - `* REJECT 3 external disabled .include missing.lib` requires a strict
   parse error naming the file, physical line 3 and all four tokens.
   The CLI must exit with code 1 and leave standard output empty.

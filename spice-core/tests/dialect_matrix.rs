@@ -1,10 +1,6 @@
 //! DIALECT.md is the manifest. Every linked deck also runs unchanged on the CLI.
-use spice_core::{
-    engine::{AnalysisRequest, SimulationSession},
-    export::write_csv,
-    SpicError,
-};
-use std::{collections::BTreeSet, fs, path::Path, process::Command};
+use spice_core::{engine::SimulationSession, export::write_csv, SpicError};
+use std::{collections::BTreeSet, fs, io::Write, path::Path, process::Command};
 
 const PROFILE: &str = "v1";
 const EMPTY: &str = "—";
@@ -102,12 +98,20 @@ fn check_case(path: &Path, runs: bool, counts: &mut Counts) {
         );
         let mut session = session.unwrap_or_else(|e| panic!("{name} import failed: {e}"));
         counts.imported += 1;
-        let result = session
-            .run(AnalysisRequest::Infer)
+        let runs = session
+            .run_all()
             .unwrap_or_else(|e| panic!("{name} execution failed: {e}"));
-        counts.executed += 1;
         let mut bytes = Vec::new();
-        write_csv(&mut bytes, &result).unwrap_or_else(|e| panic!("{name} export failed: {e}"));
+        for run in &runs {
+            let result = run.result.as_ref();
+            let result = result.unwrap_or_else(|e| panic!("{name} {}: {e}", run.analysis));
+            if runs.len() > 1 {
+                let gap = if bytes.is_empty() { "" } else { "\n" };
+                writeln!(bytes, "{gap}# {}", run.analysis).unwrap();
+            }
+            write_csv(&mut bytes, result).unwrap_or_else(|e| panic!("{name} export failed: {e}"));
+        }
+        counts.executed += 1;
         assert!(
             output.status.success() && stderr.is_empty(),
             "{name} CLI: {stderr}"
@@ -115,7 +119,13 @@ fn check_case(path: &Path, runs: bool, counts: &mut Counts) {
         let actual = String::from_utf8(bytes).unwrap();
         let cli = String::from_utf8(output.stdout).unwrap();
         assert_eq!(cli, actual, "{name} CLI and library CSV differ");
-        check_csv(name, &csv, &actual);
+        let actual: Vec<_> = actual.lines().filter(|line| !line.is_empty()).collect();
+        let (expected, actual) = (tables(&csv), tables(&actual));
+        assert_eq!(expected.len(), actual.len(), "{name} table count");
+        for ((title, expected), (actual_title, actual)) in expected.into_iter().zip(actual) {
+            assert_eq!(title, actual_title, "{name} table title");
+            check_csv(name, &expected, &actual);
+        }
         counts.agreed += 1;
         println!(
             "{name} matched {} CSV lines including the header",
@@ -153,10 +163,25 @@ fn check_case(path: &Path, runs: bool, counts: &mut Counts) {
     }
 }
 
+// A deck with several analyses has a title line before each table.
+fn tables<'a>(lines: &[&'a str]) -> Vec<(Option<&'a str>, Vec<&'a str>)> {
+    let mut tables = Vec::new();
+    for &line in lines {
+        if line.starts_with("# analysis ") {
+            tables.push((Some(line), Vec::new()));
+            continue;
+        }
+        if tables.is_empty() {
+            tables.push((None, Vec::new()));
+        }
+        tables.last_mut().unwrap().1.push(line);
+    }
+    tables
+}
+
 // Header spelling, quoting and units are literal. Only the numeric body
 // is split at commas. The profile includes no text-valued data columns.
-fn check_csv(name: &str, expected: &[&str], actual: &str) {
-    let rows: Vec<_> = actual.lines().collect();
+fn check_csv(name: &str, expected: &[&str], rows: &[&str]) {
     assert_eq!(rows.len(), expected.len(), "{name} row count");
     assert_eq!(rows[0], expected[0], "{name} header");
     let width = expected[1].split(',').count();

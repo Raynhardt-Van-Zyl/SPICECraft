@@ -1,10 +1,10 @@
-//! Run a netlist or seeded DC study and write the result as CSV.
+//! Run the analyses of a netlist or a seeded DC study and write CSV.
 use spice_core::{
     analysis::{
         dc::{convergence_failure, voltage_source_loop},
         MonteCarloAnalysis, SweepExecutor, TransientStepCounts,
     },
-    engine::{AnalysisRequest, SimulationSession},
+    engine::{AnalysisRequest, DeckAnalysis, SimulationSession},
     export::{
         write_ac_probe_csv, write_csv, write_seeded_trials_csv, write_transient_csv_with_counts,
         write_transient_probe_csv, write_transient_probe_csv_with_counts,
@@ -18,6 +18,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs,
     io::{self, BufWriter, Read, Write},
+    ops::ControlFlow,
     process::ExitCode,
 };
 
@@ -30,7 +31,12 @@ Usage: spicecraft [--strict] [--workers N] [--ac-probe EXPR]... <netlist.cir | -
        spicecraft --strict --include NAME=FILE [--include NAME=FILE]... [OPTIONS] <netlist.cir | ->
 
 Read a UTF-8 SPICE netlist from a file or use - for standard input.
-Write the first inferred analysis as CSV to standard output.
+Write the result of the analysis as CSV to standard output.
+
+A deck with several analyses gives one table for each, in the order of the
+cards. A line such as '# analysis 2 of 3 (.AC)' precedes each table and an
+empty line separates them. A failed analysis has a message on standard error
+and no complete table. The later ones still run and the exit status is 1.
 
 Use --strict to reject unsupported directives, missing models and unsupported
 model parameters with source line numbers. Strict mode stops at .END. It
@@ -54,14 +60,14 @@ Repeat --ac-probe EXPR for AC columns such as V(out), VP(out) or IR(V1).
 Repeat --tran-probe EXPR for transient V(out), V(in,out) or I(V1).
 Use --tran-min-step SECONDS to lower the default minimum step, preserving
 the requested TSTEP and maximum. Supply positive seconds such as 1e-13.
-Use --tran-stats to print step counts to stderr. Both options require
-one .TRAN without reports and work with or without selected columns.
-Use one probe mode with one matching analysis and no reports.
+Use --tran-stats to print step counts to stderr. Both options work with or
+without selected columns. These options apply to each .TRAN or .AC of the
+deck, which must have no reports. Use one probe mode at a time.
 CSV rows stream in order. A late error can leave partial output.
 
 Supported analyses: .OP (default), .DC, .AC, .TRAN, .TF, .NOISE, .PZ, .SENS, .DISTO,
 .STEP PARAM and .STEP TEMP. Use .MEAS with .TRAN, .AC or a single-target .DC sweep.
-Use .FOUR with .TRAN.
+Use .FOUR with .TRAN and .STEP with .OP.
 Use --help for this message or --version for the version.";
 
 fn main() -> ExitCode {
@@ -356,7 +362,7 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
     };
     let mut session = if !request.includes.is_empty() {
         let mut includes = IncludeSources::new();
-        for (name, file) in request.includes {
+        for &(name, file) in &request.includes {
             includes
                 .insert(name, read_text(OsStr::new(file))?)
                 .map_err(io::Error::other)?;
@@ -379,13 +385,14 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
             "the command does not execute .CONTROL blocks",
         ));
     }
+    if request.study.is_none() {
+        let analyses = session.deck_analyses().map_err(io::Error::other)?;
+        if analyses.len() > 1 {
+            return simulate_all(&request, &analyses, &mut session, writer);
+        }
+    }
     if let Some(minimum) = request.tran_min_step {
-        if !matches!(
-            session.analyses(),
-            [AnalysisSpec::Transient { .. }
-                | AnalysisSpec::TransientWindow { .. }
-                | AnalysisSpec::TransientUic { .. }]
-        ) {
+        if !is_plain_transient(session.analyses()) {
             return Err(io::Error::other(
                 "--tran-min-step requires one .TRAN analysis and no reports or sweeps",
             ));
@@ -408,38 +415,152 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
             .map_err(|error| simulation_error(&session, error))?;
         return write_seeded_trials_csv(writer, &result);
     }
-    if !request.ac_probes.is_empty() {
-        return write_ac_probe_csv(writer, &session, &request.ac_probes)
-            .map_err(|error| explain(&session, error));
+    write_analysis(&request, None, &mut session, writer)
+}
+
+fn is_plain_transient(cards: &[AnalysisSpec]) -> bool {
+    matches!(
+        cards,
+        [AnalysisSpec::Transient { .. }
+            | AnalysisSpec::TransientWindow { .. }
+            | AnalysisSpec::TransientUic { .. }]
+    )
+}
+
+/// Run each analysis of a deck that has several, one table after the other.
+fn simulate_all(
+    request: &Request<'_>,
+    analyses: &[DeckAnalysis],
+    session: &mut SimulationSession,
+    writer: &mut impl Write,
+) -> io::Result<()> {
+    // A misplaced option fails before the first table.
+    for (option, is_set, directive) in [
+        ("--ac-probe", !request.ac_probes.is_empty(), ".AC"),
+        ("--tran-probe", !request.tran_probes.is_empty(), ".TRAN"),
+        ("--tran-stats", request.tran_stats, ".TRAN"),
+        ("--tran-min-step", request.tran_min_step.is_some(), ".TRAN"),
+    ] {
+        let mut selected = analyses.iter().filter(|a| a.directive() == directive);
+        // The reports of a type belong to each of its analyses.
+        if is_set && selected.next().is_none_or(|a| a.cards().len() > 1) {
+            return Err(io::Error::other(format!(
+                "{option} needs {directive} without reports in the deck"
+            )));
+        }
     }
-    if request.tran_stats {
+    session
+        .set_transient_min_step(request.tran_min_step)
+        .and_then(|()| session.set_sweep_workers(request.workers))
+        .map_err(io::Error::other)?;
+    let mut failures = 0;
+    let mut has_table = false;
+    let mut output = Ok(());
+    let _ = session
+        .visit_analyses(|analysis, session| {
+            let mut table = Table {
+                title: Some(analysis),
+                follows: has_table,
+                writer: &mut *writer,
+                is_broken: false,
+            };
+            let result = write_analysis(request, Some(analysis), session, &mut table);
+            has_table |= table.title.is_none();
+            if let Err(error) = result {
+                if table.is_broken {
+                    output = Err(error);
+                    return Ok(ControlFlow::Break(()));
+                }
+                failures += 1;
+                eprintln!("spicecraft: {analysis}: {error}");
+            }
+            Ok(ControlFlow::Continue(()))
+        })
+        .map_err(io::Error::other)?;
+    output?;
+    if failures > 0 {
+        let count = analyses.len();
+        return Err(io::Error::other(format!(
+            "{failures} of {count} analyses failed"
+        )));
+    }
+    Ok(())
+}
+
+/// Puts the title before the first byte of a table, so that an analysis that
+/// fails before it leaves nothing. Tells a lost output from a failed analysis.
+struct Table<'a, W> {
+    title: Option<&'a DeckAnalysis>,
+    follows: bool,
+    writer: &'a mut W,
+    is_broken: bool,
+}
+
+impl<W: Write> Write for Table<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let title = match self.title.take() {
+            Some(title) if self.follows => writeln!(self.writer, "\n# {title}"),
+            Some(title) => writeln!(self.writer, "# {title}"),
+            None => Ok(()),
+        };
+        let result = title.and_then(|()| self.writer.write(bytes));
+        self.is_broken |= result.is_err();
+        result
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let result = self.writer.flush();
+        self.is_broken |= result.is_err();
+        result
+    }
+}
+
+/// Write the only analysis of the session. The deck may have others, then
+/// `analysis` names this one and options for another type do not apply.
+fn write_analysis(
+    request: &Request<'_>,
+    analysis: Option<&DeckAnalysis>,
+    session: &mut SimulationSession,
+    writer: &mut impl Write,
+) -> io::Result<()> {
+    let applies = |directive| analysis.is_none_or(|a| a.directive() == directive);
+    if !request.ac_probes.is_empty() && applies(".AC") {
+        return write_ac_probe_csv(writer, session, &request.ac_probes)
+            .map_err(|error| explain(session, error));
+    }
+    if request.tran_stats && applies(".TRAN") {
         let mut counts = TransientStepCounts::default();
         let result = if request.tran_probes.is_empty() {
-            write_transient_csv_with_counts(writer, &session, &mut counts)
+            write_transient_csv_with_counts(writer, session, &mut counts)
         } else {
             write_transient_probe_csv_with_counts(
                 writer,
-                &session,
+                session,
                 &request.tran_probes,
                 &mut counts,
             )
         }
-        .map_err(|error| explain(&session, error));
+        .map_err(|error| explain(session, error));
         // Publish actual work even after a late failure. Invalid probes and
         // analyses fail before integration and have no step data to report.
         if result.is_ok() || counts.attempted != 0 {
-            let report = write_step_counts(&mut io::stderr().lock(), &counts);
+            let mut stderr = io::stderr().lock();
+            let report = match analysis {
+                Some(analysis) => write!(stderr, "{analysis}: "),
+                None => Ok(()),
+            }
+            .and_then(|()| write_step_counts(&mut stderr, &counts));
             result.and(report)
         } else {
             result
         }
-    } else if !request.tran_probes.is_empty() {
-        write_transient_probe_csv(writer, &session, &request.tran_probes)
-            .map_err(|error| explain(&session, error))
+    } else if !request.tran_probes.is_empty() && applies(".TRAN") {
+        write_transient_probe_csv(writer, session, &request.tran_probes)
+            .map_err(|error| explain(session, error))
     } else {
         let output = session
             .run(AnalysisRequest::Infer)
-            .map_err(|error| simulation_error(&session, error))?;
+            .map_err(|error| simulation_error(session, error))?;
         write_csv(writer, &output)
     }
 }

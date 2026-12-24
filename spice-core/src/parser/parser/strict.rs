@@ -179,6 +179,8 @@ pub(in crate::parser) fn prepare(
     let mut devices = Vec::new();
     let mut device_names = HashMap::new();
     let mut analysis: Option<(&str, usize)> = None;
+    let mut second_analysis = None;
+    let mut has_step = false;
     for (index, (raw, location)) in lines.iter().zip(&locations).enumerate() {
         let text = raw.split_once(';').map_or(raw.as_ref(), |(s, _)| s);
         let mut parts = text.split_whitespace();
@@ -277,14 +279,26 @@ pub(in crate::parser) fn prepare(
                 )));
             }
             _ if !keyword.starts_with("..") && NetlistParser::is_analysis_directive(name) => {
-                // These cards belong to another analysis. Only one of the
-                // others would run.
-                if !matches!(keyword.as_str(), ".STEP" | ".MEAS" | ".MEASURE" | ".FOUR") {
-                    if let Some((first, line)) = analysis.replace((name, location.first)) {
-                        return Err(card.error(format!(
-                            "only one analysis can run, '{name}' follows '{first}' {}",
-                            sources.reference(line, location.first)
-                        )));
+                match keyword.as_str() {
+                    ".STEP" => has_step = true,
+                    // These cards belong to another analysis.
+                    ".MEAS" | ".MEASURE" | ".FOUR" => {}
+                    _ => {
+                        if let Some((first, line)) = analysis.replace((name, location.first)) {
+                            second_analysis.get_or_insert_with(|| {
+                                card.error(format!(
+                                    "only one analysis can run with .STEP, \
+                                     '{name}' follows '{first}' {}",
+                                    sources.reference(line, location.first)
+                                ))
+                            });
+                        }
+                    }
+                }
+                // A step repeats one operating point and no other analysis.
+                if has_step {
+                    if let Some(error) = second_analysis {
+                        return Err(error);
                     }
                 }
             }
