@@ -109,7 +109,9 @@ fn a_random_seed_repeats_its_trials() {
     let result = MonteCarloAnalysis::new()
         .with_runs(4000)
         .with_tolerance(0.1);
+    let another = result.run(&mut circuit, "out", None).unwrap();
     let result = result.run(&mut circuit, "out", None).unwrap();
+    assert_ne!(another.mean, result.mean);
     // Each uniform value has a relative deviation of 0.1 / sqrt(3). The source
     // counts fully and each resistor by one half: sqrt(1 + 1/4 + 1/4) * 5 V.
     let expected = 5. * 0.1 / 3_f64.sqrt() * 1.5_f64.sqrt();
@@ -462,4 +464,12 @@ fn a_failed_later_worst_case_trial_restores_the_circuit() {
     assert!(matches!(error, SpicError::Solver(_)));
     assert_eq!(observed_values(&circuit), [8.0, 12.0]);
     assert_eq!(element_values(&circuit), [10.0]);
+
+    // Each single trial is finite, but both raised values together are not.
+    let deck = ".TITLE Overflow\nI1 0 out 1.5e305\nR1 out 0 1k\n";
+    let mut circuit = parse_netlist(deck).unwrap();
+    let before = element_values(&circuit);
+    let study = WorstCaseAnalysis::new().with_tolerance(0.15);
+    assert!(study.run(&mut circuit, "out").is_err());
+    assert_eq!(element_values(&circuit), before);
 }
