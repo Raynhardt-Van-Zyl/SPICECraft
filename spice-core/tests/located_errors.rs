@@ -1,7 +1,8 @@
 //! Every import error names the source, the line and the wrong field.
 use spice_core::{
+    analysis::TransientStepCounts,
     engine::{AnalysisRequest, SimulationSession},
-    export::{write_ac_probe_csv, write_transient_probe_csv},
+    export::{write_ac_probe_csv, write_transient_csv_with_counts, write_transient_probe_csv},
     parser::IncludeSources,
     SpicError,
 };
@@ -153,6 +154,18 @@ fn the_wrong_field_is_named_with_its_line() {
             ".SUBCKT s: component 'X1.R2': Parse error: invalid passive value 'foo' for 'R2': \
              unknown global parameter 'FOO'",
         ),
+        // The definition ends before the card.
+        (
+            ".subckt s p\nR1 p 0 1\n.ends\nR1 a 0 1,000",
+            7,
+            "invalid passive value '1,000' for 'R1': expected a finite scalar or parameter \
+             expression",
+        ),
+        (
+            ".subckt s p\nR1 p 0 1\n.ende\n.tran 1u",
+            7,
+            ".TRAN requires a time step and stop time in '.tran 1u'",
+        ),
         // No call uses this definition.
         (
             ".subckt s p\nR2 p 0 1\nR1 (p 0 1\n.ends",
@@ -195,6 +208,11 @@ fn the_wrong_field_is_named_with_its_line() {
         ),
         (
             ".step temp 50\n+ -300 -50",
+            5,
+            ".STEP TEMP '-300' must be finite and above absolute zero",
+        ),
+        (
+            ".step temp\n+ -300 50 25",
             5,
             ".STEP TEMP '-300' must be finite and above absolute zero",
         ),
@@ -643,16 +661,24 @@ fn a_probe_writer_names_the_card_but_not_for_a_wrong_probe() {
         let deck = format!("V1 a 0 1\nC1 a 0 1n\n+ IC=3\n{cards}\n");
         let session = SimulationSession::from_netlist_strict(&deck, DECK).unwrap();
         let mut output = Vec::new();
-        let result = match cards.starts_with(".ac") {
-            true => write_ac_probe_csv(&mut output, &session, &[probe]),
-            false => write_transient_probe_csv(&mut output, &session, &[probe]),
+        let result = match (cards.starts_with(".ac"), probe) {
+            (true, _) => write_ac_probe_csv(&mut output, &session, &[probe]),
+            (false, "") => {
+                let mut counts = TransientStepCounts::default();
+                write_transient_csv_with_counts(&mut output, &session, &mut counts)
+            }
+            (false, _) => write_transient_probe_csv(&mut output, &session, &[probe]),
         };
         result.unwrap_err().to_string()
     };
-    assert_eq!(
-        failed(".tran 1u 1m uic", "V(a)"),
-        "Analysis error: bench.cir:2: inconsistent .TRAN UIC voltage for 'C1': expected 3 V, got 1 V"
-    );
+    // Without a probe the whole table is written.
+    for probe in ["V(a)", ""] {
+        assert_eq!(
+            failed(".tran 1u 1m uic", probe),
+            "Analysis error: bench.cir:2: inconsistent .TRAN UIC voltage for 'C1': \
+             expected 3 V, got 1 V"
+        );
+    }
     // Without an AC source the node is at 0 V. The probe is not in the deck.
     assert_eq!(
         failed(".ac dec 1 1 10", "VDB(a)"),
