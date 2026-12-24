@@ -62,7 +62,7 @@ class Points(unittest.TestCase):
             text = (deck_check.TRANSIENT / f"{deck}.cir").read_text(encoding="utf-8")
             _, limits, _, stops, _ = deck_check.trace_notes(text)
             checks = [(limit, begin) for name, (limit, begin) in limits.items() if name == "error"]
-            checks += [(limit, 0) for name, limit, _ in stops if name == "error"]
+            checks += [(limit, 0) for name, limit, _, _ in stops if name == "error"]
             value, points = reference()
             values = list(map(value, points))
             bends = [(t1, max(abs(value(t1 + part * (t2 - t1)) - v1 - part * (v2 - v1))
