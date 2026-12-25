@@ -2101,7 +2101,7 @@ all transistors amplify at the usual start, and their gains multiply beyond the
 4. Source stepping runs again and starts with all nodes at zero, where no bipolar
    transistor amplifies.
 5. With nonlinear [behavioral sources](#behavioral-sources), the ordinary iteration starts
-   once more at the voltages that the circuit has without them.
+   once more at the voltages of one linear solution of the circuit without them.
 
 A circuit with several solutions, such as a latch, can end in any of them, also in the
 unstable one between its two states.

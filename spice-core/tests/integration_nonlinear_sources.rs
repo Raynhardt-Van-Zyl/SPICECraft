@@ -455,6 +455,15 @@ fn a_small_newton_step_is_no_proof_of_a_solution() {
             "I1 0 d 1n\nR1 d 0 1g\nB1 d 0 I=abs(V(d)-1)*(1-V(d)/3)\n",
             &[3.0],
         ),
+        // The same for the voltage of a source behind a small resistor.
+        (
+            "V1 a 0 1\nR1 a d 1k\nB1 w 0 V=V(d)+100*abs(V(d))\nR2 w d 1\n",
+            &[],
+        ),
+        (
+            "V1 a 0 3\nR1 a d 1k\nB1 w 0 V=sqrt(abs(V(d)*V(a)))\nR2 w d 0.01\n",
+            &[3.0],
+        ),
     ] {
         if let Ok(v) = operating_point(deck) {
             let d = v("d");
@@ -470,6 +479,10 @@ fn an_amplifier_between_its_limits_reaches_the_only_solution() {
         let deck = format!("V1 a 0 {a}\nB1 o 0 V=limit(100*(V(a)+0.4*V(o)),-5,5)\nR1 o 0 1k\n");
         close(operating_point(&deck).unwrap()("o"), 5f64.copysign(a), 1e-9);
     }
+    // The start needs the current of the input as well.
+    let deck = "V1 a 0 2\nR1 a x 1k\nVs x 0 0\nR2 o 0 1k\n\
+                B1 o 0 V=limit(100*(I(Vs)*1k+0.4*V(o)),-5,5)\n";
+    close(operating_point(deck).unwrap()("o"), 5.0, 1e-9);
 }
 
 #[test]
