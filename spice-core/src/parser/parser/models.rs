@@ -359,8 +359,8 @@ fn model_fields(line: &str) -> Result<(&str, &str, &str)> {
     Ok((name, kind, assignments))
 }
 
-/// Second name of a bipolar parameter in ngspice. C2 and C4 set the same
-/// leakage as ISE and ISC, but relative to IS.
+/// Second name of a bipolar parameter in ngspice. C2 and C4 are leakages, not
+/// capacitances.
 fn bipolar_synonym(name: &str) -> Option<&'static str> {
     const PAIRS: [(&str, &str); 9] = [
         ("VAF", "VA"),

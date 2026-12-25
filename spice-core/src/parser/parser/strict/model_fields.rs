@@ -58,12 +58,10 @@ fn field_problems(kind: &str, parameters: &HashMap<String, f64>) -> Vec<Problem>
             &[
                 "IS", "JS", "BF", "BETA", "BR", "VJE", "PE", "VJC", "PC", "MJE", "ME", "MJC", "MC",
                 "FC", "CJE", "CJC", "TF", "TR", "VAF", "VA", "VAR", "VB", "TNOM", "EG", "XTI",
-                "XTB", "IKF", "IK", "IKR", "ISE", "NE", "ISC", "NC", "RB", "RC", "RE", "ITF",
-                "XTF", "VTF",
+                "XTB", "IKF", "IK", "IKR", "ISE", "C2", "NE", "ISC", "C4", "NC", "RB", "RC", "RE",
+                "ITF", "XTF", "VTF",
             ],
             &[
-                ("C2", 0.),
-                ("C4", 0.),
                 ("NF", 1.),
                 ("NR", 1.),
                 ("NKF", 0.5),
@@ -158,7 +156,7 @@ mod tests {
             ("Diode", "JS CJ0 PB MJ VT bv IBV nBv"),
             ("NPN", "BF BR CJE CJC VJE VJC MJE MJC TF TR VAF VAR XTB"),
             ("pnp", "BETA PE PC ME MC VA VB IKF ik IKR ISE Ne ISC NC"),
-            ("Npn", "RB rc Re itf Xtf VTF"),
+            ("Npn", "RB rc Re itf Xtf VTF c2 C4"),
             ("nmos", "level Vt0 KP LD L W CGSO CGDO CGBO"),
             ("PmOs", "KP IS JS CJ CJSW CBD CBS MJ MJSW PB"),
             ("njf", "level vto beta lambda cgs cgd"),
@@ -206,8 +204,6 @@ mod tests {
     #[test]
     fn accepts_only_the_explicitly_supported_fixed_values() {
         for (kind, key, value) in [
-            ("PNP", "C2", 0.),
-            ("NPN", "C4", 0.),
             ("PNP", "PTF", 0.),
             ("NPN", "NF", 1.),
             ("PNP", "Nr", 1.),

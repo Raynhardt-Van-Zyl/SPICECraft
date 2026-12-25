@@ -318,8 +318,8 @@ fn strict_import_checks_a_local_model_with_the_values_of_each_call() {
     );
     let cards = |value: &str| {
         format!(
-            "Ia 0 u 1m\nX1 u t\n.subckt t p\nX2 p s\nX3 p s c2={value}\n.ends\n\
-             .subckt s p c2=0\nQ1 p p 0 QX\n.model QX NPN(IS=1f BF=100 C2={{c2}})\n.ends"
+            "Ia 0 u 1m\nX1 u t\n.subckt t p\nX2 p s\nX3 p s ptf={value}\n.ends\n\
+             .subckt s p ptf=0\nQ1 p p 0 QX\n.model QX NPN(IS=1f BF=100 PTF={{ptf}})\n.ends"
         )
     };
     assert!(SimulationSession::from_netlist_strict(&deck(&cards("0")), "cell.cir").is_ok());
@@ -334,7 +334,7 @@ fn strict_import_checks_a_local_model_with_the_values_of_each_call() {
             .to_string();
         assert!(
             error.contains(".MODEL 'QX': ")
-                && error.contains("C2=1")
+                && error.contains("PTF=1")
                 && error.ends_with("(instance X1.X3)"),
             "{error}"
         );

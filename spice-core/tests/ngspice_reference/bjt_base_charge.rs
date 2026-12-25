@@ -55,6 +55,72 @@ fn gummel_curves_from_leakage_to_high_injection() {
 
 #[test]
 #[ignore = "requires ngspice"]
+fn leakage_in_amperes_or_as_a_factor_of_is() {
+    let values = ["1p", "1e-4", "1.0001e-4", "500"];
+    for (kind, sign) in polarities() {
+        for celsius in [-40, 27, 125] {
+            let mut deck = format!("* Leakage\n.TEMP {celsius}\nVp p 0 {:e}\n", sign * 2.4);
+            let mut names = Vec::new();
+            for (field, pins) in [
+                ("ISE", ["p", "0"]),
+                ("C2", ["p", "0"]),
+                ("ISC", ["0", "p"]),
+                ("C4", ["0", "p"]),
+            ] {
+                for value in values {
+                    let i = names.len();
+                    let [c, e] = pins;
+                    deck += &format!(
+                        "Vb{i} b{i} 0 {:e}\nQ{i} {c} b{i} {e} Q{i}\n\
+                         .MODEL Q{i} {kind}(IS=5f BF=150 BR=20 NE=1.7 NC=1.8 XTB=1.5 {field}={value})\n",
+                        sign * 0.4
+                    );
+                    names.push(format!("{field}={value}"));
+                }
+            }
+            let session = SimulationSession::from_netlist(&deck).unwrap();
+            let (_, state) = DCAnalysis::new()
+                .operating_point_state(session.circuit())
+                .unwrap();
+            let probes: [String; 16] = std::array::from_fn(|i| format!("i(Vb{i})"));
+            let reference = ngspice(&format!("{deck}{GMIN}"), "op", probes);
+            for (i, (name, reference)) in names.iter().zip(reference).enumerate() {
+                compare(
+                    &format!("{kind} {celsius} °C {name}"),
+                    state.branch_currents[&format!("vb{i}")],
+                    reference,
+                    5e-12,
+                    2e-5,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn data_sheet_card_with_a_leakage_factor() {
+    // The data sheet prints ISE without the f of the library card.
+    let card = Q2N3904.replace("ISE=6.734f", "ISE=6.734");
+    let deck = format!(
+        "* Data sheet\nIb 0 b 100u\nVcc rail 0 10\nRl rail c 220\nQ1 c b 0 QX\n\
+         .MODEL QX NPN({card} RB=10 RC=1)\n.OP\n.END\n"
+    );
+    let session = SimulationSession::from_netlist_strict(&deck, "deck").unwrap();
+    let voltages = DCAnalysis::new().run(session.circuit()).unwrap();
+    let reference = ngspice(
+        &deck.replace(".OP\n.END", GMIN.trim_end()),
+        "op",
+        ["v(b)", "v(c)"],
+    );
+    for (name, reference) in ["b", "c"].into_iter().zip(reference) {
+        let node = session.circuit().get_node_index(name).unwrap() - 1;
+        compare(&format!("V({name})"), voltages[node], reference, 1e-5, 0.);
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
 fn output_curves_across_temperature() {
     for (kind, sign) in polarities() {
         for celsius in [-40, 27, 125] {

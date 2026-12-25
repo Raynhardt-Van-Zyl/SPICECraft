@@ -155,8 +155,8 @@ fn ac_and_pole_zero_use_the_same_parallel_capacitances_as_transient() {
 }
 
 #[test]
-fn invalid_capacitances_and_legacy_leakage_factors_are_never_used_as_charge() {
-    for (name, value) in [("CJE", "-1p"), ("CJC", "-10p"), ("C2", "1"), ("C4", "10")] {
+fn negative_capacitances_are_refused_with_the_field_name() {
+    for (name, value) in [("CJE", "-1p"), ("CJC", "-10p")] {
         let deck = format!("Q1 c b 0 QN\n.MODEL QN NPN({name}={value})\n");
         let Err(error) = parse_netlist(&deck) else {
             panic!("unexpectedly accepted {deck}")
