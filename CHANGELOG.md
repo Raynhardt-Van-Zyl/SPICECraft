@@ -7,6 +7,16 @@ These changes come after those of the [next section](#v003-not-released).
 ### Changed results
 
 - `RB`, `RC` and `RE` of a bipolar transistor have an effect. Before, the default mode ignored them and strict mode refused them. A collector had 0.023 V, now 2.117 V. `.PZ` now finds the roots of more circuits, but stops a little more often for transistors with these resistances. With a MOSFET near its threshold or a node that only leakage currents hold in the same circuit, an operating point or the start of a transient run can stop with "Convergence failed", as with resistors outside the model. ([#164](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/164))
+- `XTF`, `ITF` and `VTF` of a bipolar transistor have an effect: the transit time grows with the current and the collector voltage. Before, the default mode ignored them and strict mode refused them. A 2N3906 stage at 100 MHz had a gain of 3.48, now 2.10. `.DISTO` with `TF` and `XTF` returns an error. ([#PRNUM](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/PRNUM))
+- If a card of a bipolar transistor gives two names for one parameter, the last one wins. Before, `VJE`, `VJC`, `MJE` and `MJC` won over `PE`, `PC`, `ME` and `MC`, and `ISE` and `ISC` over a later `C2=0` or `C4=0`. ([#PRNUM](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/PRNUM))
+
+### New features
+
+- Strict mode runs the 2N3904 and 2N3906 cards of Fairchild without a change. It also accepts `PTF=0`, `CJS=0`, `XCJC=1`, `NF=1`, `NR=1`, `NKF=0.5`, `KF=0` and `AF=1` on a bipolar transistor. ([#PRNUM](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/PRNUM))
+
+### Rust API
+
+- In a circuit from a netlist, a transistor with `TF` and `XTF` is not a `BJT` element, so `downcast_ref::<BJT>()` returns `None`. ([#PRNUM](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/PRNUM))
 
 ## v0.0.3, not released
 

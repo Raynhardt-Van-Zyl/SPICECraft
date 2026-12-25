@@ -2,7 +2,7 @@
 
 If a deck gives another result in ngspice, look at the [known differences](#known-differences).
 
-The 156 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,673 scalar
+The 162 [reference tests](spice-core/tests/ngspice_reference.rs) compare 4,019 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -96,6 +96,11 @@ control commands or output conventions.
 | BJT terminal admittances with series resistances at 1 MHz, 100 MHz and 5 GHz | 20 ppm of the magnitude per component |
 | BJT amplifier output and input noise with series resistances at 1 kHz and 100 MHz | 20 ppm relative |
 | BJT switching with series resistances, with and without `UIC`, 80 base and collector voltages | 20 µV absolute |
+| BJT terminal admittances at 100 MHz with `XTF`, `ITF` and `VTF`, also at −40 and 125 °C | 30 ppm of the magnitude per component |
+| BJT amplifier noise at 100 MHz and pole with `XTF`, `ITF` and `VTF` | 30 ppm relative |
+| 2N3904 and 2N3906 vendor cards, 48 base and collector voltages at −40, 27 and 125 °C | 20 µV absolute |
+| 2N3904 and 2N3906 vendor cards, complex gain from 1 kHz to 1 GHz at two bias points | 20 ppm of the magnitude per component |
+| 2N3904 and 2N3906 vendor cards, switching at 10 mA | 100 µV absolute on 56 voltages and 0.1% on storage time |
 | NJF and PJF amplifier output and signed AC supply current in saturation and the linear region | 1 µV absolute on DC bias and 1 ppm per AC component at 1 kHz |
 | NJF and PJF gate-source and gate-drain capacitances at −40, 27 and 85 °C | 1e−7 relative at 1 MHz |
 | NJF and PJF common-source amplifiers with gate-drain feedback at 27 and 85 °C | 1 ppm per gate and drain voltage component at 1 MHz |
@@ -1377,6 +1382,25 @@ charges, which makes the admittance sensitive to the place of each charge. The
 switching test turns the transistor on and off through 1 kΩ. With `UIC` it
 starts from `.IC` voltages of 0.4 V and 3 V, which both simulators apply to the
 junctions behind the resistances.
+
+## BJT transit time with bias
+
+The [transit time tests](spice-core/tests/ngspice_reference/bjt_transit_bias.rs)
+use a card with every charge and base charge parameter and `XTF=8 ITF=20m VTF=2`,
+also with `ITF` or `VTF` left out.
+
+The vendor cards run in strict mode without a change. The 2N3906 card is in the Fairchild
+data sheet 2N3906/MMBT3906/PZT3906, Rev A. The 2N3904 card is the one of the Fairchild
+library (process 23, TO-92). The data sheet of the 2N3904 prints `Ise=6.734` without the `f`
+of the library card.
+
+At 1 mA of base current and 47 Ω, `XTF` lowers the gain at 100 MHz from 3.08 to 2.16
+for the 2N3904 and from 3.48 to 2.10 for the 2N3906. The switching test uses 10 mA of
+collector current and 1 mA into and out of the base. The collector leaves saturation
+91.60 ns after the input edge for the 2N3904 and 84.30 ns for the 2N3906 in both simulators.
+
+`ITF` scales with the area of a transistor in ngspice. SPICECraft has no
+[area](#device-models).
 
 ## Level 1 JFETs
 
