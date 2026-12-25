@@ -494,6 +494,7 @@ rules. The [table tests](spice-core/tests/integration_table_sources.rs) check th
 - At a corner the slope of the line on the right counts. At the last point of `table()` and beyond
   it the slope is 0. This matters for `.AC`, `.NOISE`, `.PZ`, `.TF` and `.SENS` with a bias
   exactly at a corner.
+  If rounding puts a bias just below its corner, the line on the left counts.
 - Two points with the same input are a jump. The last value counts at and above this input. A
   transient run finds the time of the jump as for a condition. The first and the last line of
   `pwl()` cannot be a jump, because they give the slope outside.
