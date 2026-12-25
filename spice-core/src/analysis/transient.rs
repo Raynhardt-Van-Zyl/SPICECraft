@@ -790,6 +790,11 @@ impl TransientAnalysis {
         // The run needs a sample at the start and the end of the saved window.
         // A step too short to solve delays it, but not its reported time.
         let mut window = [start_time, self.stop_time];
+        // The failed steps that a longer one replaced, and the time of the first.
+        // Count again from zero after a source event, or after the shortest normal
+        // step. A run has a limited number of both, so the limit of the count ends it.
+        let mut delays = 0;
+        let mut first_delay = 0.0;
         while t < self.stop_time {
             let is_saving = t >= start_time;
             if counts.accepted >= max_steps {
@@ -840,7 +845,10 @@ impl TransientAnalysis {
             let jump = events.jumps.next_breakpoint(t);
             let mut boundary = event.unwrap_or(window[1]);
             let mut before_edge = None;
-            if jump == Some(boundary) && whole.is_none_or(|(edge, _)| edge != boundary) {
+            // A sample before an edge that was delayed again would leave the same
+            // short step to the edge, and that step failed.
+            let may_split = delays < 2 && whole.is_none_or(|(edge, _)| edge != boundary);
+            if jump == Some(boundary) && may_split {
                 boundary =
                     events.before_jump(boundary, t, previous_event, clamp_step(self.time_step));
                 before_edge = Some(boundary);
@@ -1067,6 +1075,9 @@ impl TransientAnalysis {
                         previous_event = t_next;
                         dt = dt.min(clamp_step(self.time_step));
                     }
+                    if event == Some(t_next) || t_next - first_delay >= clamp_step(0.0) {
+                        delays = 0;
+                    }
                     retries = 0;
                     t = t_next;
                     let edge = events.switch_bracket.take_if(|edge| edge.end == t);
@@ -1120,7 +1131,7 @@ impl TransientAnalysis {
                     }
                     let later = t + (8.0 * step_dt).min(clamp_step(0.0)).min(LONGEST_DELAY);
                     let unsettled = matches!(&e, SpicError::Solver(text) if text == UNSETTLED);
-                    if stuck && !unsettled && later > t_next {
+                    if stuck && !unsettled && later > t_next && delays < MAX_RETRIES {
                         // In a very short step, the charges give currents whose
                         // rounding can keep the voltages from settling. A longer
                         // step has smaller ones. Before a switch changes, that
@@ -1143,6 +1154,13 @@ impl TransientAnalysis {
                         window = window.map(|end| if end > t { end.max(later) } else { end });
                         roundoff = 0.0;
                         stuck = false;
+                        if delays == 0 {
+                            first_delay = t;
+                        } else if let Some(ramp) = &mut restart {
+                            // Steps as short as the failed ones would fail again.
+                            ramp.first_step = ramp.first_step.max(reduced);
+                        }
+                        delays += 1;
                     }
                     if retries >= MAX_RETRIES || stuck || t + reduced <= t {
                         return Err(SpicError::Solver(format!(
@@ -1194,6 +1212,10 @@ impl TransientAnalysis {
         // from the accepted capacitor voltages and inductor currents.
         // Hysteretic switches hold their accepted state so that a crossing
         // can be located even if its far side has no consistent state.
+        #[cfg(test)]
+        if refusals::is_refused(state.time - step, step) {
+            return Err(SpicError::ConvergenceFailed { iterations: 0 });
+        }
         Self::step_solver().solve_held(Accept::Solved, circuit, state.clone(), |bias, _| {
             MNAMatrix::stamp_transient(circuit, step, state, bias)
         })
@@ -1601,6 +1623,8 @@ impl TransientResult {
     }
 }
 
+#[cfg(test)]
+mod refusals;
 #[cfg(test)]
 mod sparse;
 #[cfg(test)]
