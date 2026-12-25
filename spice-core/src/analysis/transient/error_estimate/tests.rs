@@ -91,8 +91,7 @@ fn compare(
 ) {
     let circuit = parse_netlist(deck).unwrap();
     let mut run = Run::new(&circuit, method);
-    let startup = TransientStartup::UseInitialConditions;
-    let mut estimate = ErrorEstimate::new(&circuit, startup, 1e-3, &run.solution, &run.state);
+    let mut estimate = ErrorEstimate::new(&circuit, 1e-3, &run.solution, &run.state);
     // For each step its end and the true errors of each value.
     let mut errors: Vec<(f64, [Vec<f64>; 2])> = Vec::new();
     let mut found = Vec::new();
@@ -114,6 +113,7 @@ fn compare(
         };
         let integration = difference(trial.values(), curve(&run, h));
         let last = run.clone();
+        estimate.prepare(&circuit, h, &run.state, true);
         run.step(h);
         // The curve through both samples, against the straight line.
         let after = run.values();
@@ -178,6 +178,14 @@ fn sample(state: &mut ElementState, volts: f64) -> DVector<f64> {
     DVector::from_element(1, volts)
 }
 
+/// Begin with the initial sample, without private steps.
+fn begin<'a>(circuit: &'a Circuit, state: &mut ElementState) -> ErrorEstimate<'a> {
+    let solution = sample(state, 0.0);
+    let mut estimate = ErrorEstimate::new(circuit, 1e-3, &solution, state);
+    estimate.begins = false;
+    estimate
+}
+
 fn accept(
     estimate: &mut ErrorEstimate<'_>,
     times: [f64; 2],
@@ -201,12 +209,10 @@ fn the_limit_forgets_old_extremes_and_uses_the_present_capacitance() {
         "V1 a 0 0\nC1 a 0 1u\nL1 a 0 1\nD1 a 0 DM\n.model DM D(IS=1e-30 CJO=1p M=0.5 VJ=1)\n";
     let circuit = parse_netlist(model).unwrap();
     let mut state = ElementState::new();
-    let solution = sample(&mut state, 0.0);
-    let startup = TransientStartup::OperatingPoint;
-    let mut estimate = ErrorEstimate::new(&circuit, startup, 1e-3, &solution, &state);
-    let limits = |estimate: &ErrorEstimate<'_>| -> Vec<f64> {
+    let mut estimate = begin(&circuit, &mut state);
+    let limits = |estimate: &ErrorEstimate<'_>, samples| -> Vec<f64> {
         let quantities = estimate.quantities.iter();
-        quantities.map(|q| q.limit(1e-3, 1e-6)).collect()
+        quantities.map(|q| q.limit(1e-3, 1e-6, samples)).collect()
     };
     // At 0 V the diode has 1 pF, and at -3 V 0.5 pF. 1 pA for 1 us adds 1e-18 C.
     for (step, volts, range, capacitance) in [
@@ -221,7 +227,7 @@ fn the_limit_forgets_old_extremes_and_uses_the_present_capacitance() {
             accept(&mut estimate, [time, time + 1.0], Edge::None, level);
             time += 1.0;
         }
-        let [capacitor, inductor, diode, node] = limits(&estimate)[..] else {
+        let [capacitor, inductor, diode, node] = limits(&estimate, 1)[..] else {
             unreachable!()
         };
         let volts_limit = 1e-3 * range + 1e-6;
@@ -236,6 +242,11 @@ fn the_limit_forgets_old_extremes_and_uses_the_present_capacitance() {
                 "{step}: {limit:e} {expected:e}"
             );
         }
+        if step == 1 {
+            // The first sample had the larger capacitance.
+            let limit = limits(&estimate, 2)[2];
+            assert!((limit / (1e-12 * volts_limit + 1e-18) - 1.0).abs() < 1e-9);
+        }
     }
 }
 
@@ -243,41 +254,83 @@ fn the_limit_forgets_old_extremes_and_uses_the_present_capacitance() {
 fn a_new_history_begins_after_an_edge_or_a_withdrawn_sample() {
     let circuit = parse_netlist("V1 a 0 0\nL1 a 0 1\n").unwrap();
     let mut state = ElementState::new();
-    let solution = sample(&mut state, 0.0);
-    let startup = TransientStartup::OperatingPoint;
-    let begin = || ErrorEstimate::new(&circuit, startup, 1e-3, &solution, &state);
-    // The line bends in the third step only, which follows the case.
-    let bend = |estimate: &mut ErrorEstimate<'_>, start: f64| {
-        let first = accept(estimate, [start, start + 1.0], Edge::None, 5.0);
-        let second = accept(estimate, [start + 1.0, start + 2.0], Edge::None, 9.0);
-        (first.line_error.is_some(), second.line_error.is_some())
-    };
-    for (edge, follows, expected) in [
-        (Edge::None, true, (true, true)),
-        (Edge::Corner, true, (false, true)),
-        (Edge::Jump, true, (false, true)),
-        // The sample at 2 s does not count, and the run goes on from 1 s.
-        (Edge::None, false, (false, false)),
+    // The line bends in the third step only, which follows the edge.
+    for (edge, expected) in [
+        (Edge::None, [true, true, true]),
+        // Without a private step, the first step after an edge has no start.
+        (Edge::Corner, [false, false, true]),
+        (Edge::Jump, [false, false, true]),
     ] {
-        let mut estimate = begin();
+        let mut estimate = begin(&circuit, &mut state);
         accept(&mut estimate, [0.0, 1.0], Edge::None, 1.0);
         accept(&mut estimate, [1.0, 2.0], edge, 2.0);
-        let start = if follows { 2.0 } else { 1.0 };
-        assert_eq!(bend(&mut estimate, start), expected);
+        let checked = [(3.0, 5.0), (4.0, 9.0), (5.0, 14.0)].map(|(time, volts)| {
+            let counts = accept(&mut estimate, [time - 1.0, time], Edge::None, volts);
+            counts.line_error.is_some()
+        });
+        assert_eq!(checked, expected);
     }
-    let mut estimate = begin();
-    // Only the current is continuous at a jump.
-    estimate.jump();
-    assert_eq!(bend(&mut estimate, 0.0), (false, true));
+
+    let mut estimate = begin(&circuit, &mut state);
+    accept(&mut estimate, [0.0, 1.0], Edge::None, 1.0);
+    accept(&mut estimate, [1.0, 2.0], Edge::None, 2.0);
+    // The run goes on from the last sample, and then from the one before it.
+    for (time, begins) in [(2.0, false), (1.0, true)] {
+        state.time = time;
+        estimate.prepare(&circuit, 1.0, &state, false);
+        assert_eq!(estimate.begins, begins);
+    }
+}
+
+#[test]
+fn a_step_as_short_as_the_clock_after_an_edge_is_not_checked() {
+    let circuit = parse_netlist("V1 a 0 0\nR1 a 0 1\n").unwrap();
+    let mut state = ElementState::new();
+    let spacing = f64::EPSILON;
+    for (steps, checked) in [(1.0, false), (2.0, false), (4.0, true)] {
+        let mut estimate = begin(&circuit, &mut state);
+        estimate.last = 1.0;
+        estimate.jump();
+        state.time = 1.0;
+        let middle = 1.0 + steps * spacing;
+        estimate.prepare(&circuit, middle - 1.0, &state, false);
+        accept(&mut estimate, [1.0, middle], Edge::None, 1.0);
+        let counts = accept(&mut estimate, [middle, 2.0], Edge::None, 0.0);
+        assert_eq!(counts.line_error.is_some(), checked, "{steps}");
+        assert_eq!(estimate.steps.len(), 1 + usize::from(checked));
+    }
+}
+
+#[test]
+fn a_diode_without_storage_has_no_charge_to_check() {
+    for (model, charges) in [
+        ("IS=1e-14", 0),
+        ("IS=1e-14 CJO=1p", 1),
+        ("IS=1e-14 TT=1n", 1),
+    ] {
+        let deck = format!("V1 a 0 0\nD1 a 0 DM\n.model DM D({model})\n");
+        let circuit = parse_netlist(&deck).unwrap();
+        let estimate = begin(&circuit, &mut ElementState::new());
+        assert_eq!(estimate.quantities.len(), 1 + charges, "{model}");
+    }
+}
+
+#[test]
+fn the_sample_of_a_jump_is_not_in_the_recent_range() {
+    let circuit = parse_netlist("V1 a 0 0\n").unwrap();
+    let mut state = ElementState::new();
+    let mut estimate = begin(&circuit, &mut state);
+    accept(&mut estimate, [0.0, 1.0], Edge::Jump, 1e6);
+    accept(&mut estimate, [1.0, 2.0], Edge::None, 5.0);
+    let limit = estimate.quantities[0].limit(1e-3, 1.0, 1);
+    assert!((4e-3..6e-3).contains(&limit), "{limit}");
 }
 
 #[test]
 fn the_line_error_of_a_node_does_not_depend_on_the_method() {
     let circuit = parse_netlist("V1 a 0 0\n").unwrap();
     let mut state = ElementState::new();
-    let solution = sample(&mut state, 0.0);
-    let startup = TransientStartup::OperatingPoint;
-    let mut estimate = ErrorEstimate::new(&circuit, startup, 1e-3, &solution, &state);
+    let mut estimate = begin(&circuit, &mut state);
     // A source with the voltage t^2, in Euler steps of 1 s and 3 s.
     accept(&mut estimate, [0.0, 1.0], Edge::None, 1.0);
     accept(&mut estimate, [1.0, 4.0], Edge::None, 16.0);
@@ -289,9 +342,7 @@ fn the_line_error_of_a_node_does_not_depend_on_the_method() {
 fn a_step_above_both_limits_counts_once() {
     let circuit = parse_netlist("V1 a 0 0\nC1 a 0 1u\n").unwrap();
     let mut state = ElementState::new();
-    let solution = sample(&mut state, 0.0);
-    let startup = TransientStartup::OperatingPoint;
-    let mut estimate = ErrorEstimate::new(&circuit, startup, 1e-3, &solution, &state);
+    let mut estimate = begin(&circuit, &mut state);
     let mut counts = TransientStepCounts::default();
     let error = LocalError {
         first_order: false,

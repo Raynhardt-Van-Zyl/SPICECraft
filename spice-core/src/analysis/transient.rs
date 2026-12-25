@@ -728,7 +728,7 @@ impl TransientAnalysis {
         let reltol = controller.reltol;
         // Only a caller that reads the counts pays for the estimate.
         let mut estimate =
-            has_reader.then(|| ErrorEstimate::new(circuit, startup, reltol, &solution_old, &state));
+            has_reader.then(|| ErrorEstimate::new(circuit, reltol, &solution_old, &state));
         let mut passive = None;
         // Preserve explicit TMAX startup intervals and fixed-grid runs.
         let adaptive_start = max_step.is_none()
@@ -806,6 +806,8 @@ impl TransientAnalysis {
         // The run needs a sample at the start and the end of the saved window.
         // A step too short to solve delays it, but not its reported time.
         let mut window = [start_time, self.stop_time];
+        // The end of such a step. An edge before it has moved to it.
+        let mut delayed = 0.0;
         while t < self.stop_time {
             let is_saving = t >= start_time;
             if counts.accepted >= max_steps {
@@ -824,8 +826,7 @@ impl TransientAnalysis {
                 // capacitor voltages or inductor currents.
                 state.integration.previous_step = None;
                 step_limit = step_limit.min(limit);
-                // At time zero, this limit does not need a jump.
-                if let Some(estimate) = estimate.as_mut().filter(|_| t > 0.0) {
+                if let Some(estimate) = &mut estimate {
                     estimate.jump();
                 }
             }
@@ -939,6 +940,9 @@ impl TransientAnalysis {
                 .as_ref()
                 .filter(|_| t == 0.0 && step_dt > controller.min_timestep)
                 .map(|steps| (steps, state.clone()));
+            if let Some(estimate) = &mut estimate {
+                estimate.prepare(circuit, step_dt, &state, nonlinear);
+            }
             state.time = t_next;
             let step_start = t;
             let step_error = state.integration.local_error(step_dt);
@@ -1161,6 +1165,7 @@ impl TransientAnalysis {
                         ] {
                             table.delay(t, later);
                         }
+                        delayed = later;
                         // The same holds for the ends of the saved window.
                         window = window.map(|end| if end > t { end.max(later) } else { end });
                         roundoff = 0.0;
@@ -1187,7 +1192,7 @@ impl TransientAnalysis {
                 } else {
                     &events.breakpoints
                 };
-                let edge = if jump == Some(t) || switched {
+                let edge = if jump == Some(t) || switched || step_start < delayed {
                     Edge::Jump
                 } else if corners.next_breakpoint(step_start) == Some(t) {
                     Edge::Corner
@@ -1264,6 +1269,18 @@ impl TransientAnalysis {
         nonlinear: bool,
         workspace: &mut TransientWorkspace,
     ) -> Result<IntegrationHistory> {
+        let (_, probe) = Self::euler_probe(circuit, step, accepted, nonlinear, workspace)?;
+        Ok(probe.integration)
+    }
+
+    /// Take a private Euler step from an accepted state.
+    fn euler_probe(
+        circuit: &Circuit,
+        step: f64,
+        accepted: &ElementState,
+        nonlinear: bool,
+        workspace: &mut TransientWorkspace,
+    ) -> Result<(DVector<f64>, ElementState)> {
         let mut probe = accepted.clone();
         probe.time = accepted.time + step;
         let step = probe.time - accepted.time;
@@ -1276,7 +1293,7 @@ impl TransientAnalysis {
             Self::solve_linear_step(circuit, step, &mut probe, workspace)?
         };
         Self::update_device_state(circuit, &solution, step, &mut probe, false)?;
-        Ok(probe.integration)
+        Ok((solution, probe))
     }
 
     fn solve_linear_step(

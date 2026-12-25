@@ -188,9 +188,11 @@ fn private_estimates_share_one_workspace_on_acceptance_and_rejection() {
         assert_eq!(counts.unavailable_estimates, 0);
         // Just one symbolic plan. Each pair of private Euler steps
         // replaces the full-step LU once. A retry at half the original
-        // interval reuses that same LU for its full step.
-        assert_eq!(take_factorization_counts(), (1, 1 + counts.attempted));
-        assert_eq!(take_peak_factors(), 1);
+        // interval reuses that same LU for its full step. The estimate of
+        // the accepted steps has one more plan and one LU for each trial.
+        let factors = 1 + 2 * counts.attempted;
+        assert_eq!(take_factorization_counts(), (2, factors));
+        assert_eq!(take_peak_factors(), 2);
         let (time, nodes, currents) = accepted.unwrap();
         // Solve the accepted interval alone without private estimates.
         let flow = TransientAnalysis::new(time, time)

@@ -15,6 +15,8 @@ const CURRENT_FLOOR: f64 = 1e-9;
 /// does not count. A blocking diode without depletion capacitance has almost no
 /// capacitance, so the smallest charge would be an error of many volts.
 const LEAKAGE: f64 = 1e-12;
+/// Length of a private step after an edge, as a part of the step to check.
+const PROBE: f64 = 1e-3;
 
 /// The largest ratio of an estimated error to its limit in a transient run.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -75,16 +77,14 @@ struct Quantity<'a> {
     /// Recent range of the value, or of the voltage of a junction.
     low: f64,
     high: f64,
-    /// The present capacitance of a junction, or 1.
-    scale: f64,
+    /// The capacitances of a junction at these values, or 1.
+    scales: [f64; 4],
 }
 
 #[derive(Clone, Copy)]
 struct Step {
     end: f64,
     length: f64,
-    /// A source jumped just after the sample at the start.
-    starts_with_jump: bool,
     error: LocalError,
     integration_checked: bool,
     line_checked: bool,
@@ -121,17 +121,23 @@ impl Quantity<'_> {
         let kept = (-1.0 / MEMORY).exp();
         self.low = level + (self.low - level).min(0.0) * kept;
         self.high = level + (self.high - level).max(0.0) * kept;
-        self.scale = scale;
+        self.scales.rotate_right(1);
+        self.scales[0] = scale;
     }
 
-    fn limit(&self, reltol: f64, step: f64) -> f64 {
+    /// The limit for an error of a step that the last `samples` show.
+    fn limit(&self, reltol: f64, step: f64, samples: usize) -> f64 {
         let (floor, charge) = match self.source {
             Source::Inductor(_) => (CURRENT_FLOOR, 0.0),
             Source::Diode(..) | Source::Junction(_) => (VOLTAGE_FLOOR, LEAKAGE * step),
             _ => (VOLTAGE_FLOOR, 0.0),
         };
         let relative = reltol.mul_add(self.high - self.low, floor);
-        self.scale.mul_add(relative, charge)
+        // The capacitance of a junction that turns off can fall to almost
+        // zero, and the samples do not tell at which of them the charge bends.
+        // The largest capacitance gives the smallest possible voltage error.
+        let scale = self.scales[..samples].iter().copied().fold(0.0, f64::max);
+        scale.mul_add(relative, charge)
     }
 
     /// Slope of the straight line over a step.
@@ -190,8 +196,12 @@ pub(super) struct ErrorEstimate<'a> {
     reltol: f64,
     /// Time of the last sample.
     last: f64,
-    /// A source jumps just after that sample.
-    has_jump: bool,
+    /// A new history begins after that sample.
+    begins: bool,
+    /// Its first values a little later, if the solver finds them.
+    start: Option<(DVector<f64>, ElementState)>,
+    /// For these private steps, so that they leave that of the run alone.
+    workspace: TransientWorkspace,
     /// The last steps since the history began, newest first.
     steps: Vec<Step>,
     quantities: Vec<Quantity<'a>>,
@@ -201,7 +211,6 @@ impl<'a> ErrorEstimate<'a> {
     /// Begin the history with the sample at time zero.
     pub fn new(
         circuit: &'a Circuit,
-        startup: TransientStartup,
         reltol: f64,
         solution: &DVector<f64>,
         state: &ElementState,
@@ -229,7 +238,7 @@ impl<'a> ErrorEstimate<'a> {
                 values: [0.0; 4],
                 low: f64::INFINITY,
                 high: f64::NEG_INFINITY,
-                scale: 1.0,
+                scales: [0.0; 4],
             };
             quantity.accept(solution, state);
             quantity
@@ -237,16 +246,54 @@ impl<'a> ErrorEstimate<'a> {
         Self {
             reltol,
             last: state.time,
-            // The zero start is no solution of the circuit.
-            has_jump: startup == TransientStartup::Zero || startup::jumps_at_zero(circuit),
+            begins: true,
+            start: None,
+            workspace: TransientWorkspace::default(),
             steps: Vec::with_capacity(4),
             quantities: sources.into_iter().map(begin).collect(),
         }
     }
 
-    /// A source jumps just after the last sample.
+    /// A source can jump just after the last sample.
     pub fn jump(&mut self) {
-        self.has_jump = true;
+        self.begins = true;
+    }
+
+    /// Find the values with which a history begins, before a step of this
+    /// length leaves the last sample. That sample can hold the values before
+    /// an edge, or the impulse of a jump. Even a capacitor voltage or an
+    /// inductor current can jump, for example that of a capacitor across a
+    /// source.
+    pub fn prepare(
+        &mut self,
+        circuit: &Circuit,
+        step: f64,
+        accepted: &ElementState,
+        nonlinear: bool,
+    ) {
+        // The solver can go back to the sample before the last one, if a step
+        // over an ideal edge fails.
+        self.begins |= accepted.time != self.last;
+        if !self.begins {
+            return;
+        }
+        // The first private Euler step moves the same charge through the
+        // circuit as the coming step. The second one has no impulse. A mode
+        // that decays in between leaves less than 1/1000 of its size after
+        // the coming step.
+        let time = accepted.time;
+        let short = (PROBE * step).max(time.next_up() - time);
+        let workspace = &mut self.workspace;
+        let mut probe = |state: &ElementState| {
+            TransientAnalysis::euler_probe(circuit, short, state, nonlinear, workspace)
+        };
+        self.start = match probe(accepted).and_then(|(_, state)| probe(&state)) {
+            Ok(start) => Some(start),
+            Err(error) => {
+                log::debug!("No estimate for the step after an edge: {error}");
+                None
+            }
+        };
     }
 
     /// Follow an accepted step and record its errors in `counts`.
@@ -258,33 +305,41 @@ impl<'a> ErrorEstimate<'a> {
         (solution, state): (&DVector<f64>, &ElementState),
         counts: &mut TransientStepCounts,
     ) {
-        for quantity in &mut self.quantities {
-            quantity.accept(solution, state);
-        }
-        // The solver can go back to the sample before the last one, if a step
-        // over an ideal edge fails.
-        let follows = std::mem::replace(&mut self.last, end) == start;
-        let starts_with_jump = std::mem::take(&mut self.has_jump);
-        if !follows || edge == Edge::Jump {
+        self.last = end;
+        let mut begin = Some(start);
+        if std::mem::take(&mut self.begins) {
             self.steps.clear();
+            begin = self.start.take().map(|(solution, state)| {
+                self.follow(&solution, &state);
+                state.time
+            });
+        }
+        if edge == Edge::Jump {
+            self.begins = true;
             return;
         }
-        self.steps.truncate(2);
-        self.steps.insert(
-            0,
-            Step {
-                end,
-                length: end - start,
-                starts_with_jump,
-                error,
-                integration_checked: false,
-                line_checked: false,
-                above_limit: false,
-            },
-        );
-        self.check(counts);
-        if edge == Edge::Corner {
-            self.steps.clear();
+        self.follow(solution, state);
+        if let Some(begin) = begin.filter(|&begin| begin < end) {
+            self.steps.truncate(2);
+            self.steps.insert(
+                0,
+                Step {
+                    end,
+                    length: end - begin,
+                    error,
+                    integration_checked: false,
+                    line_checked: false,
+                    above_limit: false,
+                },
+            );
+            self.check(counts);
+        }
+        self.begins = edge == Edge::Corner;
+    }
+
+    fn follow(&mut self, solution: &DVector<f64>, state: &ElementState) {
+        for quantity in &mut self.quantities {
+            quantity.accept(solution, state);
         }
     }
 
@@ -306,17 +361,18 @@ impl<'a> ErrorEstimate<'a> {
                 step.integration_checked = true;
                 let stored = self.quantities.iter();
                 let stored = stored.filter(|q| !matches!(q.source, Source::Node(_)));
-                above |= self.record(&step, &mut counts.integration_error, stored, |q| {
-                    q.integration_error(&self.steps, i)
-                });
+                let samples = if step.error.first_order { 3 } else { 4 };
+                above |= self.record(
+                    (&step, samples),
+                    &mut counts.integration_error,
+                    stored,
+                    |q| q.integration_error(&self.steps, i),
+                );
             }
             if has_second && !step.line_checked {
                 step.line_checked = true;
-                // Only the stored values are continuous at a jump.
-                let jumps = self.steps[..2].iter().any(|s| s.starts_with_jump);
                 let all = self.quantities.iter();
-                let continuous = all.filter(|q| !(jumps && matches!(q.source, Source::Node(_))));
-                above |= self.record(&step, &mut counts.line_error, continuous, |q| {
+                above |= self.record((&step, 3), &mut counts.line_error, all, |q| {
                     q.line_error(&self.steps, i)
                 });
             }
@@ -331,7 +387,7 @@ impl<'a> ErrorEstimate<'a> {
     /// Keep the largest ratio, and tell if one is above the limit.
     fn record<'q>(
         &self,
-        step: &Step,
+        (step, samples): (&Step, usize),
         largest: &mut Option<TransientStepError>,
         quantities: impl Iterator<Item = &'q Quantity<'a>>,
         error: impl Fn(&Quantity<'a>) -> f64,
@@ -341,7 +397,7 @@ impl<'a> ErrorEstimate<'a> {
     {
         let mut above = false;
         for quantity in quantities {
-            let ratio = error(quantity) / quantity.limit(self.reltol, step.length);
+            let ratio = error(quantity) / quantity.limit(self.reltol, step.length, samples);
             above |= ratio > 1.0;
             if ratio > largest.map_or(0.0, |largest| largest.ratio) {
                 let (time, place) = (step.end, quantity.place);

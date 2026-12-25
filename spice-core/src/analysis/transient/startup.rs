@@ -200,31 +200,6 @@ fn initial_drive(waveform: Option<&SourceWaveform>, dc: f64) -> f64 {
     }
 }
 
-/// Whether a source has a value just after time zero that differs from its
-/// value in the initial sample.
-pub(super) fn jumps_at_zero(circuit: &Circuit) -> bool {
-    let waveform = |device: &dyn std::any::Any| {
-        let voltage = device.downcast_ref::<VoltageSource>();
-        let current = device.downcast_ref::<CurrentSource>();
-        match voltage.map_or_else(|| current?.waveform.as_ref(), |v| v.waveform.as_ref())? {
-            SourceWaveform::Pulse {
-                initial,
-                pulsed,
-                delay: 0.0,
-                rise: 0.0,
-                ..
-            } => Some(initial != pulsed),
-            SourceWaveform::Pwl { points } => {
-                let mut knots = points.iter().filter(|knot| knot.0 == 0.0);
-                Some(knots.next()?.1 != knots.next_back()?.1)
-            }
-            _ => None,
-        }
-    };
-    let mut elements = circuit.elements().iter();
-    elements.any(|element| waveform(element.as_any()) == Some(true))
-}
-
 #[derive(Default)]
 struct Constraints<'a> {
     charge: charge::ChargeBalance<'a>,

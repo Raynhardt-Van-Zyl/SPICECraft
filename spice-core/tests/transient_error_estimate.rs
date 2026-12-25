@@ -102,8 +102,8 @@ fn a_switch_transition_is_no_error() {
 }
 
 #[test]
-fn a_run_from_zero_begins_after_its_first_step() {
-    // All nodes jump from 0 V in the first step.
+fn a_run_from_zero_begins_with_the_solution() {
+    // All nodes jump from 0 V to their values.
     let session = SimulationSession::from_netlist("V1 a 0 5\nR1 a b 1k\nR2 b 0 1k").unwrap();
     let mut counts = TransientStepCounts::default();
     let analysis = TransientAnalysis::new(1e-3, 1e-5);
@@ -166,6 +166,69 @@ fn a_first_step_after_a_jump_at_time_zero_is_checked() {
             assert_eq!(error.name(session.circuit()), "C1", "{source}");
         }
     }
+}
+
+#[test]
+fn a_stored_value_that_jumps_with_its_source_is_no_error() {
+    let ideal = "V1 a 0 PWL(0 0 10u 0 10u 5)";
+    let slow = ".tran 1u 100u";
+    let model = ".model NM NMOS(LEVEL=1 VTO=1 KP=100u CGSO=1n)";
+    for deck in [
+        format!("{ideal}\nC1 a b 1n\nC2 b 0 1n\nR1 b 0 1meg\n{slow}"),
+        format!("{ideal}\nC1 a b 1p\nC2 b 0 1n\nR1 b 0 1meg\n{slow}"),
+        format!("{ideal}\nR1 a 0 1k\nC1 a 0 1n\n{slow}"),
+        format!("V1 a 0 PULSE(0 5 0 0 0 1 2)\nC1 a b 1n\nC2 b 0 1n\nR1 b 0 1meg\n{slow}"),
+        format!("V1 a 0 PULSE(0 5 10u 0 0 1 2)\nC1 a b 1n\nC2 b 0 1n\nR1 b 0 1meg\n{slow}"),
+        format!(
+            "V1 g 0 PULSE(0 5 0 0 0 1u 2u)\nV2 v 0 5\nR1 v d 1k\nM1 d g 0 0 NM W=10u L=1u\n\
+             {model}\n.tran 1n 1u 0 1n"
+        ),
+        // The voltage of the inductor jumps at each corner.
+        "I1 0 a PWL(0 0 10u 0 20u 5m 30u 5m)\nL1 a b 1m\nR1 b 0 1k\n.tran 1u 100u 0 .1u".into(),
+    ] {
+        assert_small(&deck);
+    }
+    // The first sample after this jump has the impulse of the inductor in V(a), an error of the
+    // sample. The current is right.
+    let deck = "I1 0 a PWL(0 0 10u 0 10u 5m)\nL1 a b 1m\nR1 b 0 1k\n.tran 1u 100u 0 .1u";
+    let (counts, session) = run(deck);
+    assert!(ratio(counts.integration_error) < 0.5, "{counts:?}");
+    let error = counts.line_error.unwrap();
+    assert_eq!(error.name(session.circuit()), "V(a)");
+}
+
+#[test]
+fn a_part_of_a_step_that_follows_a_jump_is_an_error() {
+    // The divider jumps to 2.5 V, and decays with 1 us. The first step takes 90 ns.
+    let deck = "V1 a 0 PWL(0 0 10u 0 10u 5)\nC1 a b 1n\nC2 b 0 1n\nR1 b 0 500\n.tran 1u 100u 0 1u";
+    let (counts, _) = run(deck);
+    let error = counts.integration_error.unwrap();
+    assert!((1.0..10.0).contains(&error.ratio()), "{error:?}");
+    assert!((error.time() / 10.09e-6 - 1.0).abs() < 1e-6, "{error:?}");
+}
+
+#[test]
+fn an_edge_that_the_solver_delays_is_no_error() {
+    // Very short steps at the edge at 380 ns fail with this saturated transistor.
+    let deck = "Vcc vcc 0 9\nVin in 0 PULSE(0 5 120n 10n 10n 240n 5u)\n\
+                Vg g 0 PULSE(0 5 380n 0 0 1u 5u)\nCG g 0 1n\nRG g b 10k\nRB in b 1k\n\
+                RL vcc c 470\nQ1 c1 b1 e1 QX\nRB1 b b1 1\nRC1 c c1 .3\nRE1 e1 0 .5\n\
+                .model QX NPN(IS=6.7E-15 BF=416 VAF=74 IKF=.066 ISE=6.7E-15 NE=1.26 BR=.74 \
+                CJE=4.5E-12 CJC=3.6E-12 TF=3E-10 TR=2.4E-7)\n.tran 5n 700n 0 5n";
+    let (counts, _) = run(deck);
+    assert!(counts.attempted > counts.accepted, "{counts:?}");
+    assert!(ratio(counts.line_error) < 50.0, "{counts:?}");
+}
+
+#[test]
+fn a_junction_that_loses_its_capacitance_has_a_bounded_error() {
+    let deck = "V1 a 0 PULSE(5 -5 1u 10n 10n 5u 10u)\nR1 a b 1k\nD1 b 0 DM\n\
+                .model DM D(IS=1e-14 TT=5n)\n.tran 10n 10u";
+    let (counts, _) = run(deck);
+    let error = counts.integration_error.unwrap();
+    assert!(error.ratio() < 50.0, "{error:?}");
+    // The voltage falls by 5 V in one step.
+    assert!(ratio(counts.line_error) > 50.0, "{counts:?}");
 }
 
 #[test]
