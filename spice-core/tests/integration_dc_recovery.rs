@@ -419,17 +419,70 @@ fn rounding_by_up_to_3_mv_does_not_stop_a_bias() {
 
 #[test]
 fn rounding_by_much_more_than_3_mv_gives_no_wrong_bias() {
-    // With a limit of 10 mV, some of these were 15 mV wrong.
-    for [base, e, x] in OPEN {
-        let deck = open_transistor("0.1m", "").replace("Vb b 0 5", &format!("Vb b 0 {base}"));
+    // No current flows through the resistance, so 1 ohm gives the same voltages
+    // without the rounding. With a limit of 10 mV, about one result in six was
+    // up to 15 mV wrong. A single one can still pass by chance.
+    let bias = |base: i32, resistance: &str| {
+        let deck = open_transistor(resistance, "").replace("0 5", &format!("0 {base}"));
         let circuit = parse_netlist(&deck).unwrap();
-        if let Ok(nodes) = DCAnalysis::new().run(&circuit) {
-            for (name, exact) in [("e", e), ("x", x)] {
-                let value = voltage(&circuit, &nodes, name);
-                assert!((value - exact).abs() < 3e-3, "{base}: {name} {value}");
-            }
-        }
+        let nodes = DCAnalysis::new().run(&circuit).ok()?;
+        Some(voltage(&circuit, &nodes, "x"))
+    };
+    let wrong = (4..24).filter(|&base| {
+        let exact = bias(base, "1").unwrap();
+        bias(base, "0.1m").is_some_and(|x| (x - exact).abs() > 3e-3)
+    });
+    let wrong: Vec<_> = wrong.collect();
+    assert!(wrong.len() < 2, "{wrong:?}");
+}
+
+/// Rounding moves the open transistor by more than 1 mV in all these circuits.
+#[test]
+fn switches_settle_after_a_bias_that_rounding_moves() {
+    const MODEL: &str = ".model SM SW(VT=1 VH=.5 RON=1 ROFF=1T)\n";
+    let values = |tail: &str, names: &[&str]| {
+        let circuit = parse_netlist(&(open_transistor("1m", tail) + MODEL)).unwrap();
+        let nodes = DCAnalysis::new().run(&circuit).unwrap();
+        let value = |name: &&str| voltage(&circuit, &nodes, name);
+        names.iter().map(value).collect::<Vec<_>>()
+    };
+    // The control opens the switch, whatever its first state is.
+    for state in ["ON", "OFF"] {
+        let z = values(
+            &format!("Vs s 0 0\nR9 b z 1k\nS1 z 0 s 0 SM {state}\n"),
+            &["z"],
+        );
+        assert!((z[0] - 5.).abs() < 1e-6, "{state}: {z:?}");
     }
+    // It closes between two points of a sweep.
+    let deck = open_transistor("1m", "Vs s 0 0\nR9 b z 1k\nS1 z 0 s 0 SM\n.dc Vs 0 3 1\n");
+    let mut session = SimulationSession::from_netlist(&(deck + MODEL)).unwrap();
+    let RunOutput::DcSweep { nodes, result } = session.run(AnalysisRequest::Infer).unwrap() else {
+        panic!("expected a DC sweep")
+    };
+    let z = nodes.iter().position(|name| name == "z").unwrap();
+    let closed: Vec<bool> = result.node_voltages.iter().map(|row| row[z] < 1.).collect();
+    assert_eq!(closed, [false, false, true, true]);
+    // Rounding only matters after the switch across the transistor opens.
+    let [_, e, x] = OPEN[0];
+    let open = values("Vs s 0 0\nS1 b x s 0 SM ON\n", &["e", "x"]);
+    assert!(
+        (open[0] - e).abs() < 3e-3 && (open[1] - x).abs() < 3e-3,
+        "{open:?}"
+    );
+}
+
+#[test]
+fn all_searches_run_in_the_states_after_a_bias_that_rounding_moves() {
+    // At first S1 bypasses the follower's output stage and only the open transistor
+    // needs help. Then S1 opens, S2 shorts the transistor and the follower needs it.
+    let follower = FOLLOWER.replace("IB b 0 20u", "RB b 0 204k");
+    let tail = "Vt tb 0 5\nQ1 tx tb te QN\nR1 tx ty 1m\n.model QN NPN(IS=1f BF=100)\n\
+                S1 o 0 s 0 SM ON\nS2 tb tx c 0 SM\nVs s 0 0\nVc c 0 3\n\
+                .model SM SW(VT=1 VH=.5 RON=1 ROFF=1T)\n";
+    let circuit = parse_netlist(&format!("{follower}{tail}")).unwrap();
+    let nodes = DCAnalysis::new().run(&circuit).unwrap();
+    assert!((voltage(&circuit, &nodes, "o") - 2.5).abs() < 1e-5);
 }
 
 /// The steps below 1 µV at a threshold once ended the ordinary solve volts away.

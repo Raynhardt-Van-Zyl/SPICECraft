@@ -59,7 +59,8 @@ pub(super) fn can_recover(error: &SpicError, circuit: &Circuit, advanced: bool) 
 /// `stamp` linearizes the circuit with its independent sources scaled by
 /// the last argument. Hysteretic switches keep their states in `initial`
 /// during a search. They settle before a bias is returned. If the circuit
-/// has no ordinary solution in the states they move to, search once more there.
+/// has no ordinary solution in the states they move to, search once more there,
+/// and again if only the last search of all shows these states.
 pub(super) fn recover(
     analysis: &DCAnalysis,
     circuit: &Circuit,
@@ -82,18 +83,20 @@ pub(super) fn recover(
         stamp,
     };
     let found = search.run().or_else(|| {
-        let mut switched = initial.clone();
-        switched.switch_latches = search.unsettled.take()?;
-        *search.progress = Progress {
-            switched: true,
-            refused: search.progress.refused,
-            ..Progress::default()
-        };
-        search.initial = switched;
+        search.follow_switches()?;
         search.run()
     });
     // The weakest evidence comes last, so it never replaces another bias.
-    found.or_else(|| search.solve_despite_rounding(Accept::Near))
+    let found = found.or_else(|| {
+        search.unsettled = None;
+        search.solve_despite_rounding(Accept::Near)
+    });
+    // Only this bias may show where the switches go. Search there as well.
+    found.or_else(|| {
+        search.follow_switches()?;
+        let found = search.run();
+        found.or_else(|| search.solve_despite_rounding(Accept::Near))
+    })
 }
 
 struct Search<'a, F> {
@@ -124,6 +127,18 @@ where
                 let bias = self.raise_sources(self.at_rest())?;
                 self.accept(bias)
             })
+    }
+
+    /// Search from now on in the states that the switches took after a solved
+    /// bias, if there are any.
+    fn follow_switches(&mut self) -> Option<()> {
+        self.initial.switch_latches = self.unsettled.take()?;
+        *self.progress = Progress {
+            switched: true,
+            refused: self.progress.refused,
+            ..Progress::default()
+        };
+        Some(())
     }
 
     /// Rounding can move a node that only leakage holds in every trial, so

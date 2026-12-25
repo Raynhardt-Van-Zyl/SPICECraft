@@ -175,9 +175,11 @@ const CHECKED_ERROR: f64 = 5e-5;
 const WHOLE_ERROR: f64 = 1e-3;
 /// The steps ahead for [`Accept::Near`] may go this far, in volts. Rounding
 /// often moves a node that only leakage holds by 1 to 3 mV around a right bias.
-/// A limit of 10 mV would let wrong ones pass.
+/// This does not limit the error: a few results were 4 to 7 mV wrong. With
+/// 10 mV many more were, some by 15 mV.
 const WIDE_REACH: f64 = 3e-3;
-/// The Newton steps that must stay close to a trial for [`Accept::Exact`].
+/// The Newton steps that must stay close to a trial for [`Accept::Exact`] and
+/// [`Accept::Near`].
 /// So many halvings take any overdrive of a MOSFET below its leakage.
 const STEPS_AHEAD: usize = 100;
 /// Steps that go this far from a settled trial, in volts, lead to another
