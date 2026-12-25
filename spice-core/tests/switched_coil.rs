@@ -3,6 +3,7 @@
 use spice_core::{
     analysis::{TransientAnalysis, TransientStartup, TransientStepCounts},
     parser::parse_netlist,
+    solver::IntegrationMethod,
 };
 use std::ops::ControlFlow;
 
@@ -167,4 +168,25 @@ fn a_step_settles_to_the_rounding_of_its_coil_voltages() {
     assert_eq!(last.time, 90e-6);
     // ngspice 44.2
     assert!((last.voltage - 6.146695).abs() < 1e-4, "{} V", last.voltage);
+}
+
+#[test]
+fn gear_and_backward_euler_settle_without_the_growing_steps() {
+    let circuit = parse_netlist(CONVERTER).unwrap();
+    let out = circuit.get_node_index("out").unwrap() - 1;
+    // The error of backward Euler falls with the step: 1.5406 V with 5 ns.
+    for (method, limit) in [
+        (IntegrationMethod::Gear, 2e-3),
+        (IntegrationMethod::BackwardEuler, 1e-2),
+    ] {
+        for max_step in [20e-9, 100e-9] {
+            let uic = TransientStartup::UseInitialConditions;
+            let trace = TransientAnalysis::new(20e-6, 0.5e-6)
+                .with_method(method)
+                .run_window_with_startup(&circuit, 0., Some(max_step), uic)
+                .unwrap();
+            let end = trace.voltages.last().unwrap()[out];
+            assert!((end - 1.540).abs() < limit, "{method:?} {end} V");
+        }
+    }
 }
