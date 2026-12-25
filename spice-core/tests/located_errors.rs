@@ -788,13 +788,16 @@ fn a_reached_step_limit_is_at_the_analysis_card() {
 /// The study has no card. Its node and options are not in the deck.
 #[test]
 fn a_monte_carlo_study_names_the_device_but_not_for_a_wrong_request() {
-    let failed = |cards: &str, node: &str, runs: usize| {
+    let failed_with = |cards: &str, node: &str, runs: usize, tolerance: f64| {
         let deck = format!("V1 a 0 1\nR1 a b 1\nR2 b 0 1\n{cards}\n.op\n");
         let mut session = SimulationSession::from_netlist_strict(&deck, DECK).unwrap();
-        let study = MonteCarloAnalysis::new().with_runs(runs).with_tolerance(0.);
+        let study = MonteCarloAnalysis::new()
+            .with_runs(runs)
+            .with_tolerance(tolerance);
         let result = session.run_seeded_monte_carlo(&study, node, None, 1);
         message(result.err().unwrap())
     };
+    let failed = |cards: &str, node: &str, runs: usize| failed_with(cards, node, runs, 0.);
     assert_eq!(
         failed("H1 c 0 VX 1", "b", 2),
         "bench.cir:4: controlled source 'H1' references unknown branch 'VX'"
@@ -803,6 +806,27 @@ fn a_monte_carlo_study_names_the_device_but_not_for_a_wrong_request() {
     assert_eq!(
         failed("", "b", 0),
         "Monte Carlo analysis requires at least one run"
+    );
+    assert_eq!(
+        failed("R3 b 0 0", "b", 2),
+        "bench.cir:4: zero trial resistance for element 'R3'"
+    );
+    // The tolerance is a fraction. With 5 the values are wrong, not the devices.
+    let error = failed_with("", "b", 200, 5.);
+    assert!(
+        error.starts_with("trial value reverses the sign of resistor 'R"),
+        "{error}"
+    );
+}
+
+/// Only the first resistor is wrong. Its name leads to two cards.
+#[test]
+fn a_device_with_a_repeated_name_gives_no_line_at_a_temperature() {
+    let deck = "V1 a 0 1\nR1 a b 0\nR1 b c 1\nR2 c 0 1\n.temp 27\n.op\n";
+    let error = message(failure(deck, false).unwrap());
+    assert!(
+        error.starts_with("bench.cir: resistor 'R1' of 0.0 Ω"),
+        "{error}"
     );
 }
 

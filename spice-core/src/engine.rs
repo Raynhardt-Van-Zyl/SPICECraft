@@ -252,8 +252,15 @@ impl SimulationSession {
         let (circuit, parallel) = self.private_trial_inputs();
         analysis
             .run_seeded_with_executor(circuit, output_node, limit, seed, parallel)
-            // The study is not on a card, but the device at fault is.
-            .map_err(|error| self.locate_run(None, error))
+            .map_err(|error| {
+                // The study is not on a card, but the device at fault is. A
+                // wrong trial value comes from the tolerance, not from the device.
+                if error.to_string().contains("trial value") {
+                    error
+                } else {
+                    self.locate_run(None, error)
+                }
+            })
     }
 
     // Private trials may rebuild only the exact circuit the session owns.
