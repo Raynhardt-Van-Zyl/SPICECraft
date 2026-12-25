@@ -5,6 +5,7 @@ use spice_core::{
         noise::{KB, Q},
         ACAnalysis, DCAnalysis, TransientAnalysis, TransientStartup,
     },
+    circuit::Circuit,
     engine::{AnalysisRequest, RunOutput, SimulationSession},
     export::write_csv,
     parser::parse_netlist,
@@ -329,7 +330,7 @@ fn a_parameter_without_a_partner_leaves_every_result_bit_identical() {
             ))
         };
         let plain = run("TF=2n CJC=1p");
-        for unused in ["XTF=0 ITF=1m VTF=1", "ITF=1m VTF=1", "XTF=0"] {
+        for unused in ["XTF=0 ITF=1m VTF=1", "ITF=1m VTF=1", "PTF=0 NF=1 XTF=0"] {
             assert_eq!(run(&format!("TF=2n CJC=1p {unused}")), plain, "{analysis}");
         }
         assert_eq!(run("CJC=1p XTF=5 ITF=1m VTF=1"), run("CJC=1p"));
@@ -445,5 +446,52 @@ fn distortion_refuses_a_transit_time_that_depends_on_the_bias() {
                 "{error}"
             );
         }
+    }
+}
+
+/// Values that change with every parameter of a card.
+fn fingerprint(circuit: &Circuit) -> Vec<f64> {
+    let (voltages, state) = DCAnalysis::new().operating_point_state(circuit).unwrap();
+    let point = &ACAnalysis::new(1e8, 1e8, 1).run(circuit).unwrap()[0];
+    let mut values: Vec<_> = voltages.iter().copied().collect();
+    values.extend(["vb", "vc"].map(|name| state.branch_currents[name]));
+    values.extend(["vb", "vc"].map(|name| point.branch_currents[name].im));
+    values
+}
+
+#[test]
+fn the_last_of_two_names_wins_in_both_import_modes() {
+    // C2 is relative to IS and works only at zero, as C4.
+    for (first, second) in [
+        ("VAF=20", "VA=60"),
+        ("VAR=5", "VB=20"),
+        ("IKF=1m", "IK=10m"),
+        ("VJE=.6", "PE=.9"),
+        ("VJC=.6", "PC=.9"),
+        ("MJE=.2", "ME=.5"),
+        ("MJC=.2", "MC=.5"),
+        ("ISE=1e-13", "C2=0"),
+        ("ISC=1e-13", "C4=0"),
+    ] {
+        let run = |params: &str| {
+            let deck = format!(
+                "* Names\nVb b 0 DC .75 AC 1\nVc c 0 .1\nQ1 c b 0 QX\n\
+                 .MODEL QX NPN({MODEL} CJE=5p CJC=5p {params})\n.OP\n.END\n"
+            );
+            let [compatible, strict] = [
+                SimulationSession::from_netlist(&deck).unwrap(),
+                SimulationSession::from_netlist_strict(&deck, "deck").unwrap(),
+            ]
+            .map(|session| fingerprint(session.circuit()));
+            assert_eq!(compatible, strict, "{params}");
+            compatible
+        };
+        let [only_first, only_second] = [first, second].map(run);
+        assert_ne!(only_first, only_second);
+        assert_eq!(run(&format!("{first} {second}")), only_second, "{first}");
+        assert_eq!(run(&format!("{second} {first}")), only_first, "{first}");
+        // The case of a name does not matter.
+        let lower = second.to_lowercase();
+        assert_eq!(run(&format!("{first} {lower}")), only_second, "{first}");
     }
 }
