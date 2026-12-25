@@ -2419,7 +2419,9 @@ the run can pass that pulse without an error.
 The first and the last sample keep the requested times.
 
 An edge without a duration moves to the end of such a longer step. If the step to the
-moved edge fails too, there is no further sample just before the edge. After a switch
+moved edge fails too, there is no further sample just before the edge. This also holds for
+another such edge within one normal minimum step after it, and with `TMAX` the line to that
+edge can then be as long as this step. After a switch
 changes, the short steps are then at least as long as the last longer one. A run stops with
 `transient solve failed` if a step fails 33 times, or if 33 steps fail in this way without
 a source edge or one normal minimum step of time between them.
