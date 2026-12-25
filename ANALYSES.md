@@ -482,8 +482,9 @@ emission coefficients `NF` and `NR` are always 1.
 Some parameters have two names: `VAF`/`VA`, `VAR`/`VB`, `IKF`/`IK`, `VJE`/`PE`, `VJC`/`PC`,
 `MJE`/`ME` and `MJC`/`MC`. If a card gives both, the
 [last one wins](spice-core/tests/integration_bjt_transit_bias.rs), as in ngspice. The same holds
-for `ISE` with `C2` and for `ISC` with `C4`. `C2` and `C4` work only at zero. `JS` and `BETA`
-are names for `IS` and `BF` that ngspice does not know. A card with `IS` or `BF` uses that value.
+for `ISE`/`C2` and `ISC`/`C4`, which are
+[amperes or factors of `IS`](#bipolar-knee-currents-and-base-leakage). `JS` and `BETA` are
+names for `IS` and `BF` that ngspice does not know. A card with `IS` or `BF` uses that value.
 
 Strict mode accepts the fields `PTF=0`, `CJS=0` (or `CCS`, `CSUB`), `XCJC=1`, `NF=1`, `NR=1`,
 `NKF=0.5` (or `NK`), `KF=0` and `AF=1` only with these values, which give the equations below.
@@ -704,8 +705,8 @@ in the [turn-off example](spice-core/examples/bjt_turnoff.cir).
 use analytical derivatives for both junctions. The reverse contribution
 differs from [ngspice 44.2](NGSPICE.md).
 
-Negative capacitances and nonzero legacy leakage factors `C2` and `C4`
-are rejected.
+Negative capacitances are rejected. `C2` and `C4` are not capacitances but
+[leakages](#bipolar-knee-currents-and-base-leakage).
 
 ### Bipolar transit time with bias
 
@@ -724,6 +725,7 @@ Here `u` and `v` are the forward-positive base-emitter and base-collector voltag
 - Without `XTF` or `TF`, the other fields have no effect.
 - `ITF=0` sets `w` to 1. `VTF=0` removes the dependence on `v`.
 - The three parameters and `TF` do not change with temperature.
+- A nonzero `VTF` below 1e-100 V is refused.
 - Because `d(IF w²)/dIF = 3w² − 2w³`, the capacitance grows faster than the charge.
   The collector voltage also changes the base-emitter charge.
 - Above an exponent of 80 the charge continues along the tangent, so that it stays finite.
@@ -770,6 +772,10 @@ which side is selected.
 base-emitter and base-collector junctions. The four currents are in amperes,
 nonnegative and default to zero, which disables each effect. `NE` defaults
 to 1.5 and `NC` to 2. If a card sets both `IKF` and `IK`, the last one wins.
+
+`C2` and `C4` are second names of `ISE` and `ISC`. Under both names a value up
+to 1e-4 is a current in amperes, and a larger value is a factor of the `IS` of
+the card, as in ngspice. With `IS=2f`, `ISE=500` and `C2=500` both give 1 pA.
 
 With `IF = IS × expm1(u/VT)`, `IR = IS × expm1(v/VT)` and D from the Early
 effect, the static equations for forward-positive voltages are
