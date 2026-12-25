@@ -1,0 +1,12 @@
+* Two volts through a product, a guarded quotient and a comparison
+V1 a 0 2
+B1 p 0 V=V(a)*V(a)-3*V(a)
+R1 p 0 1k
+B2 0 q I=V(a)==0 ? 0 : 1m/V(a)
+R2 q 0 1k
+B3 r 0 V=V(p)<0 && V(a)>1 ? min(V(a),5) : exp(V(a))
+R3 r 0 1k
+.op
+.end
+* CSV a,p,q,r
+* CSV 2,-2,0.5,2

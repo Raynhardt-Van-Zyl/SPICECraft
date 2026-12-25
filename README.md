@@ -108,10 +108,11 @@ braces.
 - One `V` or `I` card can have a DC value, an `AC` clause, a `DISTOF1` clause and one waveform.
 - `POLY` sources must be [linear](ANALYSES.md#polyn-sources).
 - An expression of a `B` source can use `V(a)`, `V(a,b)`, `I(source)`, `TIME` and
-  parameters. It must be [linear in the voltages and currents](#subcircuits). Parameters and
-  `TIME` can also stand in `sin`, `cos`, `tan`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `exp`,
-  `ln`, `log`, `log10`, `sqrt`, `abs`, `min`, `max`, `pwr`, `pwrs` and `if(c,a,b)`. `log` is the
-  natural logarithm. `if` gives `a` unless `c` is zero. There are no comparisons such as `<`.
+  parameters in [nonlinear functions and conditions](ANALYSES.md#behavioral-sources), as in
+  `V(a)>1 ? V(a)^2 : 0`. These include `sin`, `cos`, `tan`, `atan`, `sinh`, `cosh`, `tanh`,
+  `exp`, `ln`, `log`, `log10`, `sqrt`, `abs`, `min`, `max`, `sgn`, `limit(x,a,b)` and
+  `if(c,a,b)`. `log` is the natural logarithm. `if` gives `a` unless `c` is zero. `atan2`,
+  `pwr` and `pwrs` accept only parameters and `TIME`. There is no `table()`.
 - Not supported: `EXP`, `SFFM`, `AM`, `SINE`, waveforms without parentheses, a `V` or `I` card
   without a value, `VALUE`, `TABLE` and `LAPLACE`.
 
@@ -543,17 +544,17 @@ parameters. A separately defined child uses its own declarations and global
 models. The [temperature example](spice-core/tests/dialect/v1/local-shadow.cir)
 shows all three lookups in one circuit.
 
-Behavioral sources can use constants, `.PARAM` values, and affine voltage and current
+Behavioral sources can use constants, `.PARAM` values, and voltage and current
 references in DC operating points, source sweeps and transient analysis. For example, `BGAIN out 0 V={2*V(in)}`
 drives `out` to twice the voltage at `in`. `V(a,b)` is the voltage at `a` minus the voltage
 at `b`. `I(source)` uses the signed branch current of an independent voltage source,
 inductor, or behavioral voltage source. Scalar behavioral voltages keep their
 1 µΩ series resistance and expose the signed current in DC and transient
 analysis, and in AC for time-independent expressions. Subcircuits bind these references
-to their instance-local nodes and branches. Expressions with products of two circuit-dependent
-terms, such as `V(in)*V(in)`, report an error. In a transient analysis `TIME` is the
+to their instance-local nodes and branches. [Products, powers, functions and conditions](ANALYSES.md#behavioral-sources) of these
+references work too, as in `B2 out 0 V={V(in)>1 ? V(in)^2 : 0}`. In a transient analysis `TIME` is the
 trial time in seconds. A gain like `B1 out 0 V={(1+TIME)*V(in)}` uses the current
-sample of `V(in)`. In AC analysis, a time-independent affine expression contributes its gains to
+sample of `V(in)`. In AC analysis, a time-independent expression contributes its slopes at the bias to
 the complex equations. The DC offset affects bias only. A gain that changes with
 `TIME` has no stationary AC response and raises an error.
 

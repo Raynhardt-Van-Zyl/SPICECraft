@@ -18,7 +18,7 @@ use crate::circuit::{
     HystereticSwitch, Latches, VoltageControlledSwitch,
 };
 use crate::netlist::{DcSweepRange, ParameterStep};
-use crate::solver::mna::first_live_source_name;
+use crate::solver::mna::{first_live_source_name, TrialPoints};
 use crate::solver::{MNAMatrix, NewtonRaphson};
 use crate::{Result, SpicError};
 use continuation::Progress;
@@ -192,7 +192,7 @@ fn stamp_driven(circuit: &Circuit, bias: &ElementState, drive: f64) -> MNAMatrix
     if drive == 1.0 {
         return MNAMatrix::stamp_operating_point(circuit, bias);
     }
-    MNAMatrix::stamp_real(circuit, None, |id, element, eq| {
+    MNAMatrix::stamp_real(circuit, None, Some(bias), |id, element, eq| {
         // A custom stamp may expose a built-in device through as_any().
         let device = element as &dyn std::any::Any;
         if let Some(v) = device.downcast_ref::<VoltageSource>() {
@@ -517,21 +517,36 @@ impl DCAnalysis {
         let mut previous: Option<DVector<f64>> = None;
         let mut reverse_limited = false;
         let mut solved = None;
+        let mut points: Option<TrialPoints<'_>> = None;
 
         for iteration in 0..self.newton.max_iterations {
             let mut mna = stamp(&state, previous.as_ref())?;
             let solved_full = mna.solve_dc()?;
             let mut solution = mna.node_solution(&solved_full);
+            let points =
+                points.get_or_insert_with(|| TrialPoints::new(circuit, &mna.eq, state.time));
             let mut max_delta = f64::INFINITY;
+            let mut halfway = false;
             if let Some(prev) = &previous {
                 max_delta = solution
                     .iter()
                     .zip(prev.iter())
                     .map(|(a, b)| (a - b).abs())
                     .fold(0.0, f64::max);
-                if accept != Accept::Settled && iteration >= FIRST_CHECK && solved.is_none() {
-                    let trial =
-                        Self::solved(accept, circuit, &mna, &solved_full, &state, &mut stamp);
+                if accept != Accept::Settled
+                    && iteration >= FIRST_CHECK
+                    && solved.is_none()
+                    && points.agree(&solved_full, self.newton.vntol, &state)
+                {
+                    let trial = Self::solved(
+                        accept,
+                        circuit,
+                        &mna,
+                        &solved_full,
+                        &state,
+                        points,
+                        &mut stamp,
+                    );
                     solved = trial.map(|state| (solution.clone(), state));
                 }
                 // Damp only intermediate trials. The accepted node voltages
@@ -542,6 +557,7 @@ impl DCAnalysis {
                 if averaged && iteration >= 4 && !reverse_limited && max_delta >= self.newton.vntol
                 {
                     solution = prev.zip_map(&solution, f64::midpoint);
+                    halfway = true;
                 }
             }
 
@@ -580,9 +596,10 @@ impl DCAnalysis {
             }
 
             let (state_delta, limited) = Self::update_device_state(circuit, &solution, &mut state);
-            reverse_limited = limited;
+            let moved = points.follow(&solved_full, halfway, self.newton.vntol, &mut state);
+            reverse_limited = limited || moved.limited;
 
-            if !switched && max_delta.max(state_delta) < self.newton.vntol {
+            if !switched && moved.settled && max_delta.max(state_delta) < self.newton.vntol {
                 if !has_switches {
                     state.branch_currents = mna.branch_current_solution(&solved_full);
                 }
@@ -593,6 +610,7 @@ impl DCAnalysis {
                         &mna,
                         &solution,
                         &state,
+                        points,
                         &mut stamp,
                     );
                 if is_done {
@@ -602,6 +620,9 @@ impl DCAnalysis {
 
             watch(&solution, previous.as_ref());
             previous = Some(solution);
+            if let Some(error) = points.dead_end() {
+                return Err(error);
+            }
         }
 
         // Trials that settle come first, so this only replaces a failure.
@@ -619,6 +640,7 @@ impl DCAnalysis {
         mna: &MNAMatrix,
         full: &DVector<f64>,
         state: &ElementState,
+        points: &TrialPoints<'_>,
         stamp: &mut impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
     ) -> Option<ElementState> {
         let nodes = mna.node_solution(full);
@@ -633,6 +655,9 @@ impl DCAnalysis {
         if Self::update_device_state(circuit, &nodes, &mut state) != (0.0, false) {
             return None;
         }
+        if !points.place(full, &mut state) {
+            return None;
+        }
         let mut equations = stamp(&state, Some(&nodes)).ok()?;
         let step = equations.remaining_step(full)?;
         if equations.node_solution(&step).amax() > CHECKED_ERROR {
@@ -644,7 +669,7 @@ impl DCAnalysis {
             if equations.node_solution(&step).amax() > WHOLE_ERROR {
                 return None;
             }
-            if !Self::stays(accept, circuit, mna, &nodes, &state, stamp) {
+            if !Self::stays(accept, circuit, mna, &nodes, &state, points, stamp) {
                 return None;
             }
         }
@@ -678,13 +703,15 @@ impl DCAnalysis {
 
     /// A FET that has just turned on halves its overdrive in each step, so a
     /// small step can also begin a way of volts. Follow it from `nodes` and
-    /// tell whether all steps have a solution near these.
+    /// tell whether all steps have a solution near these. Nonlinear behavioral
+    /// sources take part, since their slopes decide where the steps lead.
     fn stays(
         accept: Accept,
         circuit: &Circuit,
         mna: &MNAMatrix,
         nodes: &DVector<f64>,
         state: &ElementState,
+        points: &TrialPoints<'_>,
         stamp: &mut impl FnMut(&ElementState, Option<&DVector<f64>>) -> Result<MNAMatrix>,
     ) -> bool {
         let is_exact = accept == Accept::Exact;
@@ -697,15 +724,18 @@ impl DCAnalysis {
                 break;
             }
             let next = stamp(&ahead, Some(nodes)).and_then(|mut mna| mna.solve_dc());
-            let Ok(next) = next else {
+            let Ok(full) = next else {
                 return false;
             };
-            let next = mna.node_solution(&next);
+            let next = mna.node_solution(&full);
             if (&next - nodes).amax() > reach {
                 return false;
             }
             set_node_bias(&mut ahead, &next);
             Self::update_device_state(circuit, &next, &mut ahead);
+            if !points.place(&full, &mut ahead) {
+                return false;
+            }
             let last = std::mem::replace(&mut channels, Self::threshold_channels(circuit, &ahead));
             let rests = |(old, new): (&(usize, f64), &(usize, f64))| {
                 old.0 == new.0 && (old.1 - new.1).abs() <= f64::max(0.1 * new.1.abs(), 1e-12)
@@ -1212,6 +1242,7 @@ mod tests {
                 1,
                 5e-5,
             ),
+            ("V1 a 0 5\nR1 a b 1k\nB1 b 0 I={1m*V(b)^2}\n", 1, 5e-5),
         ] {
             let circuit = parse_netlist(deck).unwrap();
             let (nodes, bias) = DCAnalysis::new()
@@ -1221,6 +1252,7 @@ mod tests {
                 .unwrap();
             let mut matrix = STAMP(&bias, &circuit).unwrap();
             let full = matrix.solve_dc().unwrap();
+            let points = TrialPoints::new(&circuit, &matrix.eq, 0.0);
             // These two must come from the trial.
             let mut before = bias.clone();
             before.node_voltages.clear();
@@ -1236,6 +1268,7 @@ mod tests {
                     &matrix,
                     &trial,
                     &before,
+                    &points,
                     &mut stamp,
                 );
                 assert_eq!(state.is_some(), f64::abs(part) < 1., "{deck}{part}");
@@ -1262,6 +1295,7 @@ mod tests {
         let state = ElementState::default();
         let mut matrix = STAMP(&state, &circuit).unwrap();
         let full = matrix.solve_dc().unwrap();
+        let points = TrialPoints::new(&circuit, &matrix.eq, 0.0);
         // Only 6 pA at `o` shows the first error, less than R2 loses to rounding.
         for (error, exact) in [(2f64.powi(-24), false), (2f64.powi(-30), true)] {
             let mut trial = full.clone();
@@ -1271,8 +1305,9 @@ mod tests {
             for (accept, accepted) in [(Accept::Solved, true), (Accept::Exact, exact)] {
                 let mut stamp =
                     |state: &ElementState, _: Option<&DVector<f64>>| STAMP(state, &circuit);
-                let state =
-                    DCAnalysis::solved(accept, &circuit, &matrix, &trial, &state, &mut stamp);
+                let state = DCAnalysis::solved(
+                    accept, &circuit, &matrix, &trial, &state, &points, &mut stamp,
+                );
                 assert_eq!(state.is_some(), accepted, "{error}");
             }
         }
@@ -1306,12 +1341,46 @@ mod tests {
     }
 
     #[test]
+    fn a_source_without_a_value_waits_for_the_other_ones() {
+        // Without a recovery, which would hide a run that gives up too early.
+        let run = |deck: &str| {
+            let circuit = parse_netlist(deck).unwrap();
+            let start = ElementState::default();
+            let result = DCAnalysis::new()
+                .solve_bias(&circuit, start, |state, _| STAMP(state, &circuit))
+                .map(|(nodes, _)| nodes);
+            result.map(|nodes| (circuit.get_node_index("d").unwrap(), nodes))
+        };
+        // The exponent of B1 grows in many trials before any current flows.
+        let (d, nodes) = run(
+            "V1 a 0 5\nR1 a d 10\nB1 d 0 I={1e-40*(exp(V(d)/0.025)-1)}\n\
+             B2 o 0 V={sqrt(2.5-V(d))}\nR2 o 0 1\n",
+        )
+        .unwrap();
+        let v = nodes[d - 1];
+        let current = 1e-40 * (v / 0.025).exp_m1() + 1e-12 * v;
+        assert!((current * 10.0 / (5.0 - v) - 1.0).abs() < 1e-4);
+
+        // Newton steps towards the root of B1, which is almost double, only
+        // halve the distance. (V(d) - 2)² = 1e-6 - 1e-9 V(d)
+        let (d, nodes) = run("I1 0 d 1n\nB1 d 0 I={1m*(V(d)-2)^2}\n\
+             B2 o 0 V={ln(V(d)-1.99)}\nR2 o 0 1\n")
+        .unwrap();
+        assert!((nodes[d - 1] - (2.0 - 0.998e-6_f64.sqrt())).abs() < 1e-7);
+
+        // Here the other sources rest.
+        let error = run("V1 d 0 5\nB2 o 0 V={ln(3-V(d))}\nR2 o 0 1\n").unwrap_err();
+        assert!(error.to_string().contains("'B2'"), "{error}");
+    }
+
+    #[test]
     fn a_trial_with_a_limited_junction_is_not_solved() {
         // The source sets every node, so only the current is wrong.
         let circuit = parse_netlist("V1 a 0 5\nD1 a 0 D\n.model D D(IS=1f)\n").unwrap();
         let state = ElementState::default();
         let mut matrix = STAMP(&state, &circuit).unwrap();
         let trial = matrix.solve_dc().unwrap();
+        let points = TrialPoints::new(&circuit, &matrix.eq, 0.0);
         let mut stamp = |state: &ElementState, _: Option<&DVector<f64>>| STAMP(state, &circuit);
         assert!(DCAnalysis::solved(
             Accept::Solved,
@@ -1319,9 +1388,68 @@ mod tests {
             &matrix,
             &trial,
             &state,
+            &points,
             &mut stamp
         )
         .is_none());
+    }
+
+    #[test]
+    fn a_trial_with_a_source_without_a_value_is_not_solved() {
+        // The source stamps nothing, so this trial solves its equations.
+        let circuit = parse_netlist("V1 a 0 5\nB1 o 0 V={sqrt(V(a)-9)}\nR1 o 0 1\n").unwrap();
+        let state = ElementState::default();
+        let mut matrix = STAMP(&state, &circuit).unwrap();
+        let trial = matrix.solve_dc().unwrap();
+        let points = TrialPoints::new(&circuit, &matrix.eq, 0.0);
+        let mut stamp = |state: &ElementState, _: Option<&DVector<f64>>| STAMP(state, &circuit);
+        for accept in [Accept::Solved, Accept::Exact] {
+            let state = DCAnalysis::solved(
+                accept, &circuit, &matrix, &trial, &state, &points, &mut stamp,
+            );
+            assert!(state.is_none());
+        }
+    }
+
+    #[test]
+    fn steps_from_a_threshold_take_behavioral_sources_along() {
+        // M1 is 0.9 mV above its threshold and carries almost no current at
+        // the solution. V(s) therefore rises from 1.0041 V to 1.005 V.
+        for (expression, stays) in [
+            ("V(s)>1.006 ? 5 : 0", true),
+            // The output jumps on the way.
+            ("V(s)>1.0045 ? 5 : 0", false),
+            // The source loses its value on the way.
+            ("1m*sqrt(1.0045-V(s))", false),
+        ] {
+            let circuit = parse_netlist(&format!(
+                "V1 d 0 5\nV2 g 0 2.005\nM1 d g s s M\nI1 s 0 50p\n\
+                 B1 o 0 V={{{expression}}}\nR1 o 0 1k\n.model M NMOS(VTO=1 KP=100)\n"
+            ))
+            .unwrap();
+            let mut state = ElementState::default();
+            let mut matrix = STAMP(&state, &circuit).unwrap();
+            let mut full = matrix.solve_dc().unwrap();
+            let points = TrialPoints::new(&circuit, &matrix.eq, 0.0);
+            let node = |name: &str| circuit.get_node_index(name).unwrap() - 1;
+            full[node("s")] = 1.0041;
+            full[node("o")] = 0.0;
+            let nodes = matrix.node_solution(&full);
+            set_node_bias(&mut state, &nodes);
+            DCAnalysis::update_device_state(&circuit, &nodes, &mut state);
+            assert!(points.place(&full, &mut state));
+            let mut stamp = |state: &ElementState, _: Option<&DVector<f64>>| STAMP(state, &circuit);
+            let result = DCAnalysis::stays(
+                Accept::Settled,
+                &circuit,
+                &matrix,
+                &nodes,
+                &state,
+                &points,
+                &mut stamp,
+            );
+            assert_eq!(result, stays, "{expression}");
+        }
     }
 
     #[test]

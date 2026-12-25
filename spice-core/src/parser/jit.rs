@@ -51,9 +51,10 @@ pub struct JitCompiledExpr {
 }
 
 impl JitCompiledExpr {
-    /// Oversized expressions compile to an empty program whose evaluation returns None.
+    /// Oversized expressions, conditions, `SGN` and `LIMIT` compile to an
+    /// empty program whose evaluation returns None.
     pub fn compile(expr: &Expr) -> Self {
-        if expr.check_limits().is_err() {
+        if expr.check_limits().is_err() || expr.has_condition() {
             return Self::default();
         }
         let mut ops = Vec::new();
@@ -482,6 +483,15 @@ mod tests {
         let compiled = JitCompiledExpr::compile(&expr);
         let ctx = JitEvalContext::new();
         assert_eq!(compiled.evaluate(&ctx), Some(3.0));
+    }
+
+    #[test]
+    fn conditions_leave_an_empty_program() {
+        for text in ["V(a)>1 ? 2 : 3", "SGN(V(a))", "LIMIT(V(a),0,1)", "1+(2>1)"] {
+            let expr = crate::expression::parse_behavioral_expr(text).unwrap();
+            let compiled = JitCompiledExpr::compile(&expr);
+            assert_eq!(compiled.evaluate(&JitEvalContext::new()), None, "{text}");
+        }
     }
 
     #[test]

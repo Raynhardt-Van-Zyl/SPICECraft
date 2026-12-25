@@ -157,13 +157,13 @@ fn behavioral_offset_sets_diode_bias_and_gain_drives_its_ac_current() {
 }
 
 #[test]
-fn ac_refuses_invalid_references_and_time_varying_or_nonlinear_gain() {
+fn ac_refuses_invalid_references_and_time_varying_gain() {
     for (expression, reason) in [
         ("V(absent)-V(absent)", "unknown node"),
         ("I(R1)", "supported AC branch current"),
         ("I(Btime)", "supported AC branch current"),
         ("I(missing)", "unknown device"),
-        ("V(in)*V(in)", "non-affine"),
+        ("V(in)*V(in)*TIME", "TIME"),
         ("V(in)*TIME", "TIME"),
         ("V(in)+SIN(TIME(1))", "TIME"),
         ("1e308*V(in)*1e308", "non-finite"),

@@ -261,7 +261,8 @@ strict import asks for parentheses:
   ngspice parameters and −4 in compatibility import.
 
 On a B card, strict import accepts all these forms except the chain `2^3^2`.
-A negative base with an odd whole exponent keeps its sign: `(-2)^3` is −8, but 8 in ngspice.
+A negative number to an odd whole power keeps its sign: `(-2)^3` is −8, but 8 in ngspice unless
+its LTspice mode is on.
 
 ### Subcircuit parameters
 
@@ -409,10 +410,78 @@ resistance of E and H.
 
 ### Behavioral sources
 
-[Affine behavioral sources](spice-core/tests/integration_behavioral_transient.rs)
+A `B` source with `V=` or `I=` can use products, quotients, powers, functions and conditions of
+node voltages, branch currents, parameters and `TIME`. A source that is linear in the circuit
+quantities enters the equations directly. Any other source takes part in the Newton iteration with
+its exact derivatives. The [DC tests](spice-core/tests/integration_nonlinear_sources.rs) and
+[transient tests](spice-core/tests/integration_nonlinear_transient.rs) compare with closed forms.
+
+| Form | Meaning |
+| --- | --- |
+| `+ - * / ^` | Usual order, and `-x^2` is `-(x^2)`. `**` is not accepted |
+| `exp ln log log10 sqrt abs` | `log` is the natural logarithm, as in ngspice |
+| `sin cos tan atan sinh cosh tanh` | Angles in radians |
+| `min max` | Two arguments |
+| `sgn(x)` | −1, 0 or 1. It is 0 at 0 |
+| `limit(x,a,b)` | `x` between the two bounds, in either order |
+| `> >= < <= == != <>` | 1 or 0. Write parentheses to compare the result again |
+| `&& \|\| !` | 1 or 0. `&&` applies before `\|\|`, and `!` before a comparison |
+| `c ? x : y`, `if(c,x,y)` | Only the selected branch is evaluated, so it can guard a quotient |
+
+Arithmetic, `if(c,x,y)`, `min`, `max` and the functions in the second and third rows also work in
+`.PARAM` and in braces on other cards. Comparisons, `&&`, `||`, `!`, `c ? x : y`, `sgn` and
+`limit` work in B sources only and are refused there. Some functions differ between the modes of
+ngspice 44.2:
+
+- `if()` exists only in its PSPICE mode (`set ngbehavior=psa`). `limit()` gives 0 without a message
+  in its default mode. SPICECraft uses the PSPICE meaning of both. For a deck that must run in
+  every mode, write `c ? x : y` and `min(max(x,a),b)`.
+- `pwr`, `pwrs` and `atan2` of circuit quantities are refused by name, because ngspice changes
+  the meaning with the mode or does not know the function. `table()` and unknown names
+  such as `u`, `uramp`, `asinh` and `temper` are refused too.
+- A negative base with a circuit quantity in the power needs an even whole exponent. ngspice
+  gives 8 for `(-2)^3` in its default and PSPICE modes and −8 in others, such as the LTspice
+  mode (`set ngbehavior=lt`). SPICECraft stops with an error instead of choosing a sign. Write
+  `abs(x)^3` or `x*x*x`. The exponent 1 is an exception: `x^1` is `x`, as in the LTspice mode.
+
+A trial of the iteration may leave the domain of a function, for example with `ln(V(a))` while
+`V(a)` still starts at zero. The solver then moves the trial back. If the circuit rests at a point
+without a value, as with `V={0.5*(V(o)+V(a)/V(o))}` at its own output `o`, the solver tries points
+up to 1 V or 1 A beside it. If the solution itself has no value, the analysis stops and names the
+source, the function and the argument. A solution where the slope is infinite, such as
+`sqrt(V(a))` at 0 V, is accepted in DC and transient analysis. AC, noise, pole-zero, `.TF` and
+`.SENS` refuse it.
+
+An expression can have several solutions, or none. `V={V(o)>1 ? 0 : 2}` at its own output `o` has
+none and ends in a convergence error. With several solutions the result depends on the start, and
+another simulator may find another one. Each point of a `.DC` sweep starts these sources from
+zero and not from the point before. A sweep of a comparator with hysteresis can therefore report
+the unstable solution between its two states. A slow transient ramp with a capacitor at the output
+follows the states, but the minimum step must be shorter than the time in which the output leaves
+a state. The default minimum is `TSTEP / 1000`. If a run stops with an error at such a jump, lower
+the minimum with `--tran-min-step`. With a ramp of 6 V/ms and `TSTEP` = 10 µs,
+`V=limit(100*(V(a)+0.4*V(o)),-5,5)` behind 1 kΩ and 100 pF needs less than the default of 10 ns.
+With `--tran-min-step 1e-14` its output changes near `V(a)` = 1.95 V and −1.95 V.
+
+A source whose loop gain is exactly 1 when all voltages are zero, such as
+`V=tanh(V(o))+V(a)` at its own output `o`, stops with `Singular matrix`, although it has a solution.
+
+In a transient run with a capacitor or an inductor, the solver finds the time of each jump of a
+condition or of `sgn`, as it does for [switches](#switch-hysteresis), and restarts the integration
+there. A corner without a jump, as in `max(V(a),0)`, needs no restart. Without storage a
+jump falls between two samples of the ordinary grid.
+
+| Analysis | Nonlinear B source |
+| --- | --- |
+| `.OP`, `.DC`, `.TRAN`, `.STEP` | Supported |
+| `.AC`, `.NOISE`, `.PZ`, `.TF`, `.SENS` | Exact slopes at the bias. The source adds no noise |
+| `.DISTO` | Refused with the name of the source |
+
+[Behavioral sources](spice-core/tests/integration_behavioral_transient.rs)
 can reference node voltages and branch currents during a trial, including feedback
 and time-dependent gains. Voltage branches include independent sources, inductors
 and behavioral voltage sources. A scalar behavioral voltage retains its 1 µΩ series resistance.
+[Nonlinear expressions](#behavioral-sources) can also jump in the middle of a run.
 
 ## Device models
 
@@ -1295,10 +1364,11 @@ The basic MOSFET model includes gate and body transconductance, drain output
 conductance and [gate overlap capacitances](#mosfet-gate-overlap).
 See the [AC tests](spice-core/tests/integration_ac_verification.rs).
 
-[Affine behavioral sources](spice-core/tests/integration_behavioral_ac.rs) contribute
-their linear coefficients to the AC matrix. DC offsets affect the bias but contribute
+[Behavioral sources](spice-core/tests/integration_behavioral_ac.rs) contribute
+their linear coefficients to the AC matrix, and [nonlinear ones](#behavioral-sources) their exact
+slopes at the bias. DC offsets affect the bias but contribute
 no AC drive. Signed current references support independent voltage sources, inductors,
-E and named H branches and stationary behavioral voltage sources. Ideal affine sources transfer
+E and named H branches and stationary behavioral voltage sources. Behavioral sources add no noise. They transfer
 noise and can change poles and zeros through feedback. Expressions combining time with
 live references are unsupported in AC.
 
@@ -1968,7 +2038,11 @@ the nodes by more than that in every iteration. If a step does not settle within
 iterations, it can use an earlier trial, from the 101st on, that no device limits.
 Without the part that rounding explains, the next Newton step from there must be below
 50 µV at every node. The printed voltages of such nodes contain this rounding. It can
-be larger than a small signal there.
+be larger than a small signal there. A small step alone does not show that a nonlinear
+[behavioral source](#behavioral-sources) agrees with the voltages, for example at the corner
+of `abs(x)`. Every accepted trial must therefore also have the exact value of each such
+source, within 1e-9 of the value plus 1 fA, or the voltage tolerance for `V=`. The rounding of
+the voltages adds its own small part.
 
 The [diode](spice-core/tests/diode_forward_bias.rs),
 [BJT](spice-core/tests/bjt_forward_bias.rs), MOSFET body and JFET gate
@@ -2026,6 +2100,8 @@ all transistors amplify at the usual start, and their gains multiply beyond the
    switch conducts, other nodes can be volts away.
 4. Source stepping runs again and starts with all nodes at zero, where no bipolar
    transistor amplifies.
+5. With nonlinear [behavioral sources](#behavioral-sources), the ordinary iteration starts
+   once more at the voltages of one linear solution of the circuit without them.
 
 A circuit with several solutions, such as a latch, can end in any of them, also in the
 unstable one between its two states.
@@ -2039,7 +2115,7 @@ there. Every DC sweep point, trial and transient start is recovered by itself.
 Its result does not depend on its neighbors, except for the switch states that
 a `.DC` sweep carries along. Transient Newton trials and an iteration budget below
 200 do not trigger a search, nor does a first matrix that cannot be solved in a circuit
-without semiconductors or switches. Biases that converge without help are unchanged.
+without semiconductors, switches or nonlinear behavioral sources. Biases that converge without help are unchanged.
 
 A recovered bias is also refused if it exists only because of the solver's 1 pS
 node shunts. This applies to a node more than 1 kV beyond the sum of all
@@ -2137,7 +2213,7 @@ round block solves differently on highly connected networks.
 A sparse AC sweep with more than one point can compile its matrix layout
 once for built-in resistors, capacitors, inductors, disjoint winding pairs,
 diodes, BJTs, JFETs, MOS1 devices, independent sources, linear controlled
-sources and stationary affine behavioral sources. At least one device
+sources and stationary behavioral sources. At least one device
 must contribute a frequency-dependent term.
 The default threshold is 100 unknowns
 including independent and controlled voltage source currents, inductor
@@ -2182,7 +2258,7 @@ Programmatic F and H devices with unnamed resistive sensing use ordinary
 stamping. See the [controlled-source comparison](benchmarks/controlled_ac.md).
 
 For stationary behavioral sources the checked AC stamp resolves names and
-loads constant coefficients once. B voltage sources add a branch current.
+loads the slopes at the bias once. B voltage sources add a branch current.
 B current sources add no unknowns. Time-dependent expressions stay on the
 ordinary path, which rejects time mixed with live circuit references.
 See the [affine amplifier comparison](benchmarks/behavioral_ac.md).

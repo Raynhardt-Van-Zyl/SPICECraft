@@ -7,6 +7,7 @@ use super::{
     MNAMatrix, VoltageSource, UNSETTLED,
 };
 use crate::circuit::{elements::uses_nonlinear_bias, Latches};
+use crate::solver::mna::silence;
 use crate::stamping::EquationSystem;
 use crate::{Result, SpicError};
 use std::fmt::Write;
@@ -123,6 +124,11 @@ where
             })
             .or_else(|| {
                 let bias = self.raise_sources(self.at_rest())?;
+                self.accept(bias)
+            })
+            .or_else(|| {
+                let seed = self.without_behavioral_sources()?;
+                let bias = self.solve(&seed, ORIGINAL)?;
                 self.accept(bias)
             })
     }
@@ -273,6 +279,24 @@ where
         set_node_bias(&mut state, &nodes);
         DCAnalysis::update_device_state(self.circuit, &nodes, &mut state);
         state
+    }
+
+    /// The nodes that the other elements give while the nonlinear behavioral
+    /// sources contribute nothing. All searches above meet an amplifier with
+    /// feedback between its limits first, where no solution may be left.
+    fn without_behavioral_sources(&mut self) -> Option<ElementState> {
+        let mut state = self.initial.clone();
+        if !silence(self.circuit, &mut state) {
+            return None;
+        }
+        let mut matrix = (self.stamp)(&state, None, 1.0).ok()?;
+        let full = matrix.solve_dc().ok()?;
+        let nodes = matrix.node_solution(&full);
+        state.behavioral_points.clear();
+        state.branch_currents = matrix.branch_current_solution(&full);
+        set_node_bias(&mut state, &nodes);
+        DCAnalysis::update_device_state(self.circuit, &nodes, &mut state);
+        Some(state)
     }
 
     fn raise_sources(&mut self, mut seed: ElementState) -> Option<Bias> {

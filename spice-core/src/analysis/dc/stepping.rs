@@ -96,6 +96,7 @@ impl<'a> Steps<'a> {
                 Ok(MNAMatrix::stamp_real(
                     self.circuit,
                     None,
+                    Some(bias),
                     |id, element, eq| match self.devices[id] {
                         Device::Voltage(v) => v.stamp_value(eq, scale * v.value),
                         Device::Current(i) => i.stamp_value(eq, scale * i.value),

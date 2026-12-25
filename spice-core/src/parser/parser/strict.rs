@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     circuit::is_ground,
+    expression::parse_behavioral_checked,
     netlist::subcircuit::{parameters::Scope, InstanceScope, ScopeNames, SubcircuitLibrary},
     netlist::{NetlistDocument, SubcircuitSpec},
     Result, SpicError,
@@ -811,6 +812,21 @@ fn table_call(values: &str) -> Option<&str> {
     calls.next().map(|(start, _)| &values[start..])
 }
 
+/// Find a function of circuit quantities on a B card whose meaning is not
+/// the one in ngspice.
+fn refused_function(values: &str) -> Option<(&str, String)> {
+    let text = match values.split_once('=') {
+        Some((kind, text)) if matches!(kind.trim(), "V" | "v" | "I" | "i") => text,
+        _ => values,
+    };
+    let text = text.split_once(';').map_or(text, |(text, _)| text);
+    let expression = parse_behavioral_checked(text.trim()).ok()??;
+    let (name, reason) = crate::expression::tangent::refused_function(&expression)?;
+    // The parser folds names to upper case and keeps their length.
+    let start = values.to_ascii_uppercase().find(name).unwrap_or(0);
+    Some((values.get(start..start + name.len())?, reason))
+}
+
 fn has_ground(fields: &[&str]) -> bool {
     let kind = ComponentKind::from_designator(fields[0]);
     let pins = super::component_pins(&kind, fields);
@@ -919,6 +935,11 @@ impl Card<'_> {
             let part = &values[start..start + part.len()];
             let message = format!("unclear {kind} '{part}', add parentheses to show the order");
             return Err(self.field_error(part, message));
+        }
+        if !is_constant {
+            if let Some((name, reason)) = refused_function(values) {
+                return Err(self.field_error(name, reason));
+            }
         }
         let Some(literal) = crate::decimal::atto_literal(values) else {
             return Ok(());

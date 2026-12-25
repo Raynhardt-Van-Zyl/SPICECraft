@@ -127,12 +127,11 @@ fn nested_instances_read_their_own_local_nodes_and_branch_currents() {
 }
 
 #[test]
-fn invalid_or_nonlinear_references_report_the_source_and_reason() {
+fn invalid_references_report_the_source_and_reason() {
     let cases = [
         ("V(absent)-V(absent)", "unknown node", "V(absent)"),
         ("0*I(Vabsent)", "unknown device", "I(Vabsent)"),
         ("I(RLOAD)", "supported DC branch current", "I(RLOAD)"),
-        ("V(in)*V(in)", "affine", ""),
     ];
     for (expression, reason, reference) in cases {
         let circuit = parse_netlist(&format!(

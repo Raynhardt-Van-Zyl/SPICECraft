@@ -1,0 +1,7 @@
+* pwr() has another meaning in the PSPICE mode of ngspice
+V1 a 0 -2
+B1 o 0 V=1+pwr(V(a),3)
+R1 o 0 1k
+.op
+.end
+* REJECT 3 PWR

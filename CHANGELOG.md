@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.6, not released
+
+These changes come after those of the [next section](#v003-not-released).
+
+### New features
+
+- `B` sources can use products, quotients, powers, functions and conditions of voltages and currents, such as `V(a)*V(b)` or `V(a)>1 ? 5 : 0`. Before, `V=` and `I=` had to be linear in them. `.OP`, `.DC` and `.TRAN` solve them with exact slopes, and `.AC`, `.NOISE`, `.PZ`, `.TF` and `.SENS` use the slopes at the bias. `.DISTO` refuses them. See the [forms and limits](ANALYSES.md#behavioral-sources). ([#176](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/176))
+- `sgn(x)` and `limit(x,a,b)`, comparisons, `&&`, `||`, `!` and `c ? x : y` are new in `B` sources. ([#176](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/176))
+
 ## v0.0.3, not released
 
 These changes come after those of the [next section](#v002-not-released). The changed

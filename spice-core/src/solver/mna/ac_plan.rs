@@ -131,7 +131,7 @@ impl AcPlan {
                 || kind == TypeId::of::<BehavioralCurrentSource>()
             {
                 // Non-time B voltages add one branch even for scalar drives.
-                // Let the checked static stamp lower affine expressions and
+                // Let the checked static stamp find the slopes at the bias and
                 // validate references once, after registering all branches.
                 let device = element.as_any();
                 let (expression, p, n) =

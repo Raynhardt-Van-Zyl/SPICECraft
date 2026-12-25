@@ -1,5 +1,5 @@
 use crate::analysis::{ACResult, DCAnalysis, SweepExecutor};
-use crate::circuit::{Circuit, ElementType};
+use crate::circuit::{elements::uses_nonlinear_bias, Circuit, ElementType};
 use crate::solver::{mna::AcPlan, MNAMatrixComplex, SparseSolver};
 use crate::{Result, SpicError};
 use std::{f64::consts::TAU, ops::ControlFlow};
@@ -292,7 +292,7 @@ pub(super) fn ac_bias(circuit: &Circuit) -> Result<Option<crate::circuit::Elemen
                 | ElementType::BSIM3
                 | ElementType::VoltageControlledSwitch
                 | ElementType::CurrentControlledSwitch
-        )
+        ) || uses_nonlinear_bias(element.as_ref())
     });
     Ok(if needs_bias {
         Some(DCAnalysis::new().operating_point_state(circuit)?.1)

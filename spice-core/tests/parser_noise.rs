@@ -104,7 +104,7 @@ fn noise_reports_invalid_live_references_even_without_intrinsic_noise_sources() 
         ("V(missing)-V(missing)", "unknown node"),
         ("I(Bbad)", "supported AC branch current"),
         ("I(absent)", "unknown device"),
-        ("V(in)*V(in)", "non-affine"),
+        ("V(in)*V(in)*TIME", "TIME"),
         ("V(in)*TIME", "TIME"),
         ("V(in)+SIN(TIME(1))", "TIME"),
         ("1e308*V(in)*1e308", "non-finite"),

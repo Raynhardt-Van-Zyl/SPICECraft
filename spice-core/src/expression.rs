@@ -1,5 +1,6 @@
 pub(crate) mod affine;
 mod limits;
+pub(crate) mod tangent;
 
 pub use limits::{ExpressionLimit, MAX_EXPRESSION_DEPTH, MAX_EXPRESSION_NODES};
 
@@ -67,6 +68,10 @@ impl Expr {
         };
         if !self.requires_runtime_values(&ctx)? {
             self.validate_constant(&ctx)?;
+        } else if affine::is_nonlinear(self, params) {
+            if let Some((_, reason)) = tangent::refused_function(self) {
+                return Err(reason);
+            }
         }
         Ok(())
     }
@@ -80,12 +85,36 @@ impl Expr {
 
     pub(crate) fn evaluate_constant(&self, ctx: &EvalContext) -> Result<f64, String> {
         self.check_limits().map_err(|error| error.to_string())?;
+        if let Some(name) = self.source_function() {
+            return Err(format!(
+                "function '{name}' is only available in behavioral sources"
+            ));
+        }
         if self.requires_runtime_values(ctx)? {
             return Err("constant expression cannot use time or circuit references".into());
         }
         self.evaluate_bounded(ctx)
             .filter(|v| v.is_finite())
             .ok_or_else(|| "constant expression has no finite value".into())
+    }
+
+    /// Whether the value depends on a condition, a sign or bounds.
+    pub(crate) fn has_condition(&self) -> bool {
+        match self {
+            Expr::Func3(..) => true,
+            Expr::Func(name, _) if name == "SGN" || name == "!" => true,
+            Expr::Func2(name, ..) if is_operator(name) => true,
+            _ => self.children().any(Self::has_condition),
+        }
+    }
+
+    /// Find a function that ngspice 44.2 reads differently in parameters.
+    fn source_function(&self) -> Option<&str> {
+        match self {
+            Expr::Func(name, _) if name == "SGN" => Some(name),
+            Expr::Func3(name, ..) if name == "LIMIT" => Some(name),
+            _ => self.children().find_map(Self::source_function),
+        }
     }
 
     fn requires_runtime_values(&self, ctx: &EvalContext) -> Result<bool, String> {
@@ -108,7 +137,7 @@ impl Expr {
             Expr::Func(name, arg) => {
                 match name.as_str() {
                     "SIN" | "COS" | "TAN" | "EXP" | "LOG" | "LN" | "LOG10" | "SQRT" | "ABS"
-                    | "ATAN" | "SINH" | "COSH" | "TANH" | "PI" | "TIME" => {}
+                    | "ATAN" | "SINH" | "COSH" | "TANH" | "PI" | "TIME" | "SGN" | "!" => {}
                     _ => return Err(format!("unsupported function '{name}' with one argument")),
                 }
                 Self::validate_terms([arg], ctx, name == "TIME")
@@ -117,10 +146,11 @@ impl Expr {
                 "MIN" | "MAX" | "ATAN2" | "PWR" | "PWRS" => {
                     Self::validate_terms([first, second], ctx, false)
                 }
+                name if is_operator(name) => Self::validate_terms([first, second], ctx, false),
                 _ => Err(format!("unsupported function '{name}' with two arguments")),
             },
             Expr::Func3(name, first, second, third) => match name.as_str() {
-                "IF" => Self::validate_terms([first, second, third], ctx, false),
+                "IF" | "LIMIT" => Self::validate_terms([first, second, third], ctx, false),
                 _ => Err(format!(
                     "unsupported function '{name}' with three arguments"
                 )),
@@ -242,6 +272,8 @@ impl Expr {
                     "TANH" => Some(arg_val.tanh()),
                     "PI" => Some(PI),
                     "TIME" => Some(ctx.time),
+                    "SGN" => Some(sign(arg_val)),
+                    "!" => (!arg_val.is_nan()).then(|| f64::from(arg_val == 0.0)),
                     "V" => {
                         let node_name = match **arg {
                             Expr::Var(ref n) => n.clone(),
@@ -274,15 +306,21 @@ impl Expr {
                     "ATAN2" => Some(arg1_val.atan2(arg2_val)),
                     "PWR" => Some(arg1_val.powf(arg2_val)),
                     "PWRS" => Some(arg1_val.abs().powf(arg2_val) * arg1_val.signum()),
-                    _ => None,
+                    operator => operate(operator, arg1_val, arg2_val),
                 }
             }
             Expr::Func3(name, arg1, arg2, arg3) => {
                 let arg1_val = arg1.evaluate_bounded(ctx)?;
-                let arg2_val = arg2.evaluate_bounded(ctx)?;
-                let arg3_val = arg3.evaluate_bounded(ctx)?;
                 match name.to_uppercase().as_str() {
-                    "IF" => Some(if arg1_val != 0.0 { arg2_val } else { arg3_val }),
+                    // The other branch may have no value here, as in
+                    // `time > 0 ? sin(time)/time : 1` at zero.
+                    "IF" if arg1_val != 0.0 => arg2.evaluate_bounded(ctx),
+                    "IF" => arg3.evaluate_bounded(ctx),
+                    "LIMIT" => {
+                        let first = arg2.evaluate_bounded(ctx)?;
+                        let second = arg3.evaluate_bounded(ctx)?;
+                        limit(arg1_val, first, second)
+                    }
                     _ => None,
                 }
             }
@@ -298,12 +336,53 @@ impl Expr {
     }
 }
 
+/// Sign as in ngspice, where `sgn(0)` is zero.
+fn sign(value: f64) -> f64 {
+    if value == 0.0 {
+        0.0
+    } else {
+        value.signum()
+    }
+}
+
+/// Clamp a value between two bounds in either order.
+fn limit(value: f64, first: f64, second: f64) -> Option<f64> {
+    let bounded = value.max(first.min(second)).min(first.max(second));
+    (!(value.is_nan() || first.is_nan() || second.is_nan())).then_some(bounded)
+}
+
+/// Comparisons and logic are stored as functions with these names.
+fn is_operator(name: &str) -> bool {
+    matches!(name, ">" | "<" | ">=" | "<=" | "==" | "!=" | "&&" | "||")
+}
+
+/// The result is one or zero. Any value but zero counts as true.
+fn operate(operator: &str, left: f64, right: f64) -> Option<f64> {
+    if left.is_nan() || right.is_nan() {
+        return None;
+    }
+    let holds = match operator {
+        ">" => left > right,
+        "<" => left < right,
+        ">=" => left >= right,
+        "<=" => left <= right,
+        "==" => left == right,
+        "!=" => left != right,
+        "&&" => left != 0.0 && right != 0.0,
+        "||" => left != 0.0 || right != 0.0,
+        _ => return None,
+    };
+    Some(f64::from(holds))
+}
+
 pub struct ExpressionParser {
     pos: usize,
     input: Vec<char>,
     behavioral: bool,
     /// A sign after an operator binds before `^`, as in ngspice parameters.
     sign_first: bool,
+    /// Accept comparisons, logic and `?:`. Only behavioral sources have them.
+    logic: bool,
     nesting: usize,
     nodes: usize,
     limit: Option<ExpressionLimit>,
@@ -316,6 +395,7 @@ impl ExpressionParser {
             input: expr.chars().collect(),
             behavioral: false,
             sign_first: true,
+            logic: false,
             nesting: 0,
             nodes: 0,
             limit: None,
@@ -329,7 +409,7 @@ impl ExpressionParser {
         }
         self.nodes = 0;
         self.limit = None;
-        let expression = self.parse_additive()?;
+        let expression = self.parse_expression()?;
         // Iterative left-associative parsing can create deep trees without
         // increasing the recursive syntax depth.
         if let Err(limit) = expression.check_limits() {
@@ -378,6 +458,88 @@ impl ExpressionParser {
         } else {
             None
         }
+    }
+
+    fn parse_expression(&mut self) -> Option<Expr> {
+        if !self.logic {
+            return self.parse_additive();
+        }
+        let condition = self.parse_either()?;
+        if !self.accept("?") {
+            return Some(condition);
+        }
+        self.count_node()?;
+        let holds = self.nested(Self::parse_expression)?;
+        if !self.accept(":") {
+            return None;
+        }
+        let otherwise = self.nested(Self::parse_expression)?;
+        Some(Expr::Func3(
+            "IF".into(),
+            Box::new(condition),
+            Box::new(holds),
+            Box::new(otherwise),
+        ))
+    }
+
+    /// Skip this symbol if it comes next.
+    fn accept(&mut self, symbol: &str) -> bool {
+        self.skip_whitespace();
+        let length = symbol.chars().count();
+        let next = self.input.get(self.pos..self.pos + length);
+        let found = next.is_some_and(|next| next.iter().copied().eq(symbol.chars()));
+        if found {
+            self.pos += length;
+        }
+        found
+    }
+
+    fn join(&mut self, operator: &str, left: Expr, right: Expr) -> Option<Expr> {
+        self.count_node()?;
+        Some(Expr::Func2(
+            operator.into(),
+            Box::new(left),
+            Box::new(right),
+        ))
+    }
+
+    fn parse_either(&mut self) -> Option<Expr> {
+        let mut left = self.parse_both()?;
+        while self.accept("||") {
+            let right = self.parse_both()?;
+            left = self.join("||", left, right)?;
+        }
+        Some(left)
+    }
+
+    fn parse_both(&mut self) -> Option<Expr> {
+        let mut left = self.parse_comparison()?;
+        while self.accept("&&") {
+            let right = self.parse_comparison()?;
+            left = self.join("&&", left, right)?;
+        }
+        Some(left)
+    }
+
+    /// A chain such as `a > b > c` compares a result of one or zero, which is
+    /// hardly ever meant. The parser stops at the second operator.
+    fn parse_comparison(&mut self) -> Option<Expr> {
+        const OPERATORS: [(&str, &str); 7] = [
+            (">=", ">="),
+            ("<=", "<="),
+            ("<>", "!="),
+            ("==", "=="),
+            ("!=", "!="),
+            (">", ">"),
+            ("<", "<"),
+        ];
+        let left = self.parse_additive()?;
+        let operator = OPERATORS.iter().find(|(symbol, _)| self.accept(symbol));
+        let Some((_, name)) = operator else {
+            return Some(left);
+        };
+        let right = self.parse_additive()?;
+        self.join(name, left, right)
     }
 
     fn parse_additive(&mut self) -> Option<Expr> {
@@ -447,6 +609,12 @@ impl ExpressionParser {
                     self.advance();
                     return self.nested(|parser| parser.parse_power(leading));
                 }
+                Some('!') if self.logic => {
+                    self.advance();
+                    self.count_node()?;
+                    let operand = self.nested(|parser| parser.parse_power(leading))?;
+                    return Some(Expr::Func("!".into(), Box::new(operand)));
+                }
                 _ => {}
             }
         }
@@ -484,7 +652,7 @@ impl ExpressionParser {
         match self.peek() {
             Some('(') => {
                 self.advance();
-                let expr = self.nested(Self::parse_additive)?;
+                let expr = self.nested(Self::parse_expression)?;
                 self.skip_whitespace();
                 if self.peek() == Some(')') {
                     self.advance();
@@ -495,7 +663,7 @@ impl ExpressionParser {
             }
             Some('{') => {
                 self.advance();
-                let expr = self.nested(Self::parse_additive)?;
+                let expr = self.nested(Self::parse_expression)?;
                 self.skip_whitespace();
                 if self.peek() == Some('}') {
                     self.advance();
@@ -572,7 +740,7 @@ impl ExpressionParser {
                     _ => {}
                 }
             }
-            let arg1 = self.nested(Self::parse_additive)?;
+            let arg1 = self.nested(Self::parse_expression)?;
             self.skip_whitespace();
             if self.peek() == Some(')') {
                 self.advance();
@@ -580,7 +748,7 @@ impl ExpressionParser {
             }
             if self.peek() == Some(',') {
                 self.advance();
-                let arg2 = self.nested(Self::parse_additive)?;
+                let arg2 = self.nested(Self::parse_expression)?;
                 self.skip_whitespace();
                 if self.peek() == Some(')') {
                     self.advance();
@@ -592,7 +760,7 @@ impl ExpressionParser {
                 }
                 if self.peek() == Some(',') {
                     self.advance();
-                    let arg3 = self.nested(Self::parse_additive)?;
+                    let arg3 = self.nested(Self::parse_expression)?;
                     self.skip_whitespace();
                     if self.peek() == Some(')') {
                         self.advance();
@@ -682,6 +850,7 @@ fn parse_checked(s: &str, sign_first: bool) -> Result<Option<Expr>, ExpressionLi
     let mut parser = ExpressionParser::new(s);
     parser.behavioral = true;
     parser.sign_first = sign_first;
+    parser.logic = !sign_first;
     let expression = parser.parse();
     if let Some(limit) = parser.limit {
         return Err(limit);
