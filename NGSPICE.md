@@ -120,6 +120,9 @@ control commands or output conventions.
 | Scalar behavioral voltage and explicit series equivalent | 1 fV absolute on DC voltage and 0.1 nA on DC current and each AC current component |
 | E source with a 1 µΩ load, including its signed AC branch current | 1e−8 relative per DC, AC and transient component |
 | Affine voltage source with current feedback at 200 Hz | 2 nV on output voltage and 2 pA on sense current, per component |
+| E and G sources with `VALUE`, `VOL`, `CUR` and `TABLE`, and `pwl()` in a B source, at nine inputs | Larger of 20 nV and 1e−8 relative |
+| Gains of these sources at 200 Hz, also at a corner of a table | Larger of 50 nV and 5e−8 relative per component |
+| RC voltages behind these sources with a sine input, 15 samples | 5 µV absolute |
 | Functions, conditions and comparisons in B sources, 24 expressions at five inputs | Larger of 10 pV and 1e−11 relative |
 | B sources in a feedback loop: junction, square-law transistor, amplifier between rails, divider and `cos(V(c))` at its own output | 50 nV absolute |
 | Gains of nonlinear B sources at 10 Hz, 1 kHz and 100 kHz | 3e−8 relative per component |
@@ -408,10 +411,54 @@ a small signal, are in the [known wrong results](CHANGELOG.md#known-wrong-result
   .op
   ```
 
+- **Corners of a `TABLE` source.** ngspice rounds each corner of `TABLE` with a parabola, within
+  10 % of the shorter line beside it. SPICECraft has exact corners, like `pwl()` in ngspice, which
+  gives the same results in both programs. SPICECraft: 10 V. ngspice: 9.8 V.
+
+  ```spice
+  V1 a 0 1
+  E1 o 0 TABLE {V(a)} = (0,0) (1,10) (2,12)
+  R1 o 0 1k
+  .op
+  ```
+
+- **`table()` in an expression.** ngspice knows it only after `VALUE` in its PSPICE mode. There it
+  is `pwl()`, whose outer lines go on. SPICECraft uses the PSPICE meaning with constant values
+  outside the points ([rules](ANALYSES.md#tables)). SPICECraft: 12 V. ngspice in its PSPICE mode:
+  14 V.
+
+  ```spice
+  V1 a 0 3
+  E1 o 0 VALUE={table(V(a),0,0,1,10,2,12)}
+  R1 o 0 1k
+  .op
+  ```
+
+- **Points with braces in a `TABLE` source.** ngspice reads other values for such points, without
+  a message. SPICECraft calculates them. SPICECraft: 10 V. ngspice: 0.1 V.
+
+  ```spice
+  .param p=1
+  V1 a 0 1
+  E1 o 0 TABLE {V(a)} = ({p-1},0) ({p},{10*p}) (2,12)
+  R1 o 0 1k
+  .op
+  ```
+
+- **`m=2` after an expression.** ngspice multiplies the output of `VALUE` by 2, also on an E
+  source. It ignores `m=2` after a `TABLE`. SPICECraft refuses both. SPICECraft: error. ngspice: 6 V.
+
+  ```spice
+  V1 a 0 3
+  E1 o 0 VALUE={V(a)} m=2
+  R1 o 0 1k
+  .op
+  ```
+
 ### Cards and functions that SPICECraft refuses
 
 Later versions are planned to read `.GLOBAL` ([#169](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/169)), `.IF` ([#170](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/170)), and nonlinear
-`POLY` and table sources ([#176](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/176)).
+`POLY` sources ([#176](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/176)).
 
 - **Transmission lines** (`T` and `O` cards). SPICECraft: error. ngspice: 0.5 V.
 
@@ -423,12 +470,13 @@ Later versions are planned to read `.GLOBAL` ([#169](https://github.com/Raynhard
   .op
   ```
 
-- **`pwl()` in a B source.** ngspice interpolates between the points. Neither program
-  knows `table()`. SPICECraft: error. ngspice: 5 V.
+- **Faults in a table.** ngspice uses a table with an odd number of values without the last one,
+  and reads a `TABLE` with unsorted points without a message. SPICECraft refuses both.
+  SPICECraft: error. ngspice: 5 V.
 
   ```spice
   V1 s 0 0.5
-  B1 o 0 V=pwl(V(s),0,0,1,10)
+  B1 o 0 V=pwl(V(s),0,0,1,10,2)
   R1 o 0 1k
   .op
   ```

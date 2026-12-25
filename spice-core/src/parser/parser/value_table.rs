@@ -5,7 +5,7 @@ use crate::{
     expression::{
         parse_behavioral_checked,
         table::{self, Table},
-        EvalContext, Expr,
+        EvalContext, Expr, MAX_EXPRESSION_DEPTH,
     },
     netlist::ComponentKind,
     SpicError,
@@ -198,6 +198,13 @@ fn coordinates(text: &str) -> Parsed<'_, Vec<&str>> {
             values.push(value);
             before = ' ';
         }
+        if at == text.len() && before == ',' {
+            let comma = text.trim_end().len() - 1;
+            return Err((
+                &text[comma..=comma],
+                "a value of the table is missing after ','".into(),
+            ));
+        }
         if c.is_whitespace() {
             continue;
         }
@@ -287,7 +294,13 @@ pub(super) fn check_calls<'t>(
     // A node can have this name too.
     let hidden = crate::decimal::hide_probes(text);
     let mut from = 0;
+    let mut depth = 0;
     while let Some(open) = hidden[from..].find('(').map(|at| from + at) {
+        depth = (depth + 1_usize).saturating_sub(hidden[from..open].matches(')').count());
+        if depth > MAX_EXPRESSION_DEPTH {
+            // The parser refuses it. Do not search every level again.
+            return Ok(());
+        }
         from = open + 1;
         let before = hidden[..open].trim_end();
         let start = before.rfind(|c: char| !(c.is_alphanumeric() || "_.$[]#'".contains(c)));

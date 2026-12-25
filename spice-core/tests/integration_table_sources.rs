@@ -624,6 +624,12 @@ fn cards_with_a_fault_name_the_line_and_the_field() {
             "a value of the table is missing before ')'",
         ),
         (
+            "E1 o 0 TABLE {V(a)} = (0,0) (1,2) , ",
+            4,
+            ",",
+            "a value of the table is missing after ','",
+        ),
+        (
             "E1 o 0 TABLE {V(a)} = (0,0) (1,2))",
             4,
             ")",

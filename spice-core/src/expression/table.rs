@@ -50,6 +50,12 @@ fn collect<'a>(list: &'a Expr, values: &mut Vec<&'a Expr>) {
 
 /// The value of one coordinate, which cannot change during a run.
 pub(crate) fn coordinate(value: &Expr, context: &EvalContext) -> Result<f64, String> {
+    // Most points are numbers, and every trial of a run reads them.
+    match value {
+        Expr::Number(number) if number.is_finite() => return Ok(*number),
+        Expr::Neg(value) => return coordinate(value, context).map(|value| -value),
+        _ => {}
+    }
     if value.requires_runtime_values(context)? {
         return Err("the points of a table must be constant".into());
     }
