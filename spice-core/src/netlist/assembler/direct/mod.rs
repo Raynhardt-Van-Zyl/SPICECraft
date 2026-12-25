@@ -305,6 +305,15 @@ pub(super) fn assemble_typed_document(
             (
                 ComponentKind::MutualInductor,
                 ComponentPayload::MutualInductor {
+                    primary, secondary, ..
+                },
+            ) if couplings.is_incomplete(primary) || couplings.is_incomplete(secondary) => {
+                // The check below reports the card of the coil.
+                Ok(())
+            }
+            (
+                ComponentKind::MutualInductor,
+                ComponentPayload::MutualInductor {
                     primary,
                     secondary,
                     coupling,

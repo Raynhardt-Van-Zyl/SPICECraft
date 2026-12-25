@@ -54,6 +54,12 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 fn the_wrong_field_is_named_with_its_line() {
     let base = "* t\nV1 a 0 1\nR9 a 0 1k\n";
     for (cards, line, detail) in [
+        // The coil is at fault, not the K card that names it.
+        (
+            "L1 0 1m\nL2 a 0 1m\nK1 L1 L2 .9",
+            4,
+            "'L1' expects at least 4 fields, got 3",
+        ),
         // The examples of the report.
         (
             "R1 a 0 1,000",
@@ -1157,8 +1163,12 @@ fn every_damaged_field_of_the_dialect_decks_has_a_file_and_a_line() {
                                 words(field).any(|name| name.eq_ignore_ascii_case(word))
                             })
                         });
+                        // Only the K card makes an inductance of zero wrong.
+                        let is_coupled = kind == "L"
+                            && wrong == "0"
+                            && detail.contains("'L1' must have finite positive inductance");
                         assert!(
-                            (first..=last).contains(&line) || shares_a_name,
+                            (first..=last).contains(&line) || shares_a_name || is_coupled,
                             "'{message}' is not about line {}\n{deck}",
                             first + field
                         );
