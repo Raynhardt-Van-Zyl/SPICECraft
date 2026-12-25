@@ -652,8 +652,8 @@ The default mode and ngspice 44.2 print a warning and calculate with these coupl
   limit. Rounded measurements can be impossible for the same reason, such as 0.999, 0.994 and
   0.998. The message then asks for more decimals.
 - The allowed error is 1e-15 times the root of the number of K cards of a winding, about the
-  rounding of the numbers. A long run of couplings at the limit can still fail with small
-  resistors.
+  rounding of the numbers. Couplings at the limit, also valid ones, can still give wrong
+  voltages in a run with very small resistors.
 - The check does a limited amount of work, a few seconds at most. If thousands of windings
   need more, the message says that the check is not complete. Strict import then refuses the deck.
 - The check reads a deck. It does not see a circuit that Rust code builds or a document
