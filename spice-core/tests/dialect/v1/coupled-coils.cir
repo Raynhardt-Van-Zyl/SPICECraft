@@ -1,0 +1,12 @@
+* 1 A at 1 kHz into one of three coupled 1 mH coils
+I1 0 a AC 1
+L1 a 0 1m
+L2 b 0 1m
+L3 c 0 1m
+K1 L1 L2 .9
+K2 L2 L3 .9
+K3 L1 L3 {.4 + .3}
+.ac lin 1 1k 1k
+.end
+* CSV Frequency (Hz),a_mag (V),a_phase (deg),b_mag (V),b_phase (deg),c_mag (V),c_phase (deg)
+* CSV 1000,6.283185307179586,90,5.654866776461628,90,4.39822971502571,90
