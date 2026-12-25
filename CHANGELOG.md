@@ -17,7 +17,7 @@ In strict mode only. The default mode still runs these decks and prints a warnin
 
 - `ITH` on a `CSW` model. The default mode reads it as `IT`, ngspice 44.2 ignores it. ([#160](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/160))
 - `RON` of zero or less, and `ROFF` below `RON`, on a switch model. The default mode uses at least 1 pΩ. ([#160](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/160))
-- Couplings of three or more coils that are valid in pairs but impossible together, such as 0.9, 0.9 and −0.9, or 0.9 and 0.9 without a third `K` card. The message names the `K` cards and has the line of the last one. Coefficients with too few decimals, such as 0.7071067812 for the root of 0.5, are refused too. See [mutual inductance](ANALYSES.md#mutual-inductance). ([#160](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/160), [#236](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/236))
+- Couplings of three or more coils that are valid in pairs but impossible together, such as 0.9, 0.9 and −0.9, or 0.9 and 0.9 without a third `K` card. The message names the `K` cards and has the line of the last one. Coefficients with too few decimals, such as 0.7071067812 for the root of 0.5, are refused too. See [mutual inductance](ANALYSES.md#mutual-inductance). ([#160](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/160), [#238](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/238))
 
 ## v0.0.3, not released
 
