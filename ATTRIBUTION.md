@@ -8,5 +8,6 @@ tests and Rust examples. The original copyright and permission notice are in [LI
 
 The 20 decks in [scripts/external](scripts/external) are unchanged files of other authors under
 their own licenses. [EXTERNAL.md](EXTERNAL.md#the-decks) names the author, the source and the
-license of each one, and each folder has the text of its license. The same page lists
-[three macromodels in the tests](EXTERNAL.md#macromodels-in-the-tests) without a known license.
+license of each one, and each folder has the text of its license. The
+[three macromodels in the tests](EXTERNAL.md#macromodels-in-the-tests) are our own work under the
+license of this repository.

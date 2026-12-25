@@ -279,8 +279,8 @@ stands in the way.
 MOSFETs without editing them.
 
 **On `main`.** Diode breakdown, bipolar base charge with leakage and knee currents, and
-scoped models and parameters in subcircuits. A TL07x amplifier
-macromodel and a power MOSFET macromodel [agree with ngspice](NGSPICE.md#dc-recovery).
+scoped models and parameters in subcircuits. Two operational
+amplifier macromodels and a power MOSFET macromodel [agree with ngspice](NGSPICE.md#dc-recovery).
 
 **Work.**
 

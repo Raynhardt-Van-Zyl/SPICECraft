@@ -256,23 +256,69 @@ Only the address and the SHA-256 are kept.
 
 ## Macromodels in the tests
 
-Three files in [`spice-core/tests/common`](spice-core/tests/common) are not free of doubt. No
-license that permits copies was found for the values in them. They are still in use and should be
-replaced by own models.
+Three macromodels in [`spice-core/tests/common`](spice-core/tests/common) are our own work under the
+[license of this repository](LICENSE). They describe no real product. We chose the data and
+calculated the values from published equations. The head of each file has the same calculation.
 
-| File | Probable origin | License |
+The amplifiers follow G. R. Boyle, B. M. Cohn, D. O. Pederson and J. E. Solomon, "Macromodeling of
+integrated circuit operational amplifiers", IEEE Journal of Solid-State Circuits, SC-9, 1974. VT is
+25.865 mV.
+
+| Data | [Bipolar inputs](spice-core/tests/common/bipolar_input_amplifier.cir) | [JFET inputs](spice-core/tests/common/jfet_input_amplifier.cir) |
 |---|---|---|
-| `tl07x.cir` | The values are those of the TL084 macromodel of Texas Instruments of 1989, file `TL084.301` in [sloj071](https://www.ti.com/lit/zip/sloj071). The `POLY` sources are rewritten as linear sources | None in the archive |
-| `boyle.cir` | The values are those of the uA741 in the evaluation library of PSpice. The model of [Texas Instruments](https://www.ti.com/lit/zip/sloj138) has others | None found |
-| `power_mosfet.cir` | The elements and node numbers are those of MOSFET models made with MODPEX, such as the [IRFL024Z](https://www.infineon.com/assets/row/public/documents/24/50/irfl024z.spi). The values are round, and the part is not known | Such files say "Commercial Use or Resale Restricted" |
+| Supplies, supply current IQ | ±12 V, 1.4 mA | ±14 V, 1.8 mA |
+| Slew rate SR | 1.2 V/µs | 8 V/µs |
+| Gain bandwidth F, DC gain A | 3 MHz, 200,000 | 4 MHz, 250,000 |
+| Compensation CC, gain node RG | 20 pF, 200 kΩ | 18 pF, 250 kΩ |
+| Phase of the second pole φ, common-mode rejection | 20°, 90 dB | 25°, 86 dB |
+| Input current IB, offset VOS | 80 nA, 1 mV | 80 pA, 0 |
+| Output resistances ROUT, RDRIVE | 40 Ω, 60 Ω | 35 Ω, 75 Ω |
+| Current limit ISC, swing | 25 mA, ±10.5 V | 30 mA, ±12.5 V |
+| Clamp gain K | 10 | 20 |
 
-| File | SHA-256 |
-|---|---|
-| `tl07x.cir` | `6811a6ea20ada564e08f35783a95fc97c6c4342bda00460baad86b68a86b5074` |
-| `boyle.cir` | `5086a620720c942e978735678b8916e2d1dd92ce86b59f86ad33a8e1022f2ea2` |
-| `power_mosfet.cir` | `b2dec0bb9112f5bb14a956a8d704f27b62671fd8c80cf6ab9cf351e645a6c1ee` |
-| `sloj071.zip` | `3659788c0faaa3f289260b55ad90e40e9fbd037a73fc7fc3cb4ebfad7ee1d4ac` |
-| `TL084.301` | `f43fb0444d4a920623748f1918f22094115507678f72692ccd9f4a1968232305` |
+| Value | Equation | Bipolar inputs | JFET inputs |
+|---|---|---|---|
+| Pair current IT | SR · CC | 24 µA | 144 µA |
+| Load R of the pair | 1 / (2π F CC) | 2.653 kΩ | 2.21 kΩ |
+| BF | (IT/2) / IB | 150 | |
+| Emitter resistors | BF/(BF+1) · (R − 2 VT/IT) | 494 Ω | |
+| Ratio of the saturation currents | exp(VOS / VT) | 1.0394 | |
+| BETA | 1 / (2 IT R²) | | 711 µA/V² |
+| IS of the gate junctions, two for each gate | IB / 2 | | 40 pA |
+| Tail source | IT (BF+1)/BF, or IT | 24.16 µA | 144 µA |
+| Tail resistor | 200 V / tail source | 8.28 MΩ | 1.39 MΩ |
+| CP | CC/2 · tan φ | 3.64 pF | 4.2 pF |
+| GD | 1 / R | 377 µS | 452 µS |
+| GCOM | GD / rejection | 11.9 nS | 22.7 nS |
+| FO | A R / RDRIVE | 8.84E6 | 7.37E6 |
+| IX | IT FO − ISC | 212 A | 1061 A |
+| IS of the clamps | IX exp(−ROUT ISC / VT) | 3.43 fA | 2.48 fA |
+| Clamp voltage VK | supply − swing + VT ln(IT / K / IS) | 2.027 V | 2.064 V |
+| Supply resistors | (total supply) / (IQ − IT) / 2 | 8.72 kΩ | 8.45 kΩ |
 
-The hashes of the three `.cir` files are for line ends of LF, as in Git. A checkout on Windows can
-have CRLF. The sources were read on 2026-12-25.
+The equation for BETA comes from the square law of the JFET. Three parts are not in the paper: the
+output stage senses the current of the gain node, its reference is half the supply, and a clamp diode
+that conducts reduces the drive of the gain node by K times its current. ngspice 44.2 gives these data
+for the finished circuits. The input current of the JFETs includes about 15 pA through its `GMIN`:
+
+| Measured with ngspice | Bipolar inputs | JFET inputs |
+|---|---|---|
+| Slew rate, rise and fall | 1.21 and 1.19 V/µs | 8.01 and 8.19 V/µs |
+| Gain × frequency at 100 kHz | 2.99 MHz | 4.01 MHz |
+| Gain at 1 Hz | 197,000 | 245,000 |
+| Input current, follower output at 0 V input | 79.7 nA, 1.02 mV | 95 pA, 0.06 mV |
+| Current limit, swing | 25.0 mA, ±10.5 V | 30.0 mA, ±12.5 V |
+
+The [power MOSFET](spice-core/tests/common/mosfet_switch.cir) is for 60 V and has a threshold of
+2.8 V. Its on resistance at 10 V is 12 + 6 + 1000 / (25 · 7.2) = 23.6 mΩ. The gate-drain capacitance
+is an oxide capacitor of 2.2 nF in series with the depletion capacitance of a diode,
+1.5 nF / (1 + V / 0.6 V)^0.6. This gives 0.89 nF at 0 V and 151 pF at 24 V. ngspice measures
+23.6 mΩ, 0.892 nF and 150.6 pF.
+
+These files replace three others whose values or structure came from vendor models without a known license. The Git history still has them:
+
+| Removed file | Probable origin (not proven) | First commit on `main` |
+|---|---|---|
+| `tl07x.cir` | TL084 macromodel of Texas Instruments of 1989, file `TL084.301` in [sloj071](https://www.ti.com/lit/zip/sloj071) | `2a15277` |
+| `boyle.cir` and the matrix `clamped_amplifier.txt` | uA741 in the evaluation library of PSpice for the first, TL084 for the matrix | `bebbfc9` |
+| `power_mosfet.cir` | MOSFET models made with MODPEX, such as the [IRFL024Z](https://www.infineon.com/assets/row/public/documents/24/50/irfl024z.spi) | `22ffcc4` |

@@ -8,7 +8,7 @@ use spice_core::{
 use std::fmt::Write;
 
 const GMIN: f64 = 1e-12;
-const POWER_MOSFET: &str = include_str!("common/power_mosfet.cir");
+const POWER_MOSFET: &str = include_str!("common/mosfet_switch.cir");
 
 fn close(actual: f64, expected: f64) {
     assert!(
@@ -134,13 +134,13 @@ fn noise_that_outlives_every_source_does_not_stop_a_transient() {
 
 #[test]
 fn an_idle_diode_does_not_block_the_bias_of_a_power_mosfet() {
-    // A clamp in the macromodel carries about 1e-32 A at every gate drive.
+    // While the drain is above the gate, a diode of the macromodel carries 1e-28 A.
     // The expected drain voltages come from ngspice 44.2.
     for (gate, expected) in [
-        (0., 11.99998),
-        (4., 0.1275943),
-        (5., 0.06301732),
-        (10., 0.04203177),
+        (0., 23.99993),
+        (3.1, 11.07531),
+        (5., 0.07265161),
+        (10., 0.04704584),
     ] {
         let deck = POWER_MOSFET.replace("VG in 0 0", &format!("VG in 0 {gate}"));
         let circuit = parse_netlist(&deck).unwrap();
@@ -150,23 +150,19 @@ fn an_idle_diode_does_not_block_the_bias_of_a_power_mosfet() {
     }
 }
 
-/// The MOSFET at 5 V gate drive with more cards.
-fn beside_the_power_mosfet(cards: &str) -> String {
-    let deck = POWER_MOSFET.replace("VG in 0 0", "VG in 0 5");
-    format!("{deck}{cards}\n")
-}
-
 #[test]
 fn a_node_above_one_megohm_has_a_transfer_function() {
     // .TF drives 1 A into the output, so v(x) reaches 5 MV.
-    let deck = beside_the_power_mosfet("Rx d x 10meg\nRy x 0 10meg\n.tf v(x) VG");
+    // At 3.1 V the MOSFET amplifies and its diode is idle.
+    let deck = POWER_MOSFET.replace("VG in 0 0", "VG in 0 3.1")
+        + "Rx d x 10meg\nRy x 0 10meg\n.tf v(x) VG\n";
     let mut session = SimulationSession::from_netlist(&deck).unwrap();
     let RunOutput::TransferFunction { result } = session.run(AnalysisRequest::Infer).unwrap()
     else {
         panic!("expected a transfer function");
     };
-    // ngspice 44.2 gives -9.33865e-03 and 5.000000e+06.
-    assert!((result.gain + 9.33865e-3).abs() < 1e-7, "{}", result.gain);
+    // ngspice 44.2 gives -42.17357 and 5.000003e+06.
+    assert!((result.gain + 42.17357).abs() < 1e-3, "{}", result.gain);
     assert!((result.output_impedance - 5e6).abs() < 100.);
 }
 
