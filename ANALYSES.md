@@ -1976,9 +1976,11 @@ SPICECraft estimates the error of each step from the differences between the las
 The limit is 0.001 (`RELTOL` of the step control) times the recent range of the value, plus
 1 µV or 1 nA. The recent range contains the present value. With each accepted step, the
 distance from its ends to the present value shrinks by 2 %. The limit for a charge is the limit
-for the voltage of its junction times the present capacitance, plus 1 pA times `h`. Without
-the 1 pA, a blocking diode that has `TT` but no `CJO` would report large errors of a charge
-that does not matter.
+for the voltage of its junction times a capacitance, plus 1 pA times `h`. The capacitance is
+the largest one at the samples in the formula, so the ratio is the smallest one that fits
+them. The present capacitance would give ratios of millions when a diode without `CJO` turns
+off. While such a diode blocks, all these capacitances are almost zero, and the 1 pA keeps
+errors of a charge that does not matter below the limit.
 
 Read the numbers with care:
 
@@ -1986,13 +1988,21 @@ Read the numbers with care:
   example to a wrong phase after many cycles. In a circuit with damping they decay.
 - The formulas hold for steps that are short compared with the time constants. For longer
   steps, a ratio above 1 tells that the step is too long, but not how large the error is.
-- The first steps after a start have a small recent range and thus a strict limit.
-- The history begins again after a source corner, a jump of a source and a change of a switch.
-  An Euler or straight-line error needs two steps, the other errors three steps in a row
+- The first steps after a start have a small recent range and thus a strict limit. From rest,
+  the first step often has a ratio of some hundreds. It then hides the later errors in the
+  largest ratio, but not in `steps_above_limit`.
+- The history begins again after the start, a source corner, a jump of a source and a change of
+  a switch. Voltages and currents can jump there, also those of capacitors and inductors.
+  Therefore SPICECraft finds the values just after the edge with two private steps of 1/1000
+  of the next step. If they fail, the next step is not checked.
+- An Euler or straight-line error needs two steps, the other errors three steps in a row
   without an Euler step. Steps in shorter parts are not checked. Neither is a step that ends in
-  a jump or in which a switch changes.
-- A junction with almost no capacitance can have a very large ratio, because a small error of
-  its charge is then an error of many volts.
+  a jump of a source or a change of a switch.
+- In a circuit without a capacitor or inductor, SPICECraft does not look for the instant at
+  which a switch without `VH` or `IH` changes. The straight line over that step counts as an
+  error, which is often volts.
+- If the current of an inductor jumps with a source, the first sample after the jump can have a
+  very high voltage at the inductor. The estimate reports that as an error of the line.
 - Branch currents between the samples are not checked, except those of inductors.
 - In a part of the circuit that hardly connects to ground, such as the winding of a blocking
   rectifier bridge, the voltages have rounding noise. The estimate reports that as an error too.
