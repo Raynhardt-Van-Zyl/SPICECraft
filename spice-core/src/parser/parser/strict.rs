@@ -1002,7 +1002,6 @@ impl Card<'_> {
         for value in form.values.iter().flatten() {
             self.check_values(value, true)?;
         }
-        form.check_tables(params, deferred).map_err(refuse)?;
         if !deferred {
             form.build(params).map_err(refuse)?;
         }
@@ -1015,7 +1014,7 @@ impl Card<'_> {
         let refuse = |refusal| self.refusal(fields[0], refusal);
         if is_value_or_table(&fields) {
             let form = Form::read(fields[0], self.text_from(fields[3])).map_err(refuse)?;
-            return form.check_tables(params, false).map_err(refuse);
+            return form.check_tables(params).map_err(refuse);
         }
         let kind = ComponentKind::from_designator(fields[0]);
         if kind == ComponentKind::BehavioralSource {

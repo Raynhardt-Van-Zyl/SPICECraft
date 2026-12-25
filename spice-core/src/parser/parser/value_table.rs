@@ -105,16 +105,11 @@ impl<'t> Form<'t> {
         })
     }
 
-    /// Check every table, also those that the expression calls. A definition
-    /// can wait for its caller to give the parameters.
-    pub(super) fn check_tables(
-        &self,
-        params: &HashMap<String, f64>,
-        deferred: bool,
-    ) -> Parsed<'t, ()> {
-        check_calls(self.expression, params, deferred)?;
+    /// Check every table, also those that the expression calls.
+    pub(super) fn check_tables(&self, params: &HashMap<String, f64>) -> Parsed<'t, ()> {
+        check_calls(self.expression, params, false)?;
         match &self.values {
-            Some(values) => check_points("TABLE", values, params, deferred, true),
+            Some(values) => check_points("TABLE", values, params, false, true),
             None => Ok(()),
         }
     }
@@ -125,7 +120,7 @@ impl<'t> Form<'t> {
         let mut expression = parse_behavioral_checked(text)
             .map_err(|limit| refuse(limit.to_string()))?
             .ok_or_else(|| refuse("invalid expression".into()))?;
-        self.check_tables(params, false)?;
+        self.check_tables(params)?;
         if let Some(values) = &self.values {
             let values = values.iter().map(|&value| {
                 NetlistParser::constant_expression(value).map_err(|reason| (value, reason))
@@ -284,7 +279,8 @@ fn check_points<'t>(
     }
 }
 
-/// Check the points of each `table()` and `pwl()` in an expression.
+/// Check the points of each `table()` and `pwl()` in an expression. In a
+/// definition they can wait for the parameters of a caller.
 pub(super) fn check_calls<'t>(
     text: &'t str,
     params: &HashMap<String, f64>,

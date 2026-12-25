@@ -2,7 +2,7 @@
 
 If a deck gives another result in ngspice, look at the [known differences](#known-differences).
 
-The 155 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,586 scalar
+The 158 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,742 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run

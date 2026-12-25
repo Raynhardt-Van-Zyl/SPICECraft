@@ -807,8 +807,6 @@ impl ExpressionParser {
         let input = self.nested(Self::parse_expression)?;
         let mut values = Vec::new();
         while self.accept(",") {
-            // One node joins this value to the others.
-            self.count_node()?;
             values.push(self.nested(Self::parse_expression)?);
         }
         self.accept(")").then(|| table::call(name, input, values))
