@@ -132,14 +132,16 @@ fn random_refusals_of_short_steps_stay_few() {
     }
 }
 
+/// The switch changes at 52 ns.
+const SWITCHED: &str = "Vin in 0 PWL(0 0 130n .5)\nS1 in out in 0 SM\nR1 out 0 1k\nC1 out 0 1p\n\
+    D1 out 0 DX\n.model DX D(IS=1E-14)\n.model SM SW(VT=.2 RON=1K ROFF=1MEG)\n";
+
 #[test]
 fn the_steps_after_a_switch_do_not_get_shorter_than_one_that_worked() {
-    let deck = "Vin in 0 PWL(0 0 130n .5)\nS1 in out in 0 SM\nR1 out 0 1k\nC1 out 0 1p\n\
-                D1 out 0 DX\n.model DX D(IS=1E-14)\n.model SM SW(VT=.2 RON=1K ROFF=1MEG)\n";
-    let free = run(deck, None, |_, _| false);
-    // The switch changes at 52 ns. After that, the first step below 1 ps fails at each time.
+    let free = run(SWITCHED, None, |_, _| false);
+    // After the change, the first step below 1 ps fails at each time.
     let mut last = f64::NAN;
-    let held = run(deck, None, move |t, h| {
+    let held = run(SWITCHED, None, move |t, h| {
         let is_new = t != last;
         last = t;
         t > 52e-9 && h < 1e-12 && is_new
@@ -147,6 +149,22 @@ fn the_steps_after_a_switch_do_not_get_shorter_than_one_that_worked() {
     let more = held.counts.rejected() - free.counts.rejected();
     assert!((1..=8).contains(&more), "{more} refusals");
     assert!((held.end.unwrap() - free.end.unwrap()).abs() < 1e-6);
+}
+
+#[test]
+fn a_single_refusal_after_a_switch_does_not_change_the_short_steps() {
+    let mut is_first = true;
+    let held = run(SWITCHED, None, move |t, h| {
+        t > 52e-9 && h < 1e-12 && std::mem::take(&mut is_first)
+    });
+    assert!(held.end.is_ok(), "{:?}", held.end);
+    let after = held.times.iter().position(|&t| t > 52e-9).unwrap();
+    let steps: Vec<f64> = held.times[after..]
+        .windows(2)
+        .map(|t| t[1] - t[0])
+        .collect();
+    // The first step is eight times as long as the failed one, and the next is not.
+    assert!(steps[1] < 0.5 * steps[0], "{:?}", &steps[..3]);
 }
 
 #[test]
@@ -171,9 +189,9 @@ fn each_edge_may_need_some_longer_steps() {
 
 #[test]
 fn switches_may_need_longer_steps_in_the_whole_run() {
-    let deck = "Vin in 0 SIN(0 .5 100MEG)\nS1 in out in 0 SM\nR1 out 0 1k\nC1 out 0 1p\n\
+    let deck = "Vin in 0 SIN(0 .5 1G)\nS1 in out in 0 SM\nR1 out 0 1k\nC1 out 0 1p\n\
                 D1 out 0 DX\n.model DX D(IS=1E-14)\n.model SM SW(VT=.2 RON=1K ROFF=1MEG)\n";
-    let held = run_to(100e-9, deck, Some(5e-9), |_, h| h < 100e-15);
+    let held = run_to(40e-9, deck, Some(5e-9), |_, h| h < 100e-15);
     assert!(held.end.is_ok(), "{:?}", held.end);
     assert!(held.counts.rejected() > 3 * MAX_RETRIES);
 }
