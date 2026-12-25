@@ -60,6 +60,11 @@ fn the_wrong_field_is_named_with_its_line() {
             4,
             "'L1' expects at least 4 fields, got 3",
         ),
+        (
+            "L1 a 0 1m\nL2 0 1m\nK1 L1 L2 .9",
+            5,
+            "'L2' expects at least 4 fields, got 3",
+        ),
         // The examples of the report.
         (
             "R1 a 0 1,000",

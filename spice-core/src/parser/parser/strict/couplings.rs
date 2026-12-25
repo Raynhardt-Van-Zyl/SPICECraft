@@ -11,14 +11,21 @@ use crate::{
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// A deck may give each coefficient with ten decimals, so `0.9999999999` can
-/// stand for 1 and `0.7071067812` for the root of 0.5. The rounding of the
-/// calculation is far smaller up to hundreds of coils.
-const ROUNDING: f64 = 1e-10;
+/// Allowed error of the least eigenvalue for each K card of a coil. Half of it
+/// covers a coefficient with 15 decimals, and the rest four roundings of an
+/// expression. The factorization of 500 coils at the limit needs 0.2e-15, and of
+/// 1000 coils 0.5e-15. More would let runs of a few coils grow without limit.
+const ROUNDING: f64 = 1e-15;
 
-/// Limits the time to make a set smaller. No limit up to 256 coils: these need
-/// two factorizations each, and one takes a sixth of the cube of the coils.
-const WORK: usize = 1 << 33;
+/// Errors of coefficients that were rounded to two decimals.
+const DECIMALS: f64 = 5e-3;
+
+/// Limits the time of all checks of a deck to a few seconds. The unit is one
+/// multiplication, about a nanosecond.
+const WORK: usize = 2_000_000_000;
+
+/// A row of the factorization also needs memory and the places of its coils.
+const ROW: usize = 100;
 
 /// Names that a message lists.
 const SHOWN: usize = 10;
@@ -27,8 +34,15 @@ struct Coupling<'a> {
     /// Position in the document.
     component: usize,
     name: &'a str,
-    coils: [usize; 2],
     fields: [&'a str; 2],
+}
+
+struct Link {
+    /// The coil at the other end.
+    coil: usize,
+    k: f64,
+    /// Position of the K card in the list of couplings.
+    card: usize,
 }
 
 /// The inductances divided by the roots of the self-inductances: ones on the
@@ -37,8 +51,22 @@ struct Coupling<'a> {
 #[derive(Default)]
 struct Coils<'a> {
     names: Vec<&'a str>,
-    /// Coupled coils and coefficients of each coil.
-    links: Vec<Vec<(usize, f64)>>,
+    /// The couplings of each coil, in the order of the coils.
+    links: Vec<Vec<Link>>,
+}
+
+/// The work that is left.
+struct Work(usize);
+
+/// The work was not enough for an answer.
+#[derive(Debug, PartialEq)]
+struct Unfinished;
+
+impl Work {
+    fn spend(&mut self, amount: usize) -> std::result::Result<(), Unfinished> {
+        self.0 = self.0.checked_sub(amount).ok_or(Unfinished)?;
+        Ok(())
+    }
 }
 
 /// Report one impossible set of each group of coupled coils.
@@ -51,32 +79,45 @@ pub(super) fn review(
     let Some((coils, couplings)) = read(prepared) else {
         return Ok(());
     };
-    for group in coils.groups() {
-        let Some(set) = coils.impossible_set(group) else {
-            continue;
-        };
-        let cards: Vec<_> = couplings
-            .iter()
-            .filter(|card| card.coils.iter().all(|coil| set.contains(coil)))
-            .collect();
+    let (sets, unchecked) = coils.impossible_sets(WORK);
+    if sets.is_empty() && unchecked.is_none() {
+        return Ok(());
+    }
+    let key = |fields: [&str; 3]| fields.map(str::to_ascii_lowercase);
+    let mut cards = HashMap::new();
+    for (_, card) in devices.iter().filter(|(_, card)| card.scope.is_none()) {
+        if let [name, a, b, k, ..] = NetlistParser::split_line(card.text)[..] {
+            cards.entry(key([name, a, b])).or_insert((card, k));
+        }
+    }
+    let mut report = |last: usize, message: String| {
+        let last = &couplings[last];
+        let [a, b] = last.fields;
+        problems.add(match cards.get(&key([last.name, a, b])) {
+            Some((card, k)) => card.field_error(k, message),
+            None => {
+                let fault = Fault::from(SpicError::Parse(message));
+                prepared.locate(fault.at(|| Some(Place::Component(last.component))))
+            }
+        })
+    };
+    for set in &sets {
+        let cards = coils.cards(set);
         // The last card completes the set.
-        let Some(last) = cards.last() else { continue };
-        let message = coils.message(&set, &cards);
-        let found = devices.iter().map(|(_, card)| card).find_map(|card| {
-            let fields = NetlistParser::split_line(card.text);
-            let names = [last.name, last.fields[0], last.fields[1]];
-            let is_last = card.scope.is_none()
-                && fields.len() > names.len()
-                && fields
-                    .iter()
-                    .zip(names)
-                    .all(|(a, b)| a.eq_ignore_ascii_case(b));
-            is_last.then(|| card.field_error(fields[names.len()], &message))
-        });
-        problems.add(found.unwrap_or_else(|| {
-            let fault = Fault::from(SpicError::Parse(message));
-            prepared.locate(fault.at(|| Some(Place::Component(last.component))))
-        }))?;
+        if let Some(&last) = cards.last() {
+            report(last, coils.message(set, &cards, &couplings))?;
+        }
+    }
+    if let Some(group) = unchecked {
+        if let (Some(&last), Some(&first)) = (coils.cards(&group).last(), group.last()) {
+            let message = format!(
+                "the check for impossible couplings is not complete, the {} coupled coils with \
+                 '{}' are too many and later ones are not checked",
+                group.len(),
+                coils.names[first]
+            );
+            report(last, message)?;
+        }
     }
     Ok(())
 }
@@ -88,9 +129,16 @@ fn read(prepared: &PreparedNetlist) -> Option<(Coils<'_>, Vec<Coupling<'_>>)> {
     let mut indices = HashMap::new();
     for component in components {
         if component.kind == ComponentKind::Inductor {
-            indices.insert(component.name.to_ascii_lowercase(), coils.names.len());
-            coils.names.push(&component.name);
-            coils.links.push(Vec::new());
+            let (ComponentPayload::Passive { value }
+            | ComponentPayload::InitializedPassive { value, .. }) = component.payload
+            else {
+                return None;
+            };
+            if value > 0. {
+                indices.insert(component.name.to_ascii_lowercase(), coils.names.len());
+                coils.names.push(&component.name);
+                coils.links.push(Vec::new());
+            }
         }
     }
     let mut pairs = HashSet::new();
@@ -109,19 +157,45 @@ fn read(prepared: &PreparedNetlist) -> Option<(Coils<'_>, Vec<Coupling<'_>>)> {
         if a == b || !pairs.insert((a.min(b), a.max(b))) {
             return None;
         }
-        coils.links[a].push((b, *coupling));
-        coils.links[b].push((a, *coupling));
+        for (coil, other) in [(a, b), (b, a)] {
+            coils.links[coil].push(Link {
+                coil: other,
+                k: *coupling,
+                card: couplings.len(),
+            });
+        }
         couplings.push(Coupling {
             component: position,
             name: &component.name,
-            coils: [a, b],
             fields: [primary, secondary],
         });
+    }
+    for links in &mut coils.links {
+        links.sort_unstable_by_key(|link| link.coil);
     }
     Some((coils, couplings))
 }
 
 impl Coils<'_> {
+    /// An impossible set of each group that has one, and the first group that
+    /// was too much work.
+    fn impossible_sets(&self, work: usize) -> (Vec<Vec<usize>>, Option<Vec<usize>>) {
+        let mut sets = Vec::new();
+        let mut work = Work(work);
+        let weights = self.weights();
+        for group in self.groups() {
+            let is_weak = |&coil: &usize| self.pull(coil, &weights) <= weights[coil];
+            if group.len() < 3 || group.iter().all(is_weak) {
+                continue;
+            }
+            match self.impossible_set(&group, &mut work) {
+                Ok(set) => sets.extend(set),
+                Err(Unfinished) => return (sets, Some(group)),
+            }
+        }
+        (sets, None)
+    }
+
     /// Coils that are coupled, directly or through others. Each coil is near
     /// those that it is coupled to, and behind most of them.
     fn groups(&self) -> Vec<Vec<usize>> {
@@ -135,9 +209,9 @@ impl Coils<'_> {
             let mut queue = VecDeque::from([first]);
             while let Some(coil) = queue.pop_front() {
                 group.push(coil);
-                for &(other, _) in &self.links[coil] {
-                    if !std::mem::replace(&mut seen[other], true) {
-                        queue.push_back(other);
+                for link in &self.links[coil] {
+                    if !std::mem::replace(&mut seen[link.coil], true) {
+                        queue.push_back(link.coil);
                     }
                 }
             }
@@ -147,44 +221,90 @@ impl Coils<'_> {
         groups
     }
 
-    /// A small set of coils of the group with impossible couplings.
-    fn impossible_set(&self, group: Vec<usize>) -> Option<Vec<usize>> {
-        // Errors of the coefficients change no eigenvalue by more than their
-        // largest sum in a row.
-        let links = group.iter().map(|&coil| self.links[coil].len()).max()?;
-        let diagonal = 1. + ROUNDING * links as f64;
-        let mut set = group;
-        let last = self.failure(&set, diagonal)?;
-        if let Some(three) = self.impossible_three(&set, diagonal) {
-            return Some(three.into());
+    /// Positive weights of the coils. If no coil has a smaller weight than the
+    /// pull of its couplings, the matrix has no negative eigenvalue, whatever
+    /// the signs. This settles large groups with weak couplings in little time.
+    fn weights(&self) -> Vec<f64> {
+        let mut weights = vec![1.; self.links.len()];
+        for _ in 0..40 {
+            let coils = weights.iter().enumerate();
+            weights = coils
+                .map(|(coil, weight)| weight + self.pull(coil, &weights))
+                .collect();
         }
-        set.truncate(last + 1);
+        weights
+    }
+
+    fn pull(&self, coil: usize, weights: &[f64]) -> f64 {
+        let links = self.links[coil].iter();
+        links.map(|link| link.k.abs() * weights[link.coil]).sum()
+    }
+
+    /// The largest number of couplings of one coil.
+    fn most_links(&self, set: &[usize]) -> f64 {
+        let links = set.iter().map(|&coil| self.links[coil].len());
+        links.max().unwrap_or_default() as f64
+    }
+
+    /// A small set of coils of the group with impossible couplings.
+    fn impossible_set(
+        &self,
+        group: &[usize],
+        work: &mut Work,
+    ) -> std::result::Result<Option<Vec<usize>>, Unfinished> {
+        let diagonal = 1. + ROUNDING * self.most_links(group);
+        let Some(last) = self.failure(group, diagonal, work)? else {
+            return Ok(None);
+        };
+        // The set is known to be impossible. Keep work for the other groups.
+        let mut spare = Work(work.0 / 2);
+        let kept = work.0 - spare.0;
+        let set = self.smaller_set(&group[..=last], group, diagonal, &mut spare);
+        work.0 = kept + spare.0;
+        Ok(Some(set))
+    }
+
+    fn smaller_set(
+        &self,
+        found: &[usize],
+        group: &[usize],
+        diagonal: f64,
+        work: &mut Work,
+    ) -> Vec<usize> {
+        if let Ok(Some(three)) = self.impossible_three(group, diagonal, work) {
+            return three.into();
+        }
         // Leave out parts that are not needed, down to single coils. The other
         // coils keep their order, so this never takes longer than before.
-        let mut passes = (WORK / set.len().saturating_pow(3)).max(64);
+        let mut set = found.to_vec();
         let mut size = set.len() / 2;
         while size > 0 {
             let mut start = 0;
-            while start < set.len() && passes > 0 {
+            while start < set.len() {
                 let end = set.len().min(start + size);
                 let mut rest = [&set[..start], &set[end..]].concat();
-                match self.failure(&rest, diagonal) {
-                    Some(last) => {
+                match self.failure(&rest, diagonal, work) {
+                    Ok(Some(last)) => {
                         rest.truncate(last + 1);
                         set = rest;
                     }
-                    None => start = end,
+                    Ok(None) => start = end,
+                    Err(Unfinished) => return set,
                 }
-                passes -= 1;
             }
             size /= 2;
         }
-        Some(set)
+        set
     }
 
     /// Cholesky factorization in the given order. Return the position of the
     /// first coil that is impossible with those before it.
-    fn failure(&self, order: &[usize], diagonal: f64) -> Option<usize> {
+    fn failure(
+        &self,
+        order: &[usize],
+        diagonal: f64,
+        work: &mut Work,
+    ) -> std::result::Result<Option<usize>, Unfinished> {
         let positions: HashMap<_, _> = order
             .iter()
             .enumerate()
@@ -195,12 +315,14 @@ impl Coils<'_> {
         for (at, &coil) in order.iter().enumerate() {
             let links = self.links[coil].iter();
             let earlier: Vec<_> = links
-                .filter_map(|(other, k)| Some((*positions.get(other)?, *k)))
+                .filter_map(|link| Some((*positions.get(&link.coil)?, link.k)))
                 .filter(|(position, _)| *position < at)
                 .collect();
             let first = earlier.iter().map(|(position, _)| *position).min();
             let first = first.unwrap_or(at);
-            let mut row = vec![0.; at - first + 1];
+            let width = at - first;
+            work.spend(ROW + 10 * self.links[coil].len() + width * width / 2)?;
+            let mut row = vec![0.; width + 1];
             for (position, k) in earlier {
                 row[position - first] = k;
             }
@@ -219,66 +341,114 @@ impl Coils<'_> {
                 rest -= value * value;
             }
             if rest <= 0. {
-                return Some(at);
+                return Ok(Some(at));
             }
-            row[at - first] = rest.sqrt();
+            row[width] = rest.sqrt();
             rows.push((first, row));
         }
-        None
+        Ok(None)
     }
 
     /// Most mistakes are in the couplings of three coils. Find the first three
     /// that are impossible together, also if one pair has no coupling.
-    fn impossible_three(&self, group: &[usize], diagonal: f64) -> Option<[usize; 3]> {
-        let mut third = vec![0.; self.links.len()];
+    fn impossible_three(
+        &self,
+        group: &[usize],
+        diagonal: f64,
+        work: &mut Work,
+    ) -> std::result::Result<Option<[usize; 3]>, Unfinished> {
         // The first coils of the deck are at the end of the group.
         for &centre in group.iter().rev() {
             let links = &self.links[centre];
-            for &(a, ka) in links {
-                self.links[a].iter().for_each(|&(coil, k)| third[coil] = k);
-                let found = links.iter().find(|&&(b, kb)| {
-                    let (p, q) = (diagonal - ka * ka / diagonal, diagonal - kb * kb / diagonal);
-                    let r = third[b] - ka * kb / diagonal;
-                    a < b && p * q < r * r
+            for a in links {
+                let mut others = self.links[a.coil].iter().peekable();
+                work.spend(ROW + 2 * (links.len() + others.len()))?;
+                let found = links.iter().find(|b| {
+                    while others.next_if(|other| other.coil < b.coil).is_some() {}
+                    let other = others.peek().filter(|other| other.coil == b.coil);
+                    let k = other.map_or(0., |other| other.k);
+                    let p = diagonal - a.k * a.k / diagonal;
+                    let q = diagonal - b.k * b.k / diagonal;
+                    let r = k - a.k * b.k / diagonal;
+                    a.coil < b.coil && p * q < r * r
                 });
-                if let Some(&(b, _)) = found {
-                    return Some([centre, a, b]);
+                if let Some(b) = found {
+                    return Ok(Some([centre, a.coil, b.coil]));
                 }
-                self.links[a].iter().for_each(|&(coil, _)| third[coil] = 0.);
             }
         }
-        None
+        Ok(None)
     }
 
-    fn message(&self, set: &[usize], cards: &[&Coupling<'_>]) -> String {
+    /// The K cards between the coils of a set, in the order of the deck.
+    fn cards(&self, set: &[usize]) -> Vec<usize> {
+        let coils: HashSet<_> = set.iter().collect();
+        let links = set.iter().flat_map(|coil| &self.links[*coil]);
+        let both = links.filter(|link| coils.contains(&link.coil));
+        let mut cards: Vec<_> = both.map(|link| link.card).collect();
+        cards.sort_unstable();
+        cards.dedup();
+        cards
+    }
+
+    fn message(&self, set: &[usize], cards: &[usize], couplings: &[Coupling<'_>]) -> String {
         let mut coils = set.to_vec();
         coils.sort_unstable();
         let names: Vec<_> = coils.iter().map(|&coil| self.names[coil]).collect();
-        let cards: Vec<_> = cards.iter().map(|card| card.name).collect();
+        let card_names: Vec<_> = cards.iter().map(|&card| couplings[card].name).collect();
         let mut message = format!(
             "the couplings {} of the coils {} are impossible together",
-            list(&cards),
+            list(&card_names),
             list(&names)
         );
-        let is_missing =
-            |&(a, b): &(usize, usize)| self.links[a].iter().all(|(coil, _)| *coil != b);
-        let pairs = coils
-            .iter()
-            .enumerate()
-            .flat_map(|(i, &a)| coils[i + 1..].iter().map(move |&b| (a, b)));
-        let missing: Vec<_> = pairs.filter(is_missing).collect();
-        match missing[..] {
-            [] => {}
-            [(a, b)] => message.push_str(&format!(
-                ", '{}' and '{}' have no K card, which means 0",
-                self.names[a], self.names[b]
-            )),
-            _ => message.push_str(&format!(
-                ", {} pairs of these coils have no K card, which means 0",
-                missing.len()
-            )),
+        let missing = names.len() * (names.len() - 1) / 2 - cards.len();
+        if let [a, b, c] = coils[..] {
+            message.push_str(&self.range([a, b, c], cards, couplings));
+        } else if missing > 0 {
+            message.push_str(&format!(
+                ", {missing} pairs of these coils have no K card, which means 0"
+            ));
+        }
+        let rounded = 1. + DECIMALS * self.most_links(set);
+        if self.failure(set, rounded, &mut Work(WORK / 100)) == Ok(None) {
+            message.push_str(
+                ". A small change makes them possible, so write 15 decimals or an \
+                 expression such as {sqrt(.5)}",
+            );
         }
         message
+    }
+
+    /// The values that are possible for one coupling of three coils.
+    fn range(&self, [a, b, c]: [usize; 3], cards: &[usize], couplings: &[Coupling<'_>]) -> String {
+        let link = |a: usize, b: usize| self.links[a].iter().find(|link| link.coil == b);
+        let last = cards.last().filter(|_| cards.len() == 3);
+        // The last card, or the pair without one.
+        let is_wrong =
+            |&(a, b, _): &(usize, usize, usize)| link(a, b).map(|link| &link.card) == last;
+        let Some((a, b, c)) = [(a, b, c), (a, c, b), (b, c, a)].into_iter().find(is_wrong) else {
+            return String::new();
+        };
+        let [ka, kb] = [a, b].map(|coil| link(coil, c).map_or(0., |link| link.k));
+        let middle = ka * kb;
+        let reach = ((1. - ka) * (1. + ka) * (1. - kb) * (1. + kb)).sqrt();
+        // Six decimals inside the range, but keep a limit such as 0.62.
+        let least = ((middle - reach) * 1e6 - 1e-6).ceil() / 1e6;
+        let most = ((middle + reach) * 1e6 + 1e-6).floor() / 1e6;
+        let range = match least < most {
+            true => format!("between {} and {}", least + 0., most + 0.),
+            false => format!("{middle}"),
+        };
+        match last {
+            Some(&last) => format!(
+                ", with the others '{}' must be {range}",
+                couplings[last].name
+            ),
+            None => format!(
+                ", without a K card '{}' and '{}' have the coupling 0, but it must be {range}",
+                self.names[a], self.names[b]
+            ),
+        }
     }
 }
 
@@ -303,21 +473,31 @@ mod tests {
     use super::*;
     use nalgebra::{DMatrix, SymmetricEigen};
 
+    const ENOUGH: usize = usize::MAX;
+
     fn coils(k: &DMatrix<f64>) -> Coils<'static> {
-        let others = |coil| (0..k.nrows()).filter(move |&other| other != coil);
-        let links = |coil| others(coil).map(move |other| (other, k[(coil, other)]));
+        let size = k.nrows();
+        let link = |a: usize, b: usize| Link {
+            coil: b,
+            k: k[(a, b)],
+            card: size * a.min(b) + a.max(b),
+        };
+        let others = |coil| (0..size).filter(move |&other| other != coil && k[(coil, other)] != 0.);
         Coils {
-            names: vec!["L"; k.nrows()],
-            links: (0..k.nrows()).map(|coil| links(coil).collect()).collect(),
+            names: vec!["L"; size],
+            links: (0..size)
+                .map(|a| others(a).map(|b| link(a, b)).collect())
+                .collect(),
         }
+    }
+
+    fn impossible_set(k: &DMatrix<f64>) -> Option<Vec<usize>> {
+        let group: Vec<_> = (0..k.nrows()).collect();
+        coils(k).impossible_set(&group, &mut Work(ENOUGH)).unwrap()
     }
 
     fn least_eigenvalue(k: &DMatrix<f64>) -> f64 {
         SymmetricEigen::new(k.clone()).eigenvalues.min()
-    }
-
-    fn all(k: &DMatrix<f64>) -> Vec<usize> {
-        (0..k.nrows()).collect()
     }
 
     /// Numbers between -1 and 1 that are the same in each run.
@@ -332,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn the_limit_is_ten_decimals_below_a_zero_eigenvalue() {
+    fn the_limit_is_a_few_roundings_below_a_zero_eigenvalue() {
         let mut next = numbers(1);
         for size in [3, 4, 7, 20, 60] {
             for _ in 0..20 {
@@ -345,14 +525,15 @@ mod tests {
                 }
                 let least = least_eigenvalue(&pairs);
                 let slack = ROUNDING * (size - 1) as f64;
+                // The eigenvalues of the reference have errors of 1e-15 too.
                 for (eigenvalue, is_possible) in
-                    [(0., true), (-0.9 * slack, true), (-1.1 * slack, false)]
+                    [(0., true), (-0.4 * slack, true), (-3. * slack, false)]
                 {
                     // The least eigenvalue is now 1 + scale * least.
                     let scale = (eigenvalue - 1.) / least;
                     let mut k = &pairs * scale;
                     k.fill_diagonal(1.);
-                    let found = coils(&k).impossible_set(all(&k));
+                    let found = impossible_set(&k);
                     assert_eq!(found.is_none(), is_possible, "{size} {eigenvalue}");
                 }
             }
@@ -381,7 +562,7 @@ mod tests {
             if k.iter().any(|k| k.abs() > 1.) {
                 continue;
             }
-            let Some(set) = coils(&k).impossible_set(all(&k)) else {
+            let Some(set) = impossible_set(&k) else {
                 assert!(least_eigenvalue(&k) > -1e-8);
                 continue;
             };
@@ -402,16 +583,74 @@ mod tests {
         assert!(sizes.len() > 4, "{sizes:?}");
     }
 
-    /// With the couplings -1/(n - 1) of n coils all are needed.
+    /// Coils on a common plane or with one common flux are at the limit, with the
+    /// largest errors of the factorization.
     #[test]
-    fn hundreds_of_coils_are_fast_on_both_sides_of_the_limit() {
+    fn hundreds_of_coils_at_the_limit_are_possible() {
         let size = 300;
-        for (excess, is_possible) in [(-1e-6, true), (1e-6, false)] {
-            let value = -(1. + excess) / (size - 1) as f64;
-            let mut k = DMatrix::from_element(size, size, value);
+        let mut next = numbers(3);
+        for dimensions in [1, 2, 3, 20] {
+            let vectors = DMatrix::from_fn(size, dimensions, |_, _| next());
+            let unit = DMatrix::from_fn(size, dimensions, |row, column| {
+                vectors[(row, column)] / vectors.row(row).norm()
+            });
+            let mut k = (&unit * unit.transpose()).map(|k| k.clamp(-1., 1.));
             k.fill_diagonal(1.);
-            let coils = coils(&k);
-            assert_eq!(coils.failure(&all(&k), 1.).is_none(), is_possible);
+            assert_eq!(impossible_set(&k), None, "{dimensions}");
         }
+        // The same error in each coefficient.
+        let excess = 1. + 1e-12;
+        let mut k = DMatrix::from_element(size, size, -excess / (size - 1) as f64);
+        k.fill_diagonal(1.);
+        let order: Vec<_> = (0..size).collect();
+        let limit = 1. + ROUNDING * (size - 1) as f64;
+        let failure = coils(&k).failure(&order, limit, &mut Work(ENOUGH));
+        assert_eq!(failure, Ok(Some(size - 1)));
+    }
+
+    /// Groups of three coils, and four coils with a tail that is not needed.
+    #[test]
+    fn a_check_without_enough_work_says_so() {
+        let mut k = DMatrix::identity(19, 19);
+        let mut couple = |a: usize, b: usize, value: f64| {
+            k[(a, b)] = value;
+            k[(b, a)] = value;
+        };
+        for first in [0, 3, 6] {
+            couple(first, first + 1, 0.9);
+            couple(first + 1, first + 2, 0.9);
+        }
+        for coil in 9..13 {
+            for other in coil + 1..13 {
+                couple(coil, other, -0.4);
+            }
+        }
+        for coil in 12..18 {
+            couple(coil, coil + 1, 0.1);
+        }
+        let coils = coils(&k);
+        let (all, unchecked) = coils.impossible_sets(ENOUGH);
+        assert_eq!((all.len(), all[3].len(), unchecked), (4, 4, None));
+        let mut finished = Vec::new();
+        for work in (0..40_000).step_by(100) {
+            let (sets, unchecked) = coils.impossible_sets(work);
+            // The groups are checked in order, and each set is impossible.
+            assert_eq!(sets.len() + usize::from(unchecked.is_some()), {
+                let is_first = |group: &Vec<usize>| group[group.len() - 1] / 3;
+                unchecked
+                    .as_ref()
+                    .map_or(4, |group| is_first(group).min(3) + 1)
+            });
+            for set in &sets {
+                let part = k.select_rows(set).select_columns(set);
+                assert!(least_eigenvalue(&part) < 0.);
+            }
+            finished.push((sets.len(), sets.last().map_or(0, Vec::len)));
+        }
+        assert_eq!(finished[0].0, 0);
+        assert_eq!(finished[finished.len() - 1], (4, 4));
+        // With little work the last set still has coils that it does not need.
+        assert!(finished.iter().any(|&(sets, last)| sets == 4 && last > 4));
+        assert!(finished.windows(2).all(|pair| pair[0].0 <= pair[1].0));
     }
 }

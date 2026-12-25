@@ -59,7 +59,7 @@ fn an_impossible_set_is_refused_at_its_last_card() {
         let name = if cards.contains("k3") { "k3" } else { "K3" };
         let expected = format!(
             "t.cir:12: the couplings 'K1', 'K2' and '{name}' of the coils 'L1', 'L2' and 'L3' \
-             are impossible together"
+             are impossible together, with the others '{name}' must be between 0.62 and 1"
         );
         check(&deck(3, cards), &[&expected]);
     }
@@ -71,14 +71,15 @@ fn a_pair_without_a_card_counts_as_zero() {
         &deck(3, "K1 L1 L2 .9\nK2 L2 L3 .9"),
         &[
             "t.cir:10: the couplings 'K1' and 'K2' of the coils 'L1', 'L2' and 'L3' are \
-           impossible together, 'L1' and 'L3' have no K card, which means 0",
+           impossible together, without a K card 'L1' and 'L3' have the coupling 0, but it must \
+           be between 0.62 and 1",
         ],
     );
     check(
         &deck(3, "K1 L1 L2 .9\nK2 L2 L3 .9\nK3 L1 L3 0"),
         &[
             "t.cir:11: the couplings 'K1', 'K2' and 'K3' of the coils 'L1', 'L2' and 'L3' are \
-           impossible together",
+           impossible together, with the others 'K3' must be between 0.62 and 1",
         ],
     );
     check(
@@ -106,8 +107,11 @@ fn possible_couplings_are_accepted_up_to_the_limit() {
         // Three coils at 120 degrees, and four with the same negative value.
         all_pairs(3, |_, _| "-.5".into()),
         all_pairs(4, |_, _| "{-1/3}".into()),
-        "K1 L1 L2 1\nK2 L2 L3 1\nK3 L1 L3 .9999999999".into(),
-        "K1 L1 L2 .7071067812\nK2 L2 L3 .7071067812".into(),
+        // Values with 15 decimals.
+        "K1 L1 L2 1\nK2 L2 L3 1\nK3 L1 L3 .999999999999999".into(),
+        "K1 L1 L2 .707106781186548\nK2 L2 L3 .707106781186548".into(),
+        "K1 L1 L2 {sqrt(.5)}\nK2 L2 L3 {sqrt(.5)}".into(),
+        "K1 L1 L2 .998592\nK2 L2 L3 .993567\nK3 L1 L3 .997932".into(),
     ];
     for (a, b) in [
         (".9", ".8"),
@@ -122,14 +126,39 @@ fn possible_couplings_are_accepted_up_to_the_limit() {
     for cards in accepted {
         check(&deck(6, &cards), &[]);
     }
-    for cards in [
-        "K1 L1 L2 1\nK2 L2 L3 1\nK3 L1 L3 .999999999",
-        "K1 L1 L2 .707106783\nK2 L2 L3 .707106783",
-        "K1 L1 L2 1\nK2 L2 L3 .3\nK3 L1 L3 .3001",
-        "K1 L1 L2 -.500001\nK2 L2 L3 -.500001\nK3 L1 L3 -.500001",
-    ] {
-        assert!(refusal(&deck(6, cards)).is_some(), "{cards}");
-    }
+}
+
+/// These have fewer decimals than the values that were meant. The runs of the
+/// second and third one grow to more than 1e30 V.
+#[test]
+fn rounded_coefficients_need_more_decimals() {
+    let limited = |cards: &str, limit: &str| {
+        let message = refusal(&deck(3, cards)).unwrap();
+        let end = ". A small change makes them possible, so write 15 decimals or an expression \
+                   such as {sqrt(.5)}";
+        assert!(message.ends_with(&format!("{limit}{end}")), "{message}");
+        assert_eq!(netlist_warnings(&deck(3, cards), "t.cir"), [message]);
+    };
+    let three = |a: &str, b: &str, c: &str| format!("K1 L1 L2 {a}\nK2 L2 L3 {b}\nK3 L1 L3 {c}");
+    limited(&three("1", "1", ".99999999999999"), "'K3' must be 1");
+    limited(&three("1", "1", ".9999999999"), "'K3' must be 1");
+    limited(
+        "K1 L1 L2 .7071067812\nK2 L2 L3 .7071067812",
+        "but it must be between 0.000001 and 1",
+    );
+    limited(&three("1", "-.3", "-.30001"), "'K3' must be -0.3");
+    limited(
+        &three(".999", ".994", ".998"),
+        "'K3' must be between 0.988116 and 0.997896",
+    );
+    let third = "-.5000000001";
+    limited(
+        &three(third, third, third),
+        "'K3' must be between -0.499999 and 1",
+    );
+    // Far from any possible values, the advice would not help.
+    let message = refusal(&deck(3, &three(".9", ".9", ".3"))).unwrap();
+    assert!(message.ends_with("must be between 0.62 and 1"), "{message}");
 }
 
 #[test]
@@ -143,9 +172,9 @@ fn only_the_cards_of_the_set_are_named() {
         &deck(11, cards),
         &[
             "t.cir:28: the couplings 'K1', 'K2' and 'K3' of the coils 'L1', 'L2' and 'L3' are \
-             impossible together",
+             impossible together, with the others 'K3' must be between 0.62 and 1",
             "t.cir:31: the couplings 'K5', 'K6' and 'K7' of the coils 'L5', 'L6' and 'L7' are \
-             impossible together",
+             impossible together, with the others 'K7' must be between 0.28 and 1",
         ],
     );
     // No three of these are impossible.
@@ -170,7 +199,8 @@ fn the_first_three_coils_are_named_before_other_sets() {
         let line = 18 + others.lines().count();
         let expected = format!(
             "t.cir:{line}: the couplings 'K1' and 'K2' of the coils 'L1', 'L2' and 'L3' are \
-             impossible together, 'L1' and 'L3' have no K card, which means 0"
+             impossible together, without a K card 'L1' and 'L3' have the coupling 0, but it \
+             must be between 0.62 and 1"
         );
         check(&deck(7, &cards), &[&expected]);
     }
@@ -198,20 +228,25 @@ fn a_definition_with_the_same_names_is_not_blamed() {
         &deck(3, cards),
         &[
             "t.cir:16: the couplings 'K1', 'K2' and 'K3' of the coils 'L1', 'L2' and 'L3' are \
-           impossible together",
+           impossible together, with the others 'K3' must be between 0.62 and 1",
         ],
     );
 }
 
 #[test]
 fn a_large_set_is_listed_in_part() {
+    let message = refusal(&deck(5, &all_pairs(5, |_, _| "-.3".into()))).unwrap();
+    assert!(
+        message.contains("'K3_4', 'K3_5' and 'K4_5' of the coils"),
+        "{message}"
+    );
     let message = refusal(&deck(12, &all_pairs(12, |_, _| "-.1001".into()))).unwrap();
     assert!(
         message.contains(" and 45 more of the coils 'L"),
         "{message}"
     );
     assert!(
-        message.ends_with(" and 1 more are impossible together"),
+        message.contains(" and 1 more are impossible together"),
         "{message}"
     );
 }
@@ -254,6 +289,22 @@ fn a_card_that_is_wrong_by_itself_keeps_its_message() {
     }
 }
 
+/// The default mode reports only this fault too.
+#[test]
+fn an_incomplete_coil_comes_before_an_impossible_set() {
+    let deck = deck(4, "K1 L1 L2 .9\nK2 L2 L3 .9").replace("L4 n4 0", "L4 0");
+    for error in [
+        SimulationSession::from_netlist_strict(&deck, "t.cir").err(),
+        SimulationSession::from_netlist_named(&deck, "t.cir").err(),
+    ] {
+        let error = error.unwrap().to_string();
+        assert!(
+            error.contains("t.cir:9: 'L4' expects at least 4 fields"),
+            "{error}"
+        );
+    }
+}
+
 /// So one check at import is enough. A sweep that learns to change a K card
 /// needs a check of each step.
 #[test]
@@ -268,29 +319,32 @@ fn no_step_changes_a_coefficient() {
     assert!(error.contains("does not support component 'K1'"), "{error}");
 }
 
+/// Exit code, output and errors of the command.
+fn run(deck: &str, options: &[&str]) -> (Option<i32>, String, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spicecraft"))
+        .args(options)
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = command.stdin.take().unwrap();
+    input.write_all(deck.as_bytes()).unwrap();
+    drop(input);
+    let output = command.wait_with_output().unwrap();
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
 #[test]
 fn the_command_warns_and_runs_unless_it_is_strict() {
     let deck = deck(3, "K1 L1 L2 .9\nK2 L2 L3 .9\nK3 L1 L3 -.9");
-    let run = |options: &[&str]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_spicecraft"))
-            .args(options)
-            .arg("-")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut input = command.stdin.take().unwrap();
-        input.write_all(deck.as_bytes()).unwrap();
-        drop(input);
-        let output = command.wait_with_output().unwrap();
-        let text = |bytes| String::from_utf8(bytes).unwrap();
-        (
-            output.status.code(),
-            text(output.stdout),
-            text(output.stderr),
-        )
-    };
+    let run = |options: &[&str]| run(&deck, options);
     let (code, csv, warning) = run(&[]);
     assert_eq!(code, Some(0), "{warning}");
     assert!(csv.lines().count() > 2, "{csv}");
@@ -304,5 +358,33 @@ fn the_command_warns_and_runs_unless_it_is_strict() {
     assert!(
         error.starts_with("spicecraft: Parse error: <stdin>:11: the couplings 'K1', 'K2' and 'K3'"),
         "{error}"
+    );
+}
+
+/// The circuit and the voltage in the changelog. The default mode still runs it.
+#[test]
+fn a_run_with_impossible_couplings_gives_any_voltage() {
+    let deck = "* t\nV1 in 0 PULSE(0 1 0 1n 1n 1 2)\nR0 in a 10\n\
+                L1 a 0 1m\nL2 b 0 1m\nL3 c 0 1m\nR2 b 0 1k\nR3 c 0 1k\n\
+                K1 L1 L2 .9\nK2 L2 L3 .9\nK3 L1 L3 -.9\n.tran 1u 50u\n";
+    let (code, csv, _) = run(deck, &[]);
+    assert_eq!(code, Some(0));
+    let last = csv.trim_end().rsplit(',').next().unwrap();
+    assert!(last.parse::<f64>().unwrap() > 1e12, "{last}");
+}
+
+/// The last coil of this star needs more work than the limit.
+#[test]
+fn a_check_that_is_too_much_work_is_not_silent() {
+    let coils = 64_000;
+    let mut deck = String::from("* t\nI1 0 n 1m\nL1 n 0 1m\n");
+    for coil in 2..=coils {
+        deck.push_str(&format!("L{coil} n 0 1m\nK{coil} L1 L{coil} .005\n"));
+    }
+    let message = refusal(&(deck + ".op\n")).unwrap();
+    assert_eq!(
+        message,
+        "t.cir:128001: the check for impossible couplings is not complete, the 64000 coupled \
+         coils with 'L1' are too many and later ones are not checked"
     );
 }
