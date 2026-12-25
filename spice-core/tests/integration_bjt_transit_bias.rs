@@ -8,7 +8,7 @@ use spice_core::{
     circuit::Circuit,
     engine::{AnalysisRequest, RunOutput, SimulationSession},
     export::write_csv,
-    parser::parse_netlist,
+    parser::{netlist_warnings, parse_netlist},
     solver::IntegrationMethod,
 };
 use std::fmt::Write;
@@ -476,6 +476,56 @@ fn fingerprint(circuit: &Circuit) -> Vec<f64> {
     values.extend(["vb", "vc"].map(|name| state.branch_currents[name]));
     values.extend(["vb", "vc"].map(|name| point.branch_currents[name].im));
     values
+}
+
+/// The cards as the data sheets print them, with every field.
+#[test]
+fn data_sheet_cards_run_unchanged_in_both_import_modes() {
+    let cards = [
+        ("Q2N3904", include_str!("common/2n3904.cir"), 1.),
+        ("Q2N3906", include_str!("common/2n3906.cir"), -1.),
+    ];
+    let run = |name, card: &str, sign: f64| {
+        let deck = format!(
+            "* Data sheet\nVb b 0 DC {} AC 1\nVc c 0 {}\nQ1 c b 0 {name}\n{card}.OP\n.END\n",
+            sign * 0.75,
+            sign * 5.
+        );
+        let [compatible, strict] = [
+            SimulationSession::from_netlist(&deck).unwrap(),
+            SimulationSession::from_netlist_strict(&deck, "deck").unwrap(),
+        ];
+        assert!(netlist_warnings(&deck, "deck").is_empty());
+        let result = fingerprint(strict.circuit());
+        assert_eq!(fingerprint(compatible.circuit()), result, "{name}");
+        result
+    };
+    for (name, card, sign) in cards {
+        let printed = run(name, card, sign);
+        // Each of these fields takes part.
+        let fields = if sign > 0. {
+            &["Ise=6.734", "Itf=.4", "Vtf=4", "Xtf=2", "Rc=1", "Rb=10"][..]
+        } else {
+            &["Itf=.4", "Vtf=4", "Xtf=6", "Rc=2.5", "Rb=10"][..]
+        };
+        for field in fields {
+            assert_eq!(card.matches(field).count(), 1, "{field}");
+            assert_ne!(
+                run(name, &card.replace(field, ""), sign),
+                printed,
+                "{field}"
+            );
+        }
+    }
+    // The leakage without a unit is a factor of Is.
+    let (name, card, sign) = cards[0];
+    let amperes = card.replace("Ise=6.734", &format!("Ise={:e}", 6.734 * 6.734e-15));
+    for (actual, expected) in run(name, card, sign)
+        .into_iter()
+        .zip(run(name, &amperes, sign))
+    {
+        close(name, actual, expected, 0., 1e-9);
+    }
 }
 
 #[test]

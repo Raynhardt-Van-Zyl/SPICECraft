@@ -8,25 +8,28 @@ const STRONG: &str = "IS=5f BF=150 BR=5 VAF=40 VAR=15 IKF=30m IKR=5m CJE=4p CJC=
     RE=1 TR=5n TF=1n";
 // ngspice adds GMIN inside each junction, SPICECraft from node to ground.
 const GMIN: &str = ".options gmin=1e-18\n";
-// The card of the Fairchild library for the 2N3904 (process 23, TO-92).
+// The library card of the 2N3904 with the note "Fairchild pid=23 case=TO92". Only
+// Ise=6.734f differs from the data sheet. ATTRIBUTION.md has the sources.
 const Q2N3904: &str = ".model Q2N3904 NPN(Is=6.734f Xti=3 Eg=1.11 Vaf=74.03 Bf=416.4 Ne=1.259
 + Ise=6.734f Ikf=66.78m Xtb=1.5 Br=.7371 Nc=2 Isc=0 Ikr=0 Rc=1
 + Cjc=3.638p Mjc=.3085 Vjc=.75 Fc=.5 Cje=4.493p Mje=.2593 Vje=.75
 + Tr=239.5n Tf=301.2p Itf=.4 Vtf=4 Xtf=2 Rb=10)
 ";
-// The card in the Fairchild data sheet 2N3906/MMBT3906/PZT3906, Rev A.
-const Q2N3906: &str =
-    ".model Q2N3906 PNP(Is=1.41f Xti=3 Eg=1.11 Vaf=18.7 Bf=180.7 Ne=1.5 Ise=0 Ikf=80m
-+ Xtb=1.5 Br=4.977 Nc=2 Isc=0 Ikr=0 Rc=2.5 Cjc=9.728p Mjc=.5776 Vjc=.75 Fc=.5
-+ Cje=8.063p Mje=.3677 Vje=.75 Tr=33.42n Tf=179.3p Itf=.4 Vtf=4 Xtf=6 Rb=10)
-";
+// Both cards as the data sheets print them. The one of the 2N3904 has Ise=6.734,
+// which is a factor of Is.
+const PRINTED_2N3904: &str = include_str!("../common/2n3904.cir");
+const PRINTED_2N3906: &str = include_str!("../common/2n3906.cir");
 
 fn polarities() -> [(&'static str, f64); 2] {
     [("NPN", 1.), ("PNP", -1.)]
 }
 
-fn vendors() -> [(&'static str, &'static str, f64); 2] {
-    [("Q2N3904", Q2N3904, 1.), ("Q2N3906", Q2N3906, -1.)]
+fn vendors() -> [(&'static str, &'static str, f64); 3] {
+    [
+        ("Q2N3904", Q2N3904, 1.),
+        ("Q2N3904", PRINTED_2N3904, 1.),
+        ("Q2N3906", PRINTED_2N3906, -1.),
+    ]
 }
 
 fn strict(deck: &str) -> SimulationSession {

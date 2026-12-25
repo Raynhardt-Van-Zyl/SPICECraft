@@ -3,8 +3,8 @@ use super::{
     RunOutput, SimulationSession,
 };
 
-// A widely published 2N3904 card. The series resistance tests add terminal
-// resistances. The kernel does not model its bias-dependent transit time.
+// The library card of the 2N3904 from bjt_transit_bias.rs without Rb=10, Rc=1,
+// Itf=.4, Vtf=4 and Xtf=2. ATTRIBUTION.md has the sources.
 const Q2N3904: &str = "IS=6.734f XTI=3 EG=1.11 VAF=74.03 BF=416.4 NE=1.259 ISE=6.734f \
     IKF=66.78m XTB=1.5 BR=.7371 NC=2 ISC=0 IKR=0 CJC=3.638p MJC=.3085 VJC=.75 FC=.5 \
     CJE=4.493p MJE=.2593 VJE=.75 TR=239.5n TF=301.2p";
@@ -94,28 +94,6 @@ fn leakage_in_amperes_or_as_a_factor_of_is() {
                 );
             }
         }
-    }
-}
-
-#[test]
-#[ignore = "requires ngspice"]
-fn data_sheet_card_with_a_leakage_factor() {
-    // The data sheet prints ISE without the f of the library card.
-    let card = Q2N3904.replace("ISE=6.734f", "ISE=6.734");
-    let deck = format!(
-        "* Data sheet\nIb 0 b 100u\nVcc rail 0 10\nRl rail c 220\nQ1 c b 0 QX\n\
-         .MODEL QX NPN({card} RB=10 RC=1)\n.OP\n.END\n"
-    );
-    let session = SimulationSession::from_netlist_strict(&deck, "deck").unwrap();
-    let voltages = DCAnalysis::new().run(session.circuit()).unwrap();
-    let reference = ngspice(
-        &deck.replace(".OP\n.END", GMIN.trim_end()),
-        "op",
-        ["v(b)", "v(c)"],
-    );
-    for (name, reference) in ["b", "c"].into_iter().zip(reference) {
-        let node = session.circuit().get_node_index(name).unwrap() - 1;
-        compare(&format!("V({name})"), voltages[node], reference, 1e-5, 0.);
     }
 }
 

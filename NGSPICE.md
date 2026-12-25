@@ -2,7 +2,7 @@
 
 If a deck gives another result in ngspice, look at the [known differences](#known-differences).
 
-The 164 [reference tests](spice-core/tests/ngspice_reference.rs) compare 4,117 scalar
+The 163 [reference tests](spice-core/tests/ngspice_reference.rs) compare 4,196 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -89,7 +89,6 @@ control commands or output conventions.
 | NPN and PNP Gummel points from 0.3 V to 0.9 V in both directions, two cards | Larger of 5 pA and 20 ppm relative |
 | 2N3904 output curves at −40, 27 and 125 °C, base and collector voltages with a 10 Ω load | 2 µV absolute |
 | BJT base currents with `ISE`, `C2`, `ISC` and `C4` in amperes and as factors of `IS` | Larger of 5 pA and 20 ppm relative |
-| BJT operating point of the 2N3904 data sheet card with `Ise=6.734` | 10 µV absolute |
 | BJT terminal admittances at 10 MHz with knee currents in both directions | Larger of 5 pA and 20 ppm relative |
 | BJT amplifier output and input noise with base leakage | 2 ppm relative |
 | BJT base current pulse beyond the knee, 40 base and collector voltages | 2 µV absolute |
@@ -100,9 +99,9 @@ control commands or output conventions.
 | BJT switching with series resistances, with and without `UIC`, 80 base and collector voltages | 20 µV absolute |
 | BJT terminal admittances at 100 MHz with `XTF`, `ITF` and `VTF`, also at −40 and 125 °C | 30 ppm of the magnitude per component |
 | BJT amplifier noise at 100 MHz and pole with `XTF`, `ITF` and `VTF` | 30 ppm relative |
-| 2N3904 and 2N3906 vendor cards, 48 base and collector voltages at −40, 27 and 125 °C | 20 µV absolute |
+| 2N3904 and 2N3906 vendor cards, 72 base and collector voltages at −40, 27 and 125 °C | 20 µV absolute |
 | 2N3904 and 2N3906 vendor cards, complex gain from 1 kHz to 1 GHz at two bias points | 20 ppm of the magnitude per component |
-| 2N3904 and 2N3906 vendor cards, switching at 10 mA | 100 µV absolute on 56 voltages and 0.1% on storage time |
+| 2N3904 and 2N3906 vendor cards, switching at 10 mA | 100 µV absolute on 84 voltages and 0.1% on storage time |
 | NJF and PJF amplifier output and signed AC supply current in saturation and the linear region | 1 µV absolute on DC bias and 1 ppm per AC component at 1 kHz |
 | NJF and PJF gate-source and gate-drain capacitances at −40, 27 and 85 °C | 1e−7 relative at 1 MHz |
 | NJF and PJF common-source amplifiers with gate-drain feedback at 27 and 85 °C | 1 ppm per gate and drain voltage component at 1 MHz |
@@ -1354,8 +1353,8 @@ current pulses. Changing `VAF` from 35 V to −35 V reverses the response.
 ## BJT knee currents and base leakage
 
 The [base charge tests](spice-core/tests/ngspice_reference/bjt_base_charge.rs)
-use a common 2N3904 card without its terminal resistances and bias-dependent
-transit time, and a second card with low knee currents in both directions.
+use the library card of the 2N3904 without `RB`, `RC`, `ITF`, `VTF` and `XTF`
+([source](ATTRIBUTION.md#model-values-of-the-2n3904-and-the-2n3906)), and a second card with low knee currents in both directions.
 ngspice places `GMIN` across each junction, while SPICECraft connects 1 pS
 from each node to ground. The decks for ngspice therefore set
 `gmin=1e-18`, and the current tolerances have a 5 pA floor.
@@ -1398,16 +1397,20 @@ The [transit time tests](spice-core/tests/ngspice_reference/bjt_transit_bias.rs)
 use a card with every charge and base charge parameter and `XTF=8 ITF=20m VTF=2`,
 also with `ITF` or `VTF` left out.
 
-The vendor cards run in strict mode without a change. The 2N3906 card is in the Fairchild
-data sheet 2N3906/MMBT3906/PZT3906, Rev A. The 2N3904 card is the one of the Fairchild
-library (process 23, TO-92). The data sheet of the 2N3904 prints `Ise=6.734` without the `f`
-of the library card. Both simulators read it as 6.734 times `IS`, or 45 fA. With 100 µA into
-the base and 220 Ω to 10 V, that card has 9.183 V at the collector.
+The vendor cards run in strict mode without a change. The cards of the
+[2N3904](spice-core/tests/common/2n3904.cir) and the
+[2N3906](spice-core/tests/common/2n3906.cir) are as the Fairchild data sheets print them. A
+third card is the library card of the 2N3904. It has `Ise=6.734f`, but the data sheet prints
+`Ise=6.734`. All other values are the same
+([sources](ATTRIBUTION.md#model-values-of-the-2n3904-and-the-2n3906)). Both simulators read
+`Ise=6.734` as 6.734 times `IS`, or 45 fA. With 100 µA into the base and 220 Ω to 10 V, that
+card has 9.183 V at the collector.
 
 At 1 mA of base current and 47 Ω, `XTF` lowers the gain at 100 MHz from 3.08 to 2.16
-for the 2N3904 and from 3.48 to 2.10 for the 2N3906. The switching test uses 10 mA of
+for the library card of the 2N3904 and from 3.48 to 2.10 for the 2N3906. The switching test uses 10 mA of
 collector current and 1 mA into and out of the base. The collector leaves saturation
-91.60 ns after the input edge for the 2N3904 and 84.30 ns for the 2N3906 in both simulators.
+91.60 ns after the input edge for the library card of the 2N3904, 64.09 ns for its data sheet
+card and 84.30 ns for the 2N3906 in both simulators.
 
 `ITF` scales with the area of a transistor in ngspice. SPICECraft has no
 [area](#device-models).
