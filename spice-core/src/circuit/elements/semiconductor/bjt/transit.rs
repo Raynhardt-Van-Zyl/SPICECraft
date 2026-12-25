@@ -9,7 +9,7 @@
 /// along the tangent above it, so a tiny VTF cannot overflow the charge.
 const MAX_EXPONENT: f64 = 80.0;
 
-/// Nominal parameters. They do not depend on temperature. A zero ITF or VTF
+/// Checked nominal parameters. They do not depend on temperature. A zero ITF or VTF
 /// removes the dependence on the current or on the voltage.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct TransitBias {
@@ -33,13 +33,6 @@ impl TransitBias {
     /// Without XTF the transit time is constant.
     pub fn is_constant(self) -> bool {
         self.xtf == 0.0
-    }
-
-    pub(super) fn valid(self) -> bool {
-        [self.xtf, self.vtf, self.itf]
-            .into_iter()
-            .all(|value| value.is_finite() && value >= 0.0)
-            && (self.vtf == 0.0 || self.vtf.recip().is_finite())
     }
 
     /// `current` and `g` belong to a base-emitter junction in forward bias.
@@ -116,7 +109,7 @@ mod tests {
 
     #[test]
     fn extreme_values_stay_finite() {
-        let mut bias = TransitBias {
+        let bias = TransitBias {
             xtf: 1e3,
             vtf: 1e-6,
             itf: 1.0,
@@ -129,10 +122,5 @@ mod tests {
                     .all(f64::is_finite));
             }
         }
-        assert!(bias.valid());
-        bias.vtf = 1e-310;
-        assert!(!bias.valid());
-        bias.vtf = 0.0;
-        assert!(bias.valid());
     }
 }

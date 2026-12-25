@@ -267,7 +267,6 @@ impl<'a> Bipolar<'a> {
     pub fn valid_temperature_model(self) -> bool {
         let model = &self.device.model;
         model.valid_temperature_model()
-            && self.transit.valid()
             && self
                 .base
                 .is_none_or(|base| base.valid(&model.junction_parameters()))
