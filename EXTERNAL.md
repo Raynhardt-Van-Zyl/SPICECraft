@@ -2,8 +2,10 @@
 
 These 20 circuits show how SPICECraft treats decks that nobody of this project wrote or tuned.
 [`external_check.py`](scripts/external_check.py) gives each one to SPICECraft and compares the
-results with ngspice 44.2. In short: 7 of the 20 circuits agree, 1 stops during the run and 12 are
-refused in strict mode. The aim is an honest picture, so decks that fail stay in the set.
+results with ngspice 44.2. In both modes 7 of the 20 circuits agree and 1 stops during the run.
+Strict mode refuses the other 12. The default mode refuses 11 and runs `class_ab` without 10 fields
+of its models, with warnings and wrong results. The aim is an honest picture, so decks that fail
+stay in the set.
 
 ## The decks
 
@@ -20,7 +22,7 @@ refused in strict mode. The aim is an honest picture, so decks that fail stay in
 | Power | [buck_load_step](scripts/external/buck_load_step) | Buck converter, 28 V to 5 V, with a load step from 0.3 A to 3 A | [Lakshan Divakar](https://github.com/Lakshan-D/spacecraft-buck-converter/blob/f5ffd2f332e02cdea1c761027ab57454b35eaa59/spice/buck_load_step.cir) | MIT |
 | Power | [flyback](scripts/external/flyback) | Flyback converter from 24 V with coupled inductors | [Luiz Carlos Gili and Pulsim contributors](https://github.com/lgili/Pulsim/blob/e292ab0cc8460c5c8c651b5f77416ffc38fb8f8a/benchmarks/spice/ngspice/flyback_converter.cir) | MIT |
 | Power | [half_wave_rectifier](scripts/external/half_wave_rectifier) | Half-wave rectifier with a resistive load, 100 V and 50 Hz | [Gobal Krishnan V](https://github.com/engineer-e/Design-and-Simulation-of-Power-Conversion/blob/42f93ff1a3c23fe51170aa3a6503db09fa375a1c/half_wave_rectifier/code_arrangement_form1/half_wave_rectifier.cir) | BSD-3-Clause |
-| Power | [triac_dimmer](scripts/external/triac_dimmer) | Phase dimmer for 120 V mains with DIAC and TRIAC models | [IPrometheusI](https://github.com/IPrometheusI/Dimmer/blob/632ddb3c891562cc9963710fd258427f289bf9cb/Simulaciones/ngspice/dimmer_original.cir) | CC-BY-4.0 |
+| Power | [triac_dimmer](scripts/external/triac_dimmer) | Phase dimmer for 120 V mains with DIAC and TRIAC models | [Maickol A. Fernández Obando, Vladimir Morera González, Jordi Pérez Barquero and Pablo José Navarro Robles](https://github.com/IPrometheusI/Dimmer/blob/632ddb3c891562cc9963710fd258427f289bf9cb/Simulaciones/ngspice/dimmer_original.cir) | CC-BY-4.0 |
 | Sensor | [thermistor_transmitter](scripts/external/thermistor_transmitter) | 4-20 mA transmitter for a thermistor with regulator, amplifiers and 5 bipolar transistors | [Control System Integrators LLC](https://github.com/ControlSystemIntegrators/Therm_temp_4_20_xmtr/blob/56893f00feb0b1ebdfe9aa8de1cef05631a4554e/sim/device_level.cir) | MIT |
 | Sensor | [photodiode_pixel](scripts/external/photodiode_pixel) | Pixel of a camera with photodiode, reset switch and JFET follower | [Tom Sander](https://github.com/TechnicToms/pushbroom-camera/blob/33abc1c7217784512ae9313abe325ee110c341d6/sim/pixel_3t.cir) | MIT |
 | Sensor | [thermocouple_frontend](scripts/external/thermocouple_frontend) | Amplifiers for a thermocouple and a photodiode with operational amplifier macromodels | [Roshan Wang](https://github.com/spinnyballs/Tessera/blob/1763a0ddaa767d17f27d55a7cc008a9c7c3e718b/docs/designs/dual-fan-demo/dual_fan_frontend_ac.cir) | CC-BY-4.0 |
@@ -30,7 +32,8 @@ refused in strict mode. The aim is an honest picture, so decks that fail stay in
 | Oscillator | [relaxation_oscillator](scripts/external/relaxation_oscillator) | Relaxation oscillator with one comparator for a class D amplifier | [MaxonXOXO](https://github.com/MaxonXOXO/Class-D-amp/blob/690c616b762abb8b3059d5b50335576425520327/simulations/stage9_relaxation_osc.cir) | MIT |
 | Oscillator | [plasma_relaxation](scripts/external/plasma_relaxation) | Relaxation oscillator with a resistance that falls when the voltage breaks down | [Alex Lindsay and Carly Anderson](https://github.com/lindsayad/ngspiceInputFiles/blob/56f259a0674438549905fc8d79c118add4ce69eb/myRC.cir) | CC0-1.0 |
 
-Each folder holds the original files and the license of their source.
+Each folder holds the original files and the license of their source. The two decks under CC BY
+also have a `NOTICE` with the authors.
 [`decks.json`](scripts/external/decks.json) records the address with the commit, the retrieval
 date, the author, the license and the SHA-256 of each file. No file was changed. Two license
 files were not copied from the folder of the deck: the Berkeley notice comes from the
@@ -78,7 +81,8 @@ A result agrees if every measurement of the deck is within its limit.
 SPICECraft runs with the analysis card of the deck and its default settings. The ngspice value
 comes from a finer run: `RELTOL=1e-5`, `ABSTOL=1e-14`, `VNTOL=1e-8`, `CHGTOL=1e-16`, and a
 transient step that is at most as long as in the deck. Half of that step changes no value by more
-than 1% of its limit, except in `relaxation_oscillator` (3%) and `triac_dimmer` (21%).
+than 1% of its limit, except in `buck_load_step` (1.2%), `relaxation_oscillator` (3%) and
+`triac_dimmer` (21%).
 
 With its default settings, ngspice itself misses the limits in two decks. In `colpitts` the step
 of the deck allows only 10 points in a period: ngspice gives 1.26 MHz, and 1.09 MHz with fine
@@ -90,6 +94,11 @@ Two things are counted separately. "File" is the unchanged file of the author: d
 read it? "Circuit" is the circuit alone. For it the script removes the title, `.control` blocks
 and the cards for options and output, inserts the included files of the deck, and runs each
 analysis of the deck or of its `.control` block alone.
+
+A deck is "refused" if SPICECraft names something that it does not support, and it "fails" if the
+solver stops or the time steps run out. This rule was corrected after the first results, in commit
+`92f1505`. Before, the missing line in the message about `.control` made a file count as read. The
+correction changed the files read from 9 and 1 to 3 and 2, and no count of the circuits.
 
 | | Default mode | Strict mode |
 |---|---:|---:|
@@ -148,6 +157,9 @@ are wrong. The diode must block then, so `V(out)` must stay at 1.540 V. SPICECra
 20 µs in both modes and without a message. ngspice gives 1.540 V with the same maximum step and
 with 1 ns. Without a maximum step SPICECraft gives 1.545 V.
 
+The fault came with [#204](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/204) in v0.0.3.
+v0.0.2 stops when the switch opens, with `Convergence failed`.
+
 ```spice
 * The secondary current must stop when the switch opens.
 V1 in 0 24
@@ -167,10 +179,12 @@ With a maximum step of 20 ns, the original deck gives 18.70 V at 2 ms instead of
 
 ## Missing features and the roadmap
 
-| Missing feature | Decks | Only obstacle in the circuit | Version |
+"Only obstacle" counts the circuits that strict mode would import with this feature alone.
+
+| Missing feature | Decks | Only obstacle | Version |
 |---|---:|---:|---|
-| Nonlinear expressions in B sources and resistors | 7 | 4 | [v0.6](ROADMAP.md#v06--op-amp-and-regulator-macromodels) |
-| `RB`, `RC`, `RE` of bipolar transistors | 4 | 1 | [v0.3](ROADMAP.md#v03--small-signal-vendor-models) |
+| Nonlinear expressions, 6 circuits in B sources and 1 in a resistor | 7 | 4 | [v0.6](ROADMAP.md#v06--op-amp-and-regulator-macromodels) |
+| `RB`, `RC`, `RE` of bipolar transistors | 4 | 0 | [v0.3](ROADMAP.md#v03--small-signal-vendor-models) |
 | `NF`, `NR` or `CCS` of bipolar transistors | 2 | | not in the plan |
 | `RD`, `RS` of JFETs | 1 | 1 | [v0.3](ROADMAP.md#v03--small-signal-vendor-models) |
 | MOSFET `LEVEL=2` | 1 | 1 | not in the plan |
@@ -179,7 +193,16 @@ With a maximum step of 20 ns, the original deck gives 18.70 V at 2 ms instead of
 
 Nonlinear expressions matter most in this set. The circuits that need them use `?:`, `if()`,
 `min()`, `max()`, `abs()` and logical operators for comparators, limits and timers, not for models
-from a manufacturer. With linear expressions in their place, the four decks run.
+from a manufacturer. With linear expressions in their place, the four decks run. `RB`, `RC` and `RE`
+alone do not help any of the four circuits in strict mode: `class_ab` then stops at `NF`,
+`rca3040` at `va 50`, `colpitts` at its supply capacitor and `thermistor_transmitter` at
+`r='...'`.
+
+Some of these features are already in the version branches: `RB`, `RC` and `RE` in v0.3
+([#228](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/228)) and nonlinear B sources in v0.6
+([#231](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/231)). For the order of v0.3 to v0.7,
+the set suggests to bring the nonlinear B sources of v0.6 directly after v0.3, and to add `NF` and
+`NR` to v0.3. This is a proposal to the owner, and the [roadmap](ROADMAP.md) is unchanged.
 
 The refused circuits were also run in a form that both programs accept. These runs are not part of
 the counts.
@@ -204,13 +227,15 @@ python3 scripts/external_check.py --binary target/release/spicecraft --ngspice /
 The first command compares with the ngspice values in
 [`recorded.json`](scripts/external/recorded.json). The second one also checks these values.
 `scripts/check.sh --reference` runs it. The check fails if a file has changed or if a deck does
-worse than recorded. If a deck does better, it says so: then record the new state with `--record`
-and update this page. The check needs a release build, because one deck takes 200,000 steps.
+worse than recorded. It also fails if a deck does better, because the counts on this page are then
+wrong: record the new state with `--record` and correct the page. If only the text of a message has
+changed, it prints both texts and passes. The check needs a release build, because one deck takes
+200,000 steps.
 
 The files are data from strangers. ngspice can run shell commands from a `.control` block and open
 files. The script therefore never gives it the original file. It removes `.control` blocks and
-comment lines, and refuses unknown cards, code models, waveform files and includes from outside the
-folder of the deck. It downloads nothing.
+comment lines, and refuses unknown cards, code models, every card with the word `file` and includes
+from outside the folder of the deck. It downloads nothing.
 
 A measurement in `decks.json` is a name, a voltage and its arguments: `value V X`, `gain V F`,
 `phase V F`, `mean`, `rms`, `max`, `min` or `swing V START STOP`, `event V LEVEL DIRECTION COUNT
@@ -249,4 +274,5 @@ replaced by own models.
 | `sloj071.zip` | `3659788c0faaa3f289260b55ad90e40e9fbd037a73fc7fc3cb4ebfad7ee1d4ac` |
 | `TL084.301` | `f43fb0444d4a920623748f1918f22094115507678f72692ccd9f4a1968232305` |
 
-These sources were read on 2026-12-25.
+The hashes of the three `.cir` files are for line ends of LF, as in Git. A checkout on Windows can
+have CRLF. The sources were read on 2026-12-25.

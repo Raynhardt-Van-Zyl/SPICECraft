@@ -175,12 +175,17 @@ class Files(unittest.TestCase):
         decks = json.loads((check.FOLDER / "decks.json").read_text(encoding="utf-8"))
         recorded = json.loads((check.FOLDER / "recorded.json").read_text(encoding="utf-8"))
         self.assertEqual(list(decks), list(recorded))
+        page = (check.FOLDER.parents[1] / "EXTERNAL.md").read_text(encoding="utf-8")
         folders = {path.name for path in check.FOLDER.iterdir() if path.is_dir()}
         self.assertEqual(set(decks), folders)
         for name, deck in decks.items():
             folder = check.FOLDER / name
             present = {path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()}
-            self.assertEqual(present, {*deck["files"], "LICENSE"}, name)
+            notice = {"NOTICE"} if deck["license"].startswith("CC-BY") else set()
+            self.assertEqual(present, {*deck["files"], "LICENSE", *notice}, name)
+            for file in notice:
+                self.assertIn(deck["author"], (folder / file).read_text(encoding="utf-8"))
+            self.assertIn(f"[{deck['author']}]({deck['source']})", page)
             self.assertEqual(check.changed_files(name, deck), [])
             for key in ("source", "version", "retrieved", "author", "license", "changes"):
                 self.assertTrue(deck[key], (name, key))
