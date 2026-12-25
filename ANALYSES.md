@@ -1970,6 +1970,11 @@ Without the part that rounding explains, the next Newton step from there must be
 50 µV at every node. The printed voltages of such nodes contain this rounding. It can
 be larger than a small signal there.
 
+The voltage of a coil is a difference of terms such as `L × I / h`. In a step `h` of 1 ps
+they reach 1e8 V for 1 A in 100 µH, and rounding moves the voltage by some 10 nV. From the
+101st iteration on, a step can therefore also settle to four roundings of the largest such
+term, but never to more than the 1 µV of an operating point.
+
 The [diode](spice-core/tests/diode_forward_bias.rs),
 [BJT](spice-core/tests/bjt_forward_bias.rs), MOSFET body and JFET gate
 junctions limit large forward Newton
@@ -2413,8 +2418,21 @@ can be shorter than the normal controller minimum. They grow with elapsed
 time after the edge, up to the normal minimum or a limit of 512 accepted
 intervals. This avoids a large step while a [fast RC load](benchmarks/switch_poles.md)
 is still settling. Unchanged passive storage with exactly zero derivatives
-can end the recovery immediately. An explicit maximum or a fixed grid
-keeps the short Euler step and skips this extended recovery.
+can end the recovery immediately.
+
+A trapezoidal run with an explicit maximum takes fewer steps there. After the short Euler
+step, [each step](spice-core/tests/switched_coil.rs) is twice as long as the last, up to the
+normal minimum. This adds about 10 to 20 steps per switching instant. All of them use
+backward Euler, including the first of normal length, and the next three estimate their
+rates as after a [source corner](#source-corners). An opened coil of 100 µH meets an `ROFF`
+of 1 MΩ with a time constant of 0.1 ns. The trapezoidal formula would continue the voltage
+of megavolts from the first step with the opposite sign, and a diode there could then
+conduct for the rest of the run. The course of such a fast mode itself is only approximate.
+Leave out the maximum step to resolve it. A fixed grid keeps its steps and uses the same
+formulas. Gear and backward Euler runs return to the normal minimum at once.
+
+Only switches have a located instant. If a transistor turns off a coil, the voltage of a node
+that nothing else holds can still alternate around the correct value.
 
 With a hold band, the first accepted sample past a limit fixes the new
 state, even if the control returns inside the band. In such a circuit the
