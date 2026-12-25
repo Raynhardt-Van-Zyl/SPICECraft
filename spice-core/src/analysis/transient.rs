@@ -780,6 +780,11 @@ impl TransientAnalysis {
             (0, f64::INFINITY)
         };
         let mut corner = 0;
+        // Runs without the short steps of `restart` leave a switching instant with
+        // Euler steps that grow by `CORNER_GROWTH`, until one has the usual length.
+        let mut settling = false;
+        let usual_step = controller.min_timestep.min(step_ceiling);
+        let is_fixed = controller.grow_factor <= 1.0 || step_ceiling <= controller.min_timestep;
         // Length of the segment before a corner that the next step leaves.
         let mut left_segment = None;
         // Length to which the steps after a corner grow back.
@@ -893,6 +898,11 @@ impl TransientAnalysis {
             }
 
             state.integration.damp_initial_discharge(step_dt);
+            if settling {
+                // The accepted rates can belong to a mode that this step does not
+                // resolve. The trapezoidal formula would continue them.
+                state.integration.previous_step = None;
+            }
             if corner > 0
                 && state.integration.previous_step.is_some()
                 && self.method != IntegrationMethod::BackwardEuler
@@ -1067,6 +1077,14 @@ impl TransientAnalysis {
                         previous_event = t_next;
                         dt = dt.min(clamp_step(self.time_step));
                     }
+                    if settling && state.integration.passive_storage_unchanged() {
+                        settling = false;
+                    } else if settling && step_dt >= usual_step * (1.0 - f64::EPSILON.sqrt()) {
+                        settling = false;
+                        corner = CORNER_STEPS;
+                    } else if settling && !is_fixed {
+                        dt = dt.min(CORNER_GROWTH * step_dt);
+                    }
                     retries = 0;
                     t = t_next;
                     let edge = events.switch_bracket.take_if(|edge| edge.end == t);
@@ -1087,6 +1105,8 @@ impl TransientAnalysis {
                         // adaptive run may extend this sub-minimum restart.
                         restart = (adaptive_start && dt < controller.min_timestep)
                             .then(|| SwitchRestart::new(t, dt, controller));
+                        // Gear restarts with Euler steps on its own.
+                        settling = !adaptive_start && self.method == IntegrationMethod::Trapezoidal;
                     }
                     if jump == Some(t) || switched {
                         // Do not reuse an impulse as a trapezoidal derivative

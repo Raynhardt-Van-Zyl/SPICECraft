@@ -174,27 +174,68 @@ fn a_stationary_sample_does_not_silence_voltage_or_charge_history() {
     assert!(!history.passive_storage_unchanged());
 }
 
-#[test]
-fn explicit_maximum_and_fixed_grid_resume_normally_after_the_short_euler_step() {
-    let circuit = parse_netlist(
+/// The times from the first sample on which the switch at 105 ns conducts.
+fn times_after_closing(
+    analysis: &TransientAnalysis,
+    maximum: Option<f64>,
+    storage: &str,
+) -> Vec<f64> {
+    let circuit = parse_netlist(&format!(
         "Vs vdd 0 1\nVg g 0 PWL(0 0 200n 1)\nS1 vdd out g 0 SW1\n\
-         .model SW1 SW(RON=1 ROFF=1e12 VT=.525)\nR1 out 0 100k\nC1 out 0 1n",
-    )
+         .model SW1 SW(RON=1 ROFF=1e12 VT=.525)\nR1 out 0 100k\n{storage}",
+    ))
     .unwrap();
     let gate = circuit.get_node_index("g").unwrap() - 1;
-    for maximum in [None, Some(2e-9)] {
-        let mut analysis = TransientAnalysis::new(110e-9, 2e-9);
-        if maximum.is_none() {
-            analysis.timestep_controller.min_timestep = analysis.time_step;
-            analysis.timestep_controller.max_timestep = analysis.time_step;
-        }
-        let trace = analysis
-            .run_window_with_startup(&circuit, 0., maximum, TransientStartup::OperatingPoint)
-            .unwrap();
-        let i = trace.voltages.iter().position(|v| v[gate] > 0.525).unwrap();
-        let times = &trace.time_points[i..];
+    let trace = analysis
+        .run_window_with_startup(&circuit, 0., maximum, TransientStartup::OperatingPoint)
+        .unwrap();
+    let i = trace.voltages.iter().position(|v| v[gate] > 0.525).unwrap();
+    trace.time_points[i..].to_vec()
+}
+
+const LOAD: &str = "C1 out 0 1n";
+
+#[test]
+fn a_fixed_grid_resumes_normally_after_the_short_euler_step() {
+    let mut analysis = TransientAnalysis::new(110e-9, 2e-9);
+    analysis.timestep_controller.min_timestep = analysis.time_step;
+    analysis.timestep_controller.max_timestep = analysis.time_step;
+    let times = times_after_closing(&analysis, None, LOAD);
+    assert!(times[1] - times[0] < 2e-9);
+    assert!((times[2] - times[1] - 2e-9).abs() < times[2] * f64::EPSILON);
+}
+
+#[test]
+fn steps_after_a_switch_double_up_to_the_minimum_in_a_run_with_a_maximum() {
+    let analysis = TransientAnalysis::new(110e-9, 2e-9);
+    let minimum = analysis.timestep_controller.min_timestep;
+    let times = times_after_closing(&analysis, Some(2e-9), LOAD);
+    let steps: Vec<_> = times.windows(2).map(|w| w[1] - w[0]).collect();
+    let rounding = 2. * times[0] * f64::EPSILON;
+    let ramp = steps
+        .iter()
+        .take_while(|&&h| h < minimum - rounding)
+        .count();
+    assert!((8..=16).contains(&ramp), "{ramp}");
+    for pair in steps[..ramp].windows(2) {
+        assert!((pair[1] - 2. * pair[0]).abs() <= 2. * rounding, "{pair:?}");
+    }
+    assert!((steps[ramp] - minimum).abs() <= rounding);
+}
+
+#[test]
+fn only_a_trapezoidal_run_with_driven_storage_needs_the_growing_steps() {
+    let idle = "Caux aux 0 1n\nRaux aux 0 1k";
+    for (method, storage) in [
+        (IntegrationMethod::Trapezoidal, idle),
+        (IntegrationMethod::BackwardEuler, LOAD),
+        (IntegrationMethod::Gear, LOAD),
+    ] {
+        let analysis = TransientAnalysis::new(110e-9, 2e-9).with_method(method);
         let minimum = analysis.timestep_controller.min_timestep;
+        let times = times_after_closing(&analysis, Some(2e-9), storage);
         assert!(times[1] - times[0] < minimum);
-        assert!((times[2] - times[1] - minimum).abs() < times[2] * f64::EPSILON);
+        let next = times[2] - times[1];
+        assert!((next - minimum).abs() < times[2] * f64::EPSILON, "{next}");
     }
 }
