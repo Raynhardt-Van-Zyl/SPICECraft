@@ -162,7 +162,8 @@ pub(super) enum Accept {
     Exact,
 }
 
-/// The trials from this one are checked, unless [`Accept::Settled`] applies.
+/// The trials from this one are checked, unless [`Accept::Settled`] applies. A
+/// transient step can then also settle to the rounding of its coil voltages.
 const FIRST_CHECK: usize = 100;
 /// The largest remaining Newton step, in volts. It must stay far below the
 /// thermal voltage: a trial far from the solution can step by that much too.
@@ -213,6 +214,20 @@ impl Default for DCAnalysis {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// How far rounding can move a coil voltage, in volts. It is a difference of
+/// terms such as L*I/h, which reach 1e8 V for 1 A in 1 mH after 10 ps. Never
+/// allow more than the tolerance of an operating point.
+fn coil_rounding(mna: &MNAMatrix, solution: &DVector<f64>) -> f64 {
+    let nodes = mna.eq.node_unknowns;
+    let largest = mna
+        .eq
+        .sparse_entries()
+        .filter(|&(row, column, _)| row >= nodes && column >= nodes)
+        .map(|(_, column, value)| (value * solution[column]).abs())
+        .fold(0.0, f64::max);
+    (4.0 * f64::EPSILON * largest).min(1e-6)
 }
 
 fn set_node_bias(state: &mut ElementState, voltages: &DVector<f64>) {
@@ -523,6 +538,10 @@ impl DCAnalysis {
             let solved_full = mna.solve_dc()?;
             let mut solution = mna.node_solution(&solved_full);
             let mut max_delta = f64::INFINITY;
+            let mut tolerance = self.newton.vntol;
+            if accept == Accept::Solved && iteration >= FIRST_CHECK {
+                tolerance = tolerance.max(coil_rounding(&mna, &solved_full));
+            }
             if let Some(prev) = &previous {
                 max_delta = solution
                     .iter()
@@ -539,8 +558,7 @@ impl DCAnalysis {
                 // A current source driving a reverse-blocking junction can
                 // put I/gmin on a node before breakdown. Averaging that raw
                 // iterate into the next solve defeats the diode's own limit.
-                if averaged && iteration >= 4 && !reverse_limited && max_delta >= self.newton.vntol
-                {
+                if averaged && iteration >= 4 && !reverse_limited && max_delta >= tolerance {
                     solution = prev.zip_map(&solution, f64::midpoint);
                 }
             }
@@ -582,7 +600,7 @@ impl DCAnalysis {
             let (state_delta, limited) = Self::update_device_state(circuit, &solution, &mut state);
             reverse_limited = limited;
 
-            if !switched && max_delta.max(state_delta) < self.newton.vntol {
+            if !switched && max_delta.max(state_delta) < tolerance {
                 if !has_switches {
                     state.branch_currents = mna.branch_current_solution(&solved_full);
                 }
@@ -1303,6 +1321,29 @@ mod tests {
         assert!((run(Accept::Solved, once).unwrap().0[0] - 1.0).abs() < 2e-5);
         assert!(run(Accept::Settled, once).is_err());
         assert!(run(Accept::Solved, |_| 1e-3).is_err());
+    }
+
+    #[test]
+    fn coil_rounding_follows_the_branch_terms_up_to_a_microvolt() {
+        // Row 0 is a node and rows 1 and 2 are the branches of two coils.
+        let mut mna = MNAMatrix::new(1);
+        for name in ["l1", "l2"] {
+            mna.eq.register_branch_current(name);
+        }
+        mna.eq.add_matrix(0, 0, 1e9);
+        mna.eq.add_matrix(1, 0, 1.0);
+        mna.eq.add_matrix(1, 1, -1e6);
+        mna.eq.add_matrix(1, 2, 2e6);
+        let rounding = |currents: [f64; 2]| {
+            coil_rounding(
+                &mna,
+                &DVector::from_vec(vec![1e9, currents[0], currents[1]]),
+            )
+        };
+        assert_eq!(rounding([0.0, 0.0]), 0.0);
+        assert_eq!(rounding([3.0, 1.0]), 4.0 * f64::EPSILON * 3e6);
+        assert_eq!(rounding([1.0, -4.0]), 4.0 * f64::EPSILON * 8e6);
+        assert_eq!(rounding([1e6, 0.0]), 1e-6);
     }
 
     #[test]
