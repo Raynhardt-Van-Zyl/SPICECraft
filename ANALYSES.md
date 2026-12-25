@@ -128,6 +128,7 @@ deck, so a refusal never reaches the CLI's CSV writer.
   unrecognized directives fail. So does an include, unless the caller
   [supplies its text](#supplied-includes). The supported print form is
   `.PRINT DISTO V(node)`.
+- Couplings that are [impossible together](#mutual-inductance) fail.
 - A second analysis card, such as `.TRAN` beside `.OP`, fails because only one
   analysis would run.
 - Every error about the deck names its source, line and wrong field, see
@@ -626,9 +627,38 @@ The solver uses the terminal order of each winding and the sign of the
 coefficient. A second K card for the same unordered pair is an error.
 
 For example, `K1 L1 L2 {0.5 + 0.3}` gives 0.8 mH of mutual inductance
-between two 1 mH windings. The parser checks each pair. It does not establish
-passivity of an entire multi-winding inductance matrix. Hierarchical K cards
-and parameter sweeps of coupling coefficients remain unsupported.
+between two 1 mH windings. A K card in a subcircuit is an error if an X card uses
+the subcircuit. A K card in a deck with `.STEP PARAM` is an error too.
+
+Three or more windings can have couplings that are valid in pairs but
+[impossible together](spice-core/tests/impossible_couplings.rs). With 0.9 between L1 and
+L2 and 0.9 between L2 and L3, the coupling of L1 and L3 must be at least 0.62. A pair
+without a K card has the coupling 0. A circuit with impossible couplings delivers energy
+without limit, so a transient run gives any voltage or stops. Strict import refuses such a set
+and names its K cards. The line is that of the last one:
+
+```text
+bench.cir:9: the couplings 'K1' and 'K2' of the coils 'L1', 'L2' and 'L3' are impossible together, without a K card 'L1' and 'L3' have the coupling 0, but it must be between 0.62 and 1
+```
+
+The default mode and ngspice 44.2 print a warning and calculate with these couplings.
+
+- Each group of coupled windings gives one message. It names three windings if three are enough.
+  Otherwise the set has no winding that it does not need, unless the group is so large that
+  the search stops early. Of a long set the message lists ten names.
+- Perfect coupling is valid for any number of windings. Write values at the limit with
+  16 decimals or as an expression such as `{sqrt(.5)}`. Ten decimals are not enough:
+  0.7071067812 twice is a little more than the root of 0.5, and a run can then grow without
+  limit. Rounded measurements can be impossible for the same reason, such as 0.999, 0.994 and
+  0.998. The message then asks for more decimals.
+- The allowed error is 1e-15 times the root of the number of K cards of a winding, about the
+  rounding of the numbers. Couplings at the limit, also valid ones, can still give wrong
+  voltages in a run with very small resistors.
+- The check does a limited amount of work, a few seconds at most. If more than about
+  1,800 windings are all coupled, the message says that the check is not complete. Strict import
+  then refuses the deck.
+- The check reads a deck. It does not see a circuit that Rust code builds or a document
+  that it changes. The default mode returns the message in `parser::netlist_warnings`.
 
 ### Diode charge and reverse recovery
 

@@ -9,6 +9,8 @@ use std::collections::{HashMap, HashSet};
 /// Use the same case folding as branch registration in the real and AC solvers.
 pub(super) struct Couplings {
     windings: HashMap<String, Option<f64>>,
+    /// Inductor cards without a value or a node.
+    incomplete: HashSet<String>,
     pairs: HashSet<(String, String)>,
 }
 
@@ -17,6 +19,7 @@ impl Couplings {
         components: impl Iterator<Item = (&'a ComponentSpec, &'a ComponentPayload)>,
     ) -> Self {
         let mut windings = HashMap::new();
+        let mut incomplete = HashSet::new();
         for (component, payload) in components {
             if let (
                 ComponentKind::Inductor,
@@ -29,12 +32,20 @@ impl Couplings {
                     .entry(component.name.to_ascii_lowercase())
                     .and_modify(|entry| *entry = None)
                     .or_insert(Some(*value));
+            } else if component.kind == ComponentKind::Inductor {
+                incomplete.insert(component.name.to_ascii_lowercase());
             }
         }
         Self {
             windings,
+            incomplete,
             pairs: HashSet::new(),
         }
+    }
+
+    /// Whether the card of this coil is at fault, not the K card that names it.
+    pub(super) fn is_incomplete(&self, coil: &str) -> bool {
+        self.incomplete.contains(&coil.to_ascii_lowercase())
     }
 
     pub(super) fn add(

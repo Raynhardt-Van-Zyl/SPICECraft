@@ -1,5 +1,6 @@
 //! Fail closed on unsupported deck structure and model bindings before
 //! preparing a document. No external files or command interpreters here.
+mod couplings;
 mod include;
 mod model_fields;
 
@@ -540,6 +541,7 @@ fn review(
     let prepared = parser.prepare_catalog(catalog)?;
     let pins = review_ground_pins(&prepared, &devices, problems);
     problems.check(pins)?;
+    couplings::review(&prepared, &devices, problems)?;
     if !declared.is_empty() {
         let bound = review_instance_models(&prepared, &models, problems);
         // Both reviews expand the subcircuits. Name a failure only once.

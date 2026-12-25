@@ -1,0 +1,12 @@
+* Coils with these couplings deliver energy without limit
+I1 0 a AC 1
+L1 a 0 1m
+L2 b 0 1m
+L3 c 0 1m
+K1 L1 L2 .9
+K2 L2 L3 .9
+K3 L1 L3
++ -.9
+.ac lin 1 1k 1k
+.end
+* REJECT 9 K1 K2 K3 L1 L2 L3 impossible
