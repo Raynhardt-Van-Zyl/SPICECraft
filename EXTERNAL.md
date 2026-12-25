@@ -315,9 +315,9 @@ is an oxide capacitor of 2.2 nF in series with the depletion capacitance of a di
 1.5 nF / (1 + V / 0.6 V)^0.6. This gives 0.89 nF at 0 V and 151 pF at 24 V. ngspice measures
 23.6 mΩ, 0.892 nF and 150.6 pF.
 
-These files replace three others whose values had no known license. The Git history still has them:
+These files replace three others whose values or structure came from vendor models without a known license. The Git history still has them:
 
-| Removed file | Probable origin | First commit on `main` |
+| Removed file | Probable origin (not proven) | First commit on `main` |
 |---|---|---|
 | `tl07x.cir` | TL084 macromodel of Texas Instruments of 1989, file `TL084.301` in [sloj071](https://www.ti.com/lit/zip/sloj071) | `2a15277` |
 | `boyle.cir` and the matrix `clamped_amplifier.txt` | uA741 in the evaluation library of PSpice for the first, TL084 for the matrix | `bebbfc9` |

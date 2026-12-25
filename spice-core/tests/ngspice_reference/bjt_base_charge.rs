@@ -3,7 +3,7 @@ use super::{
     RunOutput, SimulationSession,
 };
 
-// A widely published 2N3904 card without its terminal resistances and
+// The 2N3904 card of the Fairchild datasheet (1997) without its terminal resistances and
 // bias-dependent transit time, which the kernel does not model.
 const Q2N3904: &str = "IS=6.734f XTI=3 EG=1.11 VAF=74.03 BF=416.4 NE=1.259 ISE=6.734f \
     IKF=66.78m XTB=1.5 BR=.7371 NC=2 ISC=0 IKR=0 CJC=3.638p MJC=.3085 VJC=.75 FC=.5 \
