@@ -279,19 +279,25 @@ fn only_trapezoidal_runs_with_driven_storage_estimate_rates_after_a_switch() {
 
 #[test]
 fn a_second_switch_starts_the_three_steps_again() {
-    // The second one opens 1.5 steps after the first.
+    // The second one opens at 1.2026 us, 1.5 steps after the first.
     let deck = format!(
         "{OPENED}S2 b 0 g 0 SW2\nR2 vdd b 1k\nC2 b 0 1n\n\
-         .model SW2 SW(RON=1 ROFF=1e12 VT=.4684)\n"
+         .model SW2 SW(RON=1 ROFF=1e12 VT=.3987)\n"
     );
-    let (_, counts) = after_opening(&deck, &fixed(1.5e-6, 7e-9), None);
-    // One step ends before the second instant and one is cut by it. The solver
-    // estimates again for each trial of the search.
-    let trials = counts.rejected();
-    let least = 3 * (1 + 1 + 3);
-    assert!((least..least + 3 * trials).contains(&counts.corner_solves));
-    let single = after_opening(OPENED, &fixed(1.5e-6, 7e-9), None).1;
-    assert_eq!(single.corner_solves, 9);
+    let (samples, _) = after_opening(&deck, &fixed(1.9e-6, 0.1e-6), None);
+    let second = samples.iter().position(|s| s.0 >= 1.2026e-6).unwrap();
+    // The usual steps follow a short one.
+    let ratio = |i: usize| samples[second + i + 1].1 / samples[second + i].1;
+    let x = 1. / 1.05_f64;
+    for i in 1..4 {
+        let expected = 2. * x.powi(3) - x.powi(4);
+        assert!(
+            (ratio(i) - expected).abs() < 1e-6,
+            "{} {expected}",
+            ratio(i)
+        );
+    }
+    assert!((ratio(4) - (2. * x - 1.)).abs() < 1e-6, "{}", ratio(4));
 }
 
 #[test]
