@@ -146,6 +146,10 @@ fn rounded_coefficients_need_more_decimals() {
         "K1 L1 L2 .7071067812\nK2 L2 L3 .7071067812",
         "but it must be between 0.000001 and 1",
     );
+    limited(
+        "K1 L1 L2 .71\nK2 L2 L3 .71",
+        "but it must be between 0.0082 and 1",
+    );
     limited(&three("1", "-.3", "-.30001"), "'K3' must be -0.3");
     limited(
         &three(".999", ".994", ".998"),
@@ -159,6 +163,22 @@ fn rounded_coefficients_need_more_decimals() {
     // Far from any possible values, the advice would not help.
     let message = refusal(&deck(3, &three(".9", ".9", ".3"))).unwrap();
     assert!(message.ends_with("must be between 0.62 and 1"), "{message}");
+}
+
+/// The first four coils are possible, whatever the order of their cards.
+#[test]
+fn the_order_of_the_cards_does_not_matter() {
+    let cards = all_pairs(4, |_, _| ".9".into());
+    let mut cards: Vec<_> = cards.lines().rev().collect();
+    cards.push("K9 L4 L5 .9");
+    check(
+        &deck(5, &cards.join("\n")),
+        &[
+            "t.cir:19: the couplings 'K1_4' and 'K9' of the coils 'L1', 'L4' and 'L5' are \
+           impossible together, without a K card 'L1' and 'L5' have the coupling 0, but it must \
+           be between 0.62 and 1",
+        ],
+    );
 }
 
 #[test]

@@ -603,6 +603,13 @@ mod tests {
         assert!(sizes.len() > 4, "{sizes:?}");
     }
 
+    #[test]
+    fn a_remainder_keeps_the_digits_that_a_sum_loses() {
+        let small = 1. / (1u64 << 30) as f64;
+        assert_eq!(remainder(1., &[1. + small], &[1. - small]), small * small);
+        assert_eq!(remainder(1., &[1e16, -1e16, 0.5], &[1., 1., 1.]), 0.5);
+    }
+
     /// Coils on a common plane or with one common flux are at the limit, with the
     /// largest errors of the factorization.
     #[test]
@@ -687,7 +694,9 @@ mod tests {
         assert_eq!(finished[0].0, 0);
         assert_eq!(finished[finished.len() - 1], (4, 4));
         // With little work the last set still has coils that it does not need.
-        assert!(finished.iter().any(|&(sets, last)| sets == 4 && last > 4));
+        assert!(finished
+            .iter()
+            .any(|&(sets, last)| sets == 4 && last > 4 && last < 10));
         assert!(finished.windows(2).all(|pair| pair[0].0 <= pair[1].0));
     }
 }
