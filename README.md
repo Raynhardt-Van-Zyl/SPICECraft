@@ -432,7 +432,8 @@ The diode example drives a silicon diode through 1 kΩ from 5 V. It prints 0.692
 27 °C, 0.645052 V at 56 °C and 0.596611 V at 85 °C. A final nominal solve gives 0.692888 V
 again. See [analysis behavior and limits](ANALYSES.md) for the model assumptions, numerical
 checks and API changes. The [ngspice reference checks](NGSPICE.md) compare selected
-circuits against an independent simulator.
+circuits against an independent simulator. [20 decks from other people](EXTERNAL.md) show which
+ordinary decks run today and which features are missing.
 
 ## Running DC analyses from a netlist
 

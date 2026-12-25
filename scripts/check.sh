@@ -42,6 +42,10 @@ reference() {
     python3 scripts/reference_counts.py "$log"
     run cargo build --locked --bin spicecraft
     run python3 -B scripts/deck_check.py --binary "$binary" --ngspice "$ngspice"
+    # One deck needs 200,000 time steps, which takes too long without optimization.
+    run cargo build --locked --release --bin spicecraft
+    run python3 -B scripts/external_check.py --ngspice "$ngspice" \
+        --binary "${CARGO_TARGET_DIR:-target}/release/spicecraft"
 }
 
 kernel() {

@@ -54,4 +54,5 @@ such as a closed form, a conserved charge or a comparison with ngspice. A new de
 parameter without these checks is not complete.
 
 Contributions are distributed under the [MIT License](LICENSE). Record the source and licence
-of any third-party code or fixtures included in a contribution.
+of any third-party code or fixtures included in a contribution. For a deck of someone else, follow
+[EXTERNAL.md](EXTERNAL.md#how-they-were-chosen).

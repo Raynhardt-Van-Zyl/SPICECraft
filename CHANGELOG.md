@@ -9,6 +9,7 @@ These changes come after those of the [next section](#v003-not-released). No num
 - An error about the deck starts with the file and the line of the wrong field, in both modes. This includes fields on `+` lines, cards of included texts and requests that fail during the run. `R1 a b 1,000` gives `bench.cir:4: invalid passive value '1,000' for 'R1'`. Before, many errors had no line. See [import errors](ANALYSES.md#import-errors). ([#160](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/160))
 - `EXP`, `SFFM` and `AM` sources are named as unsupported waveforms, and a wrong option of the command is named before the help text. ([#160](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/160))
 - In Rust, `SimulationSession::from_netlist_named` and `parser::parse_prepared_netlist_named` take the name of the source for the errors of the default mode. After a run of the cards of a deck, `SpicError::NodeNotFound` holds the place and the name of the node, not only the name. ([#160](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/160))
+- [EXTERNAL.md](EXTERNAL.md) counts what SPICECraft does with 20 decks from other people: 7 of the circuits agree with ngspice 44.2, 1 stops during the run and 12 use an unsupported feature. ([#161](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/161))
 
 ### Inputs that are now refused
 
