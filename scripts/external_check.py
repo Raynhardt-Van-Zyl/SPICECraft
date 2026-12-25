@@ -8,7 +8,8 @@
 
 `scripts/external/decks.json` lists the decks with source, license, hash, analyses and
 measurements. `recorded.json` holds the ngspice values and the state of each deck. The check
-fails if a file has changed or if a deck does worse than recorded. It never downloads anything.
+fails if a file has changed or if a deck does worse than recorded. It also fails if a deck does
+better, because EXTERNAL.md is then out of date. It never downloads anything.
 
 A deck file is data of a stranger. ngspice runs the commands of `.control` blocks and of lines
 that start with `*#`, and it opens files. So ngspice never sees the file, only the prepared
@@ -41,7 +42,8 @@ DROPPED = {".title", ".op", ".dc", ".ac", ".tran", ".noise", ".tf", ".step", ".m
            ".backanno"}
 INCLUDES = {".include", ".inc", ".lib"}
 # Errors that come after the import. Every other error says that a part of the deck is refused.
-RUN_ERROR = re.compile(r"^Solver error|step limit|Singular matrix|Convergence failed|no finite result")
+RUN_ERROR = re.compile(r"^Solver error|step limit|Singular matrix|Convergence failed|"
+                       r"no finite result|^no result after")
 SCALE = {"t": 1e12, "g": 1e9, "meg": 1e6, "k": 1e3, "m": 1e-3, "u": 1e-6, "n": 1e-9, "p": 1e-12}
 
 # The limits, fixed before the first run of SPICECraft on these decks. EXTERNAL.md has the reasons.
@@ -52,6 +54,9 @@ LEVEL = 1e-2               # of the largest voltage of the signal in the run
 SWING = 2e-2               # of the peak-to-peak value
 EVENT = 1e-2               # of the time from the start of the window to the event
 FREQUENCY = 5e-3           # of the frequency
+
+
+AGAIN = "Record it again with --record and correct EXTERNAL.md."
 
 
 class Refused(Exception):
@@ -65,7 +70,28 @@ def number(text):
     return float(value) * SCALE.get(scale, 1.0)
 
 
-def prepare(folder, name, files, title=True):
+def refuse_files(name, lines):
+    """Refuse a card that can open a file, such as a code model or a waveform file.
+
+    ngspice joins a card with its `+` lines, also across comments, and with the line after a
+    backslash. So the text is searched as a whole."""
+    cards = []
+    for index, line in enumerate(lines):
+        text = line.strip()
+        if not text or text.startswith("*"):
+            continue
+        if text.startswith("+") and cards:
+            cards[-1][1] += text[1:].strip()
+        else:
+            cards.append([index + 1, text])
+        if text.endswith("\\"):
+            raise Refused(f"{name}:{index + 1}: line that ends with a backslash")
+    for index, text in cards:
+        if text[0] in "aA" or "file" in text.lower():
+            raise Refused(f"{name}:{index}: card that can open a file")
+
+
+def prepare(folder, name, files, title=True, parents=()):
     """Return the circuit of a deck without commands, comments, analyses, options and output.
 
     Removed lines become `*`, so that the line numbers stay. Included text of the same deck
@@ -95,14 +121,14 @@ def prepare(folder, name, files, title=True):
                 path = (folder / target).resolve()
                 if folder not in path.parents or target not in files:
                     raise Refused(f"{name}:{index + 1}: file outside the deck: {target}")
-                included += prepare(folder, target, files, title=False)
+                if target in (*parents, name):
+                    raise Refused(f"{name}:{index + 1}: file that includes itself: {target}")
+                included += prepare(folder, target, files, title=False, parents=(*parents, name))
             elif not keep and word not in DROPPED:
                 raise Refused(f"{name}:{index + 1}: unknown card {word}")
-        # Code models and waveform files of ngspice can open any file.
-        if keep and (word.startswith("a") or re.search(r"file\s*=", line, re.IGNORECASE)):
-            raise Refused(f"{name}:{index + 1}: card that can open a file")
     if control:
         raise Refused(f"{name}: .control without .endc")
+    refuse_files(name, lines)
     return lines + included
 
 
@@ -241,7 +267,9 @@ def spicecraft_table(binary, mode, circuit, analysis):
         [binary, *options, "-"], f"{circuit}\n{analysis['card']}\n.end\n")
     if code != 0:
         raise RuntimeError(errors.strip() or f"exit code {code}")
-    # Values follow the last header line. Node names can hold commas inside quotes.
+    if not output.strip():
+        raise RuntimeError("no finite result")
+    # Values follow the header line. Node names can hold commas inside quotes.
     header, *rows = output.splitlines()
     columns = list(zip(*([float(value) for value in row.split(",")] for row in rows)))
     if not columns or not all(math.isfinite(value) for column in columns for value in column):
@@ -326,10 +354,16 @@ def check_prepared(deck, circuit, binary, mode, reference):
     return {"state": state, "message": message, "wrong": wrong, "ignored": len(ignored)}
 
 
-def hashes(name, deck):
-    """Return the files whose content is not the recorded one."""
-    return [file for file, digest in deck["files"].items()
-            if hashlib.sha256((FOLDER / name / file).read_bytes()).hexdigest() != digest]
+def changed_files(name, deck):
+    """Return a message for each file that is missing or not the recorded one."""
+    faults = []
+    for file, digest in deck["files"].items():
+        path = FOLDER / name / file
+        if not path.is_file():
+            faults.append(f"{name}: missing file {file}")
+        elif hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            faults.append(f"{name}: changed file {file}")
+    return faults
 
 
 def references(deck, circuit, program):
@@ -363,48 +397,59 @@ def compare_references(name, old, new):
 
 
 def compare_states(name, old, new):
-    """Return the faults and the other changes against the recorded states."""
+    """Return the faults and the changed messages against the recorded states.
+
+    A better result is a fault too, because the recorded state is published."""
     faults, notes = [], []
     for part, order in (("written", ("refused", "imports")), ("prepared", STATES)):
         for mode in MODES:
             before, after = old[part][mode], new[part][mode]
             ranks = [order.index(entry["state"]) for entry in (before, after)]
-            text = f"{name}, {part}, {mode}: {after['state']}, recorded {before['state']}. {after['message']}"
-            known = before.get("wrong", {})
-            worse = [name for name, times in after.get("wrong", {}).items() if name not in known
-                     or known[name] is not None and (times is None or times > 1.1 * known[name])]
+            place = f"{name}, {part}, {mode}"
+            known, wrong = before.get("wrong", {}), after.get("wrong", {})
+            worse = [text for text, times in wrong.items() if text not in known
+                     or known[text] is not None and (times is None or times > 1.1 * known[text])]
+            ignored = [entry.get("ignored", 0) for entry in (before, after)]
             if ranks[1] < ranks[0]:
-                faults.append(text)
+                faults.append(f"{place}: {after['state']}, recorded {before['state']}. {after['message']}")
             elif ranks[1] > ranks[0]:
-                notes.append(text)
+                faults.append(f"{place}: {after['state']}, recorded {before['state']}. {AGAIN}")
             elif worse:
-                faults.append(f"{name}, {part}, {mode}: larger or new difference: {worse[0]}")
+                faults.append(f"{place}: larger or new difference: {worse[0]}")
+            elif known.keys() - wrong.keys():
+                faults.append(f"{place}: fewer differences than recorded. {AGAIN}")
+            elif ignored[0] != ignored[1]:
+                faults.append(f"{place}: {ignored[1]} ignored fields, recorded {ignored[0]}. {AGAIN}")
             elif after["message"] != before["message"]:
-                notes.append(f"{text} Recorded message: {before['message']}")
+                notes.append(f"{place}: {after['message']} Recorded message: {before['message']}")
     return faults, notes
 
 
 def examine(name, deck, binary, program, recorded, recording):
-    """Return the new record of one deck and the faults."""
-    if changed := hashes(name, deck):
-        return recorded, [f"{name}: changed file {', '.join(changed)}"]
-    record, faults = dict(recorded), []
+    """Return the new record of one deck and the faults. The record is None if nothing ran."""
+    if faults := changed_files(name, deck):
+        return None, faults
+    record = dict(recorded)
     try:
         circuit = "\n".join(prepare(FOLDER / name, deck["deck"], deck["files"]))
         values, loose = references(deck, circuit, program) if program else ({}, [])
     except (Refused, RuntimeError, ValueError) as error:
-        return recorded, [f"{name}: {error}"]
+        return None, [f"{name}: {error}"]
     if program:
         if not recording:
             faults += compare_references(name, recorded.get("reference", {}), values)
         record.update(reference=values, ngspice_default=loose)
+    known = record.get("reference", {})
+    if any(text not in known.get(analysis["card"], {})
+           for analysis in deck["analyses"] for text in analysis["measure"]):
+        return None, [f"{name}: no recorded ngspice values, run with --ngspice and --record"]
     if binary:
         written = {}
         for mode in MODES:
             state, message = check_written(name, deck, binary, mode)
             written[mode] = {"state": state, "message": message}
         record["written"] = written
-        record["prepared"] = {mode: check_prepared(deck, circuit, binary, mode, record["reference"])
+        record["prepared"] = {mode: check_prepared(deck, circuit, binary, mode, known)
                               for mode in MODES}
     return record, faults
 
@@ -459,6 +504,8 @@ def main():
     decks = json.loads((FOLDER / "decks.json").read_text(encoding="utf-8"))
     path = FOLDER / "recorded.json"
     recorded = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if unknown := set(options.deck or ()) - decks.keys():
+        parser.error(f"unknown deck {', '.join(sorted(unknown))}")
     chosen = [name for name in decks if not options.deck or name in options.deck]
     faults, notes = [], []
     with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
@@ -468,23 +515,23 @@ def main():
     for name, (record, wrong) in results.items():
         old = recorded.get(name, {})
         faults += wrong
-        if options.binary and "prepared" in record:
+        if options.binary and record:
             print(line_of(name, decks[name], record))
             if options.record:
                 continue
             if "prepared" not in old:
                 faults.append(f"{name}: no recorded state")
-            elif not wrong:
-                worse, changed = compare_states(name, old, record)
-                faults += worse
+            else:
+                different, changed = compare_states(name, old, record)
+                faults += different
                 notes += changed
-    if options.binary and all("prepared" in record for record, _ in results.values()):
+    if options.binary and all(record for record, _ in results.values()):
         for title, row in counts([record for record, _ in results.values()]).items():
             print(f"{title}: {row[0]} of {len(chosen)} in default mode, {row[1]} in strict mode")
     for text in notes:
         print(f"CHANGED {text}")
     if options.record:
-        recorded.update({name: record for name, (record, _) in results.items()})
+        recorded.update({name: record for name, (record, _) in results.items() if record})
         ordered = {name: recorded[name] for name in decks if name in recorded}
         with path.open("w", encoding="utf-8", newline="\n") as file:
             json.dump(ordered, file, indent=1, ensure_ascii=False)

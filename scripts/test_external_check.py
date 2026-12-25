@@ -55,9 +55,16 @@ class Prepare(unittest.TestCase):
         for card in (".include ../deck.cir", ".include /etc/passwd", ".include C:/x.lib",
                      ".lib other.lib", ".csparam a=1", ".control", "A1 a b model",
                      "V1 a 0 dc 0 file=\"x\"", ".model m filesource(file=\"x\")",
-                     "R1 a 0 1\n+ File = x"):
+                     "R1 a 0 1\n+ File = x", "V1 a 0 dc 0 file\n+ = \"x\"",
+                     "V1 a 0 dc 0 fi\n* comment\n\n+ le=\"x\"", ".model m d_state(state_file=\"x\")",
+                     "V1 a 0 dc 0 fi\\\nle=\"x\"", ".include deck.cir"):
             with self.subTest(card), self.assertRaises(check.Refused):
                 self.prepared(f"title\n{card}\n")
+
+    def test_files_that_include_each_other_are_refused(self):
+        with self.assertRaisesRegex(check.Refused, "b.lib:1: file that includes itself: a.lib"):
+            self.prepared("title\n.include a.lib\n", ("deck.cir", "a.lib", "b.lib"),
+                          {"a.lib": ".include b.lib\n", "b.lib": ".include a.lib\n"})
 
 
 class Measure(unittest.TestCase):
@@ -101,17 +108,24 @@ class Results(unittest.TestCase):
         self.assertEqual(self.result()["state"], "agrees")
         differs = self.result(output="a,b\n1.02,2\n")
         self.assertEqual((differs["state"], differs["wrong"]), ("differs", {"value v(a) in .op": 2.0}))
-        self.assertEqual(self.result(output="a,b\nnan,2\n")["state"], "fails")
+        for output in ("a,b\nnan,2\n", "a,b\n", ""):
+            self.assertEqual(self.result(output=output)["state"], "fails", output)
         refused = self.result(1, "", "spicecraft: warning: a.cir:2: x\nspicecraft: a.cir:3: bad 'R1'\n")
         self.assertEqual((refused["state"], refused["message"]), ("refused", "a.cir:3: bad 'R1'"))
         failed = self.result(1, "", "spicecraft: warning: a.cir:2: x\nspicecraft: Singular matrix\n")
         self.assertEqual((failed["state"], failed["message"]), ("fails", "Singular matrix"))
+
+    def test_ignored_fields_are_counted_once(self):
+        warning = "spicecraft: warning: a.cir:2: x\nspicecraft: warning: a.cir:3: y\n"
+        self.assertEqual(self.result(errors=warning + warning)["ignored"], 2)
+        self.assertEqual(self.result()["ignored"], 0)
 
     def test_only_a_fault_of_the_run_is_no_refusal(self):
         for message, state in (
                 ("Solver error: transient solve failed at t=1 s: Convergence failed", "fails"),
                 ("Analysis error: a.cir:9: transient reached the 100000 step limit", "fails"),
                 ("Analysis error: a.cir:9: inconsistent .TRAN UIC voltage for 'C1'", "refused"),
+                ("no result after 180 s", "fails"),
                 ("the command does not execute .CONTROL blocks", "refused")):
             self.assertEqual(check.state_of(message), state, message)
 
@@ -121,16 +135,25 @@ class Results(unittest.TestCase):
         return {"written": dict.fromkeys(check.MODES, {"state": written, "message": ""}),
                 "prepared": dict.fromkeys(check.MODES, entry)}
 
-    def test_only_a_worse_deck_is_a_fault(self):
+    def test_every_changed_state_is_a_fault(self):
         good, refused = self.record(), self.record("refused", "refused")
         self.assertEqual(check.compare_states("a", good, good), ([], []))
         self.assertEqual([len(part) for part in check.compare_states("a", good, refused)], [4, 0])
-        self.assertEqual([len(part) for part in check.compare_states("a", refused, good)], [0, 4])
+        better = check.compare_states("a", refused, good)[0]
+        self.assertEqual(len(better), 4)
+        for fault in better:
+            self.assertIn("Record it again", fault)
         old = self.record(prepared="differs", wrong={"x": 2.0})
         for wrong, faults in (({"x": 2.1}, 0), ({"x": 1.0}, 0), ({"x": 2.3}, 2), ({"x": None}, 2),
-                              ({"x": 2.0, "y": 1.1}, 2)):
+                              ({"x": 2.0, "y": 1.1}, 2), ({}, 2)):
             new = self.record(prepared="differs", wrong=wrong)
             self.assertEqual(len(check.compare_states("a", old, new)[0]), faults, wrong)
+        ignored = self.record()
+        ignored["prepared"] = {mode: {**entry, "ignored": 3} for mode, entry in good["prepared"].items()}
+        self.assertIn("3 ignored fields, recorded 0", check.compare_states("a", good, ignored)[0][0])
+        renamed = self.record()
+        renamed["written"] = dict.fromkeys(check.MODES, {"state": "imports", "message": "new"})
+        self.assertEqual([len(part) for part in check.compare_states("a", good, renamed)], [0, 2])
 
     def test_counts(self):
         records = [self.record(), self.record("refused", "refused"), self.record(prepared="differs"),
@@ -158,7 +181,7 @@ class Files(unittest.TestCase):
             folder = check.FOLDER / name
             present = {path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()}
             self.assertEqual(present, {*deck["files"], "LICENSE"}, name)
-            self.assertEqual(check.hashes(name, deck), [])
+            self.assertEqual(check.changed_files(name, deck), [])
             for key in ("source", "version", "retrieved", "author", "license", "changes"):
                 self.assertTrue(deck[key], (name, key))
             text = "\n".join(check.prepare(folder, deck["deck"], deck["files"])).lower()
@@ -171,18 +194,154 @@ class Files(unittest.TestCase):
         for title, row in check.counts(recorded.values()).items():
             self.assertIn(f"| {title} | {row[0]} | {row[1]} |\n", text)
 
-    def test_a_changed_file_stops_the_check(self):
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(check, "FOLDER", Path(folder)):
-            Path(folder, "a").mkdir()
-            Path(folder, "a", "a.cir").write_bytes(b"new")
-            decks = {"a": {**Results.DECK, "files": {"a.cir": hashlib.sha256(b"old").hexdigest()}}}
-            Path(folder, "decks.json").write_text(json.dumps(decks))
-            errors = io.StringIO()
-            with mock.patch.object(sys, "argv", ["", "--binary", sys.executable]), \
-                    mock.patch.object(check.deck_check, "run", side_effect=AssertionError), \
-                    contextlib.redirect_stderr(errors):
-                self.assertEqual(check.main(), 1)
-            self.assertIn("changed file a.cir", errors.getvalue())
+
+class Commands(unittest.TestCase):
+    """What the two programs are asked to do."""
+
+    TRAN = {"card": ".tran 1u 1m uic", "step": "2n", "measure": ["value v(a) 0"]}
+
+    def spicecraft(self, mode, analysis, output):
+        with mock.patch.object(check.deck_check, "run", return_value=(0, output, "")) as run:
+            check.spicecraft_table("program", mode, "R1 a 0 1", analysis)
+        return run.call_args.args
+
+    def test_spicecraft_gets_the_card_the_mode_and_the_step_limit(self):
+        command, deck = self.spicecraft("strict", self.TRAN, "t,a\n0,1\n")
+        self.assertEqual(command, ["program", "--strict", "--tran-max-steps", "10000000",
+                                   "--tran-probe", "V(A)", "-"])
+        self.assertEqual(deck, "R1 a 0 1\n.tran 1u 1m uic\n.end\n")
+        self.assertEqual(self.spicecraft("default", Results.DECK["analyses"][0], "a\n1\n")[0],
+                         ["program", "-"])
+
+    def ngspice(self, card, fine):
+        def run(program, circuit, commands, folder, options, flags):
+            Path(folder, "table.dat").write_text("0 1\n")
+            calls.append((commands.splitlines()[2], options))
+            return "", ""
+
+        calls = []
+        with mock.patch.object(check.deck_check, "ngspice", side_effect=run):
+            check.reference_table("program", "", {**self.TRAN, "card": card}, fine)
+        return calls[0]
+
+    def test_ngspice_gets_uic_and_the_fine_step(self):
+        fine = check.deck_check.OPTIONS
+        self.assertEqual(self.ngspice(".tran 1u 1m uic", True), ("tran 2n 1m 0 2n uic", fine))
+        self.assertEqual(self.ngspice(".tran 1u 1m", True), ("tran 2n 1m 0 2n", fine))
+        self.assertEqual(self.ngspice(".tran 1u 1m uic", False), ("tran 1u 1m uic", ""))
+        self.assertEqual(self.ngspice(".tran 0 1m 0 5n uic", False), ("tran 5n 1m 0 5n uic", ""))
+
+    def test_the_unchanged_file_is_read_in_its_folder(self):
+        deck = {"deck": "a.cir", "files": {"a.cir": "", "b.lib": ""}}
+        for mode, code, errors, state, command in (
+                ("default", 0, "", "imports", ["program", "a.cir"]),
+                ("strict", 1, "spicecraft: a.cir:2: bad", "refused",
+                 ["program", "--strict", "--include", "b.lib=b.lib", "a.cir"]),
+                ("default", 1, "spicecraft: Solver error: x", "imports", ["program", "a.cir"])):
+            with mock.patch.object(check.deck_check, "run", return_value=(code, "", errors)) as run:
+                self.assertEqual(check.check_written("deck", deck, "program", mode)[0], state)
+            self.assertEqual(run.call_args.args[0], command)
+            self.assertEqual(run.call_args.kwargs["folder"], check.FOLDER / "deck")
+
+
+class Main(unittest.TestCase):
+    """The complete check on one small deck, with fixed results of both programs."""
+
+    GOOD = (0, "a\n1\n", "")
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.enterContext(mock.patch.object(check, "FOLDER", self.folder))
+        Path(self.folder, "a").mkdir()
+        self.write(b"title\nR1 a 0 1\n.end\n")
+        self.theirs = "0 1\n"
+
+    def write(self, content, digest=None):
+        self.folder.joinpath("a", "a.cir").write_bytes(content)
+        files = {"a.cir": digest or hashlib.sha256(content).hexdigest()}
+        self.folder.joinpath("decks.json").write_text(json.dumps({"a": {**Results.DECK, "files": files}}))
+
+    def check(self, *options, ours=GOOD):
+        def ngspice(program, circuit, commands, folder, **_):
+            Path(folder, "table.dat").write_text(self.theirs)
+            return "", ""
+
+        output = io.StringIO()
+        with mock.patch.object(sys, "argv", ["", *options]), \
+                mock.patch.object(check.deck_check, "run", return_value=ours), \
+                mock.patch.object(check.deck_check, "ngspice", side_effect=ngspice), \
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            try:
+                code = check.main()
+            except SystemExit as stop:
+                code = stop.code
+        return code, output.getvalue()
+
+    OURS = "--binary", sys.executable
+    BOTH = *OURS, "--ngspice", sys.executable
+
+    def test_the_recorded_result_passes(self):
+        self.assertEqual(self.check(*self.BOTH, "--record")[0], 0)
+        self.assertEqual(self.check(*self.BOTH)[0], 0)
+        code, output = self.check(*self.OURS)
+        self.assertEqual(code, 0, output)
+        self.assertIn("Circuit agrees with ngspice: 1 of 1 in default mode, 1 in strict mode", output)
+
+    def test_a_worse_result_fails(self):
+        self.check(*self.BOTH, "--record")
+        for ours, message in (((0, "a\n2\n", ""), "FAULT a, prepared, default: differs"),
+                              ((1, "", "spicecraft: a.cir:2: bad"), "FAULT a, written, strict: refused"),
+                              ((None, "", "no result after 180 s"), "FAULT a, prepared, strict: fails")):
+            code, output = self.check(*self.OURS, ours=ours)
+            self.assertEqual(code, 1)
+            self.assertIn(message, output)
+
+    def test_a_better_result_fails_until_it_is_recorded(self):
+        self.check(*self.BOTH, "--record", ours=(0, "a\n2\n", ""))
+        code, output = self.check(*self.OURS)
+        self.assertEqual(code, 1)
+        self.assertIn("a, prepared, default: agrees, recorded differs. Record it again", output)
+        self.check(*self.OURS, "--record")
+        self.assertEqual(self.check(*self.OURS)[0], 0)
+
+    def test_another_ngspice_value_fails(self):
+        self.check(*self.BOTH, "--record")
+        self.theirs = "0 1.0005\n"
+        code, output = self.check("--ngspice", sys.executable)
+        self.assertEqual(code, 1)
+        self.assertIn("FAULT a: value v(a) in .op is recorded as [1.0, 0.0011], now", output)
+
+    def test_missing_records_fail(self):
+        code, output = self.check(*self.OURS)
+        self.assertEqual(code, 1)
+        self.assertIn("FAULT a: no recorded ngspice values", output)
+        self.check("--ngspice", sys.executable, "--record")
+        code, output = self.check(*self.OURS)
+        self.assertEqual(code, 1)
+        self.assertIn("FAULT a: no recorded state", output)
+
+    def test_an_unknown_deck_is_an_error(self):
+        code, output = self.check(*self.OURS, "--deck", "nope")
+        self.assertEqual(code, 2)
+        self.assertIn("unknown deck nope", output)
+
+    def test_a_bad_file_never_runs(self):
+        self.check(*self.BOTH, "--record")
+        unsafe = b"title\n.include a.cir\n"
+        for content, digest, message in ((b"new", "old", "changed file a.cir"),
+                                         (unsafe, None, "a.cir:2: file that includes itself")):
+            self.write(content, digest)
+            with mock.patch.object(check, "check_written", side_effect=AssertionError), \
+                    mock.patch.object(check, "references", side_effect=AssertionError):
+                code, output = self.check(*self.BOTH)
+            self.assertEqual(code, 1)
+            self.assertIn(f"FAULT a: {message}", output)
+        self.folder.joinpath("a", "a.cir").unlink()
+        code, output = self.check(*self.BOTH, "--record")
+        self.assertEqual(code, 1)
+        self.assertIn("FAULT a: missing file a.cir", output)
 
 
 if __name__ == "__main__":
