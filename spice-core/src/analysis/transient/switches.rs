@@ -239,3 +239,70 @@ fn only_a_trapezoidal_run_with_driven_storage_needs_the_growing_steps() {
         assert!((next - minimum).abs() < times[2] * f64::EPSILON, "{next}");
     }
 }
+
+#[test]
+fn the_estimates_follow_the_first_euler_step_of_normal_length() {
+    let circuit = parse_netlist(
+        "Vs vdd 0 1\nVg g 0 PWL(0 0 200n 1)\nS1 vdd out g 0 SW1\n\
+         .model SW1 SW(RON=1 ROFF=1e12 VT=.525)\nR1 out 0 100k\nC1 out 0 1n",
+    )
+    .unwrap();
+    let gate = circuit.get_node_index("g").unwrap() - 1;
+    // The rounding of the time makes some steps a little shorter than the grid.
+    for step in [0.7e-9, 1.1e-9, 1.3e-9, 2e-9, 2.3e-9, 3e-9] {
+        // The switching instant, a short and a normal Euler step, then the rest.
+        for (samples, solves) in [(3, 0), (4, 2), (5, 4), (6, 6), (9, 6)] {
+            let mut analysis = TransientAnalysis::new(200e-9, step);
+            analysis.timestep_controller.min_timestep = step;
+            analysis.timestep_controller.max_timestep = step;
+            let mut counts = TransientStepCounts::default();
+            let mut after = 0;
+            let flow = analysis
+                .visit_window_with_counts(
+                    &circuit,
+                    0.,
+                    None,
+                    TransientStartup::OperatingPoint,
+                    &mut counts,
+                    |sample| {
+                        after += usize::from(sample.voltages[gate] > 0.525);
+                        Ok(if after == samples {
+                            ControlFlow::Break(())
+                        } else {
+                            ControlFlow::Continue(())
+                        })
+                    },
+                )
+                .unwrap();
+            assert!(flow.is_break());
+            assert_eq!(counts.corner_solves, solves, "{step} s, {samples} samples");
+        }
+    }
+}
+
+#[test]
+fn a_run_without_a_maximum_keeps_its_own_short_steps() {
+    let circuit = parse_netlist(
+        "Vs vdd 0 1\nVg g 0 PWL(0 0 200n 1)\nS1 vdd out g 0 SW1\n\
+         .model SW1 SW(RON=1 ROFF=1e12 VT=.525)\nR1 out 0 100k\nC1 out 0 1n",
+    )
+    .unwrap();
+    // The run ends before the source corner at 200 ns.
+    let solves = |maximum: Option<f64>| {
+        let mut counts = TransientStepCounts::default();
+        let flow = TransientAnalysis::new(150e-9, 2e-9)
+            .visit_window_with_counts(
+                &circuit,
+                0.,
+                maximum,
+                TransientStartup::OperatingPoint,
+                &mut counts,
+                |_| Ok(ControlFlow::Continue(())),
+            )
+            .unwrap();
+        assert!(flow.is_continue());
+        counts.corner_solves
+    };
+    assert_eq!(solves(None), 0);
+    assert_eq!(solves(Some(2e-9)), 6);
+}

@@ -1324,6 +1324,36 @@ mod tests {
     }
 
     #[test]
+    fn a_step_settles_to_the_rounding_of_a_coil_from_trial_101_on() {
+        // The node moves by 0.2 uV in every trial. The branch adds terms of
+        // `term` volts at 1 A, and four roundings of 1e9 V are 0.9 uV.
+        let run = |accept: Accept, term: f64| {
+            let circuit = parse_netlist("V1 a 0 1\nR1 a 0 1\n").unwrap();
+            let mut dc = DCAnalysis::new();
+            dc.newton.vntol = 1e-9;
+            let mut trials = 0;
+            let result = dc.solve_held(accept, &circuit, ElementState::default(), |state, _| {
+                trials += 1;
+                let mut mna = STAMP(state, &circuit)?;
+                let v1 = mna.eq.register_branch_current("v1");
+                mna.eq.add_rhs(v1, [1e-7, -1e-7][trials % 2]);
+                let coil = mna.eq.register_branch_current("l1");
+                mna.eq.add_matrix(coil, coil, term);
+                mna.eq.add_rhs(coil, term);
+                Ok(mna)
+            });
+            (result.map(|(nodes, _)| nodes[0]), trials)
+        };
+        // The voltage comes from the last solve, and is no average of two. The
+        // check of trial 101 stamps the circuit once more.
+        let (voltage, trials) = run(Accept::Solved, 1e9);
+        assert_eq!((voltage.unwrap(), trials), (1.0 - 1e-7, 102));
+        assert!(run(Accept::Settled, 1e9).0.is_err());
+        // Without such terms, only the check of a solved trial can help.
+        assert!(run(Accept::Solved, 1.0).1 >= 200);
+    }
+
+    #[test]
     fn coil_rounding_follows_the_branch_terms_up_to_a_microvolt() {
         // Row 0 is a node and rows 1 and 2 are the branches of two coils.
         let mut mna = MNAMatrix::new(1);
