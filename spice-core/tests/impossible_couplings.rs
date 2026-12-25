@@ -134,7 +134,7 @@ fn possible_couplings_are_accepted_up_to_the_limit() {
 fn rounded_coefficients_need_more_decimals() {
     let limited = |cards: &str, limit: &str| {
         let message = refusal(&deck(3, cards)).unwrap();
-        let end = ". A small change makes them possible, so write 15 decimals or an expression \
+        let end = ". A small change makes them possible, so write 16 decimals or an expression \
                    such as {sqrt(.5)}";
         assert!(message.ends_with(&format!("{limit}{end}")), "{message}");
         assert_eq!(netlist_warnings(&deck(3, cards), "t.cir"), [message]);
@@ -376,14 +376,19 @@ fn a_run_with_impossible_couplings_gives_any_voltage() {
 /// The last coil of this star needs more work than the limit.
 #[test]
 fn a_check_that_is_too_much_work_is_not_silent() {
-    let coils = 64_000;
-    let mut deck = String::from("* t\nI1 0 n 1m\nL1 n 0 1m\n");
-    for coil in 2..=coils {
-        deck.push_str(&format!("L{coil} n 0 1m\nK{coil} L1 L{coil} .005\n"));
-    }
-    let message = refusal(&(deck + ".op\n")).unwrap();
+    let star = |coefficient: &str| {
+        let mut deck = String::from("* t\nI1 0 n 1m\nL1 n 0 1m\n");
+        for coil in 2..=64_000 {
+            deck.push_str(&format!(
+                "L{coil} n 0 1m\nK{coil} L1 L{coil} {coefficient}\n"
+            ));
+        }
+        refusal(&(deck + ".op\n"))
+    };
+    // Weak couplings need no factorization.
+    assert_eq!(star(".003"), None);
     assert_eq!(
-        message,
+        star(".005").unwrap(),
         "t.cir:128001: the check for impossible couplings is not complete, the 64000 coupled \
          coils with 'L1' are too many and later ones are not checked"
     );

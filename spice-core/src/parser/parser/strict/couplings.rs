@@ -11,18 +11,20 @@ use crate::{
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// Allowed error of the least eigenvalue for each K card of a coil. Half of it
-/// covers a coefficient with 15 decimals, and the rest four roundings of an
-/// expression. The factorization of 500 coils at the limit needs 0.2e-15, and of
-/// 1000 coils 0.5e-15. More would let runs of a few coils grow without limit.
+/// Allowed error of the least eigenvalue, times the root of the number of K
+/// cards of a coil. The errors of coefficients with 15 decimals are below
+/// 0.5e-15. In a large matrix they do not add up but grow with the root, to
+/// 0.6e-15 times the root. The factorization of 1000 coils at the limit needs
+/// 0.1e-15 times the root. With more, the run of a few coils can grow without
+/// limit.
 const ROUNDING: f64 = 1e-15;
 
 /// Errors of coefficients that were rounded to two decimals.
 const DECIMALS: f64 = 5e-3;
 
 /// Limits the time of all checks of a deck to a few seconds. The unit is one
-/// multiplication, about a nanosecond.
-const WORK: usize = 2_000_000_000;
+/// step of a sum, a few nanoseconds.
+const WORK: usize = 1_000_000_000;
 
 /// A row of the factorization also needs memory and the places of its coils.
 const ROW: usize = 100;
@@ -252,7 +254,7 @@ impl Coils<'_> {
         group: &[usize],
         work: &mut Work,
     ) -> std::result::Result<Option<Vec<usize>>, Unfinished> {
-        let diagonal = 1. + ROUNDING * self.most_links(group);
+        let diagonal = 1. + ROUNDING * self.most_links(group).sqrt();
         let Some(last) = self.failure(group, diagonal, work)? else {
             return Ok(None);
         };
@@ -326,20 +328,14 @@ impl Coils<'_> {
             for (position, k) in earlier {
                 row[position - first] = k;
             }
-            let mut rest = diagonal;
             for column in first..at {
                 let (start, other) = &rows[column];
                 let common = first.max(*start);
                 let own = &row[common - first..column - first];
-                let sum: f64 = own
-                    .iter()
-                    .zip(&other[common - start..])
-                    .map(|(a, b)| a * b)
-                    .sum();
-                let value = (row[column - first] - sum) / other[column - start];
-                row[column - first] = value;
-                rest -= value * value;
+                let rest = remainder(row[column - first], own, &other[common - start..]);
+                row[column - first] = rest / other[column - start];
             }
+            let rest = remainder(diagonal, &row[..width], &row[..width]);
             if rest <= 0. {
                 return Ok(Some(at));
             }
@@ -412,7 +408,7 @@ impl Coils<'_> {
         let rounded = 1. + DECIMALS * self.most_links(set);
         if self.failure(set, rounded, &mut Work(WORK / 100)) == Ok(None) {
             message.push_str(
-                ". A small change makes them possible, so write 15 decimals or an \
+                ". A small change makes them possible, so write 16 decimals or an \
                  expression such as {sqrt(.5)}",
             );
         }
@@ -450,6 +446,30 @@ impl Coils<'_> {
             ),
         }
     }
+}
+
+/// The start less the products, with the rounding errors of each step added at
+/// the end. A plain sum loses so much that 500 coils on a common plane would
+/// look impossible with a small allowed error.
+fn remainder(start: f64, a: &[f64], b: &[f64]) -> f64 {
+    // Two halves whose products are exact.
+    let halves = |value: f64| {
+        let scaled = 134_217_729. * value;
+        let high = scaled - (scaled - value);
+        (high, value - high)
+    };
+    let mut sum = start;
+    let mut lost = 0.;
+    for (a, b) in a.iter().zip(b) {
+        let product = a * b;
+        let ((a, a_low), (b, b_low)) = (halves(*a), halves(*b));
+        lost -= ((a * b - product) + a * b_low + a_low * b) + a_low * b_low;
+        let next = sum - product;
+        let change = next - sum;
+        lost += (sum - (next - change)) - (product + change);
+        sum = next;
+    }
+    sum + lost
 }
 
 fn list(names: &[&str]) -> String {
@@ -524,10 +544,10 @@ mod tests {
                     }
                 }
                 let least = least_eigenvalue(&pairs);
-                let slack = ROUNDING * (size - 1) as f64;
-                // The eigenvalues of the reference have errors of 1e-15 too.
+                let slack = ROUNDING * ((size - 1) as f64).sqrt();
+                // The reference has rounding errors too.
                 for (eigenvalue, is_possible) in
-                    [(0., true), (-0.4 * slack, true), (-3. * slack, false)]
+                    [(0., true), (-0.2 * slack, true), (-3. * slack, false)]
                 {
                     // The least eigenvalue is now 1 + scale * least.
                     let scale = (eigenvalue - 1.) / least;
@@ -587,7 +607,7 @@ mod tests {
     /// largest errors of the factorization.
     #[test]
     fn hundreds_of_coils_at_the_limit_are_possible() {
-        let size = 300;
+        let size = 500;
         let mut next = numbers(3);
         for dimensions in [1, 2, 3, 20] {
             let vectors = DMatrix::from_fn(size, dimensions, |_, _| next());
@@ -599,13 +619,30 @@ mod tests {
             assert_eq!(impossible_set(&k), None, "{dimensions}");
         }
         // The same error in each coefficient.
-        let excess = 1. + 1e-12;
+        let excess = 1. + 5e-14;
         let mut k = DMatrix::from_element(size, size, -excess / (size - 1) as f64);
         k.fill_diagonal(1.);
         let order: Vec<_> = (0..size).collect();
-        let limit = 1. + ROUNDING * (size - 1) as f64;
+        let limit = 1. + ROUNDING * ((size - 1) as f64).sqrt();
         let failure = coils(&k).failure(&order, limit, &mut Work(ENOUGH));
         assert_eq!(failure, Ok(Some(size - 1)));
+    }
+
+    /// The search for a small set in the first group takes half of the work that
+    /// is left, so the second group is still checked.
+    #[test]
+    fn a_long_search_leaves_work_for_other_groups() {
+        let mut k = DMatrix::identity(43, 43);
+        for a in 0..40 {
+            for b in (0..40).filter(|b| *b != a) {
+                k[(a, b)] = -0.04;
+            }
+        }
+        for (a, b) in [(40, 41), (41, 40), (41, 42), (42, 41)] {
+            k[(a, b)] = 0.9;
+        }
+        let (sets, unchecked) = coils(&k).impossible_sets(60_000);
+        assert_eq!((sets.len(), unchecked), (2, None));
     }
 
     /// Groups of three coils, and four coils with a tail that is not needed.
