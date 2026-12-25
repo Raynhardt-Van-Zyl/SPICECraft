@@ -2028,7 +2028,7 @@ all transistors amplify at the usual start, and their gains multiply beyond the
    transistor amplifies.
 5. Search 3 runs again with a limit of 3 mV instead of 1 mV. Rounding moves an
    [open transistor](spice-core/tests/integration_dc_recovery.rs) behind 1 mΩ that far.
-   The limit applies to the steps, not to the error. Nearly all of these results are
+   The limit applies to the steps, not to the error. Most of these results are
    within 3 mV of the exact solution, but errors up to 7 mV occur. A switch, MOSFET or
    JFET within about 5 mV of its threshold can end in the wrong state, and other nodes
    are then volts away. This search comes last, so it never replaces a result of another
@@ -2043,7 +2043,8 @@ equations is accepted, never one of a modified circuit. Switches with
 hysteresis keep their states during a search and settle afterwards. If they
 settle in states without an ordinary solution, searches 1 to 4 run once more
 there before search 5. If the result of search 5 moves a switch to such a state,
-all five run once more. Every DC sweep point, trial and transient start is
+all five run once more. The run can still stop if a second switch follows the
+first. Every DC sweep point, trial and transient start is
 recovered by itself. Its result does not depend on its neighbors, except for the
 switch states that a `.DC` sweep carries along. Transient Newton trials and an
 iteration budget below 200 do not trigger a search, nor does a first matrix that
