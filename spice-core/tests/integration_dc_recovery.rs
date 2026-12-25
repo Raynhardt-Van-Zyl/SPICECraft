@@ -470,6 +470,12 @@ fn switches_settle_after_a_bias_that_rounding_moves() {
         (open[0] - e).abs() < 3e-3 && (open[1] - x).abs() < 3e-3,
         "{open:?}"
     );
+    // S1 and S2 open first, and only then S3. So the last search must start with
+    // S1 and S2 open to have a round left for S3.
+    let tail = "Vs s 0 0\nS1 b x s 0 SM ON\nS2 b w s 0 SM ON\nR8 w 0 1k\n\
+                R9 b z 1k\nS3 z 0 w 0 SM ON\n";
+    let z = values(tail, &["z"]);
+    assert!((z[0] - 5.).abs() < 1e-6, "{z:?}");
 }
 
 #[test]
