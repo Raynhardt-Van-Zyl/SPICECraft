@@ -3,7 +3,10 @@ pub(crate) mod parameters;
 use super::{ComponentSpec, ModelSpec, SubcircuitBodyKind, SubcircuitBodySpec, SubcircuitSpec};
 use crate::{
     circuit::is_ground,
-    parser::{parser::node_fields, NetlistParser},
+    parser::{
+        parser::{node_fields, value_table::is_value_or_table},
+        NetlistParser,
+    },
     Result, SpicError,
 };
 use parameters::{is_declaration, Definition, Hidden, Scope};
@@ -271,7 +274,11 @@ fn validate_fields(element: &SubcircuitBodySpec, element_name: &str) -> Result<(
         let message = node_fields::expression_message(element_name, control);
         return Err(SpicError::Circuit(message));
     }
-    let expected = element.kind.minimum_fields();
+    let expected = if is_value_or_table(&fields) {
+        4
+    } else {
+        element.kind.minimum_fields()
+    };
     let actual = element.fields.len();
     if actual < expected {
         return Err(SpicError::Circuit(format!(

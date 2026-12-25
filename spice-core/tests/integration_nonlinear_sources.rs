@@ -347,7 +347,6 @@ fn functions_with_another_meaning_in_ngspice_are_refused_by_name() {
         ("pwr(V(a),2)", "PWR"),
         ("pwrs(V(a),2)", "PWRS"),
         ("atan2(V(a),1)", "ATAN2"),
-        ("table(V(a),0,0)", "TABLE"),
         ("u(V(a))", "'U'"),
         ("uramp(V(a))", "URAMP"),
     ] {

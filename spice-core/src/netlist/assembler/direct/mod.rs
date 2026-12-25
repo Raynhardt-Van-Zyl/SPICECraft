@@ -442,12 +442,12 @@ fn collect_voltage_sources<'a>(
         .collect()
 }
 
-/// A card whose value is an expression: a B source, or a `POLY` form of the
-/// linear controlled sources.
+/// A card whose value is an expression: a B source, or a `POLY`, `VALUE` or
+/// `TABLE` form of a controlled source.
 fn is_expression_source(component: &ComponentSpec) -> bool {
     component.payload == ComponentPayload::Raw
         && (component.kind == ComponentKind::BehavioralSource
-            || NetlistParser::is_polynomial(&raw_fields(component)))
+            || NetlistParser::has_expression(&raw_fields(component)))
 }
 
 fn raw_fields(component: &ComponentSpec) -> Vec<&str> {

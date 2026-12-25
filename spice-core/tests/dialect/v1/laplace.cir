@@ -1,0 +1,7 @@
+* Transfer functions are not available
+V1 s 0 1
+E1 a 0 LAPLACE {V(s)} = {1/(1+s)}
+R1 a 0 1k
+.op
+.end
+* REJECT 3 E1 expression {V(s)}

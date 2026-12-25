@@ -1,0 +1,8 @@
+* The second and third point are swapped
+V1 s 0 1.5
+B1 a 0 V=table(V(s),0,0,
++ 2,12, 1,10)
+R1 a 0 1k
+.op
+.end
+* REJECT 4 '1' B1 sort

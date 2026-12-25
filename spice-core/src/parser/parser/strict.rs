@@ -6,8 +6,10 @@ mod model_fields;
 pub use include::IncludeSources;
 
 use super::{
-    catalog::strip_params_keyword, lines, node_fields, ComponentKind, NetlistParser,
-    PreparedNetlist,
+    catalog::strip_params_keyword,
+    lines, node_fields,
+    value_table::{check_calls, is_value_or_table, Form, Refusal},
+    ComponentKind, NetlistParser, PreparedNetlist,
 };
 use crate::{
     circuit::is_ground,
@@ -205,9 +207,13 @@ pub(in crate::parser) fn warnings(input: &str, label: &str) -> Vec<String> {
     .collect()
 }
 
+/// The place of a call of table() among numbers and parameters.
+const TABLE_REFUSAL: &str = "the function table() is only available in behavioral sources";
+
 /// Say in an error of the default mode, which has no line, where the deck has
-/// a transmission line of the same name, or else calls of the function table().
-/// No mode accepts them. The deck can also have another fault.
+/// a transmission line of the same name, a table with the same fault, or else
+/// calls of the function table() in a parameter or a value. No mode accepts
+/// them. The deck can also have another fault.
 pub(crate) fn locate_refusal(input: &str, error: SpicError) -> SpicError {
     let (SpicError::Circuit(text) | SpicError::Parse(text)) = &error else {
         return error;
@@ -216,7 +222,10 @@ pub(crate) fn locate_refusal(input: &str, error: SpicError) -> SpicError {
     let path = text
         .split_once(LINE)
         .map(|(path, _)| path.trim_start_matches('\''));
-    if path.is_none() && !input.to_ascii_uppercase().contains("TABLE") {
+    // A strict error about a table ends with the same reason.
+    let has_table_fault = text.contains(" table ") && text.contains("': ");
+    let is_table = !has_table_fault && input.to_ascii_uppercase().contains("TABLE");
+    if path.is_none() && !has_table_fault && !is_table {
         return error;
     }
     // The error names a path such as X1.T7, and a warning the card alone.
@@ -231,7 +240,14 @@ pub(crate) fn locate_refusal(input: &str, error: SpicError) -> SpicError {
                     && (above == 0 || path[..above].ends_with('.'))
             })
         }),
-        None => message.contains("the function table() is not supported"),
+        None if has_table_fault => {
+            let message = message
+                .split_once(" (instance ")
+                .map_or(message, |(start, _)| start);
+            let reason = message.split_once("': ").map(|(_, reason)| reason);
+            reason.is_some_and(|reason| reason.contains(" table ") && text.ends_with(reason))
+        }
+        None => message.contains(TABLE_REFUSAL),
     };
     let warnings = warnings(input, "line");
     let mut lines: Vec<usize> = warnings
@@ -242,7 +258,7 @@ pub(crate) fn locate_refusal(input: &str, error: SpicError) -> SpicError {
         .collect();
     // The checks do not see a call without braces, but the error can quote it.
     let quoted = table_call(text).and_then(|call| call.split(['\'', '}']).next());
-    if let (None, Some(call)) = (path, quoted) {
+    if let (true, None, Some(call)) = (is_table, path, quoted) {
         let cards = input.lines().enumerate().filter(|(_, line)| {
             !lines::is_comment(line.trim_start())
                 && lines::before_dollar(line)
@@ -266,10 +282,11 @@ pub(crate) fn locate_refusal(input: &str, error: SpicError) -> SpicError {
     } else {
         format!("lines {} and {last}", names.join(", "))
     };
-    let note = if path.is_some() {
+    let note = if path.is_some() || has_table_fault {
         format!("{text} ({place})")
     } else {
-        format!("{text}. The function table() is not supported ({place})")
+        let reason = &TABLE_REFUSAL["the ".len()..];
+        format!("{text}. The {reason} ({place})")
     };
     match error {
         SpicError::Circuit(_) => SpicError::Circuit(note),
@@ -548,6 +565,18 @@ fn review(
             collect: problems.collect,
             ..Problems::default()
         };
+        // Libraries often contain such cards in definitions without a call.
+        let is_used = card.scope.is_none_or(|scope| {
+            let fields = NetlistParser::split_card_before_comment(card.text);
+            !is_value_or_table(&fields)
+                || paths
+                    .entry(scope)
+                    .or_insert_with(|| instance_path(scope, &devices))
+                    .is_some()
+        });
+        if !is_used {
+            continue;
+        }
         let checked = card.validate_device(
             is_first,
             &kinds,
@@ -637,7 +666,8 @@ fn review_instance_models(
     Ok(())
 }
 
-/// A call can give a local source times that its defaults do not have.
+/// A call can give a local source times or a table that its defaults do not
+/// have.
 fn review_instance_sources(
     document: &NetlistDocument,
     devices: &[(usize, Card<'_>)],
@@ -646,7 +676,10 @@ fn review_instance_sources(
 ) -> Result<()> {
     let cards = devices.iter().map(|(_, card)| card);
     let cards: HashMap<_, _> = cards
-        .filter(|card| card.text.to_ascii_uppercase().contains("PWL") && card.mentions(declared))
+        .filter(|card| {
+            let text = card.text.to_ascii_uppercase();
+            (text.contains("PWL") || text.contains("TABLE")) && card.mentions(declared)
+        })
         .filter_map(|card| {
             let name = card.text.split_whitespace().next()?;
             Some(((card.scope?.to_uppercase(), name.to_uppercase()), card))
@@ -673,7 +706,7 @@ fn review_instance_sources(
                 let Some(card) = cards.get(&key) else {
                     return Ok(());
                 };
-                match card.check_pwl_order(parameters.values()) {
+                match card.check_instance_values(parameters.values()) {
                     // Name each card once.
                     Err(error) if reported.insert(key) => {
                         problems.add(in_instance(error, &scope.element_name(&element.name)))
@@ -926,8 +959,8 @@ impl Card<'_> {
     /// Refuse forms that the parser reads differently from ngspice or not at all.
     /// ngspice gives a sign after an operator its usual meaning only in a B source.
     fn check_values(&self, values: &str, is_constant: bool) -> Result<()> {
-        if let Some(call) = table_call(values) {
-            return Err(self.field_error(call, "the function table() is not supported"));
+        if let Some(call) = table_call(values).filter(|_| is_constant) {
+            return Err(self.field_error(call, TABLE_REFUSAL));
         }
         let hidden = crate::decimal::hide_probes(values);
         if let Some((kind, part)) = crate::expression::unclear_order(&hidden, is_constant) {
@@ -949,6 +982,47 @@ impl Card<'_> {
              remove it or write the exponent"
         );
         Err(self.field_error(literal, message))
+    }
+
+    fn refusal(&self, name: &str, (field, reason): Refusal<'_>) -> SpicError {
+        self.field_error(field, format!("'{field}' on '{name}': {reason}"))
+    }
+
+    /// Check a `VALUE` or `TABLE` form. Values that need a parameter of the
+    /// definition wait for each call.
+    fn check_form(
+        &self,
+        fields: &[&str],
+        params: &HashMap<String, f64>,
+        deferred: bool,
+    ) -> Result<()> {
+        let refuse = |refusal| self.refusal(fields[0], refusal);
+        let form = Form::read(fields[0], self.text_from(fields[3])).map_err(refuse)?;
+        self.check_values(form.expression, false)?;
+        for value in form.values.iter().flatten() {
+            self.check_values(value, true)?;
+        }
+        form.check_tables(params, deferred).map_err(refuse)?;
+        if !deferred {
+            form.build(params).map_err(refuse)?;
+        }
+        Ok(())
+    }
+
+    /// Check values of an instance whose order depends on its parameters.
+    fn check_instance_values(&self, params: &HashMap<String, f64>) -> Result<()> {
+        let fields = NetlistParser::split_card_before_comment(self.text);
+        let refuse = |refusal| self.refusal(fields[0], refusal);
+        if is_value_or_table(&fields) {
+            let form = Form::read(fields[0], self.text_from(fields[3])).map_err(refuse)?;
+            return form.check_tables(params, false).map_err(refuse);
+        }
+        let kind = ComponentKind::from_designator(fields[0]);
+        if kind == ComponentKind::BehavioralSource {
+            let values = self.device_values(&kind, &fields);
+            return check_calls(values, params, false).map_err(refuse);
+        }
+        self.check_pwl_order(params)
     }
 
     /// The values of a directive. The names before them may look like values.
@@ -1018,12 +1092,20 @@ impl Card<'_> {
             .map_err(|(field, message)| self.field_error(field, message))?;
         let name = fields[0];
         let component = ComponentKind::from_designator(name);
-        let is_constant = component != ComponentKind::BehavioralSource;
-        problems.check(self.check_values(self.device_values(&component, &fields), is_constant))?;
         // A value may need a parameter of the definition or of its caller.
         // Then leave the card to the assembly of each instance, which
         // reports the instance path.
         let deferred = self.scope.is_some() && self.mentions(declared);
+        if is_value_or_table(&fields) {
+            return self.check_form(&fields, params, deferred);
+        }
+        let is_constant = component != ComponentKind::BehavioralSource;
+        let values = self.device_values(&component, &fields);
+        problems.check(self.check_values(values, is_constant))?;
+        if !is_constant {
+            let checked = check_calls(values, params, deferred);
+            problems.check(checked.map_err(|refusal| self.refusal(name, refusal)))?;
+        }
         // A separately defined child never inherits the caller's models.
         // A local declaration hides the global even if its kind is wrong.
         let lookup = |model: &str| {
