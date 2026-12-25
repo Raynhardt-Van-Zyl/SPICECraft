@@ -529,9 +529,10 @@ fn write_step_counts(
     };
     writeln!(
         writer,
-        "estimate {} {} steps_above_limit={}",
+        "estimate {} {} steps_above_limit={} steps_checked={}",
         largest("integration", counts.integration_error),
         largest("line", counts.line_error),
         counts.steps_above_limit,
+        counts.steps_checked,
     )
 }

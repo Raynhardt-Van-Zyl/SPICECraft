@@ -63,6 +63,7 @@ fn the_line_error_of_a_sine_needs_no_storage() {
         assert_eq!(error.name(session.circuit()), "V(in)");
         assert_eq!(counts.integration_error, None);
         assert_eq!(counts.steps_above_limit, 0);
+        assert_eq!(counts.steps_checked, counts.accepted);
     }
 }
 
@@ -82,6 +83,10 @@ fn lines_and_jumps_of_sources_are_no_errors() {
     ] {
         assert_small(&format!("V1 a 0 {source}\n{divider}"));
     }
+    // A step that ends in a jump is not checked.
+    let (counts, _) = run(&format!("V1 a 0 PULSE(0 5 5u 0 0 11u 40u)\n{divider}"));
+    let unchecked = counts.accepted - counts.steps_checked;
+    assert!((1..20).contains(&unchecked), "{counts:?}");
     // With storage, the slow capacitor hides nothing at the node of the source.
     for source in ["PULSE(0 5 5u 3u 7u 11u 40u)", "PULSE(0 5 5u 0 0 11u 40u)"] {
         assert_small(&format!(
@@ -234,7 +239,30 @@ fn a_junction_that_loses_its_capacitance_has_a_bounded_error() {
     let error = counts.integration_error.unwrap();
     assert!(error.ratio() < 50.0, "{error:?}");
     // The voltage falls by 5 V in one step.
-    assert!(ratio(counts.line_error) > 50.0, "{counts:?}");
+    let line = ratio(counts.line_error);
+    assert!((50.0..2000.0).contains(&line), "{counts:?}");
+
+    // Here the diode turns off in the Euler step after a jump.
+    let (counts, _) = run("V1 a 0 PWL(0 5 1u 5 1u -5)\nR1 a b 1k\nD1 b 0 DM\n\
+                           .model DM D(IS=1e-14 TT=5n)\n.tran 10n 10u");
+    let error = counts.integration_error.unwrap();
+    assert_eq!(error.time(), counts.line_error.unwrap().time());
+    assert!((1.0..100.0).contains(&error.ratio()), "{error:?}");
+}
+
+#[test]
+fn a_part_that_settles_in_the_private_steps_is_a_jump() {
+    // The first step takes 90 ns. The estimate must see a time constant of 9 ps, although the
+    // error is only 0.1 of its limit, but not one of 0.9 ps.
+    for (farads, ratios) in [("9f", 10.0..25.0), (".9f", 0.0..0.5)] {
+        let (counts, _) = run(&format!(
+            "V1 a 0 PWL(0 0 10u 0 10u 5)\nR1 a b 1k\nC1 b 0 {farads}\n.tran 1u 100u"
+        ));
+        assert!(
+            ratios.contains(&ratio(counts.integration_error)),
+            "{farads} {counts:?}"
+        );
+    }
 }
 
 #[test]

@@ -20,7 +20,8 @@ STATS = (
     "estimate_solves=20 unavailable_estimates=0 startup_at_minimum=true "
     "corner_solves=0\n"
     "estimate integration_ratio=0 integration_time=none integration_at=none "
-    "line_ratio=0 line_time=none line_at=none steps_above_limit=0\n"
+    "line_ratio=0 line_time=none line_at=none steps_above_limit=0 "
+    "steps_checked=2\n"
 )
 
 

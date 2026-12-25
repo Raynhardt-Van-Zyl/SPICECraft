@@ -63,7 +63,7 @@ fn the_second_line_names_the_largest_errors_of_a_step() {
         "V1 v 0 0\nC1 a 0 10n IC=5\nR1 a 0 1k\nD1 0 a DM\n.model DM D\n.tran 10u 100u 0 10u uic",
     );
     let fields: Vec<_> = line.split(' ').collect();
-    let [name, ratio, "integration_time=1e-5", "integration_at=C1", line_ratio, "line_time=1e-5", "line_at=C1", above] =
+    let [name, ratio, "integration_time=1e-5", "integration_at=C1", line_ratio, "line_time=1e-5", "line_at=C1", above, checked] =
         fields[..]
     else {
         panic!("{line}")
@@ -83,12 +83,14 @@ fn the_second_line_names_the_largest_errors_of_a_step() {
         (2.0..10.0).contains(&number(above, "steps_above_limit=")),
         "{line}"
     );
+    assert!(number(checked, "steps_checked=") > 10.0, "{line}");
 
     assert!(estimate("V1 a 0 SIN(0 1 1k)\nR1 a 0 1\n.tran 1u 1m").contains(" line_at=V(a) "));
     assert_eq!(
         estimate("V1 a 0 5\nR1 a 0 1\n.tran 1u 1m"),
         "estimate integration_ratio=0 integration_time=none integration_at=none \
-         line_ratio=0 line_time=none line_at=none steps_above_limit=0"
+         line_ratio=0 line_time=none line_at=none steps_above_limit=0 \
+         steps_checked=20"
     );
 }
 

@@ -366,6 +366,7 @@ impl<'a> ErrorEstimate<'a> {
             }
             if has_second && !step.line_checked {
                 step.line_checked = true;
+                counts.steps_checked += 1;
                 let all = self.quantities.iter();
                 above |= self.record((&step, 3), &mut counts.line_error, all, |q| {
                     q.line_error(&self.steps, i)

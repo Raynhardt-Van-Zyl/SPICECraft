@@ -1940,8 +1940,8 @@ Rust callers can pass a mutable `TransientStepCounts` to
 `export::write_transient_csv_with_counts` or
 `export::write_transient_probe_csv_with_counts`. Each call resets the
 counts and leaves them available after early cancellation or failure.
-The fields `integration_error`, `line_error` and `steps_above_limit` hold
-the [estimated errors](#estimated-errors). `TransientStepError` has the
+The fields `integration_error`, `line_error`, `steps_above_limit` and
+`steps_checked` hold the [estimated errors](#estimated-errors). `TransientStepError` has the
 methods `ratio`, `time` and `name`.
 
 #### Estimated errors
@@ -1949,7 +1949,7 @@ methods `ratio`, `time` and `name`.
 The second line of `--tran-stats` tells how well the steps follow the curves:
 
 ```text
-estimate integration_ratio=7.51e0 integration_time=4.61293775254488e-5 integration_at=C1 line_ratio=5.34e0 line_time=2.7424808418750765e-5 line_at=C1 steps_above_limit=12
+estimate integration_ratio=7.51e0 integration_time=4.61293775254488e-5 integration_at=C1 line_ratio=5.34e0 line_time=2.7424808418750765e-5 line_at=C1 steps_above_limit=12 steps_checked=36
 ```
 
 | Field | Meaning |
@@ -1959,6 +1959,7 @@ estimate integration_ratio=7.51e0 integration_time=4.61293775254488e-5 integrati
 | `integration_time`, `line_time` | End of that step in seconds |
 | `integration_at`, `line_at` | Name of the element, or `V(node)` |
 | `steps_above_limit` | Accepted steps with at least one ratio above 1 |
+| `steps_checked` | Accepted steps with a checked straight line. The others have no estimate |
 
 The estimate only observes. It changes no step, sample, warning or exit status. A run
 without `--tran-stats` does not calculate it.
@@ -1987,14 +1988,22 @@ Read the numbers with care:
 - **They are errors of single steps, not of the result.** Errors of many steps can add up, for
   example to a wrong phase after many cycles. In a circuit with damping they decay.
 - The formulas hold for steps that are short compared with the time constants. For longer
-  steps, a ratio above 1 tells that the step is too long, but not how large the error is.
+  steps, the ratio can be far too large, also above 1 although the error is below its limit.
+- The integration ratio can also be too small when a diode turns off. For a diode with `TT` and
+  without `CJO` it was 0.4 in one test, although a sample was wrong by 5 V. The line ratio was
+  245, so look at both.
 - The first steps after a start have a small recent range and thus a strict limit. From rest,
   the first step often has a ratio of some hundreds. It then hides the later errors in the
   largest ratio, but not in `steps_above_limit`.
 - The history begins again after the start, a source corner, a jump of a source and a change of
   a switch. Voltages and currents can jump there, also those of capacitors and inductors.
   Therefore SPICECraft finds the values just after the edge with two private steps of 1/1000
-  of the next step. If they fail, the next step is not checked.
+  of the next step. If they fail, the next step is not checked. No message tells this, but the
+  step is missing in `steps_checked`.
+- A part that settles within these private steps counts as a jump, and its error is not
+  reported. That is a time constant below about 1/30,000 of the first step after the edge. Such
+  an error is below the limit. Up to about 1/1000 the error is below the limit too, but the
+  ratio can be above 1.
 - An Euler or straight-line error needs two steps, the other errors three steps in a row
   without an Euler step. Steps in shorter parts are not checked. Neither is a step that ends in
   a jump of a source or a change of a switch.

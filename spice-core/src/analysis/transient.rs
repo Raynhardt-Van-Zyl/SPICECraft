@@ -476,6 +476,10 @@ pub struct TransientStepCounts {
     pub line_error: Option<TransientStepError>,
     /// Accepted steps with one of these errors above its limit.
     pub steps_above_limit: usize,
+    /// Accepted steps with a checked line error. The others end in a jump or a
+    /// switch change, have no neighbour before the next edge, or follow an
+    /// edge after which the solver found no values.
+    pub steps_checked: usize,
 }
 
 impl TransientStepCounts {
