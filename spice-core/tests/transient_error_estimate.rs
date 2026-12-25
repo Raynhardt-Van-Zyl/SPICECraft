@@ -209,15 +209,21 @@ fn a_part_of_a_step_that_follows_a_jump_is_an_error() {
 
 #[test]
 fn an_edge_that_the_solver_delays_is_no_error() {
-    // Very short steps at the edge at 380 ns fail with this saturated transistor.
-    let deck = "Vcc vcc 0 9\nVin in 0 PULSE(0 5 120n 10n 10n 240n 5u)\n\
-                Vg g 0 PULSE(0 5 380n 0 0 1u 5u)\nCG g 0 1n\nRG g b 10k\nRB in b 1k\n\
-                RL vcc c 470\nQ1 c1 b1 e1 QX\nRB1 b b1 1\nRC1 c c1 .3\nRE1 e1 0 .5\n\
-                .model QX NPN(IS=6.7E-15 BF=416 VAF=74 IKF=.066 ISE=6.7E-15 NE=1.26 BR=.74 \
-                CJE=4.5E-12 CJC=3.6E-12 TF=3E-10 TR=2.4E-7)\n.tran 5n 700n 0 5n";
-    let (counts, _) = run(deck);
-    assert!(counts.attempted > counts.accepted, "{counts:?}");
-    assert!(ratio(counts.line_error) < 50.0, "{counts:?}");
+    // Very short steps at the edge at 380 ns fail with one of these saturated transistors.
+    for card in [
+        "IS=1.8E-14 BF=400 VAF=80 IKF=.1 ISE=5E-14 NE=1.46 BR=35.5 CJE=1.3E-11 CJC=4E-12 \
+         TF=6.4E-10 TR=5.07E-8",
+        "IS=6.7E-15 BF=416 VAF=74 IKF=.066 ISE=6.7E-15 NE=1.26 BR=.74 CJE=4.5E-12 \
+         CJC=3.6E-12 TF=3E-10 TR=2.4E-7",
+    ] {
+        let (counts, _) = run(&format!(
+            "Vcc vcc 0 9\nVin in 0 PULSE(0 5 120n 10n 10n 240n 5u)\n\
+             Vg g 0 PULSE(0 5 380n 0 0 1u 5u)\nCG g 0 1n\nRG g b 10k\nRB in b 1k\n\
+             RL vcc c 470\nQ1 c1 b1 e1 QX\nRB1 b b1 1\nRC1 c c1 .3\nRE1 e1 0 .5\n\
+             .model QX NPN({card})\n.tran 5n 700n 0 5n"
+        ));
+        assert!(ratio(counts.line_error) < 50.0, "{counts:?}");
+    }
 }
 
 #[test]

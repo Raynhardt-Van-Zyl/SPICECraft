@@ -826,9 +826,6 @@ impl TransientAnalysis {
                 // capacitor voltages or inductor currents.
                 state.integration.previous_step = None;
                 step_limit = step_limit.min(limit);
-                if let Some(estimate) = &mut estimate {
-                    estimate.jump();
-                }
             }
             step_limit = step_limit.min(state.integration.initial_discharge_step());
             dt = dt.min(clamp_step(step_limit.max(t.next_up() - t)));

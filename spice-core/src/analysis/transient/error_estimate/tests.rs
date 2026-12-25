@@ -290,7 +290,7 @@ fn a_step_as_short_as_the_clock_after_an_edge_is_not_checked() {
     for (steps, checked) in [(1.0, false), (2.0, false), (4.0, true)] {
         let mut estimate = begin(&circuit, &mut state);
         estimate.last = 1.0;
-        estimate.jump();
+        estimate.begins = true;
         state.time = 1.0;
         let middle = 1.0 + steps * spacing;
         estimate.prepare(&circuit, middle - 1.0, &state, false);

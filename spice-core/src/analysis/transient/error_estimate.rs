@@ -186,7 +186,7 @@ impl Quantity<'_> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Edge {
     None,
-    /// The slope of a source changes.
+    /// The slope of a source changes, or a source jumps just after the sample.
     Corner,
     /// A source jumped or a switch changed during the step.
     Jump,
@@ -252,11 +252,6 @@ impl<'a> ErrorEstimate<'a> {
             steps: Vec::with_capacity(4),
             quantities: sources.into_iter().map(begin).collect(),
         }
-    }
-
-    /// A source can jump just after the last sample.
-    pub fn jump(&mut self) {
-        self.begins = true;
     }
 
     /// Find the values with which a history begins, before a step of this
