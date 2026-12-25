@@ -47,7 +47,7 @@ A deck had to
 - be a complete circuit in the author's own text, without a model from a manufacturer
 - run in ngspice 44.2 without a change of the circuit.
 
-At most two decks come from one source. Eleven of them are from 2025 or 2026 and small. So the
+At most two decks come from one source. Most are small and from 2025 or 2026. So the
 set says more about decks that people write today than about large industrial circuits.
 
 `relaxation_oscillator` is written for LTspice. ngspice reads its `if()` function only with the

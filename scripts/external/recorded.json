@@ -1,0 +1,626 @@
+{
+ "rca3040": {
+  "reference": {
+   ".ac dec 10 1 10ghz": {
+    "gain v(16) 1k": [
+     111.612397,
+     0.558
+    ],
+    "gain v(16) 10meg": [
+     102.823834,
+     0.514
+    ],
+    "gain v(16) 100meg": [
+     2.54673793,
+     0.0128
+    ],
+    "phase v(16) 10meg": [
+     -51.4840887,
+     0.3
+    ],
+    "phase v(16) 100meg": [
+     121.20889,
+     0.3
+    ],
+    "gain v(17) 10meg": [
+     102.807539,
+     0.514
+    ]
+   },
+   ".dc vin -0.25 0.25 0.005": {
+    "value v(16) -0.1": [
+     0.0972088393,
+     0.000197
+    ],
+    "value v(16) 0": [
+     6.38877415,
+     0.00649
+    ],
+    "value v(16) 0.05": [
+     11.3127241,
+     0.0114
+    ],
+    "value v(17) 0": [
+     6.38878587,
+     0.00649
+    ],
+    "value v(9) 0": [
+     -5.05139308,
+     0.00515
+    ]
+   },
+   ".tran 2.0ns 200ns": {
+    "max v(16) 100n 200n": [
+     8.02748106,
+     0.0982
+    ],
+    "min v(16) 100n 200n": [
+     4.75113659,
+     0.0982
+    ],
+    "swing v(17) 100n 200n": [
+     3.24798857,
+     0.065
+    ],
+    "mean v(16) 100n 200n": [
+     6.38276587,
+     0.0982
+    ]
+   }
+  },
+  "ngspice_default": [
+   "max v(16) 100n 200n in .tran 2.0ns 200ns: 7.89442 with default settings, 8.02748 with fine ones",
+   "min v(16) 100n 200n in .tran 2.0ns 200ns: 4.88225 with default settings, 4.75114 with fine ones",
+   "swing v(17) 100n 200n in .tran 2.0ns 200ns: 2.98268 with default settings, 3.24799 with fine ones"
+  ]
+ },
+ "mosamp2": {
+  "reference": {
+   ".tran 0.1us 10us": {
+    "value v(20) 4.9u": [
+     5.0275619,
+     0.0681
+    ],
+    "value v(66) 4.9u": [
+     5.02756188,
+     0.0676
+    ],
+    "value v(20) 9.9u": [
+     0.0419714792,
+     0.0681
+    ],
+    "event v(20) 2.5 rise 1 0": [
+     2.86082313e-07,
+     2.86e-09
+    ],
+    "event v(20) 2.5 fall 1 5.001u": [
+     5.28851921e-06,
+     2.88e-09
+    ]
+   }
+  },
+  "ngspice_default": []
+ },
+ "class_ab": {
+  "reference": {
+   ".op": {
+    "value v(output)": [
+     -4.97252327,
+     0.00507
+    ],
+    "value v(base_npn)": [
+     -4.76889567,
+     0.00487
+    ],
+    "value v(base_pnp)": [
+     -5.17773885,
+     0.00528
+    ],
+    "value v(collector_driver)": [
+     -5.36713768,
+     0.00547
+    ],
+    "value v(emitter_driver)": [
+     -5.53818317,
+     0.00564
+    ]
+   },
+   ".tran 10u 10m": {
+    "max v(load) 2m 10m": [
+     2.18298807,
+     0.0224
+    ],
+    "min v(load) 2m 10m": [
+     -0.782252646,
+     0.0224
+    ],
+    "rms v(load) 2m 10m": [
+     1.61242038,
+     0.0224
+    ],
+    "swing v(load) 9m 10m": [
+     2.78232574,
+     0.0556
+    ]
+   }
+  },
+  "ngspice_default": []
+ },
+ "inverting_amp": {
+  "reference": {
+   ".ac dec 100 10 10Meg": {
+    "gain v(out) 1k": [
+     9.99989,
+     0.05
+    ],
+    "phase v(out) 1k": [
+     180.0,
+     0.3
+    ],
+    "gain v(out) 1meg": [
+     9.99989,
+     0.05
+    ]
+   },
+   ".tran 10u 5m": {
+    "max v(out) 1m 5m": [
+     0.999987453,
+     0.01
+    ],
+    "min v(out) 1m 5m": [
+     -0.999987453,
+     0.01
+    ],
+    "rms v(out) 1m 5m": [
+     0.707096677,
+     0.01
+    ],
+    "value v(out) 1.25m": [
+     -0.999985021,
+     0.01
+    ]
+   }
+  },
+  "ngspice_default": []
+ },
+ "sallen_key": {
+  "reference": {
+   ".AC DEC 100 10 100k": {
+    "gain v(out) 100": [
+     0.999939875,
+     0.005
+    ],
+    "gain v(out) 1k": [
+     0.707341068,
+     0.00354
+    ],
+    "gain v(out) 10k": [
+     0.0100064274,
+     5.1e-05
+    ],
+    "gain v(out) 100k": [
+     0.000100069303,
+     1.5e-06
+    ],
+    "phase v(out) 100": [
+     -8.12689829,
+     0.3
+    ],
+    "phase v(out) 1k": [
+     -89.9715268,
+     0.3
+    ],
+    "phase v(out) 10k": [
+     -171.867351,
+     0.3
+    ]
+   }
+  },
+  "ngspice_default": []
+ },
+ "butterworth": {
+  "reference": {
+   ".ac lin 20000 1 20000": {
+    "gain v(n2) 100": [
+     0.499999997,
+     0.0025
+    ],
+    "gain v(n2) 1k": [
+     0.353553391,
+     0.00177
+    ],
+    "gain v(n2) 5k": [
+     0.000799998976,
+     4.5e-06
+    ],
+    "gain v(n2) 20k": [
+     3.125e-06,
+     5.16e-07
+    ],
+    "phase v(n2) 100": [
+     -14.992907,
+     0.3
+    ],
+    "phase v(n2) 1k": [
+     180.0,
+     0.3
+    ],
+    "phase v(n2) 5k": [
+     30.113829,
+     0.3
+    ]
+   }
+  },
+  "ngspice_default": []
+ },
+ "twin_t": {
+  "reference": {
+   ".ac lin 20000 1 20000": {
+    "gain v(out) 100": [
+     0.927179279,
+     0.00464
+    ],
+    "gain v(out) 990": [
+     0.00502518857,
+     2.61e-05
+    ],
+    "gain v(out) 1100": [
+     0.0476730016,
+     0.000239
+    ],
+    "gain v(out) 10k": [
+     0.927178954,
+     0.00464
+    ],
+    "phase v(out) 100": [
+     -22.0007004,
+     0.3
+    ],
+    "phase v(out) 900": [
+     -86.9788646,
+     0.3
+    ],
+    "phase v(out) 1100": [
+     87.2674962,
+     0.3
+    ]
+   }
+  },
+  "ngspice_default": []
+ },
+ "kick_drum": {
+  "reference": {
+   ".tran 1u 10ms": {
+    "max v(out) 90u 4m": [
+     15.4264363,
+     0.154
+    ],
+    "value v(out) 4.9m": [
+     5.00000577,
+     0.154
+    ],
+    "min v(out) 5m 9m": [
+     -10.3834811,
+     0.154
+    ],
+    "value v(out) 9.9m": [
+     -6.61684098e-21,
+     0.154
+    ]
+   }
+  },
+  "ngspice_default": []
+ },
+ "buck_load_step": {
+  "reference": {
+   ".tran 10n 2m 0 10n uic": {
+    "mean v(out) 0.9m 1m": [
+     6.43056281,
+     0.065
+    ],
+    "swing v(out) 0.98m 1m": [
+     0.00729658047,
+     0.000146
+    ],
+    "min v(out) 1m 2m": [
+     4.23402755,
+     0.065
+    ],
+    "mean v(out) 1.9m 2m": [
+     4.91056229,
+     0.065
+    ],
+    "rms v(sw) 1.9m 2m": [
+     12.1977708,
+     0.28
+    ]
+   }
+  },
+  "ngspice_default": []
+ },
+ "flyback": {
+  "reference": {
+   ".tran 0.5u 2m UIC": {
+    "mean v(out) 1.8m 2m": [
+     13.985237,
+     0.142
+    ],
+    "swing v(out) 1.96m 2m": [
+     0.381262006,
+     0.00763
+    ],
+    "max v(out) 10u 2m": [
+     14.2040653,
+     0.142
+    ],
+    "event v(out) 10 rise 1 0": [
+     0.000207203045,
+     2.07e-06
+    ]
+   }
+  },
+  "ngspice_default": []
+ },
+ "half_wave_rectifier": {
+  "reference": {
+   ".tran 1us 40ms uic": {
+    "max v(b) 20m 40m": [
+     49.5624065,
+     0.496
+    ],
+    "min v(b) 20m 40m": [
+     -1.0001e-09,
+     0.496
+    ],
+    "mean v(b) 20m 40m": [
+     15.7017574,
+     0.496
+    ],
+    "rms v(b) 20m 40m": [
+     24.7242992,
+     0.496
+    ]
+   }
+  },
+  "ngspice_default": []
+ },
+ "triac_dimmer": {
+  "reference": {
+   ".tran 10u 100m 0 10u uic": {
+    "rms v(line,mt2) 33.3333m 100m": [
+     114.561659,
+     1.68
+    ],
+    "rms v(mt2) 33.3333m 100m": [
+     31.4833092,
+     1.11
+    ],
+    "max v(vc) 33.3333m 100m": [
+     31.9350973,
+     0.32
+    ]
+   }
+  },
+  "ngspice_default": []
+ },
+ "thermistor_transmitter": {
+  "reference": {
+   ".dc Vtemp 18 42 1": {
+    "value v(sup,loopp) 20": [
+     1.29206348,
+     0.00139
+    ],
+    "value v(sup,loopp) 30": [
+     3.16882468,
+     0.00327
+    ],
+    "value v(sup,loopp) 40": [
+     5.04355115,
+     0.00514
+    ],
+    "value v(vl) 30": [
+     5.00025304,
+     0.0051
+    ],
+    "value v(vref) 30": [
+     2.50000045,
+     0.0026
+    ],
+    "value v(x) 30": [
+     1.62651816,
+     0.00173
+    ],
+    "value v(vcmd) 30": [
+     0.487189663,
+     0.000587
+    ]
+   }
+  },
+  "ngspice_default": []
+ },
+ "photodiode_pixel": {
+  "reference": {
+   ".tran 5u 41m": {
+    "value v(sn) 21.1m": [
+     3.45254021,
+     0.0351
+    ],
+    "value v(sn) 39.9m": [
+     2.07349566,
+     0.0351
+    ],
+    "value v(out) 21.1m": [
+     3.99568909,
+     0.0404
+    ],
+    "value v(out) 39.9m": [
+     2.73217087,
+     0.0404
+    ],
+    "swing v(sn) 21.1m 39.9m": [
+     1.37904455,
+     0.0276
+    ],
+    "swing v(out) 21.1m 39.9m": [
+     1.26351822,
+     0.0253
+    ]
+   }
+  },
+  "ngspice_default": []
+ },
+ "thermocouple_frontend": {
+  "reference": {
+   ".ac dec 50 1 1Meg": {
+    "gain v(temp_amp) 10": [
+     665.830958,
+     3.33
+    ],
+    "gain v(temp_amp) 10k": [
+     43.6531624,
+     0.219
+    ],
+    "gain v(temp_out) 1k": [
+     349.226335,
+     1.75
+    ],
+    "phase v(temp_out) 1k": [
+     -87.6176391,
+     0.3
+    ],
+    "gain v(light_tia) 10": [
+     0.0469794723,
+     0.000235
+    ],
+    "gain v(light_tia) 1k": [
+     0.0150746832,
+     7.54e-05
+    ],
+    "phase v(light_out) 100": [
+     159.951768,
+     0.3
+    ]
+   }
+  },
+  "ngspice_default": []
+ },
+ "pt1000_settling": {
+  "reference": {
+   ".tran 100n 2m": {
+    "value v(pt1_rtdinp,pt1_rtdinn) 30u": [
+     0.474933481,
+     0.00588
+    ],
+    "value v(pt1_rtdinp,pt1_rtdinn) 1.9m": [
+     0.587801275,
+     0.00588
+    ],
+    "event v(pt1_rtdinp,pt1_rtdinn) 0.37 rise 1 10u": [
+     2.22333496e-05,
+     1.22e-07
+    ],
+    "event v(pt1_err) 1m fall 1 10u": [
+     8.53160837e-05,
+     7.53e-07
+    ]
+   }
+  },
+  "ngspice_default": []
+ },
+ "colpitts": {
+  "reference": {
+   ".tran 0.1u 200u uic": {
+    "frequency v(c) 1.76 100u 200u": [
+     1093903.87,
+     5470.0
+    ],
+    "swing v(c) 190u 200u": [
+     1.84056206,
+     0.0368
+    ],
+    "swing v(e) 190u 200u": [
+     0.173090389,
+     0.00346
+    ],
+    "mean v(c) 100u 200u": [
+     1.75975093,
+     0.028
+    ]
+   }
+  },
+  "ngspice_default": [
+   "frequency v(c) 1.76 100u 200u in .tran 0.1u 200u uic: 1.26163e+06 with default settings, 1.0939e+06 with fine ones",
+   "swing v(c) 190u 200u in .tran 0.1u 200u uic: 2.81668 with default settings, 1.84056 with fine ones",
+   "swing v(e) 190u 200u in .tran 0.1u 200u uic: 0.334424 with default settings, 0.17309 with fine ones"
+  ]
+ },
+ "timer_555": {
+  "reference": {
+   ".tran 1m 5s UIC": {
+    "frequency v(cap_node) 2.5 1 5": [
+     1.38570139,
+     0.00693
+    ],
+    "max v(cap_node) 1 5": [
+     3.33333333,
+     0.0333
+    ],
+    "min v(cap_node) 1 5": [
+     1.66666667,
+     0.0333
+    ],
+    "mean v(out_555) 1 5": [
+     2.90423032,
+     0.05
+    ]
+   }
+  },
+  "ngspice_default": []
+ },
+ "relaxation_oscillator": {
+  "reference": {
+   ".tran 0 200u 0 5n uic": {
+    "frequency v(ramp) 2.5 50u 200u": [
+     149432.158,
+     747.0
+    ],
+    "max v(ramp) 50u 200u": [
+     4.49762927,
+     0.045
+    ],
+    "min v(ramp) 50u 200u": [
+     0.502370726,
+     0.045
+    ],
+    "mean v(pwm) 50u 200u": [
+     2.505718,
+     0.05
+    ]
+   }
+  },
+  "ngspice_default": []
+ },
+ "plasma_relaxation": {
+  "reference": {
+   ".tran .001s 5s": {
+    "max v(vplas) 2.5 5": [
+     6.99893259,
+     0.07
+    ],
+    "min v(vplas) 2.5 5": [
+     6.99893259,
+     0.07
+    ],
+    "value v(vplas) 1": [
+     5.05485736,
+     0.07
+    ],
+    "event v(vplas) 5 rise 1 0": [
+     0.981513752,
+     0.00982
+    ]
+   }
+  },
+  "ngspice_default": []
+ }
+}
