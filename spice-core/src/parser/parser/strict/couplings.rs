@@ -231,10 +231,8 @@ impl Coils<'_> {
     /// that are impossible together, also if one pair has no coupling.
     fn impossible_three(&self, group: &[usize], diagonal: f64) -> Option<[usize; 3]> {
         let mut third = vec![0.; self.links.len()];
-        // In the order of the deck.
-        let mut centres = group.to_vec();
-        centres.sort_unstable();
-        for centre in centres {
+        // The first coils of the deck are at the end of the group.
+        for &centre in group.iter().rev() {
             let links = &self.links[centre];
             for &(a, ka) in links {
                 self.links[a].iter().for_each(|&(coil, k)| third[coil] = k);

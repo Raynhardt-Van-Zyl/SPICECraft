@@ -159,6 +159,36 @@ fn only_the_cards_of_the_set_are_named() {
     );
 }
 
+/// L4 to L7 are impossible too, and the search meets them first.
+#[test]
+fn the_first_three_coils_are_named_before_other_sets() {
+    let others = [(4, 5), (4, 6), (4, 7), (5, 6), (5, 7), (6, 7)]
+        .map(|(a, b)| format!("K{a}_{b} L{a} L{b} -.4"))
+        .join("\n");
+    for others in [&others, "K6 L4 L5 .9\nK7 L5 L6 .9\nK8 L6 L7 .1"] {
+        let cards = format!("{others}\nK1 L1 L2 .9\nK2 L2 L3 .9\nK34 L3 L4 .1");
+        let line = 18 + others.lines().count();
+        let expected = format!(
+            "t.cir:{line}: the couplings 'K1' and 'K2' of the coils 'L1', 'L2' and 'L3' are \
+             impossible together, 'L1' and 'L3' have no K card, which means 0"
+        );
+        check(&deck(7, &cards), &[&expected]);
+    }
+}
+
+/// No three of them are impossible, L1, L3 and L4 only if the coupling of L2
+/// and L4 were that of L3 and L4.
+#[test]
+fn four_coils_with_missing_cards_are_named() {
+    check(
+        &deck(4, "K1 L1 L2 .1\nK2 L1 L3 .7\nK3 L1 L4 .7\nK4 L2 L4 -.5"),
+        &[
+            "t.cir:14: the couplings 'K1', 'K2', 'K3' and 'K4' of the coils 'L1', 'L2', 'L3' and \
+           'L4' are impossible together, 2 pairs of these coils have no K card, which means 0",
+        ],
+    );
+}
+
 /// Its coils have the same names, but no call uses them.
 #[test]
 fn a_definition_with_the_same_names_is_not_blamed() {
