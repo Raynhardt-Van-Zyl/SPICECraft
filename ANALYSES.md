@@ -647,12 +647,13 @@ The default mode and ngspice 44.2 print a warning and calculate with these coupl
   Otherwise the set has no winding that it does not need, unless the group is so large that
   the search stops early. Of a long set the message lists ten names.
 - Perfect coupling is valid for any number of windings. Write values at the limit with
-  15 decimals or as an expression such as `{sqrt(.5)}`. Ten decimals are not enough:
+  16 decimals or as an expression such as `{sqrt(.5)}`. Ten decimals are not enough:
   0.7071067812 twice is a little more than the root of 0.5, and a run can then grow without
   limit. Rounded measurements can be impossible for the same reason, such as 0.999, 0.994 and
   0.998. The message then asks for more decimals.
-- The allowed error is 1e-15 for each K card of a winding, about the rounding of the
-  numbers. With hundreds of windings at the limit it adds up, and a long run can still fail.
+- The allowed error is 1e-15 times the root of the number of K cards of a winding, about the
+  rounding of the numbers. A long run of couplings at the limit can still fail with small
+  resistors.
 - The check does a limited amount of work, a few seconds at most. If thousands of windings
   need more, the message says that the check is not complete. Strict import then refuses the deck.
 - The check reads a deck. It does not see a circuit that Rust code builds or a document
