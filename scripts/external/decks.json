@@ -1,0 +1,579 @@
+{
+ "rca3040": {
+  "kind": "amplifier",
+  "about": "RCA 3040 wideband amplifier, 11 bipolar transistors",
+  "deck": "rca3040.cir",
+  "source": "https://ptolemy.berkeley.edu/projects/embedded/pubs/downloads/spice/spice3f5.tar.gz",
+  "path": "spice3f5/examples/rca3040.cir",
+  "version": "release 3f5; archive SHA-256 cac11fe2a761241e6b6c9eaa31b938c7ffa76aeaecac09809609d3a4125cd269",
+  "retrieved": "2026-12-25",
+  "author": "University of California, Berkeley",
+  "license": "Berkeley notice of 1985-1991 (permissive)",
+  "changes": "none",
+  "files": {
+   "rca3040.cir": "5024b28b797b53f35d838e1fefeecae059302c4b0106485ff711c9306eedfad1"
+  },
+  "analyses": [
+   {
+    "card": ".ac dec 10 1 10ghz",
+    "measure": [
+     "gain v(16) 1k",
+     "gain v(16) 10meg",
+     "gain v(16) 100meg",
+     "phase v(16) 10meg",
+     "phase v(16) 100meg",
+     "gain v(17) 10meg"
+    ]
+   },
+   {
+    "card": ".dc vin -0.25 0.25 0.005",
+    "measure": [
+     "value v(16) -0.1",
+     "value v(16) 0",
+     "value v(16) 0.05",
+     "value v(17) 0",
+     "value v(9) 0"
+    ]
+   },
+   {
+    "card": ".tran 2.0ns 200ns",
+    "step": "0.02n",
+    "measure": [
+     "max v(16) 100n 200n",
+     "min v(16) 100n 200n",
+     "swing v(17) 100n 200n",
+     "mean v(16) 100n 200n"
+    ]
+   }
+  ]
+ },
+ "mosamp2": {
+  "kind": "amplifier",
+  "about": "NMOS operational amplifier with 27 level 2 transistors as a follower",
+  "deck": "mosamp2.cir",
+  "source": "https://ptolemy.berkeley.edu/projects/embedded/pubs/downloads/spice/spice3f5.tar.gz",
+  "path": "spice3f5/examples/mosamp2.cir",
+  "version": "release 3f5; archive SHA-256 cac11fe2a761241e6b6c9eaa31b938c7ffa76aeaecac09809609d3a4125cd269",
+  "retrieved": "2026-12-25",
+  "author": "University of California, Berkeley",
+  "license": "Berkeley notice of 1985-1991 (permissive)",
+  "changes": "none",
+  "files": {
+   "mosamp2.cir": "d8b0e627f7742490ac6e841ffb176c9b02ffe6de1246bb57d1db793f58027469"
+  },
+  "analyses": [
+   {
+    "card": ".tran 0.1us 10us",
+    "step": "1n",
+    "measure": [
+     "value v(20) 4.9u",
+     "value v(66) 4.9u",
+     "value v(20) 9.9u",
+     "event v(20) 2.5 rise 1 0",
+     "event v(20) 2.5 fall 1 5.001u"
+    ]
+   }
+  ]
+ },
+ "class_ab": {
+  "kind": "amplifier",
+  "about": "Class AB audio stage with driver, two bias diodes and an 8 ohm load",
+  "deck": "classe_ab_push_pull.cir",
+  "source": "https://github.com/leonardoaraujosantos/learning_ngspice/blob/83590b91e0fc9922b74099d50218076960d8da60/circuits/04_amplificadores/classe_ab_push_pull.cir",
+  "version": "commit 83590b91e0fc9922b74099d50218076960d8da60",
+  "retrieved": "2026-12-25",
+  "author": "Leonardo Araujo dos Santos",
+  "license": "MIT",
+  "changes": "none",
+  "files": {
+   "classe_ab_push_pull.cir": "fef7b1cd60880e9abbdbe9b4d72ad09f9b8cb5404143fca90e020355c0c2be1b"
+  },
+  "analyses": [
+   {
+    "card": ".op",
+    "measure": [
+     "value v(output)",
+     "value v(base_npn)",
+     "value v(base_pnp)",
+     "value v(collector_driver)",
+     "value v(emitter_driver)"
+    ]
+   },
+   {
+    "card": ".tran 10u 10m",
+    "step": "1u",
+    "measure": [
+     "max v(load) 2m 10m",
+     "min v(load) 2m 10m",
+     "rms v(load) 2m 10m",
+     "swing v(load) 9m 10m"
+    ]
+   }
+  ]
+ },
+ "inverting_amp": {
+  "kind": "amplifier",
+  "about": "Inverting operational amplifier with a gain of 10",
+  "deck": "inverting_amp.cir",
+  "source": "https://github.com/ylevental/eda-portfolio/blob/a5642e03fba9554d089cd59820a2d6307c9c458e/qucs-s-opamp-amplifier/inverting_amp.cir",
+  "version": "commit a5642e03fba9554d089cd59820a2d6307c9c458e",
+  "retrieved": "2026-12-25",
+  "author": "Yuval Levental",
+  "license": "MIT",
+  "changes": "none",
+  "files": {
+   "inverting_amp.cir": "01db4533c0eabd207ee00a310375589a948bf8a8dcb9b1c7fff4ae60549bc270"
+  },
+  "analyses": [
+   {
+    "card": ".ac dec 100 10 10Meg",
+    "measure": [
+     "gain v(out) 1k",
+     "phase v(out) 1k",
+     "gain v(out) 1meg"
+    ]
+   },
+   {
+    "card": ".tran 10u 5m",
+    "step": "1u",
+    "measure": [
+     "max v(out) 1m 5m",
+     "min v(out) 1m 5m",
+     "rms v(out) 1m 5m",
+     "value v(out) 1.25m"
+    ]
+   }
+  ]
+ },
+ "sallen_key": {
+  "kind": "filter",
+  "about": "Sallen-Key low-pass filter of second order, 1 kHz",
+  "deck": "sallen_key_lpf_1khz.cir",
+  "source": "https://github.com/X3lyz3/embedded-engineering-handbook/blob/7bd671cd9ae91941816acd73b04cc6f54488f39e/simulations/sallen_key_lpf_1khz.cir",
+  "version": "commit 7bd671cd9ae91941816acd73b04cc6f54488f39e",
+  "retrieved": "2026-12-25",
+  "author": "X3lyz3",
+  "license": "CC0-1.0",
+  "changes": "none",
+  "files": {
+   "sallen_key_lpf_1khz.cir": "b38ea9bc4afceb038e2a7468ddd5c51cc1a4985cc7e8ed4b6a6042f420581368"
+  },
+  "analyses": [
+   {
+    "card": ".AC DEC 100 10 100k",
+    "measure": [
+     "gain v(out) 100",
+     "gain v(out) 1k",
+     "gain v(out) 10k",
+     "gain v(out) 100k",
+     "phase v(out) 100",
+     "phase v(out) 1k",
+     "phase v(out) 10k"
+    ]
+   }
+  ]
+ },
+ "butterworth": {
+  "kind": "filter",
+  "about": "LC ladder low-pass filter of fourth order, 1 kHz",
+  "deck": "butterworth_lowpass_4.cir",
+  "source": "https://github.com/Liguha/Python-WDF/blob/26888a945f810f1e39d8faa52b13ca8f79550164/benchmark/simulation/spice_circuits/butterworth_lowpass_4.cir",
+  "version": "commit 26888a945f810f1e39d8faa52b13ca8f79550164",
+  "retrieved": "2026-12-25",
+  "author": "Liguha",
+  "license": "MIT",
+  "changes": "none",
+  "files": {
+   "butterworth_lowpass_4.cir": "709998eac9b70bb3bd97c5bdf6254a9e1fc533b4f023f367b09baa06211467fc"
+  },
+  "analyses": [
+   {
+    "card": ".ac lin 20000 1 20000",
+    "measure": [
+     "gain v(n2) 100",
+     "gain v(n2) 1k",
+     "gain v(n2) 5k",
+     "gain v(n2) 20k",
+     "phase v(n2) 100",
+     "phase v(n2) 1k",
+     "phase v(n2) 5k"
+    ]
+   }
+  ]
+ },
+ "twin_t": {
+  "kind": "filter",
+  "about": "Twin-T notch filter, 1 kHz",
+  "deck": "twin_t_notch.cir",
+  "source": "https://github.com/Liguha/Python-WDF/blob/26888a945f810f1e39d8faa52b13ca8f79550164/benchmark/simulation/spice_circuits/twin_t_notch.cir",
+  "version": "commit 26888a945f810f1e39d8faa52b13ca8f79550164",
+  "retrieved": "2026-12-25",
+  "author": "Liguha",
+  "license": "MIT",
+  "changes": "none",
+  "files": {
+   "twin_t_notch.cir": "2bf9b6072b2a2c839cd274090174239e05f749a29c4e90a26098f18d09b9aa41"
+  },
+  "analyses": [
+   {
+    "card": ".ac lin 20000 1 20000",
+    "measure": [
+     "gain v(out) 100",
+     "gain v(out) 990",
+     "gain v(out) 1100",
+     "gain v(out) 10k",
+     "phase v(out) 100",
+     "phase v(out) 900",
+     "phase v(out) 1100"
+    ]
+   }
+  ]
+ },
+ "kick_drum": {
+  "kind": "filter",
+  "about": "Bridged-T filter that rings after a step, as in a drum machine",
+  "deck": "kick_drum.spi",
+  "source": "https://github.com/Harnesser/tiny-spice-rs/blob/50e98fd7da028ec8525b476721211a7566725cfc/ngspice/drum-machine/kick_drum.spi",
+  "version": "commit 50e98fd7da028ec8525b476721211a7566725cfc",
+  "retrieved": "2026-12-25",
+  "author": "Harnesser",
+  "license": "Unlicense",
+  "changes": "none",
+  "files": {
+   "kick_drum.spi": "559c3a413e4ab26a14ef6b3dcb0c4e1ab7d6082ab8effaf168af00045216f50a"
+  },
+  "analyses": [
+   {
+    "card": ".tran 1u 10ms",
+    "step": "0.1u",
+    "measure": [
+     "max v(out) 90u 4m",
+     "value v(out) 4.9m",
+     "min v(out) 5m 9m",
+     "value v(out) 9.9m"
+    ]
+   }
+  ]
+ },
+ "buck_load_step": {
+  "kind": "power",
+  "about": "Buck converter, 28 V to 5 V, with a load step from 0.3 A to 3 A",
+  "deck": "buck_load_step.cir",
+  "source": "https://github.com/Lakshan-D/spacecraft-buck-converter/blob/f5ffd2f332e02cdea1c761027ab57454b35eaa59/spice/buck_load_step.cir",
+  "version": "commit f5ffd2f332e02cdea1c761027ab57454b35eaa59",
+  "retrieved": "2026-12-25",
+  "author": "Lakshan Divakar",
+  "license": "MIT",
+  "changes": "none",
+  "files": {
+   "buck_load_step.cir": "b72b00f566c0cb06b2396f1b3796f8d4ccc50255b277e5e07a723680a72c9aac"
+  },
+  "analyses": [
+   {
+    "card": ".tran 10n 2m 0 10n uic",
+    "step": "5n",
+    "measure": [
+     "mean v(out) 0.9m 1m",
+     "swing v(out) 0.98m 1m",
+     "min v(out) 1m 2m",
+     "mean v(out) 1.9m 2m",
+     "rms v(sw) 1.9m 2m"
+    ]
+   }
+  ]
+ },
+ "flyback": {
+  "kind": "power",
+  "about": "Flyback converter from 24 V with coupled inductors",
+  "deck": "flyback_converter.cir",
+  "source": "https://github.com/lgili/Pulsim/blob/e292ab0cc8460c5c8c651b5f77416ffc38fb8f8a/benchmarks/spice/ngspice/flyback_converter.cir",
+  "version": "commit e292ab0cc8460c5c8c651b5f77416ffc38fb8f8a",
+  "retrieved": "2026-12-25",
+  "author": "Luiz Carlos Gili and Pulsim contributors",
+  "license": "MIT",
+  "changes": "none",
+  "files": {
+   "flyback_converter.cir": "5a5df2b1c376f4eb702aab51f0117274463d3cf153a803f3453d05c949431a39"
+  },
+  "analyses": [
+   {
+    "card": ".tran 0.5u 2m UIC",
+    "step": "5n",
+    "measure": [
+     "mean v(out) 1.8m 2m",
+     "swing v(out) 1.96m 2m",
+     "max v(out) 10u 2m",
+     "event v(out) 10 rise 1 0"
+    ]
+   }
+  ]
+ },
+ "half_wave_rectifier": {
+  "kind": "power",
+  "about": "Half-wave rectifier with a resistive load, 100 V and 50 Hz",
+  "deck": "half_wave_rectifier.cir",
+  "source": "https://github.com/engineer-e/Design-and-Simulation-of-Power-Conversion/blob/42f93ff1a3c23fe51170aa3a6503db09fa375a1c/half_wave_rectifier/code_arrangement_form1/half_wave_rectifier.cir",
+  "version": "commit 42f93ff1a3c23fe51170aa3a6503db09fa375a1c",
+  "retrieved": "2026-12-25",
+  "author": "Gobal Krishnan V",
+  "license": "BSD-3-Clause",
+  "changes": "none",
+  "files": {
+   "half_wave_rectifier.cir": "661fbfb725b1168a067ddecdfc1aa4e010581a2fdc53984220018c702a688f7f"
+  },
+  "analyses": [
+   {
+    "card": ".tran 1us 40ms uic",
+    "step": "1u",
+    "measure": [
+     "max v(b) 20m 40m",
+     "min v(b) 20m 40m",
+     "mean v(b) 20m 40m",
+     "rms v(b) 20m 40m"
+    ]
+   }
+  ]
+ },
+ "triac_dimmer": {
+  "kind": "power",
+  "about": "Phase dimmer for 120 V mains with DIAC and TRIAC models",
+  "deck": "dimmer_original.cir",
+  "source": "https://github.com/IPrometheusI/Dimmer/blob/632ddb3c891562cc9963710fd258427f289bf9cb/Simulaciones/ngspice/dimmer_original.cir",
+  "version": "commit 632ddb3c891562cc9963710fd258427f289bf9cb",
+  "retrieved": "2026-12-25",
+  "author": "IPrometheusI",
+  "license": "CC-BY-4.0",
+  "changes": "none",
+  "files": {
+   "dimmer_original.cir": "27c9f260ec89dcec68c2bc5b27a5aa8e1ae8f0738038b4d504301fd4d2c707c7",
+   "models.lib": "819e6395bace9520f2b033d53259dd9a57f10d5895a1b94062768854f7f4fd7f"
+  },
+  "analyses": [
+   {
+    "card": ".tran 10u 100m 0 10u uic",
+    "step": "10u",
+    "measure": [
+     "rms v(line,mt2) 33.3333m 100m",
+     "rms v(mt2) 33.3333m 100m",
+     "max v(vc) 33.3333m 100m"
+    ]
+   }
+  ]
+ },
+ "thermistor_transmitter": {
+  "kind": "sensor",
+  "about": "4-20 mA transmitter for a thermistor with regulator, amplifiers and 5 bipolar transistors",
+  "deck": "device_level.cir",
+  "source": "https://github.com/ControlSystemIntegrators/Therm_temp_4_20_xmtr/blob/56893f00feb0b1ebdfe9aa8de1cef05631a4554e/sim/device_level.cir",
+  "version": "commit 56893f00feb0b1ebdfe9aa8de1cef05631a4554e",
+  "retrieved": "2026-12-25",
+  "author": "Control System Integrators LLC",
+  "license": "MIT",
+  "changes": "none",
+  "files": {
+   "device_level.cir": "34ba741762f2ef43af2c3ffc7774544d24276004f28a785661bb1e1c7b99ac24"
+  },
+  "analyses": [
+   {
+    "card": ".dc Vtemp 18 42 1",
+    "measure": [
+     "value v(sup,loopp) 20",
+     "value v(sup,loopp) 30",
+     "value v(sup,loopp) 40",
+     "value v(vl) 30",
+     "value v(vref) 30",
+     "value v(x) 30",
+     "value v(vcmd) 30"
+    ]
+   }
+  ]
+ },
+ "photodiode_pixel": {
+  "kind": "sensor",
+  "about": "Pixel of a camera with photodiode, reset switch and JFET follower",
+  "deck": "pixel_3t.cir",
+  "source": "https://github.com/TechnicToms/pushbroom-camera/blob/33abc1c7217784512ae9313abe325ee110c341d6/sim/pixel_3t.cir",
+  "version": "commit 33abc1c7217784512ae9313abe325ee110c341d6",
+  "retrieved": "2026-12-25",
+  "author": "Tom Sander",
+  "license": "MIT",
+  "changes": "none",
+  "files": {
+   "pixel_3t.cir": "77e6e0f53f9410ba22f701c21ea4b433fa821d68d7a8fb2fb3e3bef4b65379a8",
+   "models/pixel.lib": "9086acd143c4c4f6b606ff02b521853038bc5a28aeadec5ffab252238962b7ab"
+  },
+  "analyses": [
+   {
+    "card": ".tran 5u 41m",
+    "step": "0.5u",
+    "measure": [
+     "value v(sn) 21.1m",
+     "value v(sn) 39.9m",
+     "value v(out) 21.1m",
+     "value v(out) 39.9m",
+     "swing v(sn) 21.1m 39.9m",
+     "swing v(out) 21.1m 39.9m"
+    ]
+   }
+  ]
+ },
+ "thermocouple_frontend": {
+  "kind": "sensor",
+  "about": "Amplifiers for a thermocouple and a photodiode with operational amplifier macromodels",
+  "deck": "dual_fan_frontend_ac.cir",
+  "source": "https://github.com/spinnyballs/Tessera/blob/1763a0ddaa767d17f27d55a7cc008a9c7c3e718b/docs/designs/dual-fan-demo/dual_fan_frontend_ac.cir",
+  "version": "commit 1763a0ddaa767d17f27d55a7cc008a9c7c3e718b",
+  "retrieved": "2026-12-25",
+  "author": "Roshan Wang",
+  "license": "CC-BY-4.0",
+  "changes": "none",
+  "files": {
+   "dual_fan_frontend_ac.cir": "9f0e746737a52bcf451a6c2da4664ee10b288bf5f3daff6af9340d71b8935b0f"
+  },
+  "analyses": [
+   {
+    "card": ".ac dec 50 1 1Meg",
+    "measure": [
+     "gain v(temp_amp) 10",
+     "gain v(temp_amp) 10k",
+     "gain v(temp_out) 1k",
+     "phase v(temp_out) 1k",
+     "gain v(light_tia) 10",
+     "gain v(light_tia) 1k",
+     "phase v(light_out) 100"
+    ]
+   }
+  ]
+ },
+ "pt1000_settling": {
+  "kind": "sensor",
+  "about": "Input filter of a PT1000 probe that settles after the bias is on",
+  "deck": "E_pt_settling.cir",
+  "source": "https://github.com/Resident-X/brew-state/blob/1738096312f54a256c1a6989ad78493b1e614ee5/hardware/sunbeam-em7000/main-board/circuit-proof/E_pt_settling.cir",
+  "version": "commit 1738096312f54a256c1a6989ad78493b1e614ee5",
+  "retrieved": "2026-12-25",
+  "author": "Resident-X",
+  "license": "MIT",
+  "changes": "none",
+  "files": {
+   "E_pt_settling.cir": "31cec2de220db2aedd2e399ab86970b1e0074bd1eaee6c8b90721e8c9528ac7e"
+  },
+  "analyses": [
+   {
+    "card": ".tran 100n 2m",
+    "step": "50n",
+    "measure": [
+     "value v(pt1_rtdinp,pt1_rtdinn) 30u",
+     "value v(pt1_rtdinp,pt1_rtdinn) 1.9m",
+     "event v(pt1_rtdinp,pt1_rtdinn) 0.37 rise 1 10u",
+     "event v(pt1_err) 1m fall 1 10u"
+    ]
+   }
+  ]
+ },
+ "colpitts": {
+  "kind": "oscillator",
+  "about": "Colpitts oscillator with one bipolar transistor, about 1 MHz",
+  "deck": "colpitts_bc548.cir",
+  "source": "https://github.com/leonardoaraujosantos/learning_ngspice/blob/83590b91e0fc9922b74099d50218076960d8da60/circuits/03_osciladores/colpitts_bc548.cir",
+  "version": "commit 83590b91e0fc9922b74099d50218076960d8da60",
+  "retrieved": "2026-12-25",
+  "author": "Leonardo Araujo dos Santos",
+  "license": "MIT",
+  "changes": "none",
+  "files": {
+   "colpitts_bc548.cir": "2661d8cab621999218b54b0148c69764ecafd6807a7ce097221fbc4e2693e515"
+  },
+  "analyses": [
+   {
+    "card": ".tran 0.1u 200u uic",
+    "step": "2n",
+    "measure": [
+     "frequency v(c) 1.76 100u 200u",
+     "swing v(c) 190u 200u",
+     "swing v(e) 190u 200u",
+     "mean v(c) 100u 200u"
+    ]
+   }
+  ]
+ },
+ "timer_555": {
+  "kind": "oscillator",
+  "about": "Astable 555 timer with a behavioral model and an LED, 1.4 Hz",
+  "deck": "555_astable.cir",
+  "source": "https://github.com/ylevental/eda-portfolio/blob/a5642e03fba9554d089cd59820a2d6307c9c458e/librepcb-555-timer/555_astable.cir",
+  "version": "commit a5642e03fba9554d089cd59820a2d6307c9c458e",
+  "retrieved": "2026-12-25",
+  "author": "Yuval Levental",
+  "license": "MIT",
+  "changes": "none",
+  "files": {
+   "555_astable.cir": "848b3b87fdb5120f187eb3da9b06d62a90916fac35212f74f5f697ca8a4d6f75"
+  },
+  "analyses": [
+   {
+    "card": ".tran 1m 5s UIC",
+    "step": "100u",
+    "measure": [
+     "frequency v(cap_node) 2.5 1 5",
+     "max v(cap_node) 1 5",
+     "min v(cap_node) 1 5",
+     "mean v(out_555) 1 5"
+    ]
+   }
+  ]
+ },
+ "relaxation_oscillator": {
+  "kind": "oscillator",
+  "about": "Relaxation oscillator with one comparator for a class D amplifier",
+  "deck": "stage9_relaxation_osc.cir",
+  "source": "https://github.com/MaxonXOXO/Class-D-amp/blob/690c616b762abb8b3059d5b50335576425520327/simulations/stage9_relaxation_osc.cir",
+  "version": "commit 690c616b762abb8b3059d5b50335576425520327",
+  "retrieved": "2026-12-25",
+  "author": "MaxonXOXO",
+  "license": "MIT",
+  "changes": "none",
+  "files": {
+   "stage9_relaxation_osc.cir": "a2c3d7100674de5f31ba5a16737c219d8e7c5f79d565e713ff022253d4adaec6"
+  },
+  "analyses": [
+   {
+    "card": ".tran 0 200u 0 5n uic",
+    "step": "1n",
+    "measure": [
+     "frequency v(ramp) 2.5 50u 200u",
+     "max v(ramp) 50u 200u",
+     "min v(ramp) 50u 200u",
+     "mean v(pwm) 50u 200u"
+    ]
+   }
+  ],
+  "ngbehavior": "ltpsa"
+ },
+ "plasma_relaxation": {
+  "kind": "oscillator",
+  "about": "Relaxation oscillator with a resistance that falls when the voltage breaks down",
+  "deck": "myRC.cir",
+  "source": "https://github.com/lindsayad/ngspiceInputFiles/blob/56f259a0674438549905fc8d79c118add4ce69eb/myRC.cir",
+  "version": "commit 56f259a0674438549905fc8d79c118add4ce69eb",
+  "retrieved": "2026-12-25",
+  "author": "Alex Lindsay and Carly Anderson",
+  "license": "CC0-1.0",
+  "changes": "none",
+  "files": {
+   "myRC.cir": "5bfe824d1a10f4e495c66b0db5ab2a4dd8b2fefc424c193f93612a7ed32b1134"
+  },
+  "analyses": [
+   {
+    "card": ".tran .001s 5s",
+    "step": "0.1m",
+    "measure": [
+     "max v(vplas) 2.5 5",
+     "min v(vplas) 2.5 5",
+     "value v(vplas) 1",
+     "event v(vplas) 5 rise 1 0"
+    ]
+   }
+  ]
+ }
+}

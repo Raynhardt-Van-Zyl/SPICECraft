@@ -1,0 +1,135 @@
+* Tessera reference design: dual-fan demo, analog front end small-signal bench
+*
+* Companion to dual_fan_demo.cir. The switching converters keep the whole deck from
+* having a powered DC operating point, so the front end's gain and bandwidth are
+* measured here with ideal 5 V / 3.3 V supplies. The subcircuits below are verbatim
+* copies of the ones in dual_fan_demo.cir (a test keeps them in sync).
+*
+*     ngspice -b dual_fan_frontend_ac.cir
+
+.param SEEBECK=41u
+.param RG_INA=150
+.param RF_INA=49.9k
+.param G_INA={1+2*RF_INA/RG_INA}
+.param RESP_PD=50n
+.param RF_TIA=47k
+.param VOS_U1=0 VOS_U2=0 VOS_U3=0 VOS_U4=0
+
+.model DCLAMP D(IS=1e-12 N=0.2 RS=1)
+
+.subckt OPAMP_MACRO inp inn vcc vee out GBW=10Meg SR=10Meg VOS=0 DOH=0.02 DOL=0.02 PSRR=1u
++ IQ=1.6m RO=60
+.param GM=1m
+.param CC={GM/(6.2832*GBW)}
+.param VLIM={SR*CC/GM}
+Bin  vdi 0 V=max(min(v(inp,inn)+VOS+PSRR*(v(vcc,vee)-5), VLIM), -VLIM)
+Gm   0 n1 vdi 0 {GM}
+Cc   n1 0 {CC}
+Rn   n1 0 1G
+Ehi  hi 0 vcc 0 1
+Elo  lo 0 vee 0 1
+Dhi  n1 hi DCLAMP
+Dlo  lo n1 DCLAMP
+Bout oi 0 V=max(min(v(n1), v(vcc)-DOH), v(vee)+DOL)
+Ro   oi out {RO}
+Rq   vcc vee {5/IQ}
+.ends OPAMP_MACRO
+
+
+.subckt OPA172 inp inn vcc vee out VOS=0
+X1 inp inn vcc vee out OPAMP_MACRO GBW=10Meg SR=10Meg VOS={VOS} DOH=0.02 DOL=0.02 IQ=1.6m
+.ends OPA172
+
+
+.subckt LM358 inp inn vcc vee out VOS=0
+X1 inp inn vcc vee out OPAMP_MACRO GBW=0.7Meg SR=0.3Meg VOS={VOS} DOH=1.5 DOL=0.005 IQ=0.35m RO=100
+.ends LM358
+
+
+.subckt TC_TYPE_K tp tn t_hot t_cj SEEBECK=41u RLEAD=5
+Btc  tpi tni V=SEEBECK*(v(t_hot)-v(t_cj))
+Rlp  tpi tp {RLEAD}
+Rln  tni tn {RLEAD}
+.ends TC_TYPE_K
+
+
+.subckt PHOTODIODE k a lux RESP=50n
+Gph  k a lux 0 {RESP}
+Dj   a k DPD
+.model DPD D(IS=2n N=1.1 CJO=70p M=0.5 BV=32)
+.ends PHOTODIODE
+
+
+.subckt INAMP_3OA inp inn ref out vdd gnd RF=49.9k RG=150 RD=10k VOS1=0 VOS2=0 VOS3=0
+XU1  inp n1m vdd gnd s1p OPA172 VOS={VOS1}
+XU2  inn n2m vdd gnd s1n OPA172 VOS={VOS2}
+RF1  s1p n1m {RF}
+RG   n1m n2m {RG}
+RF2  s1n n2m {RF}
+RD1  s1n dm {RD}
+RD2  dm out {RD}
+RD3  s1p dp {RD}
+RD4  dp ref {RD}
+XU3  dp dm vdd gnd out OPA172 VOS={VOS3}
+.ends INAMP_3OA
+
+
+.subckt LIGHT_TIA in out vdd gnd RF=47k CF=10n VOS=0
+XU4  gnd in vdd gnd out OPA172 VOS={VOS}
+Rf   out in {RF}
+Cf   out in {CF}
+.ends LIGHT_TIA
+
+
+.subckt REF_BUFFERS v33 vdd gnd vcm vref
+R1   v33 vcmd 10k
+R2   vcmd gnd 31.6k
+C1   vcmd gnd 1u
+XU5A vcmd vcm vdd gnd vcm LM358
+R3   v33 vrefd 12.1k
+R4   vrefd gnd 1k
+C2   vrefd gnd 1u
+XU5B vrefd vref vdd gnd vref LM358
+.ends REF_BUFFERS
+
+
+* ideal supplies and stimuli: 25 C everywhere (thermocouple output 0 V) and 400 lux, so the
+* TIA output (0.94 V) sits off its 0 V rail and has small-signal gain
+VAVDD avdd 0 DC 5
+V3V3  v3v3 0 DC 3.3
+VTH   t_hot 0 DC 25
+VTA   t_amb 0 DC 25
+VLUX  lux 0 DC 400
+
+* thermocouple chain: 1 V AC differential stimulus in series with the + lead
+XTC   tc_p0 vcm t_hot t_amb TC_TYPE_K SEEBECK={SEEBECK}
+VTCAC tc_p tc_p0 DC 0 AC 1
+RTF1  tc_p tcf_p 1k
+RTF2  vcm tcf_n 1k
+CTF   tcf_p tcf_n 100n
+XREF  v3v3 avdd 0 vcm vref_ina REF_BUFFERS
+XINA  tcf_p tcf_n vref_ina temp_amp avdd 0 INAMP_3OA RF={RF_INA} RG={RG_INA} VOS1={VOS_U1} VOS2={VOS_U2} VOS3={VOS_U3}
+RAA1  temp_amp temp_out 1k
+CAA1  temp_out 0 100n
+
+* photodiode chain: 1 uA AC stimulus into the TIA input
+XPD   pd_k 0 lux PHOTODIODE RESP={RESP_PD}
+IPDAC 0 pd_k DC 0 AC 1u
+XTIA  pd_k light_tia avdd 0 LIGHT_TIA RF={RF_TIA} CF=10n VOS={VOS_U4}
+RAA2  light_tia light_out 1k
+CAA2  light_out 0 100n
+
+.ac dec 50 1 1Meg
+
+* Delta-audit reference values (README.md, "Reference values").
+* .save all is needed: without it batch ngspice-42 cannot save vm()/vdb() vectors.
+.save all
+.meas ac ina_gain     FIND vm(temp_amp)  AT=10
+.meas ac ina_f3db     WHEN vm(temp_amp)={G_INA/sqrt(2)} FALL=1
+.meas ac adc_in_f3db  WHEN vm(temp_out)={G_INA/sqrt(2)} FALL=1
+.meas ac ina_db_25k   FIND vdb(temp_amp) AT=25k
+.meas ac tia_gain     FIND vm(light_tia) AT=10
+.meas ac tia_f3db     WHEN vm(light_tia)={RF_TIA*1u/sqrt(2)} FALL=1
+.meas ac tia_db_100   FIND vdb(light_tia) AT=100
+
+.end
