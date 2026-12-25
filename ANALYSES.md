@@ -769,7 +769,7 @@ which side is selected.
 
 `IKF` (alias `IK`) and `IKR` are the forward and reverse knee currents.
 `ISE` with emission coefficient `NE` and `ISC` with `NC` add leakage at the
-base-emitter and base-collector junctions. The four currents are in amperes,
+base-emitter and base-collector junctions. The four currents are in amperes unless noted below,
 nonnegative and default to zero, which disables each effect. `NE` defaults
 to 1.5 and `NC` to 2. If a card sets both `IKF` and `IK`, the last one wins.
 
