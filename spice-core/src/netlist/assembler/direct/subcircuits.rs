@@ -10,7 +10,10 @@ use crate::{
         subcircuit::{parameters::Scope, InstanceScope, ScopeNames, SubcircuitLibrary},
         ComponentSpec, SubcircuitBodyKind, SubcircuitBodySpec,
     },
-    parser::{parser::types::SourceSpec, NetlistParser},
+    parser::{
+        parser::{types::SourceSpec, value_table::is_value_or_table},
+        NetlistParser,
+    },
     Result, SpicError,
 };
 use std::collections::HashMap;
@@ -64,8 +67,20 @@ impl SubcircuitAssembler<'_, '_> {
             .map(String::as_str)
             .collect::<Vec<_>>();
 
-        if let Some(signal) = BehavioralSignal::polynomial(&fields, self.params) {
-            return self.add_polynomial(scope, &name, &fields, signal?);
+        if let Some(signal) = BehavioralSignal::controlled(&fields, self.params) {
+            if is_value_or_table(&fields) {
+                let signal = signal.map_err(|error| {
+                    SpicError::Circuit(format!("subcircuit element '{name}': {error}"))
+                })?;
+                self.add_signal(scope, &name, &fields, signal);
+                return Ok(());
+            }
+            let signal = signal?;
+            for branch in signal.branches() {
+                scope.control_branch(&branch, &name)?;
+            }
+            self.add_signal(scope, &name, &fields, signal);
+            return Ok(());
         }
         match element.kind {
             SubcircuitBodyKind::Passive(kind) => {
@@ -157,17 +172,11 @@ impl SubcircuitAssembler<'_, '_> {
                 self.circuit.add_element(Box::new(current_source));
             }
             SubcircuitBodyKind::BehavioralSource => {
-                let mut signal =
+                let signal =
                     BehavioralSignal::parse(&fields[3..], self.params).map_err(|error| {
                         SpicError::Circuit(format!("subcircuit element '{name}': {error}"))
                     })?;
-                let nodes = self.bind_nodes(scope, [fields[1], fields[2]]);
-                let branch_prefix = scope.element_name("");
-                signal.bind_references(
-                    |node| scope.node_name(node),
-                    |branch| format!("{branch_prefix}{branch}"),
-                );
-                signal.add_to_circuit(&name, nodes, self.params, self.circuit);
+                self.add_signal(scope, &name, &fields, signal);
             }
             SubcircuitBodyKind::Diode => {
                 let [p, n] = self.bind_nodes(scope, [fields[1], fields[2]]);
@@ -219,24 +228,20 @@ impl SubcircuitAssembler<'_, '_> {
         Ok(())
     }
 
-    fn add_polynomial(
+    fn add_signal(
         &mut self,
         scope: &mut InstanceScope,
         name: &str,
         fields: &[&str],
         mut signal: BehavioralSignal,
-    ) -> Result<()> {
+    ) {
         let nodes = self.bind_nodes(scope, [fields[1], fields[2]]);
-        for branch in signal.branches() {
-            scope.control_branch(&branch, name)?;
-        }
         let branch_prefix = scope.element_name("");
         signal.bind_references(
             |node| scope.node_name(node),
             |branch| format!("{branch_prefix}{branch}"),
         );
         signal.add_to_circuit(name, nodes, self.params, self.circuit);
-        Ok(())
     }
 
     fn independent_signal(&self, name: &str, operands: &[&str]) -> Result<SourceSpec> {

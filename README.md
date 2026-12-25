@@ -102,19 +102,20 @@ braces.
 | `V`, `I` pulse | `PULSE(first second [delay [rise [fall [width [period]]]]])` |
 | `V`, `I` points | `PWL(time1 value1 [time2 value2 ...])`, in the order of time |
 | `E`, `G` | `E1 p n cp cn gain` or `E1 p n POLY(k) cp1 cn1 ... p0 p1 ...` |
+| `E`, `G` with an expression | `E1 p n VALUE={expression}` or `E1 p n TABLE {expression} = (x1,y1) (x2,y2) ...` |
 | `F`, `H` | `F1 p n Vsense gain` or `F1 p n POLY(k) Vsense1 ... p0 p1 ...` |
 | `B` | `B1 p n V=expression` or `I=expression` |
 
 - One `V` or `I` card can have a DC value, an `AC` clause, a `DISTOF1` clause and one waveform.
 - `POLY` sources must be [linear](ANALYSES.md#polyn-sources).
-- An expression of a `B` source can use `V(a)`, `V(a,b)`, `I(source)`, `TIME` and
+- An expression of a `B`, `E` or `G` source can use `V(a)`, `V(a,b)`, `I(source)`, `TIME` and
   parameters in [nonlinear functions and conditions](ANALYSES.md#behavioral-sources), as in
   `V(a)>1 ? V(a)^2 : 0`. These include `sin`, `cos`, `tan`, `atan`, `sinh`, `cosh`, `tanh`,
-  `exp`, `ln`, `log`, `log10`, `sqrt`, `abs`, `min`, `max`, `sgn`, `limit(x,a,b)` and
-  `if(c,a,b)`. `log` is the natural logarithm. `if` gives `a` unless `c` is zero. `atan2`,
-  `pwr` and `pwrs` accept only parameters and `TIME`. There is no `table()`.
+  `exp`, `ln`, `log`, `log10`, `sqrt`, `abs`, `min`, `max`, `sgn`, `limit(x,a,b)`,
+  `if(c,a,b)` and [tables](ANALYSES.md#tables). `log` is the natural logarithm. `if` gives `a` unless `c` is zero. `atan2`,
+  `pwr` and `pwrs` accept only parameters and `TIME`.
 - Not supported: `EXP`, `SFFM`, `AM`, `SINE`, waveforms without parentheses, a `V` or `I` card
-  without a value, `VALUE`, `TABLE` and `LAPLACE`.
+  without a value, `LAPLACE` and `FREQ`.
 
 ## Check a deck before simulation
 
@@ -559,7 +560,8 @@ the complex equations. The DC offset affects bias only. A gain that changes with
 `TIME` has no stationary AC response and raises an error.
 
 E, F, G and H sources also accept the [linear `POLY(n)` form](ANALYSES.md#polyn-sources) found in
-many operational amplifier macromodels.
+many operational amplifier macromodels. E and G sources accept nonlinear expressions and tables
+with [`VALUE` and `TABLE`](ANALYSES.md#value-and-table-sources).
 
 For long transients, Rust clients can [visit accepted samples](ANALYSES.md#incremental-transient-results)
 in time order. A callback can record one voltage or current, update a running

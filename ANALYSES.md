@@ -427,18 +427,23 @@ its exact derivatives. The [DC tests](spice-core/tests/integration_nonlinear_sou
 | `> >= < <= == != <>` | 1 or 0. Write parentheses to compare the result again |
 | `&& \|\| !` | 1 or 0. `&&` applies before `\|\|`, and `!` before a comparison |
 | `c ? x : y`, `if(c,x,y)` | Only the selected branch is evaluated, so it can guard a quotient |
+| `table(x, x1,y1, x2,y2, ...)` | Straight lines between the points. The first or the last value outside |
+| `pwl(x, x1,y1, x2,y2, ...)` | The same between the points. The first and the last line go on outside |
 
 Arithmetic, `if(c,x,y)`, `min`, `max` and the functions in the second and third rows also work in
-`.PARAM` and in braces on other cards. Comparisons, `&&`, `||`, `!`, `c ? x : y`, `sgn` and
-`limit` work in B sources only and are refused there. Some functions differ between the modes of
-ngspice 44.2:
+`.PARAM` and in braces on other cards. Comparisons, `&&`, `||`, `!`, `c ? x : y`, `sgn`,
+`limit`, `table` and `pwl` work in B sources and in
+[`VALUE` and `TABLE` sources](#value-and-table-sources) only and are refused elsewhere. Some
+functions differ between the modes of ngspice 44.2:
 
 - `if()` exists only in its PSPICE mode (`set ngbehavior=psa`). `limit()` gives 0 without a message
   in its default mode. SPICECraft uses the PSPICE meaning of both. For a deck that must run in
   every mode, write `c ? x : y` and `min(max(x,a),b)`.
 - `pwr`, `pwrs` and `atan2` of circuit quantities are refused by name, because ngspice changes
-  the meaning with the mode or does not know the function. `table()` and unknown names
+  the meaning with the mode or does not know the function. Unknown names
   such as `u`, `uramp`, `asinh` and `temper` are refused too.
+- `table()` has the PSPICE meaning. ngspice knows it only after `VALUE` in its PSPICE mode and
+  reads it as `pwl()` there, so the values outside the points differ.
 - A negative base with a circuit quantity in the power needs an even whole exponent. ngspice
   gives 8 for `(-2)^3` in its default and PSPICE modes and −8 in others, such as the LTspice
   mode (`set ngbehavior=lt`). SPICECraft stops with an error instead of choosing a sign. Write
@@ -468,8 +473,8 @@ A source whose loop gain is exactly 1 when all voltages are zero, such as
 
 In a transient run with a capacitor or an inductor, the solver finds the time of each jump of a
 condition or of `sgn`, as it does for [switches](#switch-hysteresis), and restarts the integration
-there. A corner without a jump, as in `max(V(a),0)`, needs no restart. Without storage a
-jump falls between two samples of the ordinary grid.
+there. A corner without a jump, as in `max(V(a),0)` or between two lines of a table, needs no
+restart. Without storage a jump falls between two samples of the ordinary grid.
 
 | Analysis | Nonlinear B source |
 | --- | --- |
@@ -477,11 +482,61 @@ jump falls between two samples of the ordinary grid.
 | `.AC`, `.NOISE`, `.PZ`, `.TF`, `.SENS` | Exact slopes at the bias. The source adds no noise |
 | `.DISTO` | Refused with the name of the source |
 
+#### Tables
+
+The points of `table()`, `pwl()` and a [`TABLE` source](#value-and-table-sources) obey the same
+rules. The [table tests](spice-core/tests/integration_table_sources.rs) check them.
+
+- Write at least two points, from the lowest to the highest input. Too few points, an odd number
+  of values, an input below the one before it and a value that is not finite are errors. They name
+  the value, and strict import names the file and the line.
+- A coordinate is a number or an expression of parameters. It cannot change during a run.
+- At a corner the slope of the line on the right counts. At the last point of `table()` and beyond
+  it the slope is 0. This matters for `.AC`, `.NOISE`, `.PZ`, `.TF` and `.SENS` with a bias
+  exactly at a corner.
+  If rounding puts a bias just below its corner, the line on the left counts.
+- Two points with the same input are a jump. The last value counts at and above this input. A
+  transient run finds the time of the jump as for a condition. The first and the last line of
+  `pwl()` cannot be a jump, because they give the slope outside.
+- A table can have about 1,000 points, because an expression can have 4,096 parts.
+
 [Behavioral sources](spice-core/tests/integration_behavioral_transient.rs)
 can reference node voltages and branch currents during a trial, including feedback
 and time-dependent gains. Voltage branches include independent sources, inductors
 and behavioral voltage sources. A scalar behavioral voltage retains its 1 µΩ series resistance.
 [Nonlinear expressions](#behavioral-sources) can also jump in the middle of a run.
+
+### `VALUE` and `TABLE` sources
+
+E and G sources accept the expressions of [behavioral sources](#behavioral-sources). They are the
+same devices with the name of the card, so all statements about B sources hold for them too.
+
+```spice
+.param gain=2
+Vin in 0 0.3
+E1 sq 0 VALUE={gain*V(in)*V(in)}
+E2 lim 0 TABLE {1000*V(in)} = (-5,-5) (5,5)
+G1 0 out TABLE {V(in)} = (0,0) ({gain/4},1m)
++ (1,5m)
+Rsq sq 0 1k
+Rlim lim 0 1k
+Rout out 0 1k
+F1 0 sense E1 -1
+Rsense sense 0 1k
+.op
+```
+
+| Form | Meaning |
+| --- | --- |
+| `VALUE={expr}`, `VALUE {expr}`, `VALUE='expr'` | Voltage of an E source or current of a G source |
+| `VOL=...` on E, `CUR=...` on G | The same, as in ngspice |
+| `TABLE {expr} = (x1,y1) (x2,y2) ...` | [Table](#tables) of the expression. The `=` is optional |
+
+Commas, spaces and parentheses can separate the values of a table, also over several lines. Put
+the input and every coordinate with arithmetic in braces or quotes. The branch current `I(E1)`
+is available to probes, expressions, F and H sources. Text after the expression, such as `m=2` or
+`TC1=0.1`, is an error. `LAPLACE`, `FREQ` and the words `VCVS` and `VCCS` before `VALUE` are
+refused. In a definition without a call these cards are not read.
 
 ## Device models
 

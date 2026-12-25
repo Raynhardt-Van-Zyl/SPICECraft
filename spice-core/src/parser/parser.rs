@@ -11,6 +11,7 @@ mod resistors;
 mod sources;
 pub(super) mod strict;
 pub(crate) mod types;
+pub(crate) mod value_table;
 mod values;
 
 pub use control::{ControlBlock, ControlCommand};
@@ -295,6 +296,9 @@ fn looks_like_title_line(
     if name.starts_with('.') {
         return false;
     }
+    if value_table::is_value_or_table(&fields) {
+        return false;
+    }
     let kind = ComponentKind::from_designator(name);
     // On the first line `Diode clamp test circuit` is a title, not a diode
     // with a default model. Read `( in out ) DX` like `in out DX`. If the
@@ -456,7 +460,7 @@ fn is_line_card(kind: &ComponentKind, fields: &[&str]) -> bool {
 
 fn component_pins(kind: &ComponentKind, fields: &[&str]) -> Vec<String> {
     let pin_count = match kind {
-        _ if NetlistParser::is_polynomial(fields) => 2,
+        _ if NetlistParser::has_expression(fields) => 2,
         kind => kind.pin_count_hint(),
     };
     if pin_count == usize::MAX {
@@ -482,7 +486,7 @@ fn component_payload(
     parameters: &HashMap<String, f64>,
     models: &[ModelSpec],
 ) -> Result<ComponentPayload> {
-    if let Some(source) = NetlistParser::polynomial_source(fields, parameters) {
+    if let Some(source) = NetlistParser::expression_source(fields, parameters) {
         return source.map(|_| ComponentPayload::Raw);
     }
     Ok(match kind {

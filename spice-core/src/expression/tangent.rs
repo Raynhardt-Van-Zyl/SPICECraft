@@ -8,7 +8,9 @@ use super::{
         collect_references, is_reference_function, legacy_reference, named_values, reference_error,
         uses_circuit_references, CircuitReference,
     },
-    limit, operate, sign, EvalContext, Expr,
+    limit, operate, sign,
+    table::{is_table, Table},
+    EvalContext, Expr,
 };
 use std::collections::{BTreeSet, HashMap};
 
@@ -213,6 +215,14 @@ impl Trial<'_, '_> {
             Expr::Func(name, argument) => {
                 let argument = self.evaluate(argument)?;
                 self.function(&name.to_ascii_uppercase(), argument)?
+            }
+            Expr::Func2(name, input, points) if is_table(name) => {
+                let input = self.evaluate(input)?;
+                let table =
+                    Table::read(name, points, &self.source.context).map_err(Fault::Invalid)?;
+                self.conditions.extend(table.jumps(input.value));
+                let (value, slope) = table.at(input.value);
+                input.chain(value, slope)
             }
             Expr::Func2(name, left, right) => {
                 let (a, b) = (self.evaluate(left)?, self.evaluate(right)?);

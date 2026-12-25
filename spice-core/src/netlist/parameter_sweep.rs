@@ -417,8 +417,8 @@ impl Bindings {
                     parameter_names(expression, &mut bindings.targets);
                     bindings.behavioral.push((index, signal));
                 }
-                (_, ComponentPayload::Raw) if NetlistParser::is_polynomial(&fields) => {
-                    let signal = BehavioralSignal::polynomial(&fields, &context.params)
+                (_, ComponentPayload::Raw) if NetlistParser::has_expression(&fields) => {
+                    let signal = BehavioralSignal::controlled(&fields, &context.params)
                         .ok_or_else(unsupported)?
                         .map_err(|error| format!("{}: {error}", unsupported()))?;
                     let expression = signal_expression(&signal)

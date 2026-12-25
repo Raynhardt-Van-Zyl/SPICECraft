@@ -1,6 +1,6 @@
 //! Node fields that ngspice splits further. It reads `(a, b)` as two nodes.
 //! Fields here end at spaces only, so `(a` would become a node of its own.
-use super::NetlistParser;
+use super::{value_table::is_value_or_table, NetlistParser};
 use crate::{
     netlist::{ComponentKind, SubcircuitSpec},
     Result, SpicError,
@@ -55,7 +55,7 @@ pub(super) fn split_card<'a>(fields: &[&'a str]) -> std::result::Result<Vec<&'a 
             reader.read(2, &mut nodes)?;
             let mut card = nodes.clone();
             card.extend(reader.remaining());
-            if NetlistParser::is_polynomial(&card) || expression_control(&card).is_some() {
+            if NetlistParser::has_expression(&card) || expression_control(&card).is_some() {
                 return Ok(card);
             }
             reader.read_open(1, &mut nodes)?;
@@ -247,9 +247,10 @@ fn is_balanced(field: &str) -> bool {
 }
 
 /// Return the control of an E, G or S card that is an expression instead of
-/// two nodes, for example `VALUE={V(a,b)}`, `vol='V(a,b)'`, `LAPLACE {V(a)}`
-/// or `TABLE V(a,b) = (0,0)`. Refuse it only where the card is used, since
-/// libraries often contain such cards in definitions that a deck never calls.
+/// two nodes, for example `LAPLACE {V(a)}` or `VOL='V(a,b)'` on an S card. A
+/// `VALUE` or `TABLE` form is not one. Refuse it only where the card is used,
+/// since libraries often contain such cards in definitions that a deck never
+/// calls.
 pub(crate) fn expression_control<'a>(fields: &[&'a str]) -> Option<&'a str> {
     use ComponentKind::*;
     let is_expression = |field: &str| {
@@ -259,7 +260,8 @@ pub(crate) fn expression_control<'a>(fields: &[&'a str]) -> Option<&'a str> {
     if !matches!(
         kind,
         VoltageControlledVoltageSource | VoltageControlledCurrentSource | VoltageControlledSwitch
-    ) {
+    ) || is_value_or_table(fields)
+    {
         return None;
     }
     let controls = fields.get(3..)?;
@@ -270,7 +272,7 @@ pub(crate) fn expression_control<'a>(fields: &[&'a str]) -> Option<&'a str> {
     if !is_balanced(first) || first.starts_with('(') || first.contains(',') {
         return None;
     }
-    // `TABLE V(a, b) = (0,0)`, but not the comparison in `{if(k == 1, 5, 2)}`.
+    // `FREQ V(a, b) = (0,0)`, but not the comparison in `{if(k == 1, 5, 2)}`.
     let is_equals = |field: &str| field.starts_with('=') && !field.starts_with("==");
     let mut rest = controls.iter().skip(1).copied();
     let second = rest.clone().next().filter(|field| is_expression(field));

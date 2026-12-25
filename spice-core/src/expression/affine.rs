@@ -1,4 +1,7 @@
-use super::{EvalContext, Expr};
+use super::{
+    table::{is_table, Table},
+    EvalContext, Expr,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -260,6 +263,13 @@ fn lower_in_context<'a>(
         Expr::Func(name, argument) => lower_function(name, [argument], context, |[value]| {
             Expr::Func(name.clone(), value)
         }),
+        Expr::Func2(name, input, points) if is_table(name) => {
+            let mut result = lower_operand(input)?;
+            let input = result
+                .require_constant(&format!("function '{name}' of a circuit-dependent term"))?;
+            result.constant = Table::read(name, points, context)?.at(input).0;
+            result.check_finite()
+        }
         Expr::Func2(name, left, right) => lower_function(name, [left, right], context, |[a, b]| {
             Expr::Func2(name.clone(), a, b)
         }),
@@ -385,11 +395,12 @@ pub(crate) fn needs_newton(expression: &Expr, params: &HashMap<String, f64>) -> 
     expression.check_limits().is_ok() && (can_jump(expression) || is_nonlinear(expression, params))
 }
 
-/// Whether a comparison or a sign can change its result during a run.
+/// Whether a comparison or a sign can change its result during a run. A table
+/// can have a jump too.
 fn can_jump(expression: &Expr) -> bool {
     let compares = match expression {
         Expr::Func(name, _) => name == "SGN" || name == "!",
-        Expr::Func2(name, ..) => super::is_operator(name),
+        Expr::Func2(name, ..) => super::is_operator(name) || is_table(name),
         _ => false,
     };
     compares && (uses_time(expression) || uses_circuit_references(expression))

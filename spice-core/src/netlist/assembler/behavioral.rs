@@ -21,18 +21,15 @@ pub(super) fn assemble_behavioral_source(
             "behavioral source requires two nodes and a value".to_string(),
         ));
     };
-    if let Some(signal) = BehavioralSignal::polynomial(parts, params) {
-        let node_p = nodes::get_or_create_node(positive, node_map, circuit);
-        let node_n = nodes::get_or_create_node(negative, node_map, circuit);
-        signal?.add_to_circuit(name, [node_p, node_n], params, circuit);
-        return Ok(());
-    }
-    let mut signal = BehavioralSignal::parse(spec, params).map_err(|error| match error {
-        SpicError::Parse(message) => {
-            SpicError::Parse(format!("behavioral source '{name}': {message}"))
-        }
-        error => error,
-    })?;
+    let mut signal = match BehavioralSignal::controlled(parts, params) {
+        Some(signal) => signal?,
+        None => BehavioralSignal::parse(spec, params).map_err(|error| match error {
+            SpicError::Parse(message) => {
+                SpicError::Parse(format!("behavioral source '{name}': {message}"))
+            }
+            error => error,
+        })?,
+    };
     signal.bind_references(str::to_string, str::to_string);
     let node_p = nodes::get_or_create_node(positive, node_map, circuit);
     let node_n = nodes::get_or_create_node(negative, node_map, circuit);
@@ -48,12 +45,12 @@ pub(in crate::netlist) enum BehavioralSignal {
 }
 
 impl BehavioralSignal {
-    /// Read a `POLY(n)` form of an E, F, G or H card.
-    pub(in crate::netlist) fn polynomial(
+    /// Read an E, F, G or H card in a `POLY`, `VALUE` or `TABLE` form.
+    pub(in crate::netlist) fn controlled(
         fields: &[&str],
         params: &HashMap<String, f64>,
     ) -> Option<Result<Self>> {
-        let source = NetlistParser::polynomial_source(fields, params)?;
+        let source = NetlistParser::expression_source(fields, params)?;
         Some(source.map(|(is_current, value)| {
             if is_current {
                 Self::Current(value)

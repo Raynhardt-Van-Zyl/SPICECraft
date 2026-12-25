@@ -56,7 +56,7 @@ impl NetlistParser<'_> {
 
     /// Parse a polynomial source into the value of its output, which is a
     /// current for F and G. Return `None` for any other card.
-    pub(crate) fn polynomial_source(
+    pub(super) fn polynomial_source(
         fields: &[&str],
         params: &HashMap<String, f64>,
     ) -> Option<Result<(bool, Expr)>> {
@@ -181,7 +181,7 @@ fn has_parameter(expression: &Expr) -> bool {
 
 /// A number, a parameter, or an expression in braces or quotes. Of bare
 /// arithmetic such as `10-5`, ngspice reads only the leading number.
-fn is_single_value(mut operand: &str) -> bool {
+pub(super) fn is_single_value(mut operand: &str) -> bool {
     while let Some(value) = operand
         .strip_prefix('(')
         .and_then(|text| text.strip_suffix(')'))

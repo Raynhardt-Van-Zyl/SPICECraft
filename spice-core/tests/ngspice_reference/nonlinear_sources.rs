@@ -137,3 +137,115 @@ fn transient_voltage_behind_a_squarer_and_a_comparator() {
         }
     }
 }
+
+/// Controlled sources with expressions. `TABLE` needs code models in ngspice
+/// and rounds its corners there, so `pwl()` of a B source with a flat segment
+/// at both ends is the reference.
+fn expression_cards(is_reference: bool) -> String {
+    let tables = if is_reference {
+        "Bt t 0 V=pwl(V(a)-V(s)/8,-9,1,-1,1,0,-2,0.5,3,0.5,5,1,4,9,4)\n\
+         Bu 0 u I=pwl(V(a),-9,0,0,0,1,10m,2,12m,9,12m)\n"
+    } else {
+        "Et t 0 TABLE {V(a)-V(s)/8} = (-1,1) (0,-2) (0.5,3)\n+ (0.5,5) (1,4)\n\
+         Gu 0 u TABLE {V(a)} (0,0) (1,10m) (2,12m)\n"
+    };
+    format!(
+        "* Controlled sources\n.param k=3\nVs s 0 2\nRs s 0 1k\n\
+         E1 e 0 VALUE={{k*V(a)*V(a)+V(s)}}\nR1 e 0 1k\n\
+         E2 f 0 VOL = 'V(e)/(1+V(a)^2)'\nR2 f 0 1k\n\
+         G3 0 g CUR='1m*exp(V(a))'\nR3 g 0 1k\n\
+         G4 0 h VALUE = {{1m*V(a)*I(E1)*\n+ 1k}}\nR4 h 0 1k\n\
+         F5 0 i E1 -2\nR5 i 0 1k\nX6 a j cell k=2\nR6 j 0 1k\n\
+         B7 p 0 V=1+pwl(V(a),-0.5,1,0.5,-1,1,4)\nR7 p 0 1k\n\
+         .subckt cell in out k=1\nE1 out 0 VALUE={{k*V(in)*abs(V(in))}}\n.ends\n\
+         Rt t 0 1k\nRu u 0 1k\n{tables}"
+    )
+}
+
+const EXPRESSION_NODES: [&str; 9] = ["e", "f", "g", "h", "i", "j", "p", "t", "u"];
+
+#[test]
+#[ignore = "requires ngspice"]
+fn controlled_sources_with_expressions_over_a_dc_sweep() {
+    // The grid avoids the jump of the table, where rounding selects the side.
+    let points = 9;
+    let probes: [String; 9 * EXPRESSION_NODES.len()] =
+        std::array::from_fn(|i| format!("v({})[{}]", EXPRESSION_NODES[i / points], i % points));
+    let source = "V1 a 0 0\n";
+    let expected = ngspice(
+        &(expression_cards(true) + source),
+        "dc V1 -1.3 2.7 0.5",
+        probes,
+    );
+    let (session, output) = run(&(expression_cards(false) + source), ".dc V1 -1.3 2.7 0.5");
+    let RunOutput::DcSweep { result, .. } = output else {
+        panic!("expected a DC sweep")
+    };
+    for (i, reference) in expected.into_iter().enumerate() {
+        let (node, point) = (EXPRESSION_NODES[i / points], i % points);
+        let row = &result.node_voltages[point];
+        let actual = real_node_value(session.circuit(), row, node).unwrap();
+        let label = format!("expression card V({node})[{point}]");
+        compare(&label, actual, reference, 2e-8, 1e-8);
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn small_signal_gains_of_controlled_sources_with_expressions() {
+    // At 1 V the input of Gu is at a corner. The gain belongs to the right.
+    for bias in ["0.35", "0.6", "1"] {
+        let source = format!("V1 a 0 DC {bias} AC 1\nCt t x 1u\nRx x 0 1k\n");
+        let probes: [String; 2 * EXPRESSION_NODES.len() + 2] = std::array::from_fn(|i| {
+            let node = EXPRESSION_NODES.get(i / 2).unwrap_or(&"x");
+            format!("{}(v({node}))", ["re", "im"][i % 2])
+        });
+        let analysis = "ac lin 1 200 200";
+        let expected = ngspice(
+            &(expression_cards(true) + &source),
+            analysis,
+            probes.clone(),
+        );
+        let (session, output) = run(&(expression_cards(false) + &source), ".ac lin 1 200 200");
+        let RunOutput::Ac { results, .. } = output else {
+            panic!("expected an AC sweep")
+        };
+        for (i, reference) in expected.into_iter().enumerate() {
+            let node = EXPRESSION_NODES.get(i / 2).unwrap_or(&"x");
+            let index = session.circuit().get_node_index(node).unwrap() - 1;
+            let value = results[0].voltages[index];
+            let actual = [value.re, value.im][i % 2];
+            let label = format!("{} at {bias} V", probes[i]);
+            compare(&label, actual, reference, 5e-8, 5e-8);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn transient_voltages_behind_controlled_sources_with_expressions() {
+    let filters: String = ["e", "h", "p", "t", "u"]
+        .map(|node| format!("Rf{node} {node} c{node} 1k\nCf{node} c{node} 0 100n\n"))
+        .concat();
+    let source = format!("V1 a 0 SIN(0.4 1.3 1k)\n{filters}");
+    for stop in ["0.2m", "0.45m", "0.7m"] {
+        let nodes = ["ce", "ch", "cp", "ct", "cu"];
+        let probes = nodes.map(|node| format!("v({node})[length(v({node}))-1]"));
+        let expected = ngspice(
+            &(expression_cards(true) + &source),
+            &format!("tran 0.1u {stop} 0 0.1u"),
+            probes,
+        );
+        let cards = expression_cards(false) + &source;
+        let (session, output) = run(&cards, &format!(".tran 1u {stop}"));
+        let RunOutput::Transient { result, .. } = output else {
+            panic!("expected a transient run")
+        };
+        let last = result.voltages.last().unwrap();
+        for (node, reference) in nodes.into_iter().zip(expected) {
+            let actual = real_node_value(session.circuit(), last, node).unwrap();
+            let label = format!("expression card V({node}) at {stop}s");
+            compare(&label, actual, reference, 5e-6, 0.);
+        }
+    }
+}

@@ -85,7 +85,7 @@ impl<'a> NetlistParser<'a> {
             if parts.is_empty() {
                 continue;
             }
-            if Self::is_polynomial(&parts) {
+            if Self::has_expression(&parts) {
                 behavioral::assemble_behavioral_source(
                     &parts,
                     &params,

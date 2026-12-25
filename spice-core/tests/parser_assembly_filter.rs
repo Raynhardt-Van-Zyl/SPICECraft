@@ -141,6 +141,7 @@ fn a_title_that_starts_with_t_or_o_is_not_a_line() {
 }
 
 /// `table()` used to return its second argument whatever the first one was.
+/// Now it interpolates, but only in behavioral sources.
 #[test]
 fn import_refuses_table_functions_in_both_modes() {
     const LOAD: &str = "R9 a 0 1k\n.op\n.end\n";
@@ -148,8 +149,6 @@ fn import_refuses_table_functions_in_both_modes() {
         (2, ".param k={table(2,0,10)}\nV1 a 0 {k}\n"),
         (2, "V1 a 0 {1+Table (2,0,10)}\n"),
         (3, "V1 a 0\n+ DC 'table(2,0,10)'\n"),
-        (2, "B1 a 0 V=table(time,2,3)\n"),
-        (3, "V1 b 0 1\nB1 a 0 V={table(V(b),0,0,1,1)}\nR1 b 0 1\n"),
         (
             5,
             "V1 a 0 1\nX1 a 0 cell\n.subckt cell p n\nR1 p n {table(1,1,1)}\n.ends\n",
@@ -163,7 +162,8 @@ fn import_refuses_table_functions_in_both_modes() {
             "{error}\n{deck}"
         );
         let error = SimulationSession::from_netlist(&deck).err().expect(&deck);
-        let place = format!(". The function table() is not supported (line {line})");
+        let place =
+            format!(". The function table() is only available in behavioral sources (line {line})");
         assert!(error.to_string().ends_with(&place), "{error}\n{deck}");
     }
     // The older AC card used to read an unknown function as zero.
@@ -213,7 +213,7 @@ fn import_refuses_table_functions_in_both_modes() {
             .err()
             .map(|error| error.to_string())
             .unwrap_or_default();
-        assert!(!error.contains("table() is not"), "{error}");
+        assert!(!error.contains("table() is"), "{error}");
     }
 }
 
@@ -301,13 +301,14 @@ fn a_refusal_in_the_default_mode_lists_the_lines() {
             .position(|line| line.contains("table("))
             .unwrap();
         let error = refusal(card).to_string();
-        let note = format!(". The function table() is not supported (line {line})");
+        let note =
+            format!(". The function table() is only available in behavioral sources (line {line})");
         assert!(error.ends_with(&note), "{error}\n{card}");
     }
     // An error of a deck without such cards stays.
     let bare_model = ".model\nR1 a 0 {table(1,1,1)}";
-    for card in ["R1 a 0 {nosuch}", "E1 b 0 VALUE={V(a)*V(a)}", bare_model] {
+    for card in ["R1 a 0 {nosuch}", "E1 b 0 LAPLACE {V(a)} {5}", bare_model] {
         let error = refusal(card).to_string();
-        assert!(!error.contains("not supported (line"), "{error}");
+        assert!(!error.contains("sources (line"), "{error}");
     }
 }
