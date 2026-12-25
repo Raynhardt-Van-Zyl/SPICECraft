@@ -46,7 +46,7 @@ fn run_to(
         max_step,
         TransientStartup::OperatingPoint,
         20_000,
-        &mut counts,
+        Some(&mut counts),
         |solution, state| {
             times.push(state.time);
             last = solution[out];
@@ -239,7 +239,7 @@ fn a_saturated_transistor_passes_an_edge_with_few_refusals() {
             Some(5e-9),
             TransientStartup::OperatingPoint,
             5_000,
-            &mut counts,
+            Some(&mut counts),
             |_, _| Ok(ControlFlow::Continue(())),
         );
         assert!(flow.unwrap().is_continue());
