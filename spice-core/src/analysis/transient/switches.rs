@@ -174,135 +174,148 @@ fn a_stationary_sample_does_not_silence_voltage_or_charge_history() {
     assert!(!history.passive_storage_unchanged());
 }
 
-/// The times from the first sample on which the switch at 105 ns conducts.
-fn times_after_closing(
+#[test]
+fn explicit_maximum_and_fixed_grid_resume_normally_after_the_short_euler_step() {
+    let circuit = parse_netlist(
+        "Vs vdd 0 1\nVg g 0 PWL(0 0 200n 1)\nS1 vdd out g 0 SW1\n\
+         .model SW1 SW(RON=1 ROFF=1e12 VT=.525)\nR1 out 0 100k\nC1 out 0 1n",
+    )
+    .unwrap();
+    let gate = circuit.get_node_index("g").unwrap() - 1;
+    for maximum in [None, Some(2e-9)] {
+        let mut analysis = TransientAnalysis::new(110e-9, 2e-9);
+        if maximum.is_none() {
+            analysis.timestep_controller.min_timestep = analysis.time_step;
+            analysis.timestep_controller.max_timestep = analysis.time_step;
+        }
+        let trace = analysis
+            .run_window_with_startup(&circuit, 0., maximum, TransientStartup::OperatingPoint)
+            .unwrap();
+        let i = trace.voltages.iter().position(|v| v[gate] > 0.525).unwrap();
+        let times = &trace.time_points[i..];
+        let minimum = analysis.timestep_controller.min_timestep;
+        assert!(times[1] - times[0] < minimum);
+        assert!((times[2] - times[1] - minimum).abs() < times[2] * f64::EPSILON);
+    }
+}
+
+/// A switch disconnects 1 nF and 1 kΩ from 1 V at 1.0526 us.
+const OPENED: &str = "Vs vdd 0 1\nVg g 0 PWL(0 1 2u 0)\nS1 vdd out g 0 SW1\n\
+    .model SW1 SW(RON=1m ROFF=1e12 VT=.4737)\nR1 out 0 1k\nC1 out 0 1n\n";
+
+/// The samples of `out` from the switching instant on, and the counts.
+fn after_opening(
+    deck: &str,
     analysis: &TransientAnalysis,
     maximum: Option<f64>,
-    storage: &str,
-) -> Vec<f64> {
-    let circuit = parse_netlist(&format!(
-        "Vs vdd 0 1\nVg g 0 PWL(0 0 200n 1)\nS1 vdd out g 0 SW1\n\
-         .model SW1 SW(RON=1 ROFF=1e12 VT=.525)\nR1 out 0 100k\n{storage}",
-    ))
-    .unwrap();
-    let gate = circuit.get_node_index("g").unwrap() - 1;
-    let trace = analysis
-        .run_window_with_startup(&circuit, 0., maximum, TransientStartup::OperatingPoint)
+) -> (Vec<(f64, f64)>, TransientStepCounts) {
+    let circuit = parse_netlist(deck).unwrap();
+    let [gate, out] = ["g", "out"].map(|name| circuit.get_node_index(name).unwrap() - 1);
+    let mut counts = TransientStepCounts::default();
+    let mut samples = Vec::new();
+    let bias = TransientStartup::OperatingPoint;
+    let flow = analysis
+        .visit_window_with_counts(&circuit, 0., maximum, bias, &mut counts, |p| {
+            if p.voltages[gate] <= 0.4737 {
+                samples.push((p.time, p.voltages[out]));
+            }
+            Ok(ControlFlow::Continue(()))
+        })
         .unwrap();
-    let i = trace.voltages.iter().position(|v| v[gate] > 0.525).unwrap();
-    trace.time_points[i..].to_vec()
+    assert!(flow.is_continue());
+    (samples, counts)
 }
 
-const LOAD: &str = "C1 out 0 1n";
-
-#[test]
-fn a_fixed_grid_resumes_normally_after_the_short_euler_step() {
-    let mut analysis = TransientAnalysis::new(110e-9, 2e-9);
-    analysis.timestep_controller.min_timestep = analysis.time_step;
-    analysis.timestep_controller.max_timestep = analysis.time_step;
-    let times = times_after_closing(&analysis, None, LOAD);
-    assert!(times[1] - times[0] < 2e-9);
-    assert!((times[2] - times[1] - 2e-9).abs() < times[2] * f64::EPSILON);
+fn fixed(stop: f64, step: f64) -> TransientAnalysis {
+    let mut analysis = TransientAnalysis::new(stop, step);
+    analysis.timestep_controller.min_timestep = step;
+    analysis.timestep_controller.max_timestep = step;
+    analysis
 }
 
 #[test]
-fn steps_after_a_switch_double_up_to_the_minimum_in_a_run_with_a_maximum() {
-    let analysis = TransientAnalysis::new(110e-9, 2e-9);
-    let minimum = analysis.timestep_controller.min_timestep;
-    let times = times_after_closing(&analysis, Some(2e-9), LOAD);
-    let steps: Vec<_> = times.windows(2).map(|w| w[1] - w[0]).collect();
-    let rounding = 2. * times[0] * f64::EPSILON;
-    let ramp = steps
-        .iter()
-        .take_while(|&&h| h < minimum - rounding)
-        .count();
-    assert!((8..=16).contains(&ramp), "{ramp}");
-    for pair in steps[..ramp].windows(2) {
-        assert!((pair[1] - 2. * pair[0]).abs() <= 2. * rounding, "{pair:?}");
-    }
-    assert!((steps[ramp] - minimum).abs() <= rounding);
-}
-
-#[test]
-fn only_a_trapezoidal_run_with_driven_storage_needs_the_growing_steps() {
-    let idle = "Caux aux 0 1n\nRaux aux 0 1k";
-    for (method, storage) in [
-        (IntegrationMethod::Trapezoidal, idle),
-        (IntegrationMethod::BackwardEuler, LOAD),
-        (IntegrationMethod::Gear, LOAD),
-    ] {
-        let analysis = TransientAnalysis::new(110e-9, 2e-9).with_method(method);
-        let minimum = analysis.timestep_controller.min_timestep;
-        let times = times_after_closing(&analysis, Some(2e-9), storage);
-        assert!(times[1] - times[0] < minimum);
-        let next = times[2] - times[1];
-        assert!((next - minimum).abs() < times[2] * f64::EPSILON, "{next}");
-    }
-}
-
-#[test]
-fn the_estimates_follow_the_first_euler_step_of_normal_length() {
-    let circuit = parse_netlist(
-        "Vs vdd 0 1\nVg g 0 PWL(0 0 200n 1)\nS1 vdd out g 0 SW1\n\
-         .model SW1 SW(RON=1 ROFF=1e12 VT=.525)\nR1 out 0 100k\nC1 out 0 1n",
-    )
-    .unwrap();
-    let gate = circuit.get_node_index("g").unwrap() - 1;
-    // The rounding of the time makes some steps a little shorter than the grid.
-    for step in [0.7e-9, 1.1e-9, 1.3e-9, 2e-9, 2.3e-9, 3e-9] {
-        // The switching instant, a short and a normal Euler step, then the rest.
-        for (samples, solves) in [(3, 0), (4, 2), (5, 4), (6, 6), (9, 6)] {
-            let mut analysis = TransientAnalysis::new(200e-9, step);
-            analysis.timestep_controller.min_timestep = step;
-            analysis.timestep_controller.max_timestep = step;
-            let mut counts = TransientStepCounts::default();
-            let mut after = 0;
-            let flow = analysis
-                .visit_window_with_counts(
-                    &circuit,
-                    0.,
-                    None,
-                    TransientStartup::OperatingPoint,
-                    &mut counts,
-                    |sample| {
-                        after += usize::from(sample.voltages[gate] > 0.525);
-                        Ok(if after == samples {
-                            ControlFlow::Break(())
-                        } else {
-                            ControlFlow::Continue(())
-                        })
-                    },
-                )
-                .unwrap();
-            assert!(flow.is_break());
-            assert_eq!(counts.corner_solves, solves, "{step} s, {samples} samples");
+fn three_steps_after_a_switch_damp_a_mode_without_changing_its_sign() {
+    // The time constant is 1 us, and the PWL source has no corner before 2 us.
+    for (step, stop) in [(50e-9, 1.9e-6), (0.2e-6, 1.95e-6)] {
+        let (samples, counts) = after_opening(OPENED, &fixed(stop, step), None);
+        assert_eq!(counts.corner_solves, 9);
+        let ratio = |i: usize| samples[i + 1].1 / samples[i].1;
+        // The first step is a millionth of the others.
+        assert!((ratio(0) - 1.).abs() < 1e-5);
+        let x = 1. / (1. + step / 2e-6);
+        for i in 1..4 {
+            let expected = 2. * x.powi(3) - x.powi(4);
+            assert!(
+                (ratio(i) - expected).abs() < 1e-6,
+                "{} {expected}",
+                ratio(i)
+            );
         }
+        assert!((ratio(4) - (2. * x - 1.)).abs() < 1e-6, "{}", ratio(4));
     }
+    // A mode that is much faster than the step, with 0.1 ns.
+    let fast = OPENED.replace("1k", "100").replace("1n", "1p");
+    let (samples, _) = after_opening(&fast, &fixed(1.5e-6, 10e-9), None);
+    let x = 1. / 51.0_f64;
+    let expected = 2. * x.powi(3) - x.powi(4);
+    let ratio = samples[2].1 / samples[1].1;
+    assert!((ratio / expected - 1.).abs() < 1e-3, "{ratio}");
 }
 
 #[test]
-fn a_run_without_a_maximum_keeps_its_own_short_steps() {
-    let circuit = parse_netlist(
-        "Vs vdd 0 1\nVg g 0 PWL(0 0 200n 1)\nS1 vdd out g 0 SW1\n\
-         .model SW1 SW(RON=1 ROFF=1e12 VT=.525)\nR1 out 0 100k\nC1 out 0 1n",
-    )
-    .unwrap();
-    // The run ends before the source corner at 200 ns.
-    let solves = |maximum: Option<f64>| {
-        let mut counts = TransientStepCounts::default();
-        let flow = TransientAnalysis::new(150e-9, 2e-9)
-            .visit_window_with_counts(
-                &circuit,
-                0.,
-                maximum,
-                TransientStartup::OperatingPoint,
-                &mut counts,
-                |_| Ok(ControlFlow::Continue(())),
-            )
-            .unwrap();
-        assert!(flow.is_continue());
-        counts.corner_solves
+fn only_trapezoidal_runs_with_driven_storage_estimate_rates_after_a_switch() {
+    let solves = |deck: &str, method, maximum| {
+        let analysis = TransientAnalysis::new(1.5e-6, 50e-9).with_method(method);
+        after_opening(deck, &analysis, maximum).1.corner_solves
     };
-    assert_eq!(solves(None), 0);
-    assert_eq!(solves(Some(2e-9)), 6);
+    let maximum = Some(50e-9);
+    assert_eq!(solves(OPENED, IntegrationMethod::Trapezoidal, maximum), 9);
+    assert_eq!(solves(OPENED, IntegrationMethod::Trapezoidal, None), 0);
+    assert_eq!(solves(OPENED, IntegrationMethod::Gear, maximum), 0);
+    assert_eq!(solves(OPENED, IntegrationMethod::BackwardEuler, maximum), 0);
+    let idle = OPENED.replace("C1 out 0", "R2 x 0 1k\nC1 x 0");
+    assert_eq!(solves(&idle, IntegrationMethod::Trapezoidal, maximum), 0);
+}
+
+#[test]
+fn a_second_switch_starts_the_three_steps_again() {
+    // The second one opens 1.5 steps after the first.
+    let deck = format!(
+        "{OPENED}S2 b 0 g 0 SW2\nR2 vdd b 1k\nC2 b 0 1n\n\
+         .model SW2 SW(RON=1 ROFF=1e12 VT=.4684)\n"
+    );
+    let (_, counts) = after_opening(&deck, &fixed(1.5e-6, 7e-9), None);
+    // One step ends before the second instant and one is cut by it. The solver
+    // estimates again for each trial of the search.
+    let trials = counts.rejected();
+    let least = 3 * (1 + 1 + 3);
+    assert!((least..least + 3 * trials).contains(&counts.corner_solves));
+    let single = after_opening(OPENED, &fixed(1.5e-6, 7e-9), None).1;
+    assert_eq!(single.corner_solves, 9);
+}
+
+#[test]
+fn growing_steps_after_a_switch_do_not_count_until_the_usual_length() {
+    // A source corner 1 ns after the instant shortens the next steps.
+    let deck = OPENED.to_string() + "Vx x 0 PWL(0 0 1.0536u 0 2u 1)\nRx x 0 1k\n";
+    let analysis = TransientAnalysis::new(1.5e-6, 5e-6);
+    let (samples, counts) = after_opening(&deck, &analysis, Some(50e-9));
+    let usual = analysis.timestep_controller.min_timestep;
+    let steps: Vec<f64> = samples.windows(2).map(|w| w[1].0 - w[0].0).collect();
+    let first = steps.iter().position(|&h| h > 0.999 * usual).unwrap();
+    assert!(first > 4, "{steps:?}");
+    // The first step after the instant uses no estimate. The one that the corner
+    // shortens counts, and two of the usual length follow.
+    assert_eq!(counts.corner_solves, 3 * (first - 1 + 2), "{steps:?}");
+}
+
+#[test]
+fn dense_source_edges_do_not_prolong_the_estimates() {
+    // Edges every 2 and 3 ns hold the steps below the usual 10 ns.
+    let deck = OPENED.to_string() + "Vx x 0 PULSE(0 1 0 1n 1n 1n 5n)\nRx x 0 1k\n";
+    let analysis = TransientAnalysis::new(1.5e-6, 10e-6);
+    let with = after_opening(&deck, &analysis, Some(50e-9)).1;
+    let without = after_opening(&deck.replace("VT=.4737", "VT=-1"), &analysis, Some(50e-9)).1;
+    let more = with.corner_solves - without.corner_solves;
+    assert!(more <= 60, "{more}");
 }

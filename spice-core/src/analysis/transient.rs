@@ -28,6 +28,10 @@ const MAX_RETRIES: usize = 32;
 // Limit of the longer steps that follow a failed very short one, in seconds.
 // They pass source edges, and a pulse must not disappear in them.
 const LONGEST_DELAY: f64 = 1e-12;
+/// How far the last two trials of a step may differ, in volts.
+const STEP_TOLERANCE: f64 = 1e-9;
+/// The same for a step that fails otherwise, as for an operating point.
+const LAST_TOLERANCE: f64 = 1e-6;
 
 /// The step up to an ideal edge without the sample just before the edge.
 struct WholeStep {
@@ -455,7 +459,8 @@ pub struct TransientStepCounts {
     pub startup_rejections: usize,
     /// Private half-step solves attempted during startup, separate from full intervals.
     pub estimate_solves: usize,
-    /// Private solves that estimate the rates just after a source corner.
+    /// Private solves that estimate the rates just after a source corner or a
+    /// switching instant.
     pub corner_solves: usize,
     /// Optional estimates that could not be evaluated for an otherwise valid step.
     pub unavailable_estimates: usize,
@@ -768,6 +773,12 @@ impl TransientAnalysis {
         // constant between the first step and the usual one, so that no mode is
         // left to alternate.
         const CORNER_GROWTH: f64 = 2.0;
+        // Runs without the short steps of `restart` estimate the rates of this many
+        // steps after a switching instant too.
+        const SETTLING_STEPS: usize = 3;
+        // Steps on the way back to the usual length do not count while each is this
+        // much longer than the last. They can meet a mode that has not decayed yet.
+        const SETTLING_GROWTH: f64 = 1.5;
         // Runs with many corners take only one short step after each, and those
         // with very many none. They could exceed the default step limit
         // otherwise. Another limit must not change the results.
@@ -780,11 +791,10 @@ impl TransientAnalysis {
             (0, f64::INFINITY)
         };
         let mut corner = 0;
-        // Runs without the short steps of `restart` leave a switching instant with
-        // Euler steps that grow by `CORNER_GROWTH`, until one has the usual length.
-        let mut settling = false;
+        // Steps that are left to estimate after a switching instant, and the last.
+        let (mut settling, mut settled_step) = (0, 0.0);
         let usual_step = controller.min_timestep.min(step_ceiling);
-        let is_fixed = controller.grow_factor <= 1.0 || step_ceiling <= controller.min_timestep;
+        let mut newton_tolerance = STEP_TOLERANCE;
         // Length of the segment before a corner that the next step leaves.
         let mut left_segment = None;
         // Length to which the steps after a corner grow back.
@@ -898,26 +908,19 @@ impl TransientAnalysis {
             }
 
             state.integration.damp_initial_discharge(step_dt);
-            if settling {
-                // The accepted rates can belong to a mode that this step does not
-                // resolve. The trapezoidal formula would continue them.
-                state.integration.previous_step = None;
-            }
-            if corner > 0
+            if corner.max(settling) > 0
                 && state.integration.previous_step.is_some()
                 && self.method != IntegrationMethod::BackwardEuler
             {
-                let mut probe = |fraction: f64| {
+                let probe = |start: &ElementState, fraction: f64, rates: Option<&_>| {
                     counts.corner_solves += 1;
                     let step = step_dt * fraction;
-                    Self::rates_after_corner(circuit, step, &state, nonlinear, &mut workspace)
+                    Self::private_step(circuit, step, start, rates, nonlinear, &mut workspace)
                 };
-                // A mode that is fast compared with the next step has to decay
-                // in these steps already, so they must not be much shorter.
-                match probe(0.5).and_then(|near| Ok((near, probe(1.0)?))) {
+                match Self::estimated_rates(&state, settling > 0, probe) {
                     Ok((near, far)) => state.integration.take_rates(&near, &far),
                     Err(error) => {
-                        log::debug!("Leaving a source corner with an Euler step: {error}");
+                        log::debug!("Leaving a corner or a switch with an Euler step: {error}");
                         state.integration.previous_step = None;
                     }
                 }
@@ -933,7 +936,7 @@ impl TransientAnalysis {
             counts.attempted += 1;
             let mut switched = false;
             let trial = if nonlinear {
-                match Self::solve_nonlinear_step(circuit, step_dt, &state) {
+                match Self::solve_nonlinear_step(circuit, step_dt, &state, newton_tolerance) {
                     Ok((solution, bias)) => {
                         let latched = latches.crossed(&bias);
                         switched = latched
@@ -964,7 +967,13 @@ impl TransientAnalysis {
                             continue;
                         }
                         let settled = if latched {
-                            Self::settle_step(circuit, step_dt, &state, (solution, bias))
+                            Self::settle_step(
+                                circuit,
+                                step_dt,
+                                &state,
+                                (solution, bias),
+                                newton_tolerance,
+                            )
                         } else {
                             Ok((solution, bias))
                         };
@@ -1077,14 +1086,16 @@ impl TransientAnalysis {
                         previous_event = t_next;
                         dt = dt.min(clamp_step(self.time_step));
                     }
-                    if settling && state.integration.passive_storage_unchanged() {
-                        settling = false;
-                    } else if settling && step_dt >= usual_step * (1.0 - f64::EPSILON.sqrt()) {
-                        settling = false;
-                        corner = CORNER_STEPS;
-                    } else if settling && !is_fixed {
-                        dt = dt.min(CORNER_GROWTH * step_dt);
+                    if settling > 0 {
+                        let grows = step_dt < usual_step * (1.0 - f64::EPSILON.sqrt())
+                            && step_dt >= SETTLING_GROWTH * settled_step;
+                        settling -= usize::from(!grows);
+                        settled_step = step_dt;
+                        if state.integration.passive_storage_unchanged() {
+                            settling = 0;
+                        }
                     }
+                    newton_tolerance = STEP_TOLERANCE;
                     retries = 0;
                     t = t_next;
                     let edge = events.switch_bracket.take_if(|edge| edge.end == t);
@@ -1105,8 +1116,10 @@ impl TransientAnalysis {
                         // adaptive run may extend this sub-minimum restart.
                         restart = (adaptive_start && dt < controller.min_timestep)
                             .then(|| SwitchRestart::new(t, dt, controller));
-                        // Gear restarts with Euler steps on its own.
-                        settling = !adaptive_start && self.method == IntegrationMethod::Trapezoidal;
+                        // Gear damps the fast modes on its own.
+                        if !adaptive_start && self.method == IntegrationMethod::Trapezoidal {
+                            (settling, settled_step) = (SETTLING_STEPS, 0.0);
+                        }
                     }
                     if jump == Some(t) || switched {
                         // Do not reuse an impulse as a trapezoidal derivative
@@ -1164,7 +1177,15 @@ impl TransientAnalysis {
                         roundoff = 0.0;
                         stuck = false;
                     }
-                    if retries >= MAX_RETRIES || stuck || t + reduced <= t {
+                    let fails = retries >= MAX_RETRIES || stuck || t + reduced <= t;
+                    if fails && newton_tolerance == STEP_TOLERANCE {
+                        // The voltage of a coil is a difference of terms such as
+                        // L*I/h, and their rounding can move it by some nanovolts.
+                        newton_tolerance = LAST_TOLERANCE;
+                        dt = if stuck { step_dt } else { reduced };
+                        continue;
+                    }
+                    if fails {
                         return Err(SpicError::Solver(format!(
                             "transient solve failed at t={t_next:e} s (step {step_dt:e} s, {retries} retries): {e}"
                         )));
@@ -1209,12 +1230,14 @@ impl TransientAnalysis {
         circuit: &Circuit,
         step: f64,
         state: &ElementState,
+        tolerance: f64,
     ) -> Result<(DVector<f64>, ElementState)> {
         // Keep the candidate junction voltages and switch controls separate
         // from the accepted capacitor voltages and inductor currents.
         // Hysteretic switches hold their accepted state so that a crossing
         // can be located even if its far side has no consistent state.
-        Self::step_solver().solve_held(Accept::Solved, circuit, state.clone(), |bias, _| {
+        let solver = Self::step_solver(tolerance);
+        solver.solve_held(Accept::Solved, circuit, state.clone(), |bias, _| {
             MNAMatrix::stamp_transient(circuit, step, state, bias)
         })
     }
@@ -1224,41 +1247,71 @@ impl TransientAnalysis {
         step: f64,
         state: &ElementState,
         held: (DVector<f64>, ElementState),
+        tolerance: f64,
     ) -> Result<(DVector<f64>, ElementState)> {
-        Self::step_solver().settle_latches(circuit, held, |bias, _| {
+        Self::step_solver(tolerance).settle_latches(circuit, held, |bias, _| {
             MNAMatrix::stamp_transient(circuit, step, state, bias)
         })
     }
 
-    fn step_solver() -> DCAnalysis {
+    fn step_solver(tolerance: f64) -> DCAnalysis {
         let mut dc = DCAnalysis::new();
-        dc.newton.vntol = 1e-9;
+        dc.newton.vntol = tolerance;
         dc
     }
 
     /// Capacitor currents and inductor voltages jump where a source changes
-    /// its slope, and the accepted sample holds those of the left side. Take
-    /// a private Euler step to find them on the right side.
-    fn rates_after_corner(
+    /// its slope, and the accepted sample holds those of the left side. Find
+    /// them on the right side with private steps, in the middle and at the end
+    /// of the next step. A mode that is fast compared with it has to decay in
+    /// them already, so they must not be much shorter.
+    ///
+    /// `settle` is for a switch that opened a coil or closed on a capacitor. All
+    /// the energy can be in a fast mode there, and a voltage of the wrong sign
+    /// can turn on a diode. With x = 1 / (1 + h / 2T), the next step h multiplies
+    /// a mode of time constant T by 2x^3 - x^4. This is never negative and falls
+    /// with the third power of h. Without `settle`, the factor goes down to -0.036.
+    fn estimated_rates(
+        accepted: &ElementState,
+        settle: bool,
+        mut step: impl FnMut(&ElementState, f64, Option<&IntegrationHistory>) -> Result<ElementState>,
+    ) -> Result<(IntegrationHistory, IntegrationHistory)> {
+        let near = step(accepted, 0.5, None)?;
+        let far = if settle {
+            let second = step(&near, 0.5, None)?;
+            step(accepted, 1.0, Some(&second.integration))?
+        } else {
+            step(accepted, 1.0, None)?
+        };
+        Ok((near.integration, far.integration))
+    }
+
+    /// An Euler step, or a trapezoidal step with the given rates at its start.
+    fn private_step(
         circuit: &Circuit,
         step: f64,
-        accepted: &ElementState,
+        start: &ElementState,
+        rates: Option<&IntegrationHistory>,
         nonlinear: bool,
         workspace: &mut TransientWorkspace,
-    ) -> Result<IntegrationHistory> {
-        let mut probe = accepted.clone();
-        probe.time = accepted.time + step;
-        let step = probe.time - accepted.time;
-        probe.integration.previous_step = None;
+    ) -> Result<ElementState> {
+        let mut probe = start.clone();
+        probe.time = start.time + step;
+        let step = probe.time - start.time;
+        match rates {
+            Some(rates) => probe.integration.take_rates(rates, rates),
+            None => probe.integration.previous_step = None,
+        }
         let solution = if nonlinear {
-            let (solution, bias) = Self::solve_nonlinear_step(circuit, step, &probe)?;
+            let (solution, bias) =
+                Self::solve_nonlinear_step(circuit, step, &probe, STEP_TOLERANCE)?;
             probe = bias;
             solution
         } else {
             Self::solve_linear_step(circuit, step, &mut probe, workspace)?
         };
         Self::update_device_state(circuit, &solution, step, &mut probe, false)?;
-        Ok(probe.integration)
+        Ok(probe)
     }
 
     fn solve_linear_step(

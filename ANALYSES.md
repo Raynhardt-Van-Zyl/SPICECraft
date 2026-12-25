@@ -1906,7 +1906,7 @@ status. A request that fails validation before integration has no counts.
 | `estimate_solves` | Additional private half steps attempted during startup |
 | `unavailable_estimates` | Optional estimates that could not be evaluated |
 | `startup_at_minimum` | The adaptive startup check accepted its first interval at or below the minimum step without a half-step check on that interval |
-| `corner_solves` | Private solves for the rates just after a [source corner](#source-corners) |
+| `corner_solves` | Private solves for the rates just after a [source corner](#source-corners) or a [switching instant](#switching-instants) |
 
 The time-zero point adds no steps. Private estimates produce no rows and
 do not advance the accepted clock. A minimum-step flag indicates that
@@ -1971,9 +1971,9 @@ Without the part that rounding explains, the next Newton step from there must be
 be larger than a small signal there.
 
 The voltage of a coil is a difference of terms such as `L × I / h`. In a step `h` of 1 ps
-they reach 1e8 V for 1 A in 100 µH, and rounding moves the voltage by some 10 nV. From the
-101st iteration on, a step can therefore also settle to four roundings of the largest such
-term, but never to more than the 1 µV of an operating point.
+they reach 1e8 V for 1 A in 100 µH, and rounding moves the voltage by some 10 nV. If a step
+fails and the run would stop, the solver therefore tries it [once
+more](spice-core/tests/switched_coil.rs) with the 1 µV of an operating point.
 
 The [diode](spice-core/tests/diode_forward_bias.rs),
 [BJT](spice-core/tests/bjt_forward_bias.rs), MOSFET body and JFET gate
@@ -2430,16 +2430,22 @@ intervals. This avoids a large step while a [fast RC load](benchmarks/switch_pol
 is still settling. Unchanged passive storage with exactly zero derivatives
 can end the recovery immediately.
 
-A trapezoidal run with an explicit maximum takes fewer steps there. After the short Euler
-step, [each step](spice-core/tests/switched_coil.rs) is twice as long as the last, up to the
-normal minimum. This adds about 10 to 20 steps per switching instant. All of them use
-backward Euler, including the first of normal length, and the next three estimate their
-rates as after a [source corner](#source-corners). An opened coil of 100 µH meets an `ROFF`
-of 1 MΩ with a time constant of 0.1 ns. The trapezoidal formula would continue the voltage
-of megavolts from the first step with the opposite sign, and a diode there could then
-conduct for the rest of the run. The course of such a fast mode itself is only approximate.
-Leave out the maximum step to resolve it. A fixed grid keeps its steps and uses the same
-formulas. Gear and backward Euler runs return to the normal minimum at once.
+A run with an explicit maximum or on a fixed grid adds no steps there. The short Euler step
+can leave a mode that is much faster than the next step. For example, an opened coil of
+100 µH meets an `ROFF` of 1 MΩ with a time constant of 0.1 ns. The trapezoidal formula would
+continue its voltage of megavolts with the opposite sign, and a diode there could then
+conduct for the rest of the run. A trapezoidal run therefore [estimates the
+rates](spice-core/tests/switched_coil.rs) for three more steps, as after a [source
+corner](#source-corners), but with three private solves instead of two. These find the rates
+in the middle and at the end of the next step. A step `h` then multiplies a mode of time
+constant T by `2x³ − x⁴` with `x = 1 / (1 + h / 2T)`, which is never negative. Steps below
+the normal minimum do not count among the three while each is at least 1.5 times as long as
+the last. `corner_solves` counts the private solves: 9 for an instant, or more
+if a source corner shortens the steps after it. Gear and backward Euler runs need none.
+
+The course of such a fast mode is only approximate. Leave out the maximum step to resolve it.
+On a fixed grid, each of the three steps also takes a small part of the amplitude of an
+oscillation in the circuit: 0.002% with 62 steps per period, 0.03% with 31 and 0.4% with 16.
 
 Only switches have a located instant. If a transistor turns off a coil, the voltage of a node
 that nothing else holds can still alternate around the correct value.
@@ -2568,7 +2574,8 @@ sees a committed sample. A failed solve before commitment counts as rejected.
 `startup_rejections` identifies the subset caused by the passive error check.
 `estimate_solves` counts every private half-step solve attempted separately.
 An unavailable estimate increments `unavailable_estimates`. `corner_solves`
-counts the private solves after [source corners](#source-corners). The counts
+counts the private solves after [source corners](#source-corners) and
+[switching instants](#switching-instants). The counts
 remain readable after cancellation and errors.
 
 ### Parser and Rust API notes
