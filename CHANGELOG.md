@@ -6,7 +6,7 @@ These changes come after those of the [next section](#v003-not-released).
 
 ### New features
 
-- `--tran-stats` prints a second line with the largest estimated errors of a time step and the numbers of steps above the limit and of checked steps. The estimate is for single steps, not for the whole run, and it changes no result. A program that reads standard error must accept the new line. In Rust, `TransientStepCounts` has the same values. ([#155](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/155), [#233](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/233))
+- `--tran-stats` prints a second line with the largest estimated errors of a time step and the numbers of steps above the limit and of checked steps. The estimate is for single steps, not for the whole run, and it changes no result. A program that reads standard error must accept the new line. In Rust, `TransientStepCounts` has the same values. ([#155](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/155), [#235](https://github.com/Raynhardt-Van-Zyl/SPICECraft/pull/235))
 
 ## v0.0.3, not released
 
