@@ -59,7 +59,8 @@ pub(super) fn can_recover(error: &SpicError, circuit: &Circuit, advanced: bool) 
 /// `stamp` linearizes the circuit with its independent sources scaled by
 /// the last argument. Hysteretic switches keep their states in `initial`
 /// during a search. They settle before a bias is returned. If the circuit
-/// has no ordinary solution in the states they move to, search once more there.
+/// has no ordinary solution in the states they move to, search once more there,
+/// and again if only the last search of all shows these states.
 pub(super) fn recover(
     analysis: &DCAnalysis,
     circuit: &Circuit,
@@ -81,16 +82,20 @@ pub(super) fn recover(
         unsettled: None,
         stamp,
     };
-    search.run().or_else(|| {
-        let mut switched = initial.clone();
-        switched.switch_latches = search.unsettled.take()?;
-        *search.progress = Progress {
-            switched: true,
-            refused: search.progress.refused,
-            ..Progress::default()
-        };
-        search.initial = switched;
+    let found = search.run().or_else(|| {
+        search.follow_switches()?;
         search.run()
+    });
+    // The weakest evidence comes last, so it never replaces another bias.
+    let found = found.or_else(|| {
+        search.unsettled = None;
+        search.solve_despite_rounding(Accept::Near)
+    });
+    // Only this bias may show where the switches go. Search there as well.
+    found.or_else(|| {
+        search.follow_switches()?;
+        let found = search.run();
+        found.or_else(|| search.solve_despite_rounding(Accept::Near))
     })
 }
 
@@ -117,26 +122,37 @@ where
                 let bias = self.raise_sources(self.initial.clone())?;
                 self.accept(bias)
             })
-            .or_else(|| {
-                let bias = self.solve_despite_rounding()?;
-                self.accept(bias)
-            })
+            .or_else(|| self.solve_despite_rounding(Accept::Exact))
             .or_else(|| {
                 let bias = self.raise_sources(self.at_rest())?;
                 self.accept(bias)
             })
     }
 
+    /// Search from now on in the states that the switches took after a solved
+    /// bias, if there are any.
+    fn follow_switches(&mut self) -> Option<()> {
+        self.initial.switch_latches = self.unsettled.take()?;
+        *self.progress = Progress {
+            switched: true,
+            refused: self.progress.refused,
+            ..Progress::default()
+        };
+        Some(())
+    }
+
     /// Rounding can move a node that only leakage holds in every trial, so
     /// that no stage settles. Repeat the ordinary solve and take a trial close
     /// to the solution.
-    fn solve_despite_rounding(&mut self) -> Option<Bias> {
+    fn solve_despite_rounding(&mut self, accept: Accept) -> Option<Bias> {
         let (initial, stamp) = (self.initial.clone(), &mut self.stamp);
-        self.analysis
-            .solve_held(Accept::Exact, self.circuit, initial, |bias, previous| {
+        let bias = self
+            .analysis
+            .solve_held(accept, self.circuit, initial, |bias, previous| {
                 stamp(bias, previous, 1.0)
             })
-            .ok()
+            .ok()?;
+        self.accept(bias)
     }
 
     fn solve(&mut self, seed: &ElementState, stage: Stage) -> Option<Bias> {
