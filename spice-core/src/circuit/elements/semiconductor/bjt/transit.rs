@@ -108,6 +108,28 @@ mod tests {
     }
 
     #[test]
+    fn the_exponential_ends_at_an_exponent_of_eighty() {
+        // One volt is one unit of the exponent.
+        let bias = TransitBias {
+            xtf: 1.0,
+            vtf: 1.0 / 1.44,
+            itf: 0.0,
+        };
+        let limit = 80f64.exp();
+        for (v, growth, slope) in [
+            (60.0, 60f64.exp(), 60f64.exp()),
+            (79.0, 79f64.exp(), 79f64.exp()),
+            (81.0, 2.0 * limit, limit),
+            (100.0, 21.0 * limit, limit),
+        ] {
+            let stored = bias.stored((1.0, 1.0), v);
+            for (actual, expected) in [(stored.value, growth), (stored.bc, slope)] {
+                assert!((actual / expected - 1.0).abs() < 1e-12, "{v}: {actual:e}");
+            }
+        }
+    }
+
+    #[test]
     fn extreme_values_stay_finite() {
         let bias = TransitBias {
             xtf: 1e3,

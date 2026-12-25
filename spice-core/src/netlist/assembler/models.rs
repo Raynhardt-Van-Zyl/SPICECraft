@@ -350,9 +350,11 @@ impl<'a> ModelRegistry<'a> {
                 )));
             }
         }
-        if transit.vtf > 0.0 && !transit.vtf.recip().is_finite() {
+        // The slope in the collector voltage is proportional to 1/VTF. Leave
+        // room for the exponential and for the other factors.
+        if transit.vtf > 0.0 && transit.vtf < 1e-100 {
             return Err(SpicError::Circuit(format!(
-                "BJT VTF must be zero or have a finite reciprocal in model '{model_name}'"
+                "BJT VTF must be zero or at least 1e-100 V in model '{model_name}'"
             )));
         }
         // Without a forward charge or without XTF the others have no effect.

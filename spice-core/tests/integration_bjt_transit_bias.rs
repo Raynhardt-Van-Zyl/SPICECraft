@@ -186,6 +186,24 @@ fn both_charge_slopes_match_differences_of_the_charge() {
 }
 
 #[test]
+fn the_reverse_charge_keeps_a_constant_transit_time() {
+    let (params, law) = cases()[0];
+    let params = params.to_owned() + " TR=5n";
+    for (kind, sign) in POLARITIES {
+        for [u, v] in [[0.78, 0.72], [0.8, 0.75], [-0.3, 0.7]] {
+            let deck = clamped((kind, sign), &params, [u, v], [0., 1.], "");
+            let circuit = parse_netlist(&deck).unwrap();
+            let point = &ACAnalysis::new(1e8, 1e8, 1).run(&circuit).unwrap()[0];
+            let [c, e] = ["vc", "ve"].map(|name| -point.branch_currents[name].im / point.omega);
+            let label = format!("{kind} [{u}, {v}]");
+            let reverse = 5e-9 * law.is * (v / VT).exp() / VT;
+            close(&label, c, reverse, 0., 1e-9);
+            close(&label, e, law.slopes(u, v)[1], 1e-23, 1e-7);
+        }
+    }
+}
+
+#[test]
 fn only_the_saturation_current_carries_the_temperature() {
     let (params, law) = cases()[0];
     for (celsius, u) in [(-40., 0.9), (125., 0.6)] {
@@ -394,7 +412,8 @@ fn negative_and_unusable_values_are_refused_with_the_field_name() {
         ("TF=1n XTF=-1", "BJT XTF must be finite and nonnegative"),
         ("TF=1n ITF=-1m", "BJT ITF must be finite and nonnegative"),
         ("VTF=-2", "BJT VTF must be finite and nonnegative"),
-        ("XTF=1 VTF=1e-310", "BJT VTF must be zero or have a finite"),
+        ("XTF=1 VTF=1e-310", "BJT VTF must be zero or at least"),
+        ("TF=1n XTF=1 VTF=1e-307", "BJT VTF must be zero or at least"),
     ] {
         for error in refusals(params, ".OP") {
             let error = error.unwrap_or_default();
@@ -461,7 +480,6 @@ fn fingerprint(circuit: &Circuit) -> Vec<f64> {
 
 #[test]
 fn the_last_of_two_names_wins_in_both_import_modes() {
-    // C2 is relative to IS and works only at zero, as C4.
     for (first, second) in [
         ("VAF=20", "VA=60"),
         ("VAR=5", "VB=20"),
@@ -471,7 +489,9 @@ fn the_last_of_two_names_wins_in_both_import_modes() {
         ("MJE=.2", "ME=.5"),
         ("MJC=.2", "MC=.5"),
         ("ISE=1e-13", "C2=0"),
+        ("ISE=0", "C2=500"),
         ("ISC=1e-13", "C4=0"),
+        ("ISC=0", "C4=500"),
     ] {
         let run = |params: &str| {
             let deck = format!(
