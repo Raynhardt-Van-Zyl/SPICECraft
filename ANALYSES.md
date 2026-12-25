@@ -2108,7 +2108,7 @@ return a voltage near I / 1 pS for a current source without a path, for example
 
 [Recovery tests](spice-core/tests/integration_dc_recovery.rs) bias a
 CMOS follower with eight transistors over its input range and an operational
-amplifier macromodel with a loop gain above 100,000. ngspice
+amplifier macromodel with a loop gain of 250,000. ngspice
 [gives the same voltages](NGSPICE.md#dc-recovery).
 
 If all searches fail, the original error remains. For
@@ -2153,7 +2153,7 @@ The solver repeats the same checks on all original equations before
 accepting a corrected solution.
 
 A diode in deep reverse bias, as in
-[amplifier macromodels](spice-core/tests/integration_ac_refinement.rs), can leave a node with a current near 1e−200 A. No
+[amplifier macromodels](spice-core/tests/integration_ac_refinement.rs), can leave a node with a current below 1e−190 A. No
 relative check of that equation alone can pass, because the solution carries rounding
 noise of other equations. The solver therefore makes one last check of the
 equations that still fail. Such a residual may not exceed `n ε Σ |a| m`, where n is the
