@@ -1,0 +1,65 @@
+* Operational amplifier with JFET inputs, connected as a follower
+* SPICECraft's own macromodel, MIT license. It describes no real product.
+*
+* Method: the equations of Boyle et al. (see bipolar_input_amplifier.cir). The input
+* pair follows from the square law ID = BETA (VGS - VTO)^2.
+*
+* Chosen data
+*   supplies +-14 V, supply current 1.8 mA     slew rate SR = 8 V/us
+*   gain bandwidth F = 4 MHz                   compensation CC = 18 pF
+*   DC gain A = 250,000                        common-mode rejection 86 dB
+*   phase of the second pole 25 degrees        gate current 80 pA, no offset, VTO = -1.5 V
+*   output resistance 35 + 75 ohm              current limit 30 mA, swing +-12.5 V
+*   gain node 250 kOhm                         thermal voltage VT = 25.865 mV
+*
+* Calculation
+*   tail current       IT = SR CC = 144 uA               RTAIL = 200 V / 144 uA = 1.39 MOhm
+*   drain load         RD = 1 / (2 pi F CC) = 2.21 kOhm
+*   transconductance   sqrt(2 BETA IT) = 1/RD, so BETA = 1 / (2 IT RD^2) = 711 uA/V^2
+*   gate junctions     IS = 80 pA / 2 = 40 pA, since each gate has two
+*   second pole        CP = CC/2 tan 25 deg = 4.2 pF
+*   input stage        GD = 1/RD = 452 uS                GCOM = GD / 10^(86/20) = 22.7 nS
+*   output stage       FO = A RD / RDRIVE = 250000 x 2210 / 75 = 7.37E6
+*   current limit      IX = IT FO - 30 mA = 1061 A
+*                      IS = IX exp(-35 ohm x 30 mA / VT) = 2.48 fA
+*   voltage limit      VK = 14 - 12.5 + VT ln(IT / 20 / IS) = 2.064 V
+*   supply resistance  28 V / (1.8 mA - IT) = 16.9 kOhm = 2 x 8.45 kOhm
+*
+* The output stage, its reference and the voltage limit are arranged as in
+* bipolar_input_amplifier.cir. A clamp diode acts with 20 times its current.
+.subckt jfet_opamp inp inn vcc vee out
+JA da inn tail PIN
+JB db inp tail PIN
+RDA da vee 2.21k
+RDB db vee 2.21k
+CP da db 4.2p
+ITAIL vcc tail 144u
+RTAIL tail 0 1.39meg
+GD 0 gain db da 452u
+GCOM 0 gain tail 0 22.7n
+RG gain sense 250k
+VSENSE sense 0 0
+CC gain drive 18p
+FO drive half VSENSE 7.37e6
+RDRIVE drive half 75
+ROUT drive out 35
+ECOPY copy 0 out 0 1
+DSOURCE drive copy CLAMP
+DSINK copy drive CLAMP
+VKP vcc kp 2.064
+VKN kn vee 2.064
+DKP out kp CLAMP
+DKN kn out CLAMP
+FKP gain half VKP 20
+FKN half gain VKN 20
+RPA vcc split 8.45k
+RPB split vee 8.45k
+EHALF half 0 split 0 1
+.model CLAMP D(IS=2.48f)
+.model PIN PJF(IS=40p BETA=711u VTO=-1.5)
+.ends
+VP p 0 14
+VN n 0 -14
+VI in 0 1
+X1 in out p n out jfet_opamp
+RL out 0 10k

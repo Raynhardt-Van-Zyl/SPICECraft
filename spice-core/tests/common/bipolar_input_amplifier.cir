@@ -1,0 +1,70 @@
+* Operational amplifier with bipolar inputs, connected as a follower
+* SPICECraft's own macromodel, MIT license. It describes no real product.
+*
+* Method: G. R. Boyle, B. M. Cohn, D. O. Pederson and J. E. Solomon, "Macromodeling of
+* integrated circuit operational amplifiers", IEEE J. Solid-State Circuits, SC-9, 1974.
+*
+* Chosen data
+*   supplies +-12 V, supply current 1.4 mA     slew rate SR = 1.2 V/us
+*   gain bandwidth F = 3 MHz                   compensation CC = 20 pF
+*   DC gain A = 200,000                        common-mode rejection 90 dB
+*   phase of the second pole 20 degrees        input bias current 80 nA, offset 1 mV
+*   output resistance 40 + 60 ohm              current limit 25 mA, swing +-10.5 V
+*   gain node 200 kOhm                         thermal voltage VT = 25.865 mV
+*
+* Calculation
+*   collector current  IC = SR CC / 2 = 12 uA            BF = 12 uA / 80 nA = 150
+*   collector load     RC = 1 / (2 pi F CC) = 2.653 kOhm
+*   emitter resistors  RE = BF/(BF+1) (RC - VT/IC) = 494 ohm
+*   tail current       2 IC (BF+1)/BF = 24.16 uA         RTAIL = 200 V / 24.16 uA = 8.28 MOhm
+*   offset             IS ratio = exp(1 mV / VT) = 1.0394
+*   second pole        CP = CC/2 tan 20 deg = 3.64 pF
+*   input stage        GD = 1/RC = 377 uS                GCOM = GD / 10^(90/20) = 11.9 nS
+*   output stage       FO = A RC / RDRIVE = 200000 x 2653 / 60 = 8.84E6
+*   current limit      IX = 2 IC FO - 25 mA = 212 A
+*                      IS = IX exp(-40 ohm x 25 mA / VT) = 3.43 fA
+*   voltage limit      VK = 12 - 10.5 + VT ln(2 IC / 10 / IS) = 2.027 V
+*   supply resistance  24 V / (1.4 mA - 2 IC) = 17.44 kOhm = 2 x 8.72 kOhm
+*
+* Three parts are not in the paper. The output stage senses the current of the
+* gain node. Its reference is half the supply. A clamp diode that conducts also
+* reduces the drive of the gain node by 10 times its current.
+.subckt bipolar_opamp inp inn vcc vee out
+QA c1 inn e1 QINA
+QB c2 inp e2 QINB
+RCA vcc c1 2.653k
+RCB vcc c2 2.653k
+CP c1 c2 3.64p
+REA e1 tail 494
+REB e2 tail 494
+ITAIL tail vee 24.16u
+RTAIL tail 0 8.28meg
+GD 0 gain c2 c1 377u
+GCOM 0 gain tail 0 11.9n
+RG gain sense 200k
+VSENSE sense 0 0
+CC gain drive 20p
+FO drive half VSENSE 8.84e6
+RDRIVE drive half 60
+ROUT drive out 40
+ECOPY copy 0 out 0 1
+DSOURCE drive copy CLAMP
+DSINK copy drive CLAMP
+VKP vcc kp 2.027
+VKN kn vee 2.027
+DKP out kp CLAMP
+DKN kn out CLAMP
+FKP gain half VKP 10
+FKN half gain VKN 10
+RPA vcc split 8.72k
+RPB split vee 8.72k
+EHALF half 0 split 0 1
+.model CLAMP D(IS=3.43f)
+.model QINA NPN(IS=2f BF=150)
+.model QINB NPN(IS=2.0788f BF=150)
+.ends
+VP p 0 12
+VN n 0 -12
+VI in 0 1
+X1 in out p n out bipolar_opamp
+RL out 0 10k

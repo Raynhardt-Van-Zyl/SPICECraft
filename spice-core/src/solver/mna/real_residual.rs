@@ -938,16 +938,18 @@ mod tests {
 
     #[test]
     fn a_starved_clamp_does_not_block_an_accurate_amplifier_solution() {
-        // One frequency of an operational amplifier macromodel with a 1 V
-        // input. Two clamp diodes carry less than 1e-211 A. The solution in
-        // the file comes from rational elimination of the same matrix.
-        const NODES: usize = 17;
-        const INPUT: usize = 19;
-        let mut equations = ComplexEquationSystem::new(28);
+        // The follower of tests/common/jfet_input_amplifier.cir at 1 MHz with
+        // a 1 V input. Two clamp diodes carry less than 1e-196 A. The solution
+        // in the file comes from rational elimination of the same matrix.
+        const SIZE: usize = 23;
+        const NODES: usize = 15;
+        const INPUT: usize = 17;
+        const OUTPUT: usize = 4;
+        let mut equations = ComplexEquationSystem::new(SIZE);
         equations.node_unknowns = NODES;
         equations.rhs[INPUT] = Complex64::ONE;
-        let mut expected = DVector::zeros(28);
-        for line in include_str!("real_residual/clamped_amplifier.txt").lines() {
+        let mut expected = DVector::zeros(SIZE);
+        for line in include_str!("real_residual/follower_at_1_mhz.txt").lines() {
             let fields: Vec<_> = line.split_whitespace().collect();
             let index = |i: usize| fields[i].parse::<usize>().unwrap();
             let part = |i: usize| fields[i].parse::<f64>().unwrap();
@@ -962,9 +964,9 @@ mod tests {
         let dense = equations.dense_matrix().lu();
         let dense = |rhs: &DVector<Complex64>| dense.solve(rhs).ok_or(SpicError::SingularMatrix);
         assert!(solve_ac_shortcut(&equations, dense).is_err());
-        let mut workspace = SparseSolver::new(28);
+        let mut workspace = SparseSolver::new(SIZE);
         let sparse = workspace
-            .factor_complex_entries(28, equations.sparse_entries())
+            .factor_complex_entries(SIZE, equations.sparse_entries())
             .unwrap();
         for solution in [
             solve_ac_verified(&equations, dense).unwrap(),
@@ -977,11 +979,11 @@ mod tests {
             // The same test still sees a small error of the output voltage.
             for scale in [1. + 1e-6, 1. - 1e-6] {
                 let mut wrong = solution.clone();
-                wrong[7] *= scale;
+                wrong[OUTPUT] *= scale;
                 assert!(!ac_residual_is_rounding(
                     &equations,
                     &wrong,
-                    &DVector::zeros(28)
+                    &DVector::zeros(SIZE)
                 ));
             }
         }
