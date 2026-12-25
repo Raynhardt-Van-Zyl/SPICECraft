@@ -1,5 +1,5 @@
 use super::*;
-use crate::expression::parse_behavioral_expr;
+use crate::expression::{parse_behavioral_checked, parse_behavioral_expr};
 
 fn table(name: &str, values: &[f64]) -> Table {
     Table::new(name, values).unwrap_or_else(|(index, reason)| panic!("{index}: {reason}"))
@@ -115,6 +115,8 @@ fn calls_take_any_number_of_values() {
         let expected = f64::min(61.5, 3.0 * (count - 1) as f64);
         assert_eq!(call.evaluate(&context), Some(expected), "{count}");
     }
+    let long = format!("table(1{})", ",1".repeat(2100));
+    assert!(parse_behavioral_checked(&long).is_err());
     for text in [
         "table()",
         "table(,0)",

@@ -3,7 +3,7 @@
 use spice_core::{
     analysis::{SensitivityAnalysis, TransferFunctionAnalysis, TransientResult},
     engine::{real_node_value, AnalysisRequest, RunOutput, SimulationSession},
-    parser::parse_netlist,
+    parser::{netlist_warnings, parse_netlist},
     SpicError,
 };
 
@@ -749,7 +749,14 @@ fn a_fault_in_a_definition_is_found_at_the_call() {
             "{strict}"
         );
         assert!(default.contains(reason), "{default}");
+        assert!(default.ends_with("(line 6)"), "{default}");
     }
+    // The defaults of the definition hide a global parameter.
+    sessions(&deck("X1 a o cell\n.param x=0.5", table));
+    // Another table with another fault is not the reason.
+    let faults = "E1 o 0 TABLE {V(a)} = 0 0 1\nE2 o 0 TABLE {V(a)} = (1,0) (0,1)";
+    let [_, default] = refusals(&deck(faults, table));
+    assert!(default.ends_with("write pairs (line 4)"), "{default}");
     // Only the number of values is known without the parameter.
     let odd = "E1 out 0 TABLE {V(in)} = 0 0 1 1 {x}";
     let [strict, _] = refusals(&deck("X1 a o cell", odd));
@@ -767,14 +774,53 @@ fn nodes_and_gains_with_these_names_keep_their_meaning() {
         "E1 o 0 table 0 5",
         "E1 o 0 vol 0 {5}",
         "E1 o 0 table cur 5",
+        "E1 o 0 table vin 5",
     ] {
         let v = operating_point(&format!(
-            "V1 a 0 1\nR1 value a 1\nR2 table a 1\nR3 vol a 1\nR4 cur 0 1\nR5 o 0 1k\n{card}"
+            "V1 a 0 1\nR1 value a 1\nR2 table a 1\nR3 vol a 1\nR4 cur 0 1\nR6 vin 0 1\nR5 o 0 1k\n{card}"
         ));
         close(v("o"), 5.0, 1e-7);
     }
     let v = operating_point("V1 table 0 2\nB1 o 0 V=V(table)*V(table,0)\nR1 o 0 1k");
     close(v("o"), 4.0, 1e-7);
+    // The name of a probe is no call.
+    for error in refusals("* t\nV1 a 0 1\nB1 o 0 V=V(table(1))\nR1 o 0 1k\n.op\n.end\n") {
+        assert!(!error.contains("the table"), "{error}");
+    }
+}
+
+#[test]
+fn unclear_powers_in_these_cards_are_refused_or_reported() {
+    for (card, power) in [
+        ("E1 o 0 VALUE={V(a)^2^3}", "V(a)^2^3"),
+        ("E1 o 0 TABLE {V(a)^2^3} = (0,0) (1,1)", "V(a)^2^3"),
+        ("E1 o 0 TABLE {V(a)} = (0,0) (1,{2^1^2})", "2^1^2"),
+    ] {
+        let deck = format!("* t\nV1 a 0 1\n{card}\nR1 o 0 1k\n.op\n.end\n");
+        let message = format!("{FILE}:3: unclear power '{power}'");
+        let [strict, default] = import(&deck);
+        let strict = strict.err().expect(card).to_string();
+        assert!(strict.contains(&message), "{strict}");
+        assert!(default.is_ok());
+        let warnings = netlist_warnings(&deck, FILE);
+        assert!(
+            warnings.iter().any(|text| text.contains(&message)),
+            "{warnings:?}"
+        );
+    }
+}
+
+#[test]
+fn a_deep_nest_of_tables_is_refused_without_a_long_search() {
+    let depth = 50_000;
+    let deck = format!(
+        "* t\nV1 a 0 1\nB1 o 0 V={}1{}\nR1 o 0 1k\n",
+        "table(".repeat(depth),
+        ",0,0,1,1)".repeat(depth)
+    );
+    let start = std::time::Instant::now();
+    refusals(&deck);
+    assert!(start.elapsed().as_secs() < 10);
 }
 
 #[test]

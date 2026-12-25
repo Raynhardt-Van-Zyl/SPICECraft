@@ -60,7 +60,6 @@ pub(crate) fn is_value_or_table(fields: &[&str]) -> bool {
             && (word.eq_ignore_ascii_case("VALUE") || word.eq_ignore_ascii_case("TABLE"))
         || word.eq_ignore_ascii_case("TABLE")
             && next.starts_with(['V', 'v', 'I', 'i'])
-            && next.contains('(')
             && (next.contains('=') || fields[5..].iter().any(is_equals))
 }
 
