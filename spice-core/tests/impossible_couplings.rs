@@ -159,6 +159,20 @@ fn only_the_cards_of_the_set_are_named() {
     );
 }
 
+/// Its coils have the same names, but no call uses them.
+#[test]
+fn a_definition_with_the_same_names_is_not_blamed() {
+    let cards = ".subckt spare a\nL1 a 0 1m\nL3 b 0 1m\nK3 L1 L3 .5\n.ends\n\
+                 K1 L1 L2 .9\nK2 L2 L3 .9\nK3 L1 L3 -.9";
+    check(
+        &deck(3, cards),
+        &[
+            "t.cir:16: the couplings 'K1', 'K2' and 'K3' of the coils 'L1', 'L2' and 'L3' are \
+           impossible together",
+        ],
+    );
+}
+
 #[test]
 fn a_large_set_is_listed_in_part() {
     let message = refusal(&deck(12, &all_pairs(12, |_, _| "-.1001".into()))).unwrap();
