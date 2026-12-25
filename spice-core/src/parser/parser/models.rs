@@ -359,6 +359,29 @@ fn model_fields(line: &str) -> Result<(&str, &str, &str)> {
     Ok((name, kind, assignments))
 }
 
+/// Second name of a bipolar parameter in ngspice. C2 and C4 are leakages, not
+/// capacitances.
+fn bipolar_synonym(name: &str) -> Option<&'static str> {
+    const PAIRS: [(&str, &str); 9] = [
+        ("VAF", "VA"),
+        ("VAR", "VB"),
+        ("IKF", "IK"),
+        ("VJE", "PE"),
+        ("VJC", "PC"),
+        ("MJE", "ME"),
+        ("MJC", "MC"),
+        ("ISE", "C2"),
+        ("ISC", "C4"),
+    ];
+    PAIRS.into_iter().find_map(|(first, second)| {
+        if name == first {
+            Some(second)
+        } else {
+            (name == second).then_some(first)
+        }
+    })
+}
+
 fn model_parameters<T>(
     name: &str,
     kind: &str,
@@ -395,12 +418,7 @@ fn model_parameters<T>(
         // Resolve aliases while assignment order is available. Keep the
         // final authored spelling in the typed map.
         let other = match key.as_str() {
-            "VA" if bjt => Some("VAF"),
-            "VAF" if bjt => Some("VA"),
-            "VB" if bjt => Some("VAR"),
-            "VAR" if bjt => Some("VB"),
-            "IK" if bjt => Some("IKF"),
-            "IKF" if bjt => Some("IK"),
+            name if bjt => bipolar_synonym(name),
             "TC" if resistor => Some("TC1"),
             "TC1" if resistor => Some("TC"),
             _ => None,

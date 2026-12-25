@@ -1,0 +1,8 @@
+* Roll-off exponent beyond the knee current
+I1 0 b 1.1m
+Q1 b b 0 Q
+.model Q NPN(IS=2f BF=100 IKF=1m
++ NK=0.9)
+.op
+.end
+* REJECT 5 NPN NK

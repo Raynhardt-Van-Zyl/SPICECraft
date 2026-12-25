@@ -3,6 +3,8 @@
 mod bjt_base_charge;
 #[path = "ngspice_reference/bjt_series_resistance.rs"]
 mod bjt_series_resistance;
+#[path = "ngspice_reference/bjt_transit_bias.rs"]
+mod bjt_transit_bias;
 #[path = "ngspice_reference/dc_recovery.rs"]
 mod dc_recovery;
 #[path = "ngspice_reference/grouped_nodes.rs"]

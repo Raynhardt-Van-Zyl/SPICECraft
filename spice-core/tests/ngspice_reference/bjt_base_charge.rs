@@ -3,8 +3,8 @@ use super::{
     RunOutput, SimulationSession,
 };
 
-// A widely published 2N3904 card. The series resistance tests add terminal
-// resistances. The kernel does not model its bias-dependent transit time.
+// The library card of the 2N3904 from bjt_transit_bias.rs without Rb=10, Rc=1,
+// Itf=.4, Vtf=4 and Xtf=2. ATTRIBUTION.md has the sources.
 const Q2N3904: &str = "IS=6.734f XTI=3 EG=1.11 VAF=74.03 BF=416.4 NE=1.259 ISE=6.734f \
     IKF=66.78m XTB=1.5 BR=.7371 NC=2 ISC=0 IKR=0 CJC=3.638p MJC=.3085 VJC=.75 FC=.5 \
     CJE=4.493p MJE=.2593 VJE=.75 TR=239.5n TF=301.2p";
@@ -48,6 +48,50 @@ fn gummel_curves_from_leakage_to_high_injection() {
                         );
                     }
                 }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn leakage_in_amperes_or_as_a_factor_of_is() {
+    let values = ["1p", "1e-4", "1.0001e-4", "500"];
+    for (kind, sign) in polarities() {
+        for celsius in [-40, 27, 125] {
+            let mut deck = format!("* Leakage\n.TEMP {celsius}\nVp p 0 {:e}\n", sign * 2.4);
+            let mut names = Vec::new();
+            for (field, pins) in [
+                ("ISE", ["p", "0"]),
+                ("C2", ["p", "0"]),
+                ("ISC", ["0", "p"]),
+                ("C4", ["0", "p"]),
+            ] {
+                for value in values {
+                    let i = names.len();
+                    let [c, e] = pins;
+                    deck += &format!(
+                        "Vb{i} b{i} 0 {:e}\nQ{i} {c} b{i} {e} Q{i}\n\
+                         .MODEL Q{i} {kind}(IS=5f BF=150 BR=20 NE=1.7 NC=1.8 XTB=1.5 {field}={value})\n",
+                        sign * 0.4
+                    );
+                    names.push(format!("{field}={value}"));
+                }
+            }
+            let session = SimulationSession::from_netlist(&deck).unwrap();
+            let (_, state) = DCAnalysis::new()
+                .operating_point_state(session.circuit())
+                .unwrap();
+            let probes: [String; 16] = std::array::from_fn(|i| format!("i(Vb{i})"));
+            let reference = ngspice(&format!("{deck}{GMIN}"), "op", probes);
+            for (i, (name, reference)) in names.iter().zip(reference).enumerate() {
+                compare(
+                    &format!("{kind} {celsius} °C {name}"),
+                    state.branch_currents[&format!("vb{i}")],
+                    reference,
+                    5e-12,
+                    2e-5,
+                );
             }
         }
     }

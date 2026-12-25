@@ -3,7 +3,8 @@ use super::{
     RunOutput, SimulationSession,
 };
 
-// The 2N3904 card of the base charge tests with larger terminal resistances.
+// The 2N3904 card of the base charge tests with larger terminal resistances than
+// the Rb=10 and Rc=1 of the library card.
 const Q2N3904: &str = "IS=6.734f XTI=3 EG=1.11 VAF=74.03 BF=416.4 NE=1.259 ISE=6.734f \
     IKF=66.78m XTB=1.5 BR=.7371 NC=2 ISC=0 IKR=0 CJC=3.638p MJC=.3085 VJC=.75 FC=.5 \
     CJE=4.493p MJE=.2593 VJE=.75 TR=239.5n TF=301.2p RB=100 RC=10 RE=2";

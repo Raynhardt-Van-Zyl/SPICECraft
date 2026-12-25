@@ -73,7 +73,7 @@ The first letter of a card selects the device.
 | `E`, `F`, `G`, `H` | Controlled source | See [source forms](#source-forms) |
 | `B` | Behavioral source | See [source forms](#source-forms) |
 | `D` | Diode | `D` with [charge](ANALYSES.md#diode-charge-and-reverse-recovery) and [breakdown](ANALYSES.md#reverse-diode-breakdown). No area on the card |
-| `Q` | Bipolar transistor | `NPN` and `PNP` with constant [terminal resistances](ANALYSES.md#bipolar-terminal-resistances). No bias dependence of `RB` or `TF`, and no area on the card |
+| `Q` | Bipolar transistor | `NPN` and `PNP` with constant [terminal resistances](ANALYSES.md#bipolar-terminal-resistances). The [transit time](ANALYSES.md#bipolar-transit-time-with-bias) can depend on the bias, `RB` cannot. No area on the card |
 | `J` | [JFET](ANALYSES.md#junction-field-effect-transistors) | `NJF` and `PJF`, level 1 only. No terminal resistances |
 | `M` | MOSFET with four terminals | `NMOS` and `PMOS`, level 1 only. No terminal resistances or [depletion devices](ANALYSES.md#mosfet-threshold) |
 | `S`, `W` | Switch controlled by a voltage or a current | `SW` and `CSW` with a [hold band](ANALYSES.md#switch-hysteresis) |

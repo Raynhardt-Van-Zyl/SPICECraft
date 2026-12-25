@@ -20,8 +20,8 @@ V2 b 0 .8
 Q1 c b 0 QM 2
 M1 v b 0 0 MM W=10u TEMP=125 NRD=3
 D1 v c DUNDEF
-.model QM NPN(IS=1e-15 BF=100 ITF=1k
-+ XTF=10 VTF=10)
+.model QM NPN(IS=1e-15 BF=100 IRB=1k
++ VJS=10 RBM=10)
 .model MM NMOS(VTO=1 TOX=1n)
 .options reltol=1e-4
 .include \"lib.inc\"
@@ -51,9 +51,9 @@ print v(c)
         "6: unsupported option 'TEMP' on 'M1'",
         "6: unsupported option 'NRD' on 'M1'",
         "7: 'D1' references undefined model 'DUNDEF'",
-        "8: .MODEL 'QM': unsupported NPN model parameter 'ITF'",
-        "9: .MODEL 'QM': unsupported NPN model parameter 'VTF'",
-        "9: .MODEL 'QM': unsupported NPN model parameter 'XTF'",
+        "8: .MODEL 'QM': unsupported NPN model parameter 'IRB'",
+        "9: .MODEL 'QM': unsupported NPN model parameter 'RBM'",
+        "9: .MODEL 'QM': unsupported NPN model parameter 'VJS'",
         "10: .MODEL 'MM': unsupported NMOS model parameter 'TOX'",
         "11: unsupported directive '.options'",
         "12: external file access disabled for '.include \"lib.inc\"'",
@@ -256,13 +256,13 @@ X4 b dd v=1
 X5 b dd
 .subckt qa c r=5
 Q1 c c 0 QA
-.model QA NPN(IS=1f VTF={r} VJS=1
-+ XTF={r/100})
+.model QA NPN(IS=1f IRB={r} RBM=1
++ VJS={r/100})
 .ends
 .subckt qp c r=5
 .model OTHER D(IS=1f)
 Q1 c c 0 QA
-.model QA NPN(IS=1f ITF={r})
+.model QA NPN(IS=1f IRB={r})
 .ends
 .subckt dd c v=0
 D1 c 0 DM
@@ -271,19 +271,19 @@ D1 c 0 DM
 ";
     let expected = [
         (
-            "11: .SUBCKT qa: .MODEL 'QA': unsupported NPN model parameter 'VJS'",
+            "11: .SUBCKT qa: .MODEL 'QA': unsupported NPN model parameter 'RBM'",
             "",
         ),
         (
-            "11: .SUBCKT qa: .MODEL 'QA': unsupported NPN model parameter 'VTF'",
+            "11: .SUBCKT qa: .MODEL 'QA': unsupported NPN model parameter 'IRB'",
             " (instance X1)",
         ),
         (
-            "12: .SUBCKT qa: .MODEL 'QA': unsupported NPN model parameter 'XTF'",
+            "12: .SUBCKT qa: .MODEL 'QA': unsupported NPN model parameter 'VJS'",
             " (instance X1)",
         ),
         (
-            "17: .SUBCKT qp: .MODEL 'QA': unsupported NPN model parameter 'ITF'",
+            "17: .SUBCKT qp: .MODEL 'QA': unsupported NPN model parameter 'IRB'",
             " (instance X3)",
         ),
         (
@@ -310,13 +310,13 @@ X2 a d
 X3 a d v=2
 .subckt c p v=1
 Q1 p p 0 QM
-.model QM NPN(VTF={v})
+.model QM NPN(RBM={v})
 .ends
 .subckt d p v=1
 Q1 p p 0 QM
 Q2 p p 0 QN
-.model QM NPN(VTF={v})
-.model QN NPN(VTF={v})
+.model QM NPN(RBM={v})
+.model QN NPN(RBM={v})
 .ends
 ";
     let expected = [
@@ -325,7 +325,7 @@ Q2 p p 0 QN
         ("14: .SUBCKT d: .MODEL 'QN'", "X2"),
     ]
     .map(|(place, call)| {
-        format!("a:{place}: unsupported NPN model parameter 'VTF' (instance {call})")
+        format!("a:{place}: unsupported NPN model parameter 'RBM' (instance {call})")
     });
     let warnings = netlist_warnings(deck, "a");
     assert_eq!(warnings, expected, "{warnings:#?}");

@@ -1,7 +1,8 @@
 use crate::{
     circuit::elements::{
         BJTModel, BJTPolarity, BaseCharge, Bipolar, Diode, Element, GummelPoon, JFETModel,
-        JFETPolarity, MosfetModel, MosfetPolarity, Resistor, SeriesResistance, BJT, JFET, VT,
+        JFETPolarity, MosfetModel, MosfetPolarity, Resistor, SeriesResistance, TransitBias, BJT,
+        JFET, VT,
     },
     circuit::{CurrentControlledSwitch, HystereticSwitch, VoltageControlledSwitch},
     netlist::{switch_hysteresis, ComponentPayload, DiodeBreakdown, ModelSpec, ResistorSpec},
@@ -297,19 +298,28 @@ impl<'a> ModelRegistry<'a> {
             return Ok(Box::new(bjt));
         };
         let value = |names: &[&str], default| model_parameter(model, names).unwrap_or(default);
+        // As in ngspice, a leakage above 1e-4 is a factor of the nominal IS.
+        let leakage = |names: &[&str]| {
+            let value = value(names, 0.0);
+            if value > 1e-4 {
+                value * bjt.model.is
+            } else {
+                value
+            }
+        };
         let base = BaseCharge {
             ikf: value(&["IKF", "IK"], 0.0),
             ikr: value(&["IKR"], 0.0),
-            ise: value(&["ISE"], 0.0),
+            ise: leakage(&["ISE", "C2"]),
             ne: value(&["NE"], 1.5),
-            isc: value(&["ISC"], 0.0),
+            isc: leakage(&["ISC", "C4"]),
             nc: value(&["NC"], 2.0),
         };
         for (field, current) in [
             ("IKF", base.ikf),
             ("IKR", base.ikr),
-            ("ISE", base.ise),
-            ("ISC", base.isc),
+            ("ISE or C2", base.ise),
+            ("ISC or C4", base.isc),
         ] {
             if !current.is_finite() || current < 0.0 {
                 return Err(SpicError::Circuit(format!(
@@ -324,6 +334,35 @@ impl<'a> ModelRegistry<'a> {
                 )));
             }
         }
+        let transit = TransitBias {
+            xtf: value(&["XTF"], 0.0),
+            vtf: value(&["VTF"], 0.0),
+            itf: value(&["ITF"], 0.0),
+        };
+        for (field, value) in [
+            ("XTF", transit.xtf),
+            ("VTF", transit.vtf),
+            ("ITF", transit.itf),
+        ] {
+            if !value.is_finite() || value < 0.0 {
+                return Err(SpicError::Circuit(format!(
+                    "BJT {field} must be finite and nonnegative in model '{model_name}'"
+                )));
+            }
+        }
+        // The slope in the collector voltage is proportional to 1/VTF. Leave
+        // room for the exponential and for the other factors.
+        if transit.vtf > 0.0 && transit.vtf < 1e-100 {
+            return Err(SpicError::Circuit(format!(
+                "BJT VTF must be zero or at least 1e-100 V in model '{model_name}'"
+            )));
+        }
+        // Without a forward charge or without XTF the others have no effect.
+        let transit = if bjt.model.tf == 0.0 || transit.is_constant() {
+            TransitBias::default()
+        } else {
+            transit
+        };
         let mut resistances = [0.0; 3];
         for (field, resistance) in ["RC", "RB", "RE"].into_iter().zip(&mut resistances) {
             *resistance = value(&[field], 0.0);
@@ -334,10 +373,10 @@ impl<'a> ModelRegistry<'a> {
             }
         }
         let series = SeriesResistance::new(resistances);
-        if base.is_plain() && series.is_zero() {
+        if base.is_plain() && series.is_zero() && transit.is_constant() {
             return Ok(Box::new(bjt));
         }
-        let element = GummelPoon::new(bjt, base, series);
+        let element = GummelPoon::new(bjt, base, transit, series);
         if !Bipolar::from(&element).valid_temperature_model() {
             return Err(SpicError::Circuit(format!(
                 "BJT knee currents or leakage out of range in model '{model_name}'"
@@ -378,14 +417,6 @@ impl<'a> ModelRegistry<'a> {
         bjt_model.mje = model_parameter(model, &["MJE", "ME"]).unwrap_or(bjt_model.mje);
         bjt_model.mjc = model_parameter(model, &["MJC", "MC"]).unwrap_or(bjt_model.mjc);
         bjt_model.fc = model_parameter(model, &["FC"]).unwrap_or(bjt_model.fc);
-        // C2 and C4 are legacy leakage factors, not capacitances in farads.
-        for name in ["C2", "C4"] {
-            if model_parameter(model, &[name]).is_some_and(|v| v != 0.0) {
-                return Err(SpicError::Circuit(format!(
-                    "unsupported BJT leakage parameter {name} in model '{model_name}'"
-                )));
-            }
-        }
         let nonnegative = |name: &str| {
             let value = model_parameter(model, &[name]).unwrap_or(0.0);
             if value.is_finite() && value >= 0.0 {

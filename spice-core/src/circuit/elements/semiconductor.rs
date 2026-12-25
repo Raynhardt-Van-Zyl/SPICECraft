@@ -8,7 +8,7 @@ mod mosfet;
 mod vdmos;
 
 pub use bjt::{BJTModel, BJTPolarity, BJT};
-pub(crate) use bjt::{BaseCharge, Bipolar, GummelPoon, SeriesResistance};
+pub(crate) use bjt::{BaseCharge, Bipolar, GummelPoon, SeriesResistance, TransitBias};
 pub use bsim3::{BSIM3Model, BSIM3Params, BSIM3, FNOM};
 pub(crate) use depletion::JunctionBranch;
 pub use diode::Diode;

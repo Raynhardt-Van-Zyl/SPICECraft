@@ -192,6 +192,74 @@ fn zero_currents_leave_the_transport_model_bit_identical() {
 }
 
 #[test]
+fn a_leakage_above_a_tenth_of_a_milliampere_is_a_factor_of_is() {
+    let base_current =
+        |kind, sign, params: &str, extra: &str, bias| clamped(kind, sign, params, extra, bias)[1];
+    for (kind, sign) in POLARITIES {
+        for (value, amperes) in [
+            ("1p", 1e-12),
+            ("1e-6", 1e-6),
+            ("1e-4", 1e-4),
+            ("1.0000001e-4", 1.0000001e-4 * 3e-15),
+            ("0.5", 1.5e-15),
+            ("6.734", 6.734 * 3e-15),
+            ("500", 1.5e-12),
+        ] {
+            let emitter = Law {
+                ise: amperes,
+                ..LAW
+            };
+            let collector = Law {
+                isc: amperes,
+                ..LAW
+            };
+            for (names, law, bias) in [
+                (["ISE", "C2"], emitter, [0.4, -2.]),
+                (["ISC", "C4"], collector, [-2., 0.4]),
+            ] {
+                let [first, second] = names
+                    .map(|name| base_current(kind, sign, &format!("{name}={value}"), "", bias));
+                let label = format!("{kind} {names:?} {value}");
+                close(
+                    &label,
+                    first,
+                    law.currents(bias[0], bias[1])[1],
+                    1e-17,
+                    1e-9,
+                );
+                assert_eq!(first.to_bits(), second.to_bits(), "{label}");
+                // The factor belongs to IS at the nominal temperature.
+                for extra in [".TEMP -40\n", ".TEMP 125\n"] {
+                    let [factor, current] = [value.to_owned(), format!("{amperes:e}")]
+                        .map(|value| format!("{}={value} XTB=1.5", names[0]))
+                        .map(|params| base_current(kind, sign, &params, extra, bias));
+                    close(&label, factor, current, 0., 1e-12);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn parameter_steps_take_the_second_names_of_the_leakage() {
+    let run = |params: &str| {
+        let deck = format!(
+            "* Steps\nVb b 0 .6\nQ1 b b 0 QX\n.PARAM x=1\n.MODEL QX NPN({params})\n\
+             .STEP PARAM x LIST 1 4\n.OP\n.END\n"
+        );
+        let mut session = SimulationSession::from_netlist_strict(&deck, "deck").unwrap();
+        session.run(AnalysisRequest::Infer).err()
+    };
+    for used in ["C2={x}", "C4={x}", "C2=9 NE={x}", "C4=9 NC={x}"] {
+        assert!(run(used).is_none(), "{used}: {:?}", run(used));
+    }
+    for unused in ["C4=9 NE={x}", "C2=9 NC={x}"] {
+        let error = run(unused).unwrap().to_string();
+        assert!(error.contains("not used"), "{error}");
+    }
+}
+
+#[test]
 fn leakage_follows_the_emission_scaled_temperature_law() {
     for (kind, sign) in POLARITIES {
         for celsius in [-40., 85.] {
@@ -489,8 +557,11 @@ fn unusable_values_are_refused_with_the_field_name() {
     for (params, expected) in [
         ("IKF=-1m", "BJT IKF must be finite and nonnegative"),
         ("IKR=-1m", "BJT IKR must be finite and nonnegative"),
-        ("ISE=-1p", "BJT ISE must be finite and nonnegative"),
-        ("ISC=-1p", "BJT ISC must be finite and nonnegative"),
+        ("ISE=-1p", "BJT ISE or C2 must be finite and nonnegative"),
+        ("C2=-5", "BJT ISE or C2 must be finite and nonnegative"),
+        ("C4=-5", "BJT ISC or C4 must be finite and nonnegative"),
+        ("ISC=-1p", "BJT ISC or C4 must be finite and nonnegative"),
+        ("C2=5 NE=0", "BJT NE must be finite and positive"),
         ("ISE=1f NE=0", "BJT NE must be finite and positive"),
         ("ISC=1f NC=-1", "BJT NC must be finite and positive"),
         // Reverse bias would make the base charge complex.

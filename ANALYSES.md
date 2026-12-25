@@ -31,6 +31,7 @@ They do not establish compatibility with every SPICE dialect or process model.
   - [Diode charge and reverse recovery](#diode-charge-and-reverse-recovery)
   - [Reverse diode breakdown](#reverse-diode-breakdown)
   - [Bipolar junction capacitance and transit times](#bipolar-junction-capacitance-and-transit-times)
+  - [Bipolar transit time with bias](#bipolar-transit-time-with-bias)
   - [Bipolar Early effect](#bipolar-early-effect)
   - [Bipolar knee currents and base leakage](#bipolar-knee-currents-and-base-leakage)
   - [Bipolar terminal resistances](#bipolar-terminal-resistances)
@@ -471,11 +472,23 @@ See [reverse breakdown](#reverse-diode-breakdown),
 | `MJE`, `MJC` | 0.33 | |
 | `FC` | 0.5 | |
 | `TF`, `TR` | 0 s | |
+| `XTF`, `ITF`, `VTF` | 0, no effect | |
 | `EG`, `XTI`, `XTB` | 1.11 eV, 3, 0 | |
 
 With 10 µA into a transistor with connected base and collector, the default `IS` gives
 595.3 mV in SPICECraft and 654.9 mV in ngspice. With `IS=1e-15` both give 595.3 mV. The
 emission coefficients `NF` and `NR` are always 1.
+
+Some parameters have two names: `VAF`/`VA`, `VAR`/`VB`, `IKF`/`IK`, `VJE`/`PE`, `VJC`/`PC`,
+`MJE`/`ME` and `MJC`/`MC`. If a card gives both, the
+[last one wins](spice-core/tests/integration_bjt_transit_bias.rs), as in ngspice. The same holds
+for `ISE`/`C2` and `ISC`/`C4`, which are
+[amperes or factors of `IS`](#bipolar-knee-currents-and-base-leakage). `JS` and `BETA` are
+names for `IS` and `BF` that ngspice does not know. A card with `IS` or `BF` uses that value.
+
+Strict mode accepts the fields `PTF=0`, `CJS=0` (or `CCS`, `CSUB`), `XCJC=1`, `NF=1`, `NR=1`,
+`NKF=0.5` (or `NK`), `KF=0` and `AF=1` only with these values, which give the equations below.
+It refuses `RBM`, `IRB`, `VJS`, `MJS`, and entries such as `Vceo`, `Icrating` and `mfg`.
 
 #### MOSFETs, level 1 (`NMOS`, `PMOS`)
 
@@ -692,8 +705,42 @@ in the [turn-off example](spice-core/examples/bjt_turnoff.cir).
 use analytical derivatives for both junctions. The reverse contribution
 differs from [ngspice 44.2](NGSPICE.md).
 
-Negative capacitances and nonzero legacy leakage factors `C2` and `C4`
-are rejected.
+Negative capacitances are rejected. `C2` and `C4` are not capacitances but
+[leakages](#bipolar-knee-currents-and-base-leakage).
+
+### Bipolar transit time with bias
+
+`XTF`, `ITF` in amperes and `VTF` in volts let the forward transit time grow with the
+current and the collector voltage. All three are nonnegative and default to zero. With
+`IF = IS × expm1(u/VT)`, the forward charge for `u > 0` is
+
+```text
+w  = IF / (IF + ITF)
+Qf = TF × (1 + XTF × w² × exp(v / (1.44 × VTF))) × IF / qb
+```
+
+Here `u` and `v` are the forward-positive base-emitter and base-collector voltages, and
+`qb` is the base charge from the Early effect and the [knee currents](#bipolar-knee-currents-and-base-leakage).
+
+- Without `XTF` or `TF`, the other fields have no effect.
+- `ITF=0` sets `w` to 1. `VTF=0` removes the dependence on `v`.
+- The three parameters and `TF` do not change with temperature.
+- A nonzero `VTF` below 1e-100 V is refused.
+- Because `d(IF w²)/dIF = 3w² − 2w³`, the capacitance grows faster than the charge.
+  The collector voltage also changes the base-emitter charge.
+- Above an exponent of 80 the charge continues along the tangent, so that it stays finite.
+  This matters only for `VTF` below about 10 mV.
+- `PTF`, the excess phase, is supported only at zero.
+
+Transient, AC, noise and pole-zero analyses use this charge and both slopes. `.DISTO` returns
+an error, because it needs higher derivatives. The
+[tests](spice-core/tests/integration_bjt_transit_bias.rs) compare both slopes with differences
+of the charge, and check that each integration method conserves the charge.
+[Comparisons with ngspice](NGSPICE.md#bjt-transit-time-with-bias) include the vendor cards of
+the 2N3904 and the 2N3906.
+
+In a circuit from a netlist, a transistor with `TF` and `XTF` is not a `BJT` element for
+`downcast_ref::<BJT>()`.
 
 ### Bipolar Early effect
 
@@ -722,9 +769,13 @@ which side is selected.
 
 `IKF` (alias `IK`) and `IKR` are the forward and reverse knee currents.
 `ISE` with emission coefficient `NE` and `ISC` with `NC` add leakage at the
-base-emitter and base-collector junctions. The four currents are in amperes,
+base-emitter and base-collector junctions. The four currents are in amperes unless noted below,
 nonnegative and default to zero, which disables each effect. `NE` defaults
 to 1.5 and `NC` to 2. If a card sets both `IKF` and `IK`, the last one wins.
+
+`C2` and `C4` are second names of `ISE` and `ISC`. Under both names a value up
+to 1e-4 is a current in amperes, and a larger value is a factor of the `IS` of
+the card, as in ngspice. With `IS=2f`, `ISE=500` and `C2=500` both give 1 pA.
 
 With `IF = IS × expm1(u/VT)`, `IR = IS × expm1(v/VT)` and D from the Early
 effect, the static equations for forward-positive voltages are
@@ -749,8 +800,6 @@ under reverse bias.
 - [Comparisons with ngspice](NGSPICE.md#bjt-knee-currents-and-base-leakage)
   include Gummel and output curves of a 2N3904 card.
 - `.DISTO` returns an error for a transistor with any of the four currents.
-- The bias dependence of `TF` through `XTF`, `VTF` and `ITF` is not modeled.
-  Strict input refuses these fields.
 
 An ideal voltage source of 2 V straight across the junction of a transistor with
 a knee current can stop the run with `transient solve failed`. A
@@ -774,7 +823,7 @@ node counts or CSV files, and have no 1 pS shunt to ground. They do count
 towards the 512 unknowns of `.PZ`.
 
 - All analyses that support the transistor support its resistances, with the
-  same limits. `.DISTO` still refuses knee currents and leakage. `.SENS` lists
+  same limits. `.DISTO` still refuses knee currents, leakage and `XTF`. `.SENS` lists
   sources and resistors, but no transistor parameters.
 - Each resistance has [thermal noise](spice-core/tests/integration_bjt_series_resistance.rs)
   of `4kT/R` in A²/Hz between its terminals.
