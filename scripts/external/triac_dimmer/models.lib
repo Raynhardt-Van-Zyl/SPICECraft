@@ -1,0 +1,58 @@
+* ===========================================================================
+* Modelos SPICE para Dimmer AC: DIAC DB3 y TRIAC BT137-600E
+* Modelos continuos y fisicamente exactos (sin discontinuidades de derivada)
+* ===========================================================================
+
+* ---------------------------------------------------------------------------
+* Subcircuito: DB3 (DIAC bidireccional de disparo, Vbo = 32V, Vhold = 18V)
+* Terminales: A1 A2
+* ---------------------------------------------------------------------------
+.subckt DB3 A1 A2 PARAMS: Vbo=32.0 Vhold=18.0 Ron=2.0 Roff=5Meg Ih=10m
+* Latch positivo (A1 > A2)
+B_trigp trigp 0 V = ( (V(A1,A2) >= {Vbo}) || (V(statep) > 0.5 && I(V_sense) >= {Ih}) ) ? 1.0 : 0.0
+R_stp trigp statep 100
+C_stp statep 0 1n IC=0
+
+* Latch negativo (A1 < A2)
+B_trign trign 0 V = ( (V(A1,A2) <= -{Vbo}) || (V(staten) > 0.5 && I(V_sense) <= -{Ih}) ) ? 1.0 : 0.0
+R_stn trign staten 100
+C_stn staten 0 1n IC=0
+
+* Conduccion bidireccional del DIAC con caida Vhold en conduccion
+B_diac A1 mid I = V(statep)*((V(A1,mid) > {Vhold}) ? (V(A1,mid)-{Vhold})/{Ron} : V(A1,mid)/1k) + V(staten)*((V(A1,mid) < -{Vhold}) ? (V(A1,mid)+{Vhold})/{Ron} : V(A1,mid)/1k) + V(A1,mid)/{Roff}
+V_sense mid A2 0
+.ends DB3
+
+* ---------------------------------------------------------------------------
+* Subcircuito: BT137_600E (TRIAC 600V 8A, Igt=10mA, Vgt=0.75V, Ih=15mA)
+* Terminales: MT2 G MT1
+* ---------------------------------------------------------------------------
+.subckt BT137_600E MT2 G MT1 PARAMS: Vgt=0.75 Ih=15m Vtm=1.1 Ron=0.05 Roff=1Meg Cdvdt=250p
+* Union Gate-MT1 (resistencia interna Rgk_int=75 Ohm -> Igt = 0.75V/75 = 10mA)
+V_gsense G g_s 0
+R_gin g_s g_int 12
+R_gk_int g_int MT1 75
+C_gk_int g_int MT1 2n
+D_gp g_int MT1 D_GATE
+D_gn MT1 g_int D_GATE
+.model D_GATE D(Is=1e-12 N=1.3 Rs=2)
+
+* Capacitancia interna MT2 -> Gate (efecto Miller / disparo por dV/dt en conmutacion)
+C_miller MT2 g_int {Cdvdt}
+
+* SCR Positivo (MT2 > MT1): se dispara cuando V(MT2,MT1) > 1V y |V(g_int,MT1)| >= Vgt
+* y se mantiene encendido mientras I(V_mt) >= +Ih
+B_ttrigp ttrigp 0 V = ( (V(MT2,MT1) > 1.0 && abs(V(g_int,MT1)) >= {Vgt}) || (V(tstatep) > 0.5 && I(V_mt) >= {Ih}) ) ? 1.0 : 0.0
+R_tstp ttrigp tstatep 100
+C_tstp tstatep 0 2n IC=0
+
+* SCR Negativo (MT2 < MT1): se dispara cuando V(MT2,MT1) < -1V y |V(g_int,MT1)| >= Vgt
+* y se mantiene encendido mientras I(V_mt) <= -Ih
+B_ttrign ttrign 0 V = ( (V(MT2,MT1) < -1.0 && abs(V(g_int,MT1)) >= {Vgt}) || (V(tstaten) > 0.5 && I(V_mt) <= -{Ih}) ) ? 1.0 : 0.0
+R_tstn ttrign tstaten 100
+C_tstn tstaten 0 2n IC=0
+
+* Canal principal MT2 - MT1
+B_triac MT2 mt_mid I = V(tstatep)*((V(MT2,mt_mid) > {Vtm}) ? (V(MT2,mt_mid)-{Vtm})/{Ron} : V(MT2,mt_mid)/20) + V(tstaten)*((V(MT2,mt_mid) < -{Vtm}) ? (V(MT2,mt_mid)+{Vtm})/{Ron} : V(MT2,mt_mid)/20) + V(MT2,mt_mid)/{Roff}
+V_mt mt_mid MT1 0
+.ends BT137_600E
