@@ -1,7 +1,7 @@
 use crate::{
     circuit::elements::{
         BJTModel, BJTPolarity, BaseCharge, Bipolar, Diode, Element, GummelPoon, JFETModel,
-        JFETPolarity, MosfetModel, MosfetPolarity, Resistor, BJT, JFET, VT,
+        JFETPolarity, MosfetModel, MosfetPolarity, Resistor, SeriesResistance, BJT, JFET, VT,
     },
     circuit::{CurrentControlledSwitch, HystereticSwitch, VoltageControlledSwitch},
     netlist::{switch_hysteresis, ComponentPayload, DiodeBreakdown, ModelSpec, ResistorSpec},
@@ -324,10 +324,20 @@ impl<'a> ModelRegistry<'a> {
                 )));
             }
         }
-        if base.is_plain() {
+        let mut resistances = [0.0; 3];
+        for (field, resistance) in ["RC", "RB", "RE"].into_iter().zip(&mut resistances) {
+            *resistance = value(&[field], 0.0);
+            if !resistance.is_finite() || *resistance < 0.0 {
+                return Err(SpicError::Circuit(format!(
+                    "BJT {field} must be finite and nonnegative in model '{model_name}'"
+                )));
+            }
+        }
+        let series = SeriesResistance::new(resistances);
+        if base.is_plain() && series.is_zero() {
             return Ok(Box::new(bjt));
         }
-        let element = GummelPoon::new(bjt, base);
+        let element = GummelPoon::new(bjt, base, series);
         if !Bipolar::from(&element).valid_temperature_model() {
             return Err(SpicError::Circuit(format!(
                 "BJT knee currents or leakage out of range in model '{model_name}'"

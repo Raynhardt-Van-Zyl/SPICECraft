@@ -401,6 +401,7 @@ fn nonlinear_currents(
             let port = Port(anode, d.node_n);
             junction(port, port, current, charge);
         } else if let Some(q) = Bipolar::of(element.as_ref()) {
+            let nodes = layout.intrinsic_nodes(id).unwrap_or_else(|| q.nodes());
             let q = q.plain().ok_or_else(|| {
                 SpicError::Analysis(format!(
                     "distortion of '{}' does not support BJT knee currents or leakage",
@@ -411,11 +412,14 @@ fn nonlinear_currents(
                 return Err(invalid());
             }
             let state = bias.bjt_state(id).ok_or_else(invalid)?;
-            let be = Port(q.node_b, q.node_e);
-            let bc = Port(q.node_b, q.node_c);
+            // Every nonlinear current and charge is behind the series
+            // resistances, which are linear and already in the AC matrix.
+            let [c, b, e] = nodes;
+            let be = Port(b, e);
+            let bc = Port(b, c);
             let [forward, reverse, base_emitter, base_collector] =
                 q.current_derivatives(state.vbe, state.vbc);
-            let [qbe, qbc] = q.charge_derivatives(state.vbe, state.vbc);
+            let [qbe, qbc] = q.charge_derivatives(nodes, state.vbe, state.vbc);
             let boundary = |junction: &str| {
                 let transit = if junction == "BE" && q.model.tf > 0.0 {
                     " or the Early-modulated TF charge boundary (VBE = 0)"
@@ -429,8 +433,8 @@ fn nonlinear_currents(
             };
             let qbe = qbe.ok_or_else(|| boundary("BE"))?;
             let qbc = qbc.ok_or_else(|| boundary("BC"))?;
-            let ce = Port(q.node_c, q.node_e);
-            let ec = Port(q.node_e, q.node_c);
+            let ce = Port(c, e);
+            let ec = Port(e, c);
             let zero = (0.0, 0.0);
             junction(ce, be, forward.pure, zero);
             junction(ec, bc, reverse.pure, zero);

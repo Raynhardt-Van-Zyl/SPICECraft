@@ -63,8 +63,8 @@ A full review on 23 December 2026 found these limits on `main`:
 - After a source ramp, a capacitor current or an inductor voltage can alternate
   from step to step. See
   [v0.0.3](#v003--correct-waveforms-and-statistics).
-- Strict import refuses many vendor model cards, for example bipolar RB, RC and
-  RE, MOSFET LEVEL above 1 and VDMOS. The default mode ignores some of these
+- Strict import refuses many vendor model cards, for example bipolar ITF, XTF and
+  VTF, MOSFET LEVEL above 1 and VDMOS. The default mode ignores some of these
   fields and prints a warning.
 - Behavioral sources must be linear in the circuit voltages and currents.
 - Newton iterations in DC and nonlinear transient analysis repeat the symbolic
@@ -282,9 +282,11 @@ MOSFETs without editing them.
 scoped models and parameters in subcircuits. A TL07x amplifier
 macromodel and a power MOSFET macromodel [agree with ngspice](NGSPICE.md#dc-recovery).
 
+**On `version/v0.3`.** Constant bipolar terminal resistances.
+
 **Work.**
 
-- Bipolar RB, RC and RE, then ITF, XTF and VTF.
+- Bipolar ITF, XTF and VTF.
 - Diode IKF and ISR, MOSFET and JFET RD and RS, and AREA and M on cards.
 - Flicker noise.
 - Decide on signed MOSFET thresholds and on the default values of ngspice.

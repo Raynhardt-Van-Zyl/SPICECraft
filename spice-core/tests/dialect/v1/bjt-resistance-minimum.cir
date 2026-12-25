@@ -1,0 +1,8 @@
+* The base resistance does not depend on the bias
+I1 0 b 1.01m
+Q1 b b 0 Q
+.model Q NPN(IS=2f BF=100
++ RB=10k RBM=10)
+.op
+.end
+* REJECT 5 NPN RBM

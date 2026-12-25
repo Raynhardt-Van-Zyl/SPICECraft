@@ -1,0 +1,8 @@
+* The forward transit time does not depend on the bias
+I1 0 b 1.01m
+Q1 b b 0 Q
+.model Q NPN(IS=2f BF=100 TF=1n
++ ITF=0.2)
+.op
+.end
+* REJECT 5 NPN ITF

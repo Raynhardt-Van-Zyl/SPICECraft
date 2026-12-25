@@ -522,6 +522,7 @@ impl DCAnalysis {
             let mut mna = stamp(&state, previous.as_ref())?;
             let solved_full = mna.solve_dc()?;
             let mut solution = mna.node_solution(&solved_full);
+            let mut intrinsic = mna.eq.intrinsic_voltages(&solved_full);
             let mut max_delta = f64::INFINITY;
             if let Some(prev) = &previous {
                 max_delta = solution
@@ -542,6 +543,11 @@ impl DCAnalysis {
                 if averaged && iteration >= 4 && !reverse_limited && max_delta >= self.newton.vntol
                 {
                     solution = prev.zip_map(&solution, f64::midpoint);
+                    for (id, voltages) in &mut intrinsic {
+                        if let Some(previous) = state.intrinsic_voltages.get(id) {
+                            *voltages = std::array::from_fn(|i| previous[i].midpoint(voltages[i]));
+                        }
+                    }
                 }
             }
 
@@ -579,6 +585,7 @@ impl DCAnalysis {
                 set_node_bias(&mut state, &solution);
             }
 
+            state.intrinsic_voltages = intrinsic;
             let (state_delta, limited) = Self::update_device_state(circuit, &solution, &mut state);
             reverse_limited = limited;
 
@@ -627,6 +634,7 @@ impl DCAnalysis {
         }
         let mut state = state.clone();
         state.branch_currents = mna.branch_current_solution(full);
+        state.intrinsic_voltages = mna.eq.intrinsic_voltages(full);
         set_node_bias(&mut state, &nodes);
         Self::update_device_state(circuit, &nodes, &mut state);
         // No device may still limit its voltage.
@@ -635,13 +643,15 @@ impl DCAnalysis {
         }
         let mut equations = stamp(&state, Some(&nodes)).ok()?;
         let step = equations.remaining_step(full)?;
-        if equations.node_solution(&step).amax() > CHECKED_ERROR {
+        // Private voltages count, branch currents do not.
+        let voltages = equations.eq.voltage_unknowns();
+        if step.rows(0, voltages).amax() > CHECKED_ERROR {
             return None;
         }
         if accept == Accept::Exact {
             // A high gain can turn a rounding error into a large voltage.
             let step = equations.newton_step(full)?;
-            if equations.node_solution(&step).amax() > WHOLE_ERROR {
+            if step.rows(0, voltages).amax() > WHOLE_ERROR {
                 return None;
             }
             if !Self::stays(accept, circuit, mna, &nodes, &state, stamp) {
@@ -700,6 +710,8 @@ impl DCAnalysis {
             let Ok(next) = next else {
                 return false;
             };
+            // The transistors behind series resistances move too.
+            ahead.intrinsic_voltages = mna.eq.intrinsic_voltages(&next);
             let next = mna.node_solution(&next);
             if (&next - nodes).amax() > reach {
                 return false;
@@ -833,9 +845,10 @@ impl DCAnalysis {
                 ElementType::BJT => {
                     if let Some(q) = Bipolar::of(element.as_ref()) {
                         let bjt = q.device;
-                        let vc = Self::node_voltage(solution, bjt.node_c);
-                        let vb = Self::node_voltage(solution, bjt.node_b);
-                        let ve = Self::node_voltage(solution, bjt.node_e);
+                        let intrinsic = state.intrinsic_voltages.get(&element_id).copied();
+                        let [vc, vb, ve] = intrinsic.unwrap_or_else(|| {
+                            q.nodes().map(|node| Self::node_voltage(solution, node))
+                        });
                         let raw_vbe = vb - ve;
                         let raw_vbc = vb - vc;
                         let previous = previous_bjt_states.get(&element_id);
@@ -1250,6 +1263,70 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_solved_trial_contains_the_voltages_behind_series_resistances() {
+        let deck = "V1 b 0 0.7\nV2 c 0 2\nQ1 c b 0 Q\n.model Q NPN(IS=1f BF=100 RB=1k)\n";
+        let circuit = parse_netlist(deck).unwrap();
+        let stamp = |state: &ElementState, _: Option<&DVector<f64>>| STAMP(state, &circuit);
+        let start = ElementState::default();
+        let (_, bias) = DCAnalysis::new()
+            .solve_bias(&circuit, start, stamp)
+            .unwrap();
+        let mut matrix = STAMP(&bias, &circuit).unwrap();
+        let full = matrix.solve_dc().unwrap();
+        let mut before = bias.clone();
+        before.intrinsic_voltages.clear();
+        // Two public nodes stand before the private base.
+        for part in [-2., -0.5, 0., 0.5, 2.] {
+            let mut trial = full.clone();
+            trial[2] += part * CHECKED_ERROR;
+            let mut stamp = stamp;
+            let state = DCAnalysis::solved(
+                Accept::Exact,
+                &circuit,
+                &matrix,
+                &trial,
+                &before,
+                &mut stamp,
+            );
+            assert_eq!(state.is_some(), f64::abs(part) < 1., "{part}");
+            if let Some(state) = state {
+                assert_eq!(state.intrinsic_voltages[&2][1], trial[2]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_steps_ahead_also_move_a_transistor_behind_its_resistances() {
+        let deck = "V1 b 0 0.7\nV2 c 0 2\nQ1 c b 0 Q\n.model Q NPN(IS=1f BF=100 RB=1k)\n";
+        let circuit = parse_netlist(deck).unwrap();
+        let (nodes, bias) = DCAnalysis::new()
+            .solve_bias(&circuit, ElementState::default(), |state, _| {
+                STAMP(state, &circuit)
+            })
+            .unwrap();
+        let matrix = STAMP(&bias, &circuit).unwrap();
+        // Sources hold all public nodes, so only the private base can move.
+        let mut start = bias.clone();
+        start.intrinsic_voltages.get_mut(&2).unwrap()[1] -= 0.01;
+        DCAnalysis::update_device_state(&circuit, &nodes, &mut start);
+        let vbe = |state: &ElementState| state.bjt_state(2).unwrap().vbe;
+        let mut last = vbe(&start);
+        assert!(vbe(&bias) - last > 9e-3);
+        assert!(DCAnalysis::stays(
+            Accept::Exact,
+            &circuit,
+            &matrix,
+            &nodes,
+            &start,
+            &mut |state: &ElementState, _: Option<&DVector<f64>>| {
+                last = vbe(state);
+                STAMP(state, &circuit)
+            },
+        ));
+        assert!((last - vbe(&bias)).abs() < 1e-9, "{last}");
     }
 
     #[test]

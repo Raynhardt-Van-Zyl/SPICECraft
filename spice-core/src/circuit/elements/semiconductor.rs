@@ -8,7 +8,7 @@ mod mosfet;
 mod vdmos;
 
 pub use bjt::{BJTModel, BJTPolarity, BJT};
-pub(crate) use bjt::{BaseCharge, Bipolar, GummelPoon};
+pub(crate) use bjt::{BaseCharge, Bipolar, GummelPoon, SeriesResistance};
 pub use bsim3::{BSIM3Model, BSIM3Params, BSIM3, FNOM};
 pub(crate) use depletion::JunctionBranch;
 pub use diode::Diode;
@@ -20,13 +20,15 @@ use super::*;
 
 /// The same physical branches drive UIC constraints, source breakpoints
 /// and the charge history committed after a successful transient trial.
+/// A transistor with series resistances needs its intrinsic nodes.
 pub(crate) fn junction_capacitors(
     element: &dyn Element,
     id: usize,
+    intrinsic: Option<[usize; 3]>,
 ) -> impl Iterator<Item = JunctionBranch> {
     let device = element.as_any();
     let branches = if let Some(q) = Bipolar::of(element) {
-        Some(q.junction_capacitors(id))
+        Some(q.junction_capacitors(id, intrinsic.unwrap_or_else(|| q.nodes())))
     } else {
         device
             .downcast_ref::<JFET>()

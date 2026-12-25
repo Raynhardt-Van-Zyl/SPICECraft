@@ -33,6 +33,7 @@ They do not establish compatibility with every SPICE dialect or process model.
   - [Bipolar junction capacitance and transit times](#bipolar-junction-capacitance-and-transit-times)
   - [Bipolar Early effect](#bipolar-early-effect)
   - [Bipolar knee currents and base leakage](#bipolar-knee-currents-and-base-leakage)
+  - [Bipolar terminal resistances](#bipolar-terminal-resistances)
   - [MOSFET geometry](#mosfet-geometry)
   - [MOSFET threshold](#mosfet-threshold)
   - [MOSFET gate overlap](#mosfet-gate-overlap)
@@ -461,6 +462,7 @@ See [reverse breakdown](#reverse-diode-breakdown),
 | --- | --- | --- |
 | `IS` | 1e-15 A | 1e-16 A |
 | `BF`, `BR` | 100, 1 | |
+| `RB`, `RC`, `RE` | 0 Ω | |
 | `VAF`, `VAR` | 0, no Early effect | |
 | `IKF`, `IKR`, `ISE`, `ISC` | 0, no effect | |
 | `NE`, `NC` | 1.5, 2 | |
@@ -747,8 +749,8 @@ under reverse bias.
 - [Comparisons with ngspice](NGSPICE.md#bjt-knee-currents-and-base-leakage)
   include Gummel and output curves of a 2N3904 card.
 - `.DISTO` returns an error for a transistor with any of the four currents.
-- Terminal resistances `RB`, `RC` and `RE` and the bias dependence of `TF`
-  through `XTF`, `VTF` and `ITF` are not modeled. Strict input refuses them.
+- The bias dependence of `TF` through `XTF`, `VTF` and `ITF` is not modeled.
+  Strict input refuses these fields.
 
 An ideal voltage source of 2 V straight across the junction of a transistor with
 a knee current can stop the run with `transient solve failed`. A
@@ -756,6 +758,49 @@ a knee current can stop the run with `transient solve failed`. A
 
 In a circuit from a netlist, a transistor with one of the four currents is not a
 `BJT` element, so `downcast_ref::<BJT>()` returns `None` for it.
+
+### Bipolar terminal resistances
+
+`RB`, `RC` and `RE` are the base, collector and emitter resistances in ohms.
+They are nonnegative and default to zero. They do not depend on bias or
+temperature, as in ngspice for a card without `RBM`, `IRB` and temperature
+coefficients. Strict input refuses `RBM` and `IRB`. Compatibility input ignores
+them and keeps `RB` at every bias.
+
+Each nonzero resistance adds a private node to the equations. All currents and
+charges of the transistor, including the `TF` and `TR` charge, are behind the
+resistances. The private nodes have no name. They do not appear in results,
+node counts or CSV files, and have no 1 pS shunt to ground. They do count
+towards the 512 unknowns of `.PZ`.
+
+- All analyses that support the transistor support its resistances, with the
+  same limits. `.DISTO` still refuses knee currents and leakage. `.SENS` lists
+  sources and resistors, but no transistor parameters.
+- Each resistance has [thermal noise](spice-core/tests/integration_bjt_series_resistance.rs)
+  of `4kT/R` in A²/Hz between its terminals.
+- The transient step size also follows the voltages at the private nodes.
+- With `UIC`, an `.IC` voltage between two terminals sets the junction behind
+  the resistances. More than about 1 V in forward direction can stop the run, as without
+  resistances. A resistor of 10 Ω outside the base helps, `RB` does not.
+- A value below 1 µΩ counts as zero. Rounding of the node voltages would
+  otherwise hide the currents.
+
+The [tests](spice-core/tests/integration_bjt_series_resistance.rs) solve the
+static equations behind the resistances, check the terminal admittances against
+differences of the junction currents and charges, and compare DC, `.TF`,
+`.SENS`, `.PZ`, AC, noise, distortion and transient results with a transistor
+that has three resistors outside. They also cover stamps without a saved bias
+and joined terminals. [Comparisons with ngspice](NGSPICE.md#bjt-terminal-resistances)
+cover bias, temperature, admittance, noise and switching.
+
+An operating point or the start of a transient run can stop with `Convergence failed`
+if a MOSFET near its threshold, or a node that only leakage currents hold, is in the
+same circuit as such a transistor. Resistors outside the transistor have the same effect.
+A transient run with fast edges can stop with `transient solve failed` if such transistors
+have no junction capacitance and no transit time: 8 of 400 random circuits did.
+
+In a circuit from a netlist, a transistor with such a resistance is not a `BJT`
+element for `downcast_ref::<BJT>()`.
 
 ### MOSFET geometry
 
@@ -1325,9 +1370,10 @@ and returns volts RMS. Ideal independent sources generate no noise.
 Thermal noise uses the selected ambient temperature in kelvin. With no ambient
 setting it defaults to 300 K. The white-noise model includes resistor thermal
 noise, diode shot and series resistance noise, independent BJT base and
-collector shot noise, and the long-channel MOSFET saturation approximation
-with γ = 2/3. Each enabled MOSFET body junction also contributes shot noise
-of `2q × |I|` in A²/Hz. It omits flicker noise and correlations.
+collector shot noise, thermal noise of the BJT terminal resistances, and the
+long-channel MOSFET saturation approximation with γ = 2/3. Each enabled MOSFET
+body junction also contributes shot noise of `2q × |I|` in A²/Hz. It omits
+flicker noise and correlations.
 [JFET channel noise](spice-core/tests/integration_jfet_noise.rs) uses
 `4kT × (2/3) × |gm|` in A²/Hz at the DC bias, matching the level 1 NLEV=2
 approximation without a separate gate shot-noise term.
@@ -1367,7 +1413,8 @@ and a current-driven unstable circuit.
 The dense solver supports up to 512 unknowns. It rejects transmission lines,
 BSIM3, VDMOS, nonlinear magnetic cores and time-dependent behavioral gains.
 Rank decisions and cancellation of common roots are numerical. Ill-conditioned
-or identically zero transfers may return an error.
+or identically zero transfers may return an error. In a test with 300 random amplifiers of
+one to three bipolar transistors, 89 stopped with an error, and 113 with `RB`, `RC` and `RE`.
 
 ### Single-tone distortion
 

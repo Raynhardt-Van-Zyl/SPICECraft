@@ -20,7 +20,8 @@ mod fixed_dc_tests;
 // Allocate every named branch before resolving controls, independent of the
 // netlist order. Unnamed CCVS sensing uses the resistive companion instead.
 fn prepare_devices(circuit: &Circuit, mut register: impl FnMut(&str) -> usize) -> Option<String> {
-    let mut next = circuit.node_count().saturating_sub(1);
+    let private = circuit.intrinsic_nodes().private_count();
+    let mut next = circuit.node_count().saturating_sub(1) + private;
     for element in circuit.elements() {
         let device = element.as_any();
         // Nominal values and temperatures can both vary in a nested sweep.
@@ -288,6 +289,7 @@ impl MNAMatrix {
         let num_nodes = circuit.node_count();
         let matrix_size = num_nodes.saturating_sub(1);
         let mut matrix = Self::new(matrix_size);
+        matrix.eq.reserve_intrinsic_nodes(circuit.intrinsic_nodes());
         matrix.stamp_error =
             prepare_devices(circuit, |name| matrix.eq.register_branch_current(name));
         matrix
@@ -302,7 +304,16 @@ impl MNAMatrix {
     }
 
     pub fn stamp_dc(circuit: &Circuit) -> Self {
-        Self::stamp_real(circuit, None, |_, element, eq| element.stamp_dc(eq))
+        // The reserved nodes of a transistor are found by its position. An
+        // empty state gives it the same default bias as stamp_dc.
+        let unbiased = ElementState::new();
+        Self::stamp_real(circuit, None, |id, element, eq| {
+            if eq.intrinsic_nodes(id).is_some() {
+                element.stamp_operating_point(eq, &unbiased, id);
+            } else {
+                element.stamp_dc(eq);
+            }
+        })
     }
 
     pub fn stamp_operating_point(circuit: &Circuit, state: &ElementState) -> Self {
@@ -656,6 +667,7 @@ impl MNAMatrixComplex {
         let num_nodes = circuit.node_count();
         let matrix_size = num_nodes.saturating_sub(1);
         let mut matrix = Self::new(matrix_size);
+        matrix.eq.reserve_intrinsic_nodes(circuit.intrinsic_nodes());
         matrix.stamp_error =
             prepare_devices(circuit, |name| matrix.eq.register_branch_current(name));
         let behavioral = match prepare_ac_stamps(circuit, &mut matrix.eq) {
@@ -709,6 +721,10 @@ impl MNAMatrixComplex {
                     .stamp_admittance(anode, diode.node_n, Complex64::new(gj, omega * cj));
             } else if let Some(state) = state {
                 elem.stamp_ac_operating_point(&mut matrix.eq, omega, state, element_id);
+            } else if matrix.eq.intrinsic_nodes(element_id).is_some() {
+                // The reserved nodes are found by the position of the element.
+                let unbiased = ElementState::new();
+                elem.stamp_ac_operating_point(&mut matrix.eq, omega, &unbiased, element_id);
             } else {
                 elem.stamp_ac(&mut matrix.eq, omega);
             }

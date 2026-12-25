@@ -12,6 +12,7 @@ use super::{
     EquationSystem, Result, SpicError,
 };
 use crate::circuit::elements::{CapacitorKey, JunctionBranch};
+use crate::stamping::IntrinsicNodes;
 
 enum Storage<'a> {
     Junction(JunctionBranch),
@@ -79,6 +80,7 @@ pub(super) struct ChargeBalance<'a> {
 impl<'a> ChargeBalance<'a> {
     pub(super) fn compile(
         circuit: &'a Circuit,
+        intrinsic: &IntrinsicNodes,
         paths: &mut VoltagePaths<'_>,
         clamps: &mut Vec<(usize, usize, f64)>,
     ) -> Result<Self> {
@@ -96,13 +98,22 @@ impl<'a> ChargeBalance<'a> {
                     }
                 }
             }
-            storage.extend(junction_capacitors(element.as_ref(), id).map(Storage::Junction));
+            let branches = junction_capacitors(element.as_ref(), id, intrinsic.of(id));
+            storage.extend(branches.map(Storage::Junction));
         }
         if storage.is_empty() {
             return Ok(Self::default());
         }
 
-        let nodes = circuit.node_count();
+        // An initial voltage between two terminals sets the junction behind
+        // the series resistances, as for a diode.
+        let public = circuit.node_count();
+        let nodes = public + intrinsic.private_count();
+        let terminals: Vec<_> = (0..public)
+            .chain(intrinsic.private_terminals().map(|(_, _, node)| node))
+            .collect();
+        let initial_difference =
+            |p: usize, n: usize| circuit.initial_difference(terminals[p], terminals[n]);
         let pins = storage.iter().flat_map(|branch| {
             let (p, n) = branch.pins();
             [p, n]
@@ -111,16 +122,14 @@ impl<'a> ChargeBalance<'a> {
         let mut terms = Vec::new();
         for storage in storage {
             let (p, n) = storage.pins();
-            if p >= nodes || n >= nodes || !circuit.initial_difference(p, n).is_finite() {
+            if p >= nodes || n >= nodes || !initial_difference(p, n).is_finite() {
                 return Err(invalid_charge());
             }
             if group[p] == group[n] {
                 continue;
             }
-            let voltage = circuit.initial_difference(p, n);
-            let control = storage
-                .control()
-                .map_or(0.0, |c| circuit.initial_difference(p, c));
+            let voltage = initial_difference(p, n);
+            let control = storage.control().map_or(0.0, |c| initial_difference(p, c));
             let (initial, c, cross) = storage.linearize(voltage, control);
             if !initial.is_finite() || !c.is_finite() || !cross.is_finite() {
                 return Err(invalid_charge());

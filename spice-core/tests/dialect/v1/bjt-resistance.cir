@@ -1,8 +1,11 @@
-* Terminal resistance is not part of the transistor model
-I1 0 b 1.1m
-Q1 b b 0 Q
-.model Q NPN(IS=2f BF=100 IKF=1m
-+ RB=10)
+* Diode-connected NPN with a series resistance at every terminal
+I1 0 b 1.01m
+Vsense b c 0
+H1 out 0 Vsense 1k
+Q1 c b 0 Q
+.model Q NPN(IS=2f BF=100
++ RB=10k RC=100 RE=100)
 .op
 .end
-* REJECT 5 NPN RB
+* CSV b,c,out
+* CSV 0.897746110,0.897746110,1

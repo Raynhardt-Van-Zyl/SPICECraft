@@ -25,7 +25,7 @@ pub use switches::{
 };
 pub use urc::{URCLine, URCParameters};
 
-use crate::{Result, SpicError};
+use crate::{stamping::IntrinsicNodes, Result, SpicError};
 use elements::{Bipolar, Diode, Mosfet, Resistor, JFET};
 use std::collections::{BTreeMap, HashMap};
 
@@ -213,8 +213,20 @@ impl Circuit {
         &mut self.elements
     }
 
+    /// Public nodes with ground. Private nodes inside a device do not count.
     pub fn node_count(&self) -> usize {
         self.nodes.len()
+    }
+
+    /// Number the private nodes of transistors with series resistances.
+    pub(crate) fn intrinsic_nodes(&self) -> IntrinsicNodes {
+        let mut nodes = IntrinsicNodes::new(self.node_count());
+        for (id, element) in self.elements.iter().enumerate() {
+            if let Some(q) = Bipolar::of(element.as_ref()).filter(|q| !q.series.is_zero()) {
+                nodes.add(id, q.nodes(), q.series.resistive());
+            }
+        }
+        nodes
     }
 
     /// The value of [`Self::set_node_voltage`], or zero. No analysis writes it.

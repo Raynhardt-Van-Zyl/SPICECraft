@@ -7,6 +7,8 @@ use crate::{
 };
 use std::{f64::consts::TAU, fmt::Write};
 
+use super::super::real_residual::ac_residual_is_rounding;
+
 fn load(deck: &str, padding: usize) -> Circuit {
     let mut deck = deck.to_owned();
     for i in 0..padding {
@@ -97,6 +99,71 @@ fn tied_terminals_and_interleaved_devices_keep_their_original_addition_order() {
                 check_point(&circuit, &state, &plan, omega, &x);
             }
         }
+    }
+}
+
+#[test]
+fn series_resistances_put_the_charges_on_private_nodes() {
+    // Six private nodes and two source branches complete 100 unknowns.
+    let circuit = load(
+        "Vb b 0 DC .68 AC 1 30\nVc c 0 DC .5 AC .2 -20\nQactive c b 0 R\nQtied b b 0 R\n\
+         .model R NPN(RB=90 RC=12 RE=3 CJE=15p CJC=6p TF=7n TR=11n VAF=23 VAR=19)\n",
+        90,
+    );
+    let state = bias(&circuit);
+    let plan = AcPlan::compile_with_bias(&circuit, Some(&state)).unwrap();
+    assert_eq!((plan.equations.num_nodes, plan.bjts.len()), (100, 2));
+    let mut workspace = SparseSolver::default();
+    for omega in [0., 2.3, TAU * 12_345_678., TAU * 37e9] {
+        let x = plan.solve(omega, &mut workspace).unwrap();
+        check_point(&circuit, &state, &plan, omega, &x);
+        assert_eq!(plan.equations.node_solution(&x).len(), 92);
+    }
+    let id = |name| {
+        let mut names = circuit.elements().iter().map(|e| e.get_name());
+        names.position(|n: &str| n.eq_ignore_ascii_case(name))
+    };
+    // The terminals of the second device are joined, its junctions are not.
+    let [c, b, _] = plan
+        .equations
+        .intrinsic_nodes(id("Qtied").unwrap())
+        .unwrap();
+    assert_ne!(c, b);
+
+    let small = load(
+        "Vb b 0 DC .68 AC 1\nQ1 b b 0 R\n.model R NPN(RB=90 RC=12 RE=3 TF=7n)\n",
+        94,
+    );
+    // One unknown fewer keeps the dense path.
+    let state = bias(&small);
+    assert!(AcPlan::compile_with_bias(&small, Some(&state)).is_none());
+}
+
+#[test]
+fn compiled_residuals_do_not_take_private_voltages_for_currents() {
+    // The base behind RB is at 1 V, and no current exceeds 1.1 mA. The idle
+    // source keeps its node at 0 V and has no current.
+    let circuit = load(
+        "Vb b 0 AC 1\nQ1 0 b 0 R\nVidle z 0 0\n.model R NPN(RB=90 CJE=15p)\n\
+         Rb b 0 1k\nCb b 0 1p\n",
+        96,
+    );
+    let state = bias(&circuit);
+    let plan = AcPlan::compile_with_bias(&circuit, Some(&state)).unwrap();
+    let settled = DVector::zeros(plan.equations.num_nodes);
+    let exact = plan.solve(1e6, &mut SparseSolver::default()).unwrap();
+    let values = plan.coefficients(1e6).unwrap();
+    let point = Point {
+        plan: &plan,
+        values: &values,
+    };
+    let idle = plan.equations.branch_current_index("vidle").unwrap();
+    // 101 ε of 1 mA is 2.2e-17 A.
+    for (current, expected) in [(1e-17, true), (1e-16, false), (1e-14, false)] {
+        let mut x = exact.clone();
+        x[idle] = current.into();
+        let accepted = ac_residual_is_rounding(&point, &x, &settled);
+        assert_eq!(accepted, expected, "{current}");
     }
 }
 

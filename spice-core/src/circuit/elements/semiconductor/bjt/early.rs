@@ -84,22 +84,29 @@ impl BJT {
         ]
     }
 
-    pub(crate) fn charge_derivatives(&self, vbe: f64, vbc: f64) -> [Option<BjtDerivatives>; 2] {
+    /// The nodes are the intrinsic collector, base and emitter. Terminals
+    /// joined outside a series resistance do not share a junction voltage.
+    pub(crate) fn charge_derivatives(
+        &self,
+        [node_c, node_b, node_e]: [usize; 3],
+        vbe: f64,
+        vbc: f64,
+    ) -> [Option<BjtDerivatives>; 2] {
         let sign = self.polarity_factor();
         let JunctionParameters { vt, is, .. } = self.model.junction_parameters();
         let [be, bc] = self.model.depletion_capacitances(sign);
         let d = self.early();
         // A zero-bias expansion cannot choose a side of the transit charge
         // law when the Early factor varies with an independent voltage.
-        let modulated = if self.node_c == self.node_e {
+        let modulated = if node_c == node_e {
             d.be + d.bc != 0.0
         } else {
-            d.be != 0.0 || (d.bc != 0.0 && self.node_b != self.node_c)
+            d.be != 0.0 || (d.bc != 0.0 && node_b != node_c)
         };
         // Bias residuals can put a nominal zero on either side of the
         // boundary. Use the same DC voltage tolerance as FET distortion.
         let at_boundary =
-            self.model.tf != 0.0 && self.node_b != self.node_e && modulated && vbe.abs() <= 1e-6;
+            self.model.tf != 0.0 && node_b != node_e && modulated && vbe.abs() <= 1e-6;
         let forward = if at_boundary {
             None
         } else {

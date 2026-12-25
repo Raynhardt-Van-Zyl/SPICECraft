@@ -2,7 +2,7 @@
 
 If a deck gives another result in ngspice, look at the [known differences](#known-differences).
 
-The 151 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,440 scalar
+The 156 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,673 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -91,6 +91,11 @@ control commands or output conventions.
 | BJT terminal admittances at 10 MHz with knee currents in both directions | Larger of 5 pA and 20 ppm relative |
 | BJT amplifier output and input noise with base leakage | 2 ppm relative |
 | BJT base current pulse beyond the knee, 40 base and collector voltages | 2 µV absolute |
+| NPN in saturation with `RB=1k RE=10 RC=10`, collector voltage | 20 µV absolute |
+| NPN and PNP terminal currents with `RB`, `RC` and `RE` at −40, 27 and 125 °C | Larger of 5 pA and 20 ppm relative |
+| BJT terminal admittances with series resistances at 1 MHz, 100 MHz and 5 GHz | 20 ppm of the magnitude per component |
+| BJT amplifier output and input noise with series resistances at 1 kHz and 100 MHz | 20 ppm relative |
+| BJT switching with series resistances, with and without `UIC`, 80 base and collector voltages | 20 µV absolute |
 | NJF and PJF amplifier output and signed AC supply current in saturation and the linear region | 1 µV absolute on DC bias and 1 ppm per AC component at 1 kHz |
 | NJF and PJF gate-source and gate-drain capacitances at −40, 27 and 85 °C | 1e−7 relative at 1 MHz |
 | NJF and PJF common-source amplifiers with gate-drain feedback at 27 and 85 °C | 1 ppm per gate and drain voltage component at 1 MHz |
@@ -628,17 +633,16 @@ Later versions are planned to read `.GLOBAL` ([#169](https://github.com/Raynhard
   .op
   ```
 
-- **Series resistances of a bipolar transistor.** The default mode ignores `RB`, `RC` and
-  `RE`, with a warning, so this result is wrong. Strict mode refuses them
-  ([#164](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/164)). SPICECraft: 0.0232
-  V. ngspice: 2.117 V.
+- **Base resistance that depends on the current.** The default mode ignores `RBM` and `IRB`,
+  with a warning, and keeps `RB` at every bias. Strict mode refuses them
+  ([#164](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/164)). SPICECraft: 2.930 V. ngspice: 0.0745 V.
 
   ```spice
   V1 v 0 5
-  R1 v c 1k
-  V2 b 0 .8
+  R1 v c 100
+  V2 b 0 1
   Q1 c b 0 QM
-  .model QM NPN(IS=1e-15 BF=100 RB=1k RE=10 RC=10)
+  .model QM NPN(IS=1e-15 BF=100 RB=1k RBM=10 IRB=10u)
   .op
   ```
 
@@ -1356,6 +1360,23 @@ in thermal voltage, which appears inside each exponential.
 
 The transient test drives the base from 10 µA to 400 µA and back with
 `TF=2n` and a 3 mA knee, using 0.1 ns steps in both simulators.
+
+## BJT terminal resistances
+
+The [series resistance tests](spice-core/tests/ngspice_reference/bjt_series_resistance.rs)
+add `RB=100 RC=10 RE=2` to the 2N3904 card of the base charge tests. The knee,
+leakage, depletion and transit time parameters stay in place, so every charge
+is behind the resistances.
+
+The first deck gave 23 mV in earlier versions, which ignored the
+resistances. Both simulators now give 2.1173 V. The difference of 9 µV comes
+from the thermal voltage.
+
+At 5 GHz most of the base current flows through `RB` into the junction
+charges, which makes the admittance sensitive to the place of each charge. The
+switching test turns the transistor on and off through 1 kΩ. With `UIC` it
+starts from `.IC` voltages of 0.4 V and 3 V, which both simulators apply to the
+junctions behind the resistances.
 
 ## Level 1 JFETs
 

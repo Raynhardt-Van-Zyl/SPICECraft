@@ -13,7 +13,7 @@ pub use core::{Element, ElementCapabilities, ElementType, IS, N, VT};
 pub use magnetic::{MagneticCoreModel, MutualInductor, NonlinearMagneticCore};
 pub use passive::{Capacitor, Inductor, Resistor};
 pub(crate) use semiconductor::{
-    junction_capacitors, BaseCharge, Bipolar, GummelPoon, JunctionBranch,
+    junction_capacitors, BaseCharge, Bipolar, GummelPoon, JunctionBranch, SeriesResistance,
 };
 pub use semiconductor::{
     BJTModel, BJTPolarity, BSIM3Model, BSIM3Params, Diode, JFETModel, JFETPolarity, Mosfet,
