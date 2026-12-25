@@ -45,6 +45,8 @@ fn slopes_agree_with_an_independent_difference_away_from_corners() {
         "if(V(a)<1 && !(I(vs)>0), exp(V(b))*V(a), I(vs)^2)",
         "V(a)*sgn(I(vs))*(V(b)>=1) + (I(vs)<0 || V(a)>2)*V(b)^2",
         "V(a,b)^2 + time*V(b)*I(vs)",
+        "table(V(a)*V(b), 0,0, 0.9,2, 1,k, 5,-1) * pwl(I(vs), 0,1, 1,3)",
+        "table(V(a)^2, 0.6,1, 1,2)*V(b) + pwl(V(b), 0,0, 1,1, 1,5, 2,9)*I(vs)",
     ] {
         let tangent = at(source, &inputs).unwrap();
         assert_eq!(tangent.slopes.len(), 3, "{source}");
@@ -76,6 +78,11 @@ fn values_and_slopes_have_their_closed_forms() {
         ("limit(V(a),-1,1)*V(a)", 5.0, 5.0, 1.0),
         ("limit(V(a),1,-1)*V(a)", -5.0, 5.0, -1.0),
         ("V(a)>1 ? 5 : 2", 1.0, 2.0, 0.0),
+        ("table(V(a),0,0,1,10,2,12)*V(a)", 1.0, 10.0, 12.0),
+        ("table(V(a),0,0,1,10,2,12)*V(a)", 2.0, 24.0, 12.0),
+        ("table(V(a),0,0,1,10,2,12)*V(a)", -1.0, 0.0, 0.0),
+        ("pwl(V(a),0,0,1,10,2,12)*V(a)", 2.0, 24.0, 16.0),
+        ("pwl(V(a),0,0,1,10,2,12)*V(a)", -1.0, 10.0, -20.0),
         ("V(a)>=1 ? 5 : 2", 1.0, 5.0, 0.0),
         ("V(a)>0 ? ln(V(a)) : 0", -1.0, 0.0, 0.0),
         ("V(a)==2", 2.0, 1.0, 0.0),

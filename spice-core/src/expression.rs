@@ -1,5 +1,6 @@
 pub(crate) mod affine;
 mod limits;
+pub(crate) mod table;
 pub(crate) mod tangent;
 
 pub use limits::{ExpressionLimit, MAX_EXPRESSION_DEPTH, MAX_EXPRESSION_NODES};
@@ -98,21 +99,23 @@ impl Expr {
             .ok_or_else(|| "constant expression has no finite value".into())
     }
 
-    /// Whether the value depends on a condition, a sign or bounds.
+    /// Whether the value depends on a condition, a sign, bounds or a table.
     pub(crate) fn has_condition(&self) -> bool {
         match self {
             Expr::Func3(..) => true,
             Expr::Func(name, _) if name == "SGN" || name == "!" => true,
-            Expr::Func2(name, ..) if is_operator(name) => true,
+            Expr::Func2(name, ..) if is_operator(name) || table::is_table(name) => true,
             _ => self.children().any(Self::has_condition),
         }
     }
 
-    /// Find a function that ngspice 44.2 reads differently in parameters.
+    /// Find a function that ngspice 44.2 does not have in parameters or reads
+    /// differently there.
     fn source_function(&self) -> Option<&str> {
         match self {
             Expr::Func(name, _) if name == "SGN" => Some(name),
             Expr::Func3(name, ..) if name == "LIMIT" => Some(name),
+            Expr::Func(name, _) | Expr::Func2(name, ..) if table::is_table(name) => Some(name),
             _ => self.children().find_map(Self::source_function),
         }
     }
@@ -138,9 +141,14 @@ impl Expr {
                 match name.as_str() {
                     "SIN" | "COS" | "TAN" | "EXP" | "LOG" | "LN" | "LOG10" | "SQRT" | "ABS"
                     | "ATAN" | "SINH" | "COSH" | "TANH" | "PI" | "TIME" | "SGN" | "!" => {}
+                    name if table::is_table(name) => return Err(table::TOO_FEW.into()),
                     _ => return Err(format!("unsupported function '{name}' with one argument")),
                 }
                 Self::validate_terms([arg], ctx, name == "TIME")
+            }
+            Expr::Func2(name, input, points) if table::is_table(name) => {
+                table::Table::read(name, points, ctx)?;
+                input.requires_runtime_values(ctx)
             }
             Expr::Func2(name, first, second) => match name.as_str() {
                 "MIN" | "MAX" | "ATAN2" | "PWR" | "PWRS" => {
@@ -297,6 +305,10 @@ impl Expr {
             }
             Expr::VoltageAt(node) => ctx.node_voltages.get(&node.to_uppercase()).copied(),
             Expr::CurrentAt(source) => ctx.branch_currents.get(&source.to_uppercase()).copied(),
+            Expr::Func2(name, input, points) if table::is_table(name) => {
+                let table = table::Table::read(name, points, ctx).ok()?;
+                Some(table.at(input.evaluate_bounded(ctx)?).0)
+            }
             Expr::Func2(name, arg1, arg2) => {
                 let arg1_val = arg1.evaluate_bounded(ctx)?;
                 let arg2_val = arg2.evaluate_bounded(ctx)?;
@@ -737,6 +749,7 @@ impl ExpressionParser {
                 match name.to_ascii_uppercase().as_str() {
                     "V" => return self.parse_voltage_reference(),
                     "I" => return self.parse_current_reference(),
+                    name if table::is_table(name) => return self.parse_table(name),
                     _ => {}
                 }
             }
@@ -787,6 +800,18 @@ impl ExpressionParser {
         }
 
         Some(Expr::Var(name.to_uppercase()))
+    }
+
+    /// Read the input and any number of values.
+    fn parse_table(&mut self, name: &str) -> Option<Expr> {
+        let input = self.nested(Self::parse_expression)?;
+        let mut values = Vec::new();
+        while self.accept(",") {
+            // One node joins this value to the others.
+            self.count_node()?;
+            values.push(self.nested(Self::parse_expression)?);
+        }
+        self.accept(")").then(|| table::call(name, input, values))
     }
 
     fn parse_voltage_reference(&mut self) -> Option<Expr> {
