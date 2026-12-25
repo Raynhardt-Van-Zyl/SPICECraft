@@ -40,8 +40,8 @@ DROPPED = {".title", ".op", ".dc", ".ac", ".tran", ".noise", ".tf", ".step", ".m
            ".print", ".plot", ".save", ".probe", ".width", ".options", ".option", ".opt",
            ".backanno"}
 INCLUDES = {".include", ".inc", ".lib"}
-# SPICECraft names the place of a fault in the deck as FILE:LINE.
-PLACE = re.compile(r":\d+: ")
+# Errors that come after the import. Every other error says that a part of the deck is refused.
+RUN_ERROR = re.compile(r"^Solver error|step limit|Singular matrix|Convergence failed|no finite result")
 SCALE = {"t": 1e12, "g": 1e9, "meg": 1e6, "k": 1e3, "m": 1e-3, "u": 1e-6, "n": 1e-9, "p": 1e-12}
 
 # The limits, fixed before the first run of SPICECraft on these decks. EXTERNAL.md has the reasons.
@@ -271,14 +271,11 @@ def distance(text, first, second):
 def message_of(error):
     """Return the first line of an error, without warnings."""
     lines = [line for line in str(error).splitlines() if "warning:" not in line]
-    text = (lines or ["no message"])[0]
-    return re.sub(r"^spicecraft: (Parse error: )?", "", text)
+    return re.sub(r"^spicecraft: (Parse error: )?", "", (lines or ["no message"])[0])
 
 
-def state_of(error):
-    text = str(error)
-    errors = "\n".join(line for line in text.splitlines() if "warning:" not in line)
-    return "refused" if "Parse error" in errors or PLACE.search(errors) else "fails"
+def state_of(message):
+    return "fails" if RUN_ERROR.search(message) else "refused"
 
 
 def check_written(name, deck, binary, mode):
@@ -289,20 +286,23 @@ def check_written(name, deck, binary, mode):
                                      folder=FOLDER / name)
     if code == 0:
         return "imports", ""
-    return "refused" if state_of(errors) == "refused" else "imports", message_of(errors)
+    message = message_of(errors)
+    return "refused" if state_of(message) == "refused" else "imports", message
 
 
 def check_prepared(deck, circuit, binary, mode, reference):
     """Run each analysis of the prepared deck and compare it with the ngspice values.
 
-    Return the state, the message or the worst difference, and the wrong measurements."""
-    state, message, wrong, ignored = "agrees", "", [], set()
+    Return the state, the message or the first difference, and for each wrong measurement how
+    many times the limit it is off."""
+    state, message, wrong, ignored = "agrees", "", {}, set()
+    first = ""
     for analysis in deck["analyses"]:
         card = analysis["card"]
         try:
             table, errors = spicecraft_table(binary, mode, circuit, analysis)
         except RuntimeError as error:
-            result = state_of(error)
+            result = state_of(message_of(error))
             if STATES.index(result) < STATES.index(state):
                 state, message = result, message_of(error)
             continue
@@ -313,14 +313,16 @@ def check_prepared(deck, circuit, binary, mode, reference):
             try:
                 value = measure(analysis_of(card), table, text)[0]
             except ValueError as error:
-                wrong.append(f"{card}: {error}")
+                wrong[f"{text} in {card}"] = None
+                first = first or str(error)
                 continue
             difference = distance(text, value, expected)
             if not difference <= allowed:
-                wrong.append(f"{text} in {card} is {value:.6g}, ngspice {expected:.6g}, "
-                             f"{difference / allowed:.3g} times the limit")
+                times = wrong[f"{text} in {card}"] = float(f"{difference / allowed:.3g}")
+                first = first or (f"{text} in {card} is {value:.6g}, ngspice {expected:.6g}, "
+                                  f"{times:g} times the limit")
     if wrong:
-        state, message = "differs", wrong[0]
+        state, message = "differs", first
     return {"state": state, "message": message, "wrong": wrong, "ignored": len(ignored)}
 
 
@@ -361,22 +363,25 @@ def compare_references(name, old, new):
 
 
 def compare_states(name, old, new):
-    """Return the faults and the improvements against the recorded states."""
-    faults, better = [], []
+    """Return the faults and the other changes against the recorded states."""
+    faults, notes = [], []
     for part, order in (("written", ("refused", "imports")), ("prepared", STATES)):
         for mode in MODES:
             before, after = old[part][mode], new[part][mode]
             ranks = [order.index(entry["state"]) for entry in (before, after)]
             text = f"{name}, {part}, {mode}: {after['state']}, recorded {before['state']}. {after['message']}"
-            known = {line.split(" is ")[0] for line in before.get("wrong", [])}
-            added = [line for line in after.get("wrong", []) if line.split(" is ")[0] not in known]
+            known = before.get("wrong", {})
+            worse = [name for name, times in after.get("wrong", {}).items() if name not in known
+                     or known[name] is not None and (times is None or times > 1.1 * known[name])]
             if ranks[1] < ranks[0]:
                 faults.append(text)
             elif ranks[1] > ranks[0]:
-                better.append(text)
-            elif added:
-                faults.append(f"{name}, {part}, {mode}: new difference: {added[0]}")
-    return faults, better
+                notes.append(text)
+            elif worse:
+                faults.append(f"{name}, {part}, {mode}: larger or new difference: {worse[0]}")
+            elif after["message"] != before["message"]:
+                notes.append(f"{text} Recorded message: {before['message']}")
+    return faults, notes
 
 
 def examine(name, deck, binary, program, recorded, recording):
@@ -407,25 +412,32 @@ def examine(name, deck, binary, program, recorded, recording):
 def line_of(name, deck, record):
     parts = [f"{name} ({deck['kind']})"]
     for part, title in (("written", "as written"), ("prepared", "circuit alone")):
-        parts.append(f"{title}: " + ", ".join(f"{mode} {record[part][mode]['state']}" for mode in MODES))
+        texts = []
+        for mode in MODES:
+            ignored = record[part][mode].get("ignored")
+            texts.append(f"{mode} {record[part][mode]['state']}" +
+                         (f" with {ignored} ignored fields" if ignored else ""))
+        parts.append(f"{title}: " + ", ".join(texts))
     line = "; ".join(parts)
     messages = [record["prepared"][mode]["message"] for mode in ("strict", "default")]
     return line + "".join(f"; {text}" for text in dict.fromkeys(filter(None, messages)))
 
 
-def totals(records):
-    """Return the lines with the counts."""
-    count = len(records)
-    lines = []
-    for mode in MODES:
-        written = sum(record["written"][mode]["state"] == "imports" for record in records)
-        states = collections.Counter(record["prepared"][mode]["state"] for record in records)
-        lines.append(
-            f"{mode}: {written} of {count} files import as written; of the circuits alone "
-            f"{count - states['refused']} import, {states['agrees'] + states['differs']} run, "
-            f"{states['agrees']} agree, {states['differs']} differ, "
-            f"{states['fails']} fail, {states['refused']} are refused")
-    return lines
+def counts(records):
+    """Return the counts for the default and the strict mode, as in the table of EXTERNAL.md."""
+    written = {mode: sum(record["written"][mode]["state"] == "imports" for record in records)
+               for mode in MODES}
+    states = {mode: collections.Counter(record["prepared"][mode]["state"] for record in records)
+              for mode in MODES}
+    rows = {"File read as written": [written[mode] for mode in MODES]}
+    for title, wanted in (("Circuit imported", ("agrees", "differs", "fails")),
+                          ("Circuit ran to the end", ("agrees", "differs")),
+                          ("Circuit agrees with ngspice", ("agrees",)),
+                          ("Circuit differs from ngspice", ("differs",)),
+                          ("Circuit stopped during the run", ("fails",)),
+                          ("Circuit refused", ("refused",))):
+        rows[title] = [sum(states[mode][state] for state in wanted) for mode in MODES]
+    return rows
 
 
 def main():
@@ -448,7 +460,7 @@ def main():
     path = FOLDER / "recorded.json"
     recorded = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     chosen = [name for name in decks if not options.deck or name in options.deck]
-    faults, better = [], []
+    faults, notes = [], []
     with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
         results = dict(zip(chosen, pool.map(
             lambda name: examine(name, decks[name], *programs, recorded.get(name, {}), options.record),
@@ -460,16 +472,17 @@ def main():
             print(line_of(name, decks[name], record))
             if options.record:
                 continue
-            if "prepared" in old and not wrong:
-                worse, improved = compare_states(name, old, record)
-                faults += worse
-                better += improved
-            else:
+            if "prepared" not in old:
                 faults.append(f"{name}: no recorded state")
+            elif not wrong:
+                worse, changed = compare_states(name, old, record)
+                faults += worse
+                notes += changed
     if options.binary and all("prepared" in record for record, _ in results.values()):
-        print(*totals([record for record, _ in results.values()]), sep="\n")
-    for text in better:
-        print(f"BETTER {text}")
+        for title, row in counts([record for record, _ in results.values()]).items():
+            print(f"{title}: {row[0]} of {len(chosen)} in default mode, {row[1]} in strict mode")
+    for text in notes:
+        print(f"CHANGED {text}")
     if options.record:
         recorded.update({name: record for name, (record, _) in results.items()})
         ordered = {name: recorded[name] for name in decks if name in recorded}

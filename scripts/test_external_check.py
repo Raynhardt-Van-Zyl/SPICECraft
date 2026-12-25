@@ -99,16 +99,25 @@ class Results(unittest.TestCase):
 
     def test_states(self):
         self.assertEqual(self.result()["state"], "agrees")
-        self.assertEqual(self.result(output="a,b\n1.02,2\n")["state"], "differs")
+        differs = self.result(output="a,b\n1.02,2\n")
+        self.assertEqual((differs["state"], differs["wrong"]), ("differs", {"value v(a) in .op": 2.0}))
         self.assertEqual(self.result(output="a,b\nnan,2\n")["state"], "fails")
         refused = self.result(1, "", "spicecraft: warning: a.cir:2: x\nspicecraft: a.cir:3: bad 'R1'\n")
         self.assertEqual((refused["state"], refused["message"]), ("refused", "a.cir:3: bad 'R1'"))
         failed = self.result(1, "", "spicecraft: warning: a.cir:2: x\nspicecraft: Singular matrix\n")
         self.assertEqual((failed["state"], failed["message"]), ("fails", "Singular matrix"))
 
+    def test_only_a_fault_of_the_run_is_no_refusal(self):
+        for message, state in (
+                ("Solver error: transient solve failed at t=1 s: Convergence failed", "fails"),
+                ("Analysis error: a.cir:9: transient reached the 100000 step limit", "fails"),
+                ("Analysis error: a.cir:9: inconsistent .TRAN UIC voltage for 'C1'", "refused"),
+                ("the command does not execute .CONTROL blocks", "refused")):
+            self.assertEqual(check.state_of(message), state, message)
+
     @staticmethod
-    def record(written="imports", prepared="agrees", wrong=()):
-        entry = {"state": prepared, "message": "", "wrong": list(wrong)}
+    def record(written="imports", prepared="agrees", wrong=None):
+        entry = {"state": prepared, "message": "", "wrong": wrong or {}}
         return {"written": dict.fromkeys(check.MODES, {"state": written, "message": ""}),
                 "prepared": dict.fromkeys(check.MODES, entry)}
 
@@ -117,17 +126,17 @@ class Results(unittest.TestCase):
         self.assertEqual(check.compare_states("a", good, good), ([], []))
         self.assertEqual([len(part) for part in check.compare_states("a", good, refused)], [4, 0])
         self.assertEqual([len(part) for part in check.compare_states("a", refused, good)], [0, 4])
-        old = self.record(prepared="differs", wrong=["x is 1"])
-        new = self.record(prepared="differs", wrong=["x is 2", "y is 3"])
-        self.assertEqual(check.compare_states("a", old, old), ([], []))
-        self.assertEqual(len(check.compare_states("a", old, new)[0]), 2)
+        old = self.record(prepared="differs", wrong={"x": 2.0})
+        for wrong, faults in (({"x": 2.1}, 0), ({"x": 1.0}, 0), ({"x": 2.3}, 2), ({"x": None}, 2),
+                              ({"x": 2.0, "y": 1.1}, 2)):
+            new = self.record(prepared="differs", wrong=wrong)
+            self.assertEqual(len(check.compare_states("a", old, new)[0]), faults, wrong)
 
     def test_counts(self):
         records = [self.record(), self.record("refused", "refused"), self.record(prepared="differs"),
                    self.record(prepared="fails")]
-        self.assertEqual(check.totals(records)[0], (
-            "default: 3 of 4 files import as written; of the circuits alone 3 import, 2 run, "
-            "1 agree, 1 differ, 1 fail, 1 are refused"))
+        rows = check.counts(records)
+        self.assertEqual([row[0] for row in rows.values()], [3, 3, 2, 1, 1, 1, 1])
 
     def test_a_changed_reference_is_a_fault(self):
         old = {".op": {"value v(a)": [1.0, 0.01]}}
@@ -155,6 +164,12 @@ class Files(unittest.TestCase):
             text = "\n".join(check.prepare(folder, deck["deck"], deck["files"])).lower()
             for word in ("shell", ".control", "wrdata", ".include"):
                 self.assertNotIn(word, text)
+
+    def test_the_document_has_the_recorded_counts(self):
+        recorded = json.loads((check.FOLDER / "recorded.json").read_text(encoding="utf-8"))
+        text = (check.FOLDER.parents[1] / "EXTERNAL.md").read_text(encoding="utf-8")
+        for title, row in check.counts(recorded.values()).items():
+            self.assertIn(f"| {title} | {row[0]} | {row[1]} |\n", text)
 
     def test_a_changed_file_stops_the_check(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(check, "FOLDER", Path(folder)):

@@ -72,7 +72,31 @@
    "max v(16) 100n 200n in .tran 2.0ns 200ns: 7.89442 with default settings, 8.02748 with fine ones",
    "min v(16) 100n 200n in .tran 2.0ns 200ns: 4.88225 with default settings, 4.75114 with fine ones",
    "swing v(17) 100n 200n in .tran 2.0ns 200ns: 2.98268 with default settings, 3.24799 with fine ones"
-  ]
+  ],
+  "written": {
+   "default": {
+    "state": "refused",
+    "message": "rca3040.cir:32: .MODEL 'qnl' parameter cjc='2pf va 50': expected a finite scalar or parameter expression"
+   },
+   "strict": {
+    "state": "refused",
+    "message": "rca3040.cir:3: only one analysis can run, '.dc' follows '.ac' on line 2"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "refused",
+    "message": "<stdin>:32: .MODEL 'qnl' parameter cjc='2pf va 50': expected a finite scalar or parameter expression",
+    "wrong": {},
+    "ignored": 0
+   },
+   "strict": {
+    "state": "refused",
+    "message": "<stdin>:32: .MODEL 'qnl' parameter cjc='2pf va 50': expected a finite scalar or parameter expression",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  },
  "mosamp2": {
   "reference": {
@@ -99,7 +123,31 @@
     ]
    }
   },
-  "ngspice_default": []
+  "ngspice_default": [],
+  "written": {
+   "default": {
+    "state": "refused",
+    "message": "Circuit error: mosamp2.cir:38: unsupported MOSFET model 'M' for 'm1': only LEVEL=1 is available, check LEVEL=2"
+   },
+   "strict": {
+    "state": "refused",
+    "message": "mosamp2.cir:2: unsupported directive '.options'"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "refused",
+    "message": "Circuit error: <stdin>:38: unsupported MOSFET model 'M' for 'm1': only LEVEL=1 is available, check LEVEL=2",
+    "wrong": {},
+    "ignored": 0
+   },
+   "strict": {
+    "state": "refused",
+    "message": "<stdin>:38: .MODEL 'm': unsupported nmos model LEVEL=2 (only LEVEL=1 is supported)",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  },
  "class_ab": {
   "reference": {
@@ -144,7 +192,41 @@
     ]
    }
   },
-  "ngspice_default": []
+  "ngspice_default": [],
+  "written": {
+   "default": {
+    "state": "refused",
+    "message": "the command does not execute .CONTROL blocks"
+   },
+   "strict": {
+    "state": "refused",
+    "message": "classe_ab_push_pull.cir:94: unsupported directive '.options'"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "differs",
+    "message": "value v(output) in .op is -5.03508, ngspice -4.97252, 12.3 times the limit",
+    "wrong": {
+     "value v(output) in .op": 12.3,
+     "value v(base_npn) in .op": 18.1,
+     "value v(base_pnp) in .op": 10.1,
+     "value v(collector_driver) in .op": 12.2,
+     "value v(emitter_driver) in .op": 5.36,
+     "max v(load) 2m 10m in .tran 10u 10m": 3.58,
+     "min v(load) 2m 10m in .tran 10u 10m": 20.6,
+     "rms v(load) 2m 10m in .tran 10u 10m": 12.3,
+     "swing v(load) 9m 10m in .tran 10u 10m": 7.8
+    },
+    "ignored": 10
+   },
+   "strict": {
+    "state": "refused",
+    "message": "<stdin>:186: .MODEL 'QBC548': unsupported NPN model parameter 'NF'",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  },
  "inverting_amp": {
   "reference": {
@@ -181,7 +263,31 @@
     ]
    }
   },
-  "ngspice_default": []
+  "ngspice_default": [],
+  "written": {
+   "default": {
+    "state": "refused",
+    "message": "the command does not execute .CONTROL blocks"
+   },
+   "strict": {
+    "state": "refused",
+    "message": "inverting_amp.cir:47: only one analysis can run, '.tran' follows '.ac' on line 44"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "agrees",
+    "message": "",
+    "wrong": {},
+    "ignored": 0
+   },
+   "strict": {
+    "state": "agrees",
+    "message": "",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  },
  "sallen_key": {
   "reference": {
@@ -216,7 +322,31 @@
     ]
    }
   },
-  "ngspice_default": []
+  "ngspice_default": [],
+  "written": {
+   "default": {
+    "state": "imports",
+    "message": ""
+   },
+   "strict": {
+    "state": "refused",
+    "message": "sallen_key_lpf_1khz.cir:24: unsupported directive '.PRINT'"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "agrees",
+    "message": "",
+    "wrong": {},
+    "ignored": 0
+   },
+   "strict": {
+    "state": "agrees",
+    "message": "",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  },
  "butterworth": {
   "reference": {
@@ -251,7 +381,31 @@
     ]
    }
   },
-  "ngspice_default": []
+  "ngspice_default": [],
+  "written": {
+   "default": {
+    "state": "refused",
+    "message": "the command does not execute .CONTROL blocks"
+   },
+   "strict": {
+    "state": "refused",
+    "message": "butterworth_lowpass_4.cir:9: unsupported directive '.control'"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "agrees",
+    "message": "",
+    "wrong": {},
+    "ignored": 0
+   },
+   "strict": {
+    "state": "agrees",
+    "message": "",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  },
  "twin_t": {
   "reference": {
@@ -286,7 +440,31 @@
     ]
    }
   },
-  "ngspice_default": []
+  "ngspice_default": [],
+  "written": {
+   "default": {
+    "state": "refused",
+    "message": "the command does not execute .CONTROL blocks"
+   },
+   "strict": {
+    "state": "refused",
+    "message": "twin_t_notch.cir:10: unsupported directive '.control'"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "agrees",
+    "message": "",
+    "wrong": {},
+    "ignored": 0
+   },
+   "strict": {
+    "state": "agrees",
+    "message": "",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  },
  "kick_drum": {
   "reference": {
@@ -309,7 +487,31 @@
     ]
    }
   },
-  "ngspice_default": []
+  "ngspice_default": [],
+  "written": {
+   "default": {
+    "state": "refused",
+    "message": "the command does not execute .CONTROL blocks"
+   },
+   "strict": {
+    "state": "refused",
+    "message": "kick_drum.spi:22: unsupported directive '.control'"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "agrees",
+    "message": "",
+    "wrong": {},
+    "ignored": 0
+   },
+   "strict": {
+    "state": "agrees",
+    "message": "",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  },
  "buck_load_step": {
   "reference": {
@@ -336,7 +538,31 @@
     ]
    }
   },
-  "ngspice_default": []
+  "ngspice_default": [],
+  "written": {
+   "default": {
+    "state": "imports",
+    "message": "Analysis error: buck_load_step.cir:29: transient reached the 100000 step limit at t=6.992007935558694e-5 s before stop time 2e-3 s. Shorten the run, or raise the limit with --tran-max-steps (in Rust with SimulationSession::set_transient_max_steps)"
+   },
+   "strict": {
+    "state": "imports",
+    "message": "Analysis error: buck_load_step.cir:29: transient reached the 100000 step limit at t=6.992007935558694e-5 s before stop time 2e-3 s. Shorten the run, or raise the limit with --tran-max-steps (in Rust with SimulationSession::set_transient_max_steps)"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "agrees",
+    "message": "",
+    "wrong": {},
+    "ignored": 0
+   },
+   "strict": {
+    "state": "agrees",
+    "message": "",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  },
  "flyback": {
   "reference": {
@@ -359,7 +585,31 @@
     ]
    }
   },
-  "ngspice_default": []
+  "ngspice_default": [],
+  "written": {
+   "default": {
+    "state": "imports",
+    "message": "Solver error: transient solve failed at t=2.80015514331757e-5 s (step 1.270364767698949e-12 s, 0 retries): Convergence failed after 200 iterations"
+   },
+   "strict": {
+    "state": "imports",
+    "message": "Solver error: transient solve failed at t=2.80015514331757e-5 s (step 1.270364767698949e-12 s, 0 retries): Convergence failed after 200 iterations"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "fails",
+    "message": "Solver error: transient solve failed at t=2.80015514331757e-5 s (step 1.270364767698949e-12 s, 0 retries): Convergence failed after 200 iterations",
+    "wrong": {},
+    "ignored": 0
+   },
+   "strict": {
+    "state": "fails",
+    "message": "Solver error: transient solve failed at t=2.80015514331757e-5 s (step 1.270364767698949e-12 s, 0 retries): Convergence failed after 200 iterations",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  },
  "half_wave_rectifier": {
   "reference": {
@@ -382,7 +632,31 @@
     ]
    }
   },
-  "ngspice_default": []
+  "ngspice_default": [],
+  "written": {
+   "default": {
+    "state": "refused",
+    "message": "the command does not execute .CONTROL blocks"
+   },
+   "strict": {
+    "state": "refused",
+    "message": "half_wave_rectifier.cir:14: unsupported directive '.control'"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "agrees",
+    "message": "",
+    "wrong": {},
+    "ignored": 0
+   },
+   "strict": {
+    "state": "agrees",
+    "message": "",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  },
  "triac_dimmer": {
   "reference": {
@@ -401,7 +675,31 @@
     ]
    }
   },
-  "ngspice_default": []
+  "ngspice_default": [],
+  "written": {
+   "default": {
+    "state": "refused",
+    "message": "Circuit error: dimmer_original.cir:32: subcircuit 'DB3' referenced by 'XDIAC' is not defined"
+   },
+   "strict": {
+    "state": "refused",
+    "message": "dimmer_original.cir:40: unsupported directive '.control'"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "refused",
+    "message": "Circuit error: <stdin>:101: .SUBCKT DB3: subcircuit element 'XDIAC.B_trigp': Parse error: invalid behavioral source expression '( (V(A1,A2) >= {Vbo}) || (V(statep) > 0.5 && I(V_sense) >= {Ih}) ) ? 1.0 : 0.0'",
+    "wrong": {},
+    "ignored": 0
+   },
+   "strict": {
+    "state": "refused",
+    "message": "Circuit error: <stdin>:101: .SUBCKT DB3: subcircuit element 'XDIAC.B_trigp': Parse error: invalid behavioral source expression '( (V(A1,A2) >= {Vbo}) || (V(statep) > 0.5 && I(V_sense) >= {Ih}) ) ? 1.0 : 0.0'",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  },
  "thermistor_transmitter": {
   "reference": {
@@ -436,7 +734,31 @@
     ]
    }
   },
-  "ngspice_default": []
+  "ngspice_default": [],
+  "written": {
+   "default": {
+    "state": "refused",
+    "message": "device_level.cir:49: resistor 'Rntc' requires a value before its options"
+   },
+   "strict": {
+    "state": "refused",
+    "message": "device_level.cir:102: unsupported directive '.options'"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "refused",
+    "message": "<stdin>:49: resistor 'Rntc' requires a value before its options",
+    "wrong": {},
+    "ignored": 0
+   },
+   "strict": {
+    "state": "refused",
+    "message": "<stdin>:76: .MODEL 'QN3904': unsupported NPN model parameter 'RB'",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  },
  "photodiode_pixel": {
   "reference": {
@@ -467,7 +789,31 @@
     ]
    }
   },
-  "ngspice_default": []
+  "ngspice_default": [],
+  "written": {
+   "default": {
+    "state": "refused",
+    "message": "Circuit error: pixel_3t.cir:52: JFET model 'JSST4117' for 'J1' is not defined"
+   },
+   "strict": {
+    "state": "refused",
+    "message": "pixel_3t.cir:59: unsupported directive '.control'"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "refused",
+    "message": "Circuit error: <stdin>:105: invalid JFET parameter RD=50 in model 'JSST4117' for 'J1', check RD=50 and RS=50",
+    "wrong": {},
+    "ignored": 0
+   },
+   "strict": {
+    "state": "refused",
+    "message": "<stdin>:105: .MODEL 'JSST4117': unsupported NJF model RD=50 (only RD=0 is supported)",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  },
  "thermocouple_frontend": {
   "reference": {
@@ -502,7 +848,31 @@
     ]
    }
   },
-  "ngspice_default": []
+  "ngspice_default": [],
+  "written": {
+   "default": {
+    "state": "refused",
+    "message": "dual_fan_frontend_ac.cir:128: .MEAS: WHEN requires a finite threshold literal in '.meas ac ina_f3db     WHEN vm(temp_amp)={G_INA/sqrt(2)} FALL...'"
+   },
+   "strict": {
+    "state": "refused",
+    "message": "dual_fan_frontend_ac.cir:126: unsupported directive '.save'"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "refused",
+    "message": "Analysis error: <stdin>:25: .SUBCKT OPAMP_MACRO: behavioral source 'XREF.XU5A.X1.Bin': non-affine behavioral expression: function 'MIN' of a circuit-dependent term",
+    "wrong": {},
+    "ignored": 0
+   },
+   "strict": {
+    "state": "refused",
+    "message": "Analysis error: <stdin>:25: .SUBCKT OPAMP_MACRO: behavioral source 'XREF.XU5A.X1.Bin': non-affine behavioral expression: function 'MIN' of a circuit-dependent term",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  },
  "pt1000_settling": {
   "reference": {
@@ -525,7 +895,31 @@
     ]
    }
   },
-  "ngspice_default": []
+  "ngspice_default": [],
+  "written": {
+   "default": {
+    "state": "refused",
+    "message": "E_pt_settling.cir:1: source 'In-stream': Parse error: missing ''' in 'front end: reference resistor R640 and input filter C640 with the probe's cable, settling after the bias is enabled'"
+   },
+   "strict": {
+    "state": "refused",
+    "message": "E_pt_settling.cir:18: unsupported directive '.control'"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "refused",
+    "message": "Analysis error: <stdin>:16: behavioral source 'Berr': non-affine behavioral expression: function 'ABS' of a circuit-dependent term",
+    "wrong": {},
+    "ignored": 0
+   },
+   "strict": {
+    "state": "refused",
+    "message": "Analysis error: <stdin>:16: behavioral source 'Berr': non-affine behavioral expression: function 'ABS' of a circuit-dependent term",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  },
  "colpitts": {
   "reference": {
@@ -552,7 +946,31 @@
    "frequency v(c) 1.76 100u 200u in .tran 0.1u 200u uic: 1.26163e+06 with default settings, 1.0939e+06 with fine ones",
    "swing v(c) 190u 200u in .tran 0.1u 200u uic: 2.81668 with default settings, 1.84056 with fine ones",
    "swing v(e) 190u 200u in .tran 0.1u 200u uic: 0.334424 with default settings, 0.17309 with fine ones"
-  ]
+  ],
+  "written": {
+   "default": {
+    "state": "refused",
+    "message": "the command does not execute .CONTROL blocks"
+   },
+   "strict": {
+    "state": "refused",
+    "message": "colpitts_bc548.cir:16: unsupported directive '.options'"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "refused",
+    "message": "Analysis error: <stdin>:55: inconsistent .TRAN UIC voltage for 'CDECV': expected 0 V, got 10 V",
+    "wrong": {},
+    "ignored": 0
+   },
+   "strict": {
+    "state": "refused",
+    "message": "<stdin>:67: .MODEL 'BC548': unsupported NPN model parameter 'RB'",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  },
  "timer_555": {
   "reference": {
@@ -575,7 +993,31 @@
     ]
    }
   },
-  "ngspice_default": []
+  "ngspice_default": [],
+  "written": {
+   "default": {
+    "state": "refused",
+    "message": "555_astable.cir:58: behavioral source 'B_latch': invalid behavioral source expression '{ V(cap_node) < V(vcc)/3 ? V(vcc) : (V(cap_node) > V(vcc)*2/3 ? 0 : V(latch_filt)) }'"
+   },
+   "strict": {
+    "state": "refused",
+    "message": "555_astable.cir:79: unsupported directive '.control'"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "refused",
+    "message": "<stdin>:58: behavioral source 'B_latch': invalid behavioral source expression '{ V(cap_node) < V(vcc)/3 ? V(vcc) : (V(cap_node) > V(vcc)*2/3 ? 0 : V(latch_filt)) }'",
+    "wrong": {},
+    "ignored": 0
+   },
+   "strict": {
+    "state": "refused",
+    "message": "<stdin>:58: behavioral source 'B_latch': invalid behavioral source expression '{ V(cap_node) < V(vcc)/3 ? V(vcc) : (V(cap_node) > V(vcc)*2/3 ? 0 : V(latch_filt)) }'",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  },
  "relaxation_oscillator": {
   "reference": {
@@ -598,7 +1040,31 @@
     ]
    }
   },
-  "ngspice_default": []
+  "ngspice_default": [],
+  "written": {
+   "default": {
+    "state": "refused",
+    "message": "stage9_relaxation_osc.cir:10: behavioral source 'Bcomp': invalid behavioral source expression 'if(V(ramp)<V(threshold),5,0)'"
+   },
+   "strict": {
+    "state": "refused",
+    "message": "stage9_relaxation_osc.cir:22: unsupported directive '.save'"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "refused",
+    "message": "<stdin>:10: behavioral source 'Bcomp': invalid behavioral source expression 'if(V(ramp)<V(threshold),5,0)'",
+    "wrong": {},
+    "ignored": 0
+   },
+   "strict": {
+    "state": "refused",
+    "message": "<stdin>:10: behavioral source 'Bcomp': invalid behavioral source expression 'if(V(ramp)<V(threshold),5,0)'",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  },
  "plasma_relaxation": {
   "reference": {
@@ -621,6 +1087,30 @@
     ]
    }
   },
-  "ngspice_default": []
+  "ngspice_default": [],
+  "written": {
+   "default": {
+    "state": "refused",
+    "message": "myRC.cir:26: invalid passive value '{1.0/exp(Aconst*atan((V(vPlas)-VThreshold)/abs(VHyster))+Bconst)}' for 'r2': constant expression cannot use time or circuit references"
+   },
+   "strict": {
+    "state": "refused",
+    "message": "myRC.cir:39: unsupported directive '.options'"
+   }
+  },
+  "prepared": {
+   "default": {
+    "state": "refused",
+    "message": "<stdin>:26: invalid passive value '{1.0/exp(Aconst*atan((V(vPlas)-VThreshold)/abs(VHyster))+Bconst)}' for 'r2': constant expression cannot use time or circuit references",
+    "wrong": {},
+    "ignored": 0
+   },
+   "strict": {
+    "state": "refused",
+    "message": "<stdin>:26: invalid passive value '{1.0/exp(Aconst*atan((V(vPlas)-VThreshold)/abs(VHyster))+Bconst)}' for 'r2': constant expression cannot use time or circuit references",
+    "wrong": {},
+    "ignored": 0
+   }
+  }
  }
 }
