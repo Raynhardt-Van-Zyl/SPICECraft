@@ -6,16 +6,17 @@ mod model_fields;
 pub use include::IncludeSources;
 
 use super::{
-    catalog::strip_params_keyword, lines, node_fields, ComponentKind, NetlistParser,
-    PreparedNetlist,
+    catalog::strip_params_keyword,
+    lines,
+    node_fields::{self, has_area_placeholder},
+    source::{self, assignment_offset, CardText, Source, SourceMap},
+    ComponentKind, NetlistParser, PreparedNetlist,
 };
 use crate::{
-    circuit::is_ground,
     netlist::subcircuit::{parameters::Scope, InstanceScope, ScopeNames, SubcircuitLibrary},
-    netlist::{NetlistDocument, SubcircuitSpec},
+    netlist::{fault::Place, SubcircuitBodySpec, SubcircuitSpec},
     Result, SpicError,
 };
-use include::SourceMap;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -28,50 +29,44 @@ struct Declared {
     parameters: HashMap<String, bool>,
 }
 
-// Lines of the expanded deck. SourceMap translates them for diagnostics.
-struct Location {
-    first: usize,
-    continuations: Vec<(usize, usize)>,
-}
-
-impl Location {
-    fn line_at(&self, offset: usize) -> usize {
-        self.continuations
-            .iter()
-            .rev()
-            .find(|(start, _)| *start <= offset)
-            .map_or(self.first, |&(_, line)| line)
-    }
-}
-
 struct Card<'a> {
-    sources: &'a SourceMap<'a>,
+    source: &'a Source,
+    /// Position among the cards of the deck.
+    index: usize,
     text: &'a str,
-    location: &'a Location,
     scope: Option<&'a str>,
 }
 
 impl Card<'_> {
+    /// Report the field that the message quotes, or the start of the card.
     fn error(&self, message: impl std::fmt::Display) -> SpicError {
-        self.at(0, message)
+        self.report(None, message)
     }
 
     // Fields borrow slices of the card. Use the exact occurrence even
     // if a node shares the same spelling as the offending operand.
     fn field_error(&self, field: &str, message: impl std::fmt::Display) -> SpicError {
-        let offset = self.text.substr_range(field).map_or(0, |range| range.start);
-        self.at(offset, message)
+        let range = self.text.substr_range(field);
+        self.report(range.map(|range| range.start), message)
     }
 
     fn at(&self, offset: usize, message: impl std::fmt::Display) -> SpicError {
-        let scope = self
-            .scope
-            .map(|name| format!(".SUBCKT {name}: "))
-            .unwrap_or_default();
-        self.sources.error(
-            self.location.line_at(offset),
-            format_args!("{scope}{message}"),
-        )
+        self.report(Some(offset), message)
+    }
+
+    fn report(&self, offset: Option<usize>, message: impl std::fmt::Display) -> SpicError {
+        let card = CardText {
+            card: self.index,
+            text: self.text,
+            scope: self.scope,
+            instance: None,
+        };
+        self.source.error_at(&card, offset, message)
+    }
+
+    /// First line in the expanded deck.
+    fn line(&self) -> usize {
+        self.source.first_line(self.index)
     }
 
     /// Whether this is the .MODEL card behind a model of an instance.
@@ -104,7 +99,7 @@ impl Card<'_> {
         let start = self.text.substr_range(first).map_or(0, |range| range.start);
         let text = strip_params_keyword(&self.text[start..]);
         for assignment in NetlistParser::assignments(text, label) {
-            let (name, operand) = assignment.map_err(|message| self.at(start, message))?;
+            let (name, operand) = assignment.map_err(|message| self.error(message))?;
             NetlistParser::constant_expression(operand)
                 .map(|_| ())
                 .map_err(|error| format!("invalid {label} {name}='{operand}': {error}"))
@@ -115,18 +110,10 @@ impl Card<'_> {
     }
 
     fn model_error(&self, name: &str, key: &str, reason: &str) -> SpicError {
-        // Resolve a final assignment back to its actual continuation, even
-        // when earlier lines contain the same key or its name as a substring.
-        let upper = self.text.to_ascii_uppercase();
-        let offset = upper
-            .match_indices(&key.to_ascii_uppercase())
-            .filter(|(i, _)| {
-                upper[..*i].ends_with(|ch: char| ch.is_whitespace() || ch == '(' || ch == ',')
-                    && upper[*i + key.len()..].trim_start().starts_with('=')
-            })
-            .last()
-            .map_or(0, |(i, _)| i);
-        self.at(offset, format!(".MODEL '{name}': {reason}"))
+        self.report(
+            assignment_offset(self.text, key),
+            format_args!(".MODEL '{name}': {reason}"),
+        )
     }
 }
 
@@ -157,7 +144,7 @@ impl Problems {
 
 fn in_instance(error: SpicError, path: &str) -> SpicError {
     match error {
-        SpicError::Parse(message) => SpicError::Parse(format!("{message} (instance {path})")),
+        SpicError::Parse(message) => SpicError::Parse(message + &source::in_instance(path)),
         other => other,
     }
 }
@@ -197,24 +184,20 @@ pub(in crate::parser) fn warnings(input: &str, label: &str) -> Vec<String> {
     // An error here also stops the default mode, or no later check can run.
     let failure = review(input, label, None, &mut problems).err();
     let all = problems.found.into_iter().chain(failure);
-    all.map(|error| match error {
-        SpicError::Parse(message) => message,
-        other => other.to_string(),
-    })
-    .collect()
+    all.map(|error| source::message_of(&error)).collect()
 }
 
-/// Say in an error of the default mode, which has no line, where the deck has
-/// a transmission line of the same name, or else calls of the function table().
-/// No mode accepts them. The deck can also have another fault.
-pub(crate) fn locate_refusal(input: &str, error: SpicError) -> SpicError {
+/// Say in an error of the default mode where the deck has more transmission
+/// lines of the same name, or else calls of the function table(). No mode
+/// accepts them. The deck can also have another fault.
+pub(crate) fn locate_refusal(input: &str, label: &str, error: SpicError) -> SpicError {
     let (SpicError::Circuit(text) | SpicError::Parse(text)) = &error else {
         return error;
     };
     const LINE: &str = "': transmission lines (T and O cards)";
     let path = text
         .split_once(LINE)
-        .map(|(path, _)| path.trim_start_matches('\''));
+        .map(|(start, _)| start.rsplit_once(": '").map_or(start, |(_, path)| path));
     if path.is_none() && !input.to_ascii_uppercase().contains("TABLE") {
         return error;
     }
@@ -253,6 +236,15 @@ pub(crate) fn locate_refusal(input: &str, error: SpicError) -> SpicError {
     }
     lines.sort_unstable();
     lines.dedup();
+    // The place of the error, which starts its text.
+    let place = match label {
+        "" => text.strip_prefix("line "),
+        _ => text
+            .strip_prefix(label)
+            .and_then(|text| text.strip_prefix(':')),
+    };
+    let line = place.and_then(|place| place.split(':').next()?.parse().ok());
+    let is_known = lines.len() == 1 && lines.first().copied() == line;
     const SHOWN: usize = 10;
     let mut names: Vec<_> = lines.iter().take(SHOWN).map(usize::to_string).collect();
     let last = match lines.len() {
@@ -265,10 +257,14 @@ pub(crate) fn locate_refusal(input: &str, error: SpicError) -> SpicError {
     } else {
         format!("lines {} and {last}", names.join(", "))
     };
+    let place = match is_known {
+        true => String::new(),
+        false => format!(" ({place})"),
+    };
     let note = if path.is_some() {
-        format!("{text} ({place})")
+        format!("{text}{place}")
     } else {
-        format!("{text}. The function table() is not supported ({place})")
+        format!("{text}. The function table() is not supported{place}")
     };
     match error {
         SpicError::Circuit(_) => SpicError::Circuit(note),
@@ -293,34 +289,20 @@ fn review(
         }
         None => (Cow::Borrowed(input), SourceMap::single(label)),
     };
-    let input = input.as_ref();
-    let mut locations: Vec<Location> = Vec::new();
-    let joined = lines::located_lines(input, |index, start, line| {
-        if start == 0 {
-            locations.push(Location {
-                first: line,
-                continuations: Vec::new(),
-            });
-        } else {
-            locations[index].continuations.push((start, line));
-        }
-    })
-    .map_err(|(line, error)| sources.error(line, error.on_line(sources.authored_line(line))))?;
-    let parser = NetlistParser {
-        input,
-        lines: Ok(joined),
-    };
+    let parser = NetlistParser::from_expanded(&input, sources);
     let lines = parser.logical_lines()?;
+    let source = &*parser.source;
+    let sources = &source.map;
     let mut scope = None;
     let mut models = Vec::new();
-    let mut is_nameless = false;
     let mut definitions: HashMap<String, Declared> = HashMap::new();
     let mut devices = Vec::new();
     let mut device_names = HashMap::new();
     let mut analysis: Option<(&str, usize)> = None;
     let mut in_control = false;
     let mut after_end = false;
-    for (index, (raw, location)) in lines.iter().zip(&locations).enumerate() {
+    for (index, raw) in lines.iter().enumerate() {
+        let line = source.first_line(index);
         let text = raw.split_once(';').map_or(raw.as_ref(), |(s, _)| s);
         let mut parts = text.split_whitespace();
         let Some(name) = parts.next() else { continue };
@@ -328,9 +310,9 @@ fn review(
             continue;
         }
         let card = Card {
-            sources: &sources,
+            source,
+            index,
             text,
-            location,
             scope,
         };
         let keyword = name.to_ascii_uppercase();
@@ -341,23 +323,19 @@ fn review(
         if in_control {
             // Report the block once, not each command in it.
             in_control = !keyword.starts_with(".ENDC");
-            if keyword == ".MODEL" {
+            if keyword == ".MODEL" && !card.is_bare() {
                 // The default mode reads this card.
-                if card.is_bare() {
-                    is_nameless = true;
-                } else {
-                    models.push(card);
-                }
+                models.push(card);
             }
             continue;
         }
         if !name.starts_with('.') {
             // The scope is borrowed from the opening .SUBCKT card, so
             // repeated instances share one definition and one name table.
-            if let Some(first) = device_names.insert((scope, name.to_uppercase()), location.first) {
+            if let Some(first) = device_names.insert((scope, name.to_uppercase()), line) {
                 problems.add(card.error(format!(
                     "duplicate device '{name}' first declared {}",
-                    sources.reference(first, location.first)
+                    sources.reference(first, line)
                 )))?;
             }
             devices.push((index, card));
@@ -376,10 +354,10 @@ fn review(
                     }
                 }
                 let opened = definitions[&open.to_uppercase()].line;
-                if !sources.same_source(opened, location.first) {
+                if !sources.same_source(opened, line) {
                     return Err(card.error(format!(
                         "'{name}' cannot close a definition opened {}",
-                        sources.reference(opened, location.first)
+                        sources.reference(opened, line)
                     )));
                 }
                 scope = None;
@@ -387,7 +365,6 @@ fn review(
             ".MODEL" => {
                 if card.is_bare() {
                     problems.add(card.error(".MODEL needs a name and device type"))?;
-                    is_nameless = true;
                     continue;
                 }
                 models.push(card);
@@ -416,7 +393,7 @@ fn review(
                     problems.add(card.field_error(node, message))?;
                 }
                 let mut declared = Declared {
-                    line: location.first,
+                    line,
                     parameters: HashMap::new(),
                 };
                 if let Some(first) = fields.get(count) {
@@ -451,13 +428,13 @@ fn review(
                 // These cards belong to another analysis. Only one of the
                 // others would run.
                 if !matches!(keyword.as_str(), ".STEP" | ".MEAS" | ".MEASURE" | ".FOUR") {
-                    if let Some((first, line)) = analysis {
+                    if let Some((first, earlier)) = analysis {
                         problems.add(card.error(format!(
                             "only one analysis can run, '{name}' follows '{first}' {}",
-                            sources.reference(line, location.first)
+                            sources.reference(earlier, line)
                         )))?;
                     } else {
-                        analysis = Some((name, location.first));
+                        analysis = Some((name, line));
                     }
                 }
             }
@@ -478,15 +455,7 @@ fn review(
     // references. The legacy prepared parser can discard bare .MODEL cards
     // in parameter sweeps, so reject them above before indexing this table.
     let mut kinds = ModelKinds::new();
-    let catalog = parser.collect_catalog_impl(true, |index, parsed| {
-        let model = parsed.map_err(|(fragment, error)| match error {
-            // A card without a name is not in the table, so an index can be wrong.
-            SpicError::Parse(message) if !is_nameless => match models.get(index) {
-                Some(card) => card.field_error(fragment, message),
-                None => SpicError::Parse(message),
-            },
-            other => other,
-        })?;
+    let catalog = parser.collect_catalog_impl(true, |index, model| {
         let Some(card) = models.get(index) else {
             return Ok(model);
         };
@@ -521,7 +490,7 @@ fn review(
     for (index, card) in &devices {
         let is_first = first == Some(*index);
         // Only the line that ngspice takes as the title, no included card.
-        let line = card.location.first;
+        let line = card.line();
         let is_title_line =
             sources.is_in_deck(line) && first_authored == Some(sources.authored_line(line) - 1);
         // Grouped nodes have a message of their own on the first line.
@@ -569,16 +538,15 @@ fn review(
         }
     }
     let prepared = parser.prepare_catalog(catalog)?;
-    let pins = review_ground_pins(prepared.document(), &devices, problems);
+    let pins = review_ground_pins(&prepared, &devices, problems);
     problems.check(pins)?;
     if !declared.is_empty() {
-        let bound = review_instance_models(prepared.document(), &models, problems);
+        let bound = review_instance_models(&prepared, &models, problems);
         // Both reviews expand the subcircuits. Name a failure only once.
         let expands = bound.is_ok();
         problems.check(bound)?;
         if expands {
-            let sources =
-                review_instance_sources(prepared.document(), &devices, &declared, problems);
+            let sources = review_instance_sources(&prepared, &devices, &declared, problems);
             problems.check(sources)?;
         }
     }
@@ -594,21 +562,63 @@ impl Declared {
     }
 }
 
+/// Expands the calls of a deck for a review, without a circuit.
+struct Walk<'a> {
+    prepared: &'a PreparedNetlist,
+    library: SubcircuitLibrary<'a>,
+    parameters: Scope,
+    names: ScopeNames,
+}
+
+impl<'a> Walk<'a> {
+    fn new(prepared: &'a PreparedNetlist) -> Result<Self> {
+        let document = prepared.document();
+        Ok(Self {
+            prepared,
+            library: SubcircuitLibrary::from_specs(&document.subcircuits)
+                .map_err(|fault| prepared.locate(fault))?,
+            parameters: Scope::new(document.parameters.scalars.clone()),
+            names: ScopeNames::default(),
+        })
+    }
+
+    /// Visit each call and each device of its body.
+    fn calls(
+        &mut self,
+        mut enter: impl FnMut(&InstanceScope) -> Result<()>,
+        mut visit: impl FnMut(&InstanceScope, &Scope, &SubcircuitBodySpec) -> Result<()>,
+    ) -> Result<()> {
+        let components = self.prepared.document().components.iter().enumerate();
+        for (index, component) in
+            components.filter(|(_, c)| c.kind == ComponentKind::SubcircuitInstance)
+        {
+            self.library
+                .walk_instance(
+                    component,
+                    &mut self.parameters,
+                    &mut self.names,
+                    |scope| Ok(enter(scope)?),
+                    |scope, parameters, element| Ok(visit(scope, parameters, element)?),
+                )
+                .map_err(|fault| {
+                    self.prepared
+                        .locate(fault.at(|| Some(Place::Component(index))))
+                })?;
+        }
+        Ok(())
+    }
+}
+
 /// A call can give a local model values that its defaults do not have.
 fn review_instance_models(
-    document: &NetlistDocument,
+    prepared: &PreparedNetlist,
     cards: &[Card<'_>],
     problems: &mut Problems,
 ) -> Result<()> {
-    let library = SubcircuitLibrary::from_specs(&document.subcircuits)?;
-    let mut parameters = Scope::new(document.parameters.scalars.clone());
-    let mut names = ScopeNames::default();
+    let mut walk = Walk::new(prepared)?;
     let mut reported = HashSet::new();
-    for component in &document.components {
-        if component.kind != ComponentKind::SubcircuitInstance {
-            continue;
-        }
-        let review = |scope: &InstanceScope| {
+    walk.calls(
+        |scope| {
             for model in scope.models.iter().flat_map(|models| models.iter()) {
                 for (key, reason) in model_fields::problems(&model.kind, &model.parameters, true) {
                     // Name each field once, also if the definition did.
@@ -628,17 +638,14 @@ fn review_instance_models(
                 }
             }
             Ok(())
-        };
-        library.walk_instance(component, &mut parameters, &mut names, review, |_, _, _| {
-            Ok(())
-        })?;
-    }
-    Ok(())
+        },
+        |_, _, _| Ok(()),
+    )
 }
 
 /// A call can give a local source times that its defaults do not have.
 fn review_instance_sources(
-    document: &NetlistDocument,
+    prepared: &PreparedNetlist,
     devices: &[(usize, Card<'_>)],
     declared: &HashSet<String>,
     problems: &mut Problems,
@@ -654,57 +661,42 @@ fn review_instance_sources(
     if cards.is_empty() {
         return Ok(());
     }
-    let library = SubcircuitLibrary::from_specs(&document.subcircuits)?;
-    let mut parameters = Scope::new(document.parameters.scalars.clone());
-    let mut names = ScopeNames::default();
+    let mut walk = Walk::new(prepared)?;
     let mut reported = HashSet::new();
-    for component in &document.components {
-        if component.kind != ComponentKind::SubcircuitInstance {
-            continue;
-        }
-        library.expand_instance(
-            component,
-            &mut parameters,
-            &mut names,
-            |scope, parameters, element| {
-                let definition = scope.definition.name.to_uppercase();
-                let key = (definition, element.name.to_uppercase());
-                let Some(card) = cards.get(&key) else {
-                    return Ok(());
-                };
-                match card.check_pwl_order(parameters.values()) {
-                    // Name each card once.
-                    Err(error) if reported.insert(key) => {
-                        problems.add(in_instance(error, &scope.element_name(&element.name)))
-                    }
-                    _ => Ok(()),
+    walk.calls(
+        |_| Ok(()),
+        |scope, parameters, element| {
+            let definition = scope.definition.name.to_uppercase();
+            let key = (definition, element.name.to_uppercase());
+            let Some(card) = cards.get(&key) else {
+                return Ok(());
+            };
+            match card.check_pwl_order(parameters.values()) {
+                // Name each card once.
+                Err(error) if reported.insert(key) => {
+                    problems.add(in_instance(error, &scope.element_name(&element.name)))
                 }
-            },
-        )?;
-    }
-    Ok(())
+                _ => Ok(()),
+            }
+        },
+    )
 }
 
 /// A pin called GND means node 0 in ngspice. Accept it only if both readings
 /// agree, so every call has to tie it to ground.
 fn review_ground_pins(
-    document: &NetlistDocument,
+    prepared: &PreparedNetlist,
     devices: &[(usize, Card<'_>)],
     problems: &mut Problems,
 ) -> Result<()> {
     let is_pin = |node: &String| node.eq_ignore_ascii_case("GND");
     let has_pin = |definition: &SubcircuitSpec| definition.external_nodes.iter().any(is_pin);
-    if !document.subcircuits.iter().any(has_pin) {
+    if !prepared.document().subcircuits.iter().any(has_pin) {
         return Ok(());
     }
-    let library = SubcircuitLibrary::from_specs(&document.subcircuits)?;
-    let mut parameters = Scope::new(document.parameters.scalars.clone());
-    let mut names = ScopeNames::default();
-    for component in &document.components {
-        if component.kind != ComponentKind::SubcircuitInstance {
-            continue;
-        }
-        let review = |scope: &InstanceScope| {
+    let mut walk = Walk::new(prepared)?;
+    walk.calls(
+        |scope| {
             let Some(net) = scope.floating_ground() else {
                 return Ok(());
             };
@@ -718,12 +710,9 @@ fn review_ground_pins(
                 Some(card) => card.error(message),
                 None => SpicError::Parse(message),
             })
-        };
-        library.walk_instance(component, &mut parameters, &mut names, review, |_, _, _| {
-            Ok(())
-        })?;
-    }
-    Ok(())
+        },
+        |_, _, _| Ok(()),
+    )
 }
 
 /// The call that creates the instance at `path`. A name may contain a dot.
@@ -791,12 +780,6 @@ fn instance_path(scope: &str, devices: &[(usize, Card<'_>)]) -> Option<String> {
         }
     }
     None
-}
-
-/// `J1 d g s 0 JX` has a zero before the model.
-fn has_area_placeholder(fields: &[&str]) -> bool {
-    fields.get(4).is_some_and(|node| is_ground(node))
-        && fields.get(5).is_some_and(|field| !field.contains('='))
 }
 
 /// Find a call of table() in an expression. A node can have this name too.
@@ -956,21 +939,7 @@ impl Card<'_> {
 
     /// The values of a device, behind the nodes, sources and models it names.
     fn device_values(&self, component: &ComponentKind, fields: &[&str]) -> &str {
-        use ComponentKind::*;
-        let names = match component {
-            // An expression follows the output nodes of an unused definition.
-            _ if node_fields::expression_control(fields).is_some() => 2,
-            Jfet if has_area_placeholder(fields) => 5,
-            CurrentControlledCurrentSource | CurrentControlledVoltageSource | Diode => 3,
-            VoltageControlledVoltageSource
-            | VoltageControlledCurrentSource
-            | CurrentControlledSwitch
-            | Jfet => 4,
-            LosslessTransmissionLine | LossyTransmissionLine => 4,
-            Mosfet | VoltageControlledSwitch | Bjt => 5,
-            SubcircuitInstance => NetlistParser::port_count(&fields[1..]),
-            _ => 2,
-        };
+        let names = NetlistParser::name_count(component, fields);
         if NetlistParser::is_polynomial(fields) {
             // The word POLY follows two output nodes.
             let controls = usize::from(names == 4) + 1;

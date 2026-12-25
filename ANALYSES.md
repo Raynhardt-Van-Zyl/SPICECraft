@@ -8,6 +8,7 @@ They do not establish compatibility with every SPICE dialect or process model.
 - [Input](#input)
   - [Strict input](#strict-input)
     - [Supplied includes](#supplied-includes)
+    - [Import errors](#import-errors)
   - [Cards, comments and node lists](#cards-comments-and-node-lists)
   - [Numbers and expressions](#numbers-and-expressions)
   - [Subcircuit parameters](#subcircuit-parameters)
@@ -129,10 +130,8 @@ deck, so a refusal never reaches the CLI's CSV writer.
   `.PRINT DISTO V(node)`.
 - A second analysis card, such as `.TRAN` beside `.OP`, fails because only one
   analysis would run.
-- Strict diagnostics identify the source and one-based physical line.
-  Model errors inside devices identify the definition and, when reachable,
-  a representative instance path. Solver and existing analysis diagnostics
-  retain their own formats.
+- Every error about the deck names its source, line and wrong field, see
+  [import errors](#import-errors).
 
 These checks cover input structure and model binding. Passing them does
 not certify all device options or numerical accuracy. The compatibility
@@ -185,14 +184,62 @@ gives 5.140889 V, the same as one file with the parts pasted in.
   in the deck. An include inside a definition can supply local models.
 - Include errors and strict checks name the source and its original line,
   followed by the chain of include cards, as in
-  `parts/z.inc:4: … (included from bench.cir:3)`. A value that fails to
-  parse usually keeps its existing message without a line.
+  `parts/z.inc:4: … (included from bench.cir:3)`.
 - One deck can nest 16 levels, expand 1,024 include cards and add 1,000,000
   lines or 16 MiB of text, counting repeated texts each time. A cycle fails
   at the card that closes it.
 
 `.LIB` sections, conditional cards and `.CONTROL` remain unsupported inside
 supplied texts. The compatibility parser ignores includes.
+
+#### Import errors
+
+An error about the deck starts with the source and the one-based line, in strict import and
+in the default mode:
+
+```text
+bench.cir:4: invalid passive value '1,000' for 'R1': expected a finite scalar or parameter expression
+bench.cir:7: .SUBCKT cell: BJT CJE must be finite and nonnegative in model 'Qx', check CJE=-1 (instance X1.Q1)
+parts/z.inc:4: .SUBCKT cell: subcircuit element 'X1.I1': Parse error: unsupported waveform 'EXP', use SIN, PULSE or PWL (included from bench.cir:3)
+```
+
+- The line is the one that contains the wrong field, also on a `+` line. If a card writes
+  the wrong text twice, the line of the first one is given, or of the last one for a repeated name.
+- In a definition the message names the definition, and the device or call with its path if
+  the values of a call matter.
+- A model that a device cannot use is reported at the `.MODEL` card if one parameter
+  explains the failure. `check IS=-1` names a parameter without which the device is valid.
+  `check IS=-1 and RS=-1` names several parameters that must all change.
+- If two cards disagree, such as a call and a definition with another number of pins, the
+  line is that of the card that uses the other one.
+- An analysis that runs from the cards of the deck reports a wrong source, node or value at its card,
+  and a measurement that fails at its `.MEAS` card. A wrong device is reported at its own card, also
+  if other cards name it. If the message names neither a field nor a
+  device, such as a reached step limit, the line is that of the analysis card.
+- A device that has no valid value at a temperature is reported at its own card or at its
+  `.MODEL` card, not at the card that sets the temperature. This also applies if the device is valid at 27 °C and only `.TEMP`,
+  `.STEP TEMP` or `.DC TEMP` makes it wrong. If a `.DC` card sweeps this device and the temperature,
+  the line is that of the `.DC` card. A temperature that is not above absolute zero is
+  reported at the card that sets it.
+- An explicit request from Rust, a probe option and a Monte Carlo option have no card, so their
+  errors have no line. A device that fails in a seeded Monte Carlo study is reported at its card,
+  but not if a large tolerance gives it a wrong trial value.
+- An error of a run has no line if it does not lead to one card. This is the case if the default mode
+  read two devices of the same name, or after a change of the circuit from Rust.
+- The default mode stops at the first `T` or `O` card. If more cards have its name, the message ends
+  with all their lines. An error in a deck with `table()` also gives the lines of its calls.
+- A deck without devices has no wrong line. Its error gives only the source.
+- A failure to converge, a singular matrix and other solver errors describe the
+  whole circuit and have no line.
+
+`SimulationSession::from_netlist_named` and `parser::parse_prepared_netlist_named` take the
+name of the source for the default mode. Without a name, as in `from_netlist`, an error starts with
+`line 4:`, unless its text has the line already. The kind of an error, such as
+`SpicError::Circuit`, is the same as before. `SpicError::NodeNotFound` used to hold only the name of
+the node. After a run of the cards of a deck it holds the place too, as in `line 4: 'out'`. After
+an explicit request it still holds only the name.
+[Tests](spice-core/tests/located_errors.rs) damage each field of each kind of card in the decks of the
+[dialect matrix](DIALECT.md) and in a few decks with other combinations, and check the line.
 
 ### Cards, comments and node lists
 
@@ -300,7 +347,7 @@ multiply the cell. A definition can declare a name only once. A default or
 caller has that name. Every parameter needs a default.
 
 Cards and local models that use a parameter are checked with the values of each call,
-so their errors name the instance instead of the line, and a definition without calls
+so their errors name the line and the instance, and a definition without calls
 is not checked. In `SubcircuitSpec.models`, values that use a parameter are missing. The
 [parameter tests](spice-core/tests/integration_subcircuit_parameters.rs)
 cover these rules. Calls inside definitions can expand to at most 1,000,000 components.
@@ -954,7 +1001,12 @@ A switch conducts through `RON` when its control exceeds the threshold. At exact
 threshold it stays off, while ngspice conducts in an operating point, so a switch with
 the default threshold and an idle control differs. Set a positive `VT` or `IT` to avoid
 the tie. Strict input
-refuses `IT` and `IH` on `SW`, and `VT` and `VH` on `CSW`.
+refuses `IT` and `IH` on `SW`, and `VT` and `VH` on `CSW`. It also refuses `ITH`,
+which the default mode reads as `IT` and ngspice 44.2 ignores.
+
+Strict input refuses `RON` of zero or less and `ROFF` below `RON`, which describe no switch.
+Both may be equal. The default mode warns and solves the circuit with at least 1 pΩ,
+while ngspice 44.2 also solves a negative value.
 
 Voltage and current switches select their resistance from the previous bias and must
 settle before the solver accepts the operating point. A current switch compares `IT` with

@@ -15,6 +15,11 @@ impl SimulationSession {
         let Some(line) = steps.next() else {
             return Ok(None);
         };
+        if steps.next().is_some() {
+            return Err(SpicError::Analysis(
+                "only one .STEP directive is supported".into(),
+            ));
+        }
         let mut words = line.split_whitespace();
         if !words
             .next()
@@ -27,11 +32,6 @@ impl SimulationSession {
                 "unsupported .STEP directive: {line}"
             )));
         }
-        if steps.next().is_some() {
-            return Err(SpicError::Analysis(
-                "only one .STEP directive is supported".into(),
-            ));
-        }
         if self
             .analyses
             .iter()
@@ -42,7 +42,8 @@ impl SimulationSession {
             ));
         }
 
-        let (start, stop, values) = temperature_grid(words)?;
+        let (start, stop, values) =
+            temperature_grid(words).map_err(|error| self.locate_step(error))?;
         let (circuit, parallel) = self.private_trial_inputs();
         let result = ParamSweepAnalysis::new().sweep_temperature_grid(
             circuit,
@@ -56,6 +57,14 @@ impl SimulationSession {
             result,
         }))
     }
+}
+
+fn check_temperature(celsius: f64, word: &str) -> Result<()> {
+    validate_temperature(celsius).map_err(|_| {
+        SpicError::Analysis(format!(
+            ".STEP TEMP '{word}' must be finite and above absolute zero"
+        ))
+    })
 }
 
 fn temperature_grid(mut words: std::str::SplitWhitespace<'_>) -> Result<(f64, f64, Vec<f64>)> {
@@ -77,6 +86,7 @@ fn temperature_grid(mut words: std::str::SplitWhitespace<'_>) -> Result<(f64, f6
             let value = literal_value(word).ok_or_else(|| {
                 SpicError::Analysis(format!("invalid .STEP TEMP literal '{word}'"))
             })?;
+            check_temperature(value, word)?;
             values.push(value);
         }
         let start = *values.first().ok_or_else(invalid)?;
@@ -88,8 +98,8 @@ fn temperature_grid(mut words: std::str::SplitWhitespace<'_>) -> Result<(f64, f6
     };
     let step = ParameterStep::from_literals("TEMP", first, stop, increment)?;
     // Check the requested bounds even if the last sample falls short of the stop.
-    validate_temperature(step.start())?;
-    validate_temperature(step.stop())?;
+    check_temperature(step.start(), first)?;
+    check_temperature(step.stop(), stop)?;
     Ok((step.start(), step.stop(), step.sample_values()?))
 }
 

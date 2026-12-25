@@ -1,5 +1,8 @@
 use super::nodes::{get_or_create_node, two_terminal_nodes};
-use crate::{circuit::Circuit, netlist::assembler::models::ModelRegistry, Result};
+use crate::{
+    circuit::Circuit,
+    netlist::{assembler::models::ModelRegistry, fault::Checked},
+};
 use std::collections::HashMap;
 
 pub(super) fn add_voltage_controlled_switch(
@@ -10,7 +13,7 @@ pub(super) fn add_voltage_controlled_switch(
     [control_positive, control_negative]: [&str; 2],
     model_name: &str,
     initially_on: bool,
-) -> Result<()> {
+) -> Checked<()> {
     let name = component.name.as_str();
     let pins = &component.pins;
     let model = model_registry.switch_model(model_name)?;
@@ -30,7 +33,7 @@ pub(super) fn add_current_controlled_switch(
     source_name: &str,
     model_name: &str,
     initially_on: bool,
-) -> Result<()> {
+) -> Checked<()> {
     let name = component.name.as_str();
     let pins = &component.pins;
     let model = model_registry.switch_model(model_name)?;

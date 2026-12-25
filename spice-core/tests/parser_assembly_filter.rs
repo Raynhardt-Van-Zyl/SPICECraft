@@ -48,7 +48,7 @@ fn import_refuses_transmission_lines_in_both_modes() {
         let default = [&top, &nested].map(|deck| SimulationSession::from_netlist(deck).err());
         for (error, line) in default.into_iter().zip([4, 6]) {
             let error = error.expect(card).to_string();
-            assert!(error.ends_with(&format!(" (line {line})")), "{error}");
+            assert!(names_line(&error, line), "{error}");
             assert!(
                 error.contains(name) && error.contains("transmission lines"),
                 "{error}"
@@ -163,8 +163,10 @@ fn import_refuses_table_functions_in_both_modes() {
             "{error}\n{deck}"
         );
         let error = SimulationSession::from_netlist(&deck).err().expect(&deck);
-        let place = format!(". The function table() is not supported (line {line})");
-        assert!(error.to_string().ends_with(&place), "{error}\n{deck}");
+        assert!(
+            names_table_line(&error.to_string(), line),
+            "{error}\n{deck}"
+        );
     }
     // The older AC card used to read an unknown function as zero.
     for card in [
@@ -217,7 +219,24 @@ fn import_refuses_table_functions_in_both_modes() {
     }
 }
 
-/// The default mode does not know the line of a card, but it can list the
+/// Whether the error is about this line and no other card is wrong.
+fn names_line(error: &str, line: usize) -> bool {
+    let is_first = |text: &str| text.starts_with(&format!("line {line}: "));
+    error
+        .split_once(": ")
+        .is_some_and(|(_, text)| is_first(text))
+        && !error.contains("(line")
+}
+
+/// Whether the error gives the line of a call of table(). It can also be about
+/// another card.
+fn names_table_line(error: &str, line: usize) -> bool {
+    let note = ". The function table() is not supported";
+    error.ends_with(&format!("{note} (line {line})"))
+        || error.ends_with(note) && names_line(error, line)
+}
+
+/// The default mode stops at the first refused card, but it can list the
 /// lines of all refused cards of the same name.
 #[test]
 fn a_refusal_in_the_default_mode_lists_the_lines() {
@@ -231,7 +250,7 @@ fn a_refusal_in_the_default_mode_lists_the_lines() {
         (
             format!("X1 a b q\nX2 a b c\n.subckt c a b\n{LOSSLESS}\n.ends\n.subckt q a b\nX9 a b c\n.ends"),
             "'X1.X9.T1'",
-            "(line 6)",
+            "line 6",
         ),
         (
             format!("X1 a b c\n.subckt c a b\n{LOSSLESS}\n.ends\n.subckt d a b\n{LOSSLESS}\n.ends"),
@@ -257,16 +276,16 @@ fn a_refusal_in_the_default_mode_lists_the_lines() {
         (
             "T1.T2 a 0 b 0 50 1n\nT12 a 0 b 0 50 1n".to_owned(),
             "'T1.T2'",
-            "(line 3)",
+            "line 3",
         ),
         (
             "X1 a b c\n.subckt c a b\nT12 a 0 b 0 50 1n\nT'2 a 0 b 0 50 1n\n.ends"
                 .to_owned(),
             "'X1.T12'",
-            "(line 5)",
+            "line 5",
         ),
-        ("T'2 a 0 b 0 50 1n".to_owned(), "'T'2'", "(line 3)"),
-        ("R2 a 0 {table(1,0,0,1,1)}".to_owned(), "'R2'", "(line 3)"),
+        ("T'2 a 0 b 0 50 1n".to_owned(), "'T'2'", "line 3"),
+        ("R2 a 0 {table(1,0,0,1,1)}".to_owned(), "'R2'", "line 3"),
         // Strict import does not see a call without braces.
         (
             " * table(1,1,1)\nR2 a 0 table(1,1,1)\nR3 a 0 {table(1,2,1)}".to_owned(),
@@ -280,12 +299,16 @@ fn a_refusal_in_the_default_mode_lists_the_lines() {
         ),
     ] {
         let error = refusal(&body).to_string();
-        assert!(error.contains(name) && error.ends_with(place), "{error}\n{body}");
+        let is_placed = match place.strip_prefix("line ") {
+            Some(line) => names_line(&error, line.parse().unwrap()),
+            None => error.ends_with(place),
+        };
+        assert!(error.contains(name) && is_placed, "{error}\n{body}");
     }
     // The kind of the error stays.
     let error = refusal("X1 a c q=2\n.subckt c a PARAMS: q=1\nR1 a 0 {table(q,1,1)}\n.ends");
     assert!(
-        matches!(&error, SpicError::Circuit(text) if text.ends_with("(line 5)")),
+        matches!(&error, SpicError::Circuit(_)) && names_table_line(&error.to_string(), 5),
         "{error}"
     );
     // Not every error quotes the call or names it.
@@ -301,8 +324,7 @@ fn a_refusal_in_the_default_mode_lists_the_lines() {
             .position(|line| line.contains("table("))
             .unwrap();
         let error = refusal(card).to_string();
-        let note = format!(". The function table() is not supported (line {line})");
-        assert!(error.ends_with(&note), "{error}\n{card}");
+        assert!(names_table_line(&error, line), "{error}\n{card}");
     }
     // An error of a deck without such cards stays.
     let bare_model = ".model\nR1 a 0 {table(1,1,1)}";

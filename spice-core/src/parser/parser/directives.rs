@@ -313,17 +313,24 @@ fn parse_frequency_sweep(
         }
         _ => return Err(invalid()),
     };
-    let points = analysis_operand(params, directive, "count", points)?;
+    let count = points;
+    let points = analysis_operand(params, directive, "count", count)?;
     if points < 1.0 || points.fract() != 0.0 || points >= usize::MAX as f64 {
         return Err(SpicError::Parse(format!(
-            "{directive} requires a positive integer point count"
+            "{directive} requires a positive integer point count, got '{count}'"
         )));
     }
-    let start = analysis_operand(params, directive, "start", start)?;
-    let stop = analysis_operand(params, directive, "stop", stop)?;
-    if start < 0.0 || stop < start || (sweep != AcSweep::Linear && start == 0.0) {
+    let (first, last) = (start, stop);
+    let start = analysis_operand(params, directive, "start", first)?;
+    let stop = analysis_operand(params, directive, "stop", last)?;
+    if start < 0.0 || (sweep != AcSweep::Linear && start == 0.0) {
         return Err(SpicError::Parse(format!(
-            "invalid {directive} frequency bounds"
+            "invalid {directive} frequency bounds, got a start of '{first}'"
+        )));
+    }
+    if stop < start {
+        return Err(SpicError::Parse(format!(
+            "invalid {directive} frequency bounds, got a stop of '{last}'"
         )));
     }
     Ok((sweep, points as usize, start, stop))
@@ -352,13 +359,17 @@ fn parse_transient(
             ".TRAN expects TSTEP TSTOP [TSTART [TMAX]] [UIC]".into(),
         ));
     }
-    let step = analysis_operand(params, ".TRAN", "step", step)?;
-    let stop = analysis_operand(params, ".TRAN", "stop", stop)?;
-    if step <= 0.0 || stop <= 0.0 {
-        return Err(SpicError::Parse(
-            ".TRAN step and stop time must be positive".into(),
-        ));
-    }
+    let positive = |role: &str, token: &str| {
+        let value = analysis_operand(params, ".TRAN", role, token)?;
+        if value <= 0.0 {
+            return Err(SpicError::Parse(format!(
+                ".TRAN step and stop time must be positive, got a {role} of '{token}'"
+            )));
+        }
+        Ok(value)
+    };
+    let step = positive("step", step)?;
+    let stop = positive("stop", stop)?;
     if window.is_empty() && !uic {
         return Ok(AnalysisDirective::Tran { step, stop });
     }
@@ -372,12 +383,16 @@ fn parse_transient(
         .map(|token| analysis_operand(params, ".TRAN", "maximum step", token))
         .transpose()?;
     if start < 0.0 || start >= stop {
-        return Err(SpicError::Parse(
-            ".TRAN requires 0 <= TSTART < TSTOP".into(),
-        ));
+        let token = window.first().copied().unwrap_or_default();
+        return Err(SpicError::Parse(format!(
+            ".TRAN requires 0 <= TSTART < TSTOP, got a start of '{token}'"
+        )));
     }
     if max_step.is_some_and(|dt| dt <= 0.0) {
-        return Err(SpicError::Parse(".TRAN TMAX must be positive".into()));
+        let token = window.get(1).copied().unwrap_or_default();
+        return Err(SpicError::Parse(format!(
+            ".TRAN TMAX must be positive, got '{token}'"
+        )));
     }
     Ok(if uic {
         AnalysisDirective::TranUic {

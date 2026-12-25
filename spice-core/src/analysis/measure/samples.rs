@@ -9,7 +9,7 @@ use crate::{analysis::TransientSample, parser::NetlistParser};
 use num_complex::Complex64;
 
 #[derive(Clone, Copy)]
-pub(super) enum Projection {
+pub(crate) enum Projection {
     Magnitude,
     Decibels,
     Real,
@@ -18,7 +18,7 @@ pub(super) enum Projection {
 }
 
 impl Projection {
-    pub(super) fn parse(function: &str) -> Option<Self> {
+    pub(crate) fn parse(function: &str) -> Option<Self> {
         Some(match function.to_ascii_uppercase().as_str() {
             "V" | "VM" | "I" | "IM" => Self::Magnitude,
             "VDB" | "IDB" => Self::Decibels,
@@ -169,7 +169,7 @@ pub(crate) enum Samples<'a> {
 }
 
 impl<'a> Samples<'a> {
-    pub(super) fn ac(results: &'a [ACResult]) -> Self {
+    pub(crate) fn ac(results: &'a [ACResult]) -> Self {
         Self::Ac(
             results,
             results.iter().map(|point| point.frequency).collect(),

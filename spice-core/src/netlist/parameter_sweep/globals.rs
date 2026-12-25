@@ -2,7 +2,11 @@
 //! requires each referenced global to be defined before its use.
 
 use super::{finite_value, parameter_names, EvalContext, Expr, NetlistDocument, NetlistParser};
-use crate::{expression::parse_behavioral_expr, SpicError};
+use crate::{
+    expression::parse_behavioral_expr,
+    netlist::fault::{Checked, Fault, Place},
+    SpicError,
+};
 use std::collections::HashSet;
 
 #[derive(Clone, Debug, Default)]
@@ -14,18 +18,17 @@ impl GlobalBindings {
     pub(super) fn compile(
         document: &NetlistDocument,
         declarations: Vec<Vec<String>>,
+        place: &mut Option<Place>,
     ) -> Result<Self, String> {
         let mut derived = Vec::new();
         let mut context = EvalContext::default();
         for line in declarations {
-            if line.is_empty() {
-                return Err("parameter sweep requires a value in each .PARAM declaration".into());
-            }
             for assignment in line {
                 let (name, operand) = assignment.split_once('=').ok_or_else(|| {
                     format!("parameter sweep does not support .PARAM operand '{assignment}'")
                 })?;
                 let name = name.to_uppercase();
+                *place = Some(Place::Parameter(name.clone()));
                 if name == "TIME"
                     || !matches!(parse_behavioral_expr(&name), Some(Expr::Parameter(ref id)) if id == &name)
                 {
@@ -51,11 +54,13 @@ impl GlobalBindings {
                 }
             }
         }
+        *place = None;
         if context.params.len() != document.parameters.scalars.len() {
             return Err("parameter sweep requires declarations for all global parameters".into());
         }
         for (name, value) in &context.params {
             if document.parameters.scalars.get(name) != Some(value) {
+                *place = Some(Place::Parameter(name.clone()));
                 return Err(format!(
                     "parameter sweep cannot reproduce the nominal value of .PARAM '{name}'"
                 ));
@@ -79,7 +84,7 @@ impl GlobalBindings {
         document: &NetlistDocument,
         target: &str,
         value: f64,
-    ) -> crate::Result<EvalContext> {
+    ) -> Checked<EvalContext> {
         let target = target.to_uppercase();
         let mut context = EvalContext {
             params: document.parameters.scalars.clone(),
@@ -91,9 +96,10 @@ impl GlobalBindings {
             // and still drives every downstream declaration.
             if name != &target {
                 let trial = finite_value(expression, &context).ok_or_else(|| {
-                    SpicError::Analysis(format!(
+                    Fault::from(SpicError::Analysis(format!(
                         "parameter sweep .PARAM '{name}' has no finite result at {target}={value}"
-                    ))
+                    )))
+                    .at(|| Some(Place::Parameter(name.clone())))
                 })?;
                 context.params.insert(name.clone(), trial);
             }

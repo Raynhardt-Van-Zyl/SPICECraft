@@ -14,7 +14,7 @@ use crate::expression::EvalContext;
 use crate::{Result, SpicError};
 pub(crate) use branches::BranchTraces;
 use nalgebra::DVector;
-use samples::Projection;
+pub(crate) use samples::Projection;
 pub(crate) use samples::{SampleProbe, Samples};
 use std::collections::{HashMap, HashSet};
 
@@ -583,14 +583,16 @@ impl MeasureEvaluator {
         self.measurements.push(measurement);
     }
 
-    pub(crate) fn validate_names(&self, analysis: AnalysisKind) -> Result<()> {
+    /// An error comes with the position of its measurement.
+    pub(crate) fn validate_names(
+        &self,
+        analysis: AnalysisKind,
+    ) -> std::result::Result<(), (usize, SpicError)> {
         let mut names = HashSet::new();
-        for request in &self.measurements {
+        for (index, request) in self.measurements.iter().enumerate() {
             if request.analysis_type == analysis && !names.insert(request.name.to_uppercase()) {
-                return Err(SpicError::Analysis(format!(
-                    "duplicate .MEAS name '{}'",
-                    request.name
-                )));
+                let message = format!("duplicate .MEAS name '{}'", request.name);
+                return Err((index, SpicError::Analysis(message)));
             }
         }
         Ok(())
@@ -614,6 +616,7 @@ impl MeasureEvaluator {
             Some(circuit),
             Samples::Transient(result, &BranchTraces::default()),
         )
+        .map_err(|(_, error)| error)
     }
 
     /// Evaluate voltages along a single DC sweep. Crossings follow the
@@ -624,6 +627,7 @@ impl MeasureEvaluator {
         result: &DCSweepResult,
     ) -> Result<Vec<MeasureResult>> {
         self.evaluate(Some(circuit), Samples::Dc(result, &BranchTraces::default()))
+            .map_err(|(_, error)| error)
     }
 
     /// Measure one unnamed AC signal.
@@ -646,13 +650,15 @@ impl MeasureEvaluator {
         results: &[ACResult],
     ) -> Result<Vec<MeasureResult>> {
         self.evaluate(Some(circuit), Samples::ac(results))
+            .map_err(|(_, error)| error)
     }
 
+    /// An error comes with the position of its measurement.
     pub(crate) fn evaluate(
         &mut self,
         circuit: Option<&Circuit>,
         samples: Samples<'_>,
-    ) -> Result<Vec<MeasureResult>> {
+    ) -> std::result::Result<Vec<MeasureResult>, (usize, SpicError)> {
         self.results.clear();
         let (analysis, single_signal) = match samples {
             Samples::Transient(result, _) => (
@@ -685,7 +691,7 @@ impl MeasureEvaluator {
             }
         }
         let mut measurements = Vec::new();
-        for meas in &self.measurements {
+        for (index, meas) in self.measurements.iter().enumerate() {
             if meas.analysis_type != analysis {
                 continue;
             }
@@ -704,7 +710,7 @@ impl MeasureEvaluator {
             let value = match result {
                 Ok(value) => value,
                 Err(_) if circuit.is_none() => continue,
-                Err(error) => return Err(error),
+                Err(error) => return Err((index, error)),
             };
             if derived {
                 context.params.insert(meas.name.to_uppercase(), value);

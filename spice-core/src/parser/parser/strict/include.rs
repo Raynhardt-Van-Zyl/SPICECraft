@@ -1,6 +1,9 @@
 //! Splice texts supplied by the caller into a strict deck. This module
 //! has no way to open a file. An unknown name is always an error.
-use super::super::lines::{before_dollar, is_comment, without_byte_order_mark};
+use super::super::{
+    lines::{before_dollar, is_comment, without_byte_order_mark},
+    source::SourceMap,
+};
 use crate::{Result, SpicError};
 use std::collections::BTreeMap;
 
@@ -106,105 +109,17 @@ fn operand(card: &str) -> std::result::Result<&str, &'static str> {
     Ok(text)
 }
 
-// One occurrence of a source. Including a text twice gives two frames.
-struct Frame<'a> {
-    label: &'a str,
-    parent: Option<(usize, usize)>,
-}
-
-// Lines from `start` of the expanded text come from consecutive lines
-// of one frame, until the next segment.
-struct Segment {
-    start: usize,
-    frame: usize,
-    line: usize,
-}
-
-/// Trace one-based lines of the expanded text back to their authored source.
-pub(super) struct SourceMap<'a> {
-    frames: Vec<Frame<'a>>,
-    segments: Vec<Segment>,
-}
-
-impl<'a> SourceMap<'a> {
-    pub(super) fn single(label: &'a str) -> Self {
-        Self {
-            frames: vec![Frame {
-                label,
-                parent: None,
-            }],
-            segments: vec![Segment {
-                start: 1,
-                frame: 0,
-                line: 1,
-            }],
-        }
-    }
-
-    fn locate(&self, line: usize) -> (usize, usize) {
-        // An empty segment shares its start with the next one, which wins.
-        let next = self.segments.partition_point(|s| s.start <= line);
-        let segment = &self.segments[next - 1];
-        (segment.frame, segment.line + line - segment.start)
-    }
-
-    pub(super) fn authored_line(&self, line: usize) -> usize {
-        self.locate(line).1
-    }
-
-    pub(super) fn same_source(&self, a: usize, b: usize) -> bool {
-        self.locate(a).0 == self.locate(b).0
-    }
-
-    /// Whether a line comes from the deck itself, not from an include.
-    pub(super) fn is_in_deck(&self, line: usize) -> bool {
-        self.locate(line).0 == 0
-    }
-
-    /// Refer to an earlier line in a message reported at `line`.
-    pub(super) fn reference(&self, earlier: usize, line: usize) -> String {
-        let (frame, authored) = self.locate(earlier);
-        if self.same_source(earlier, line) {
-            format!("on line {authored}")
-        } else {
-            format!("at {}:{authored}", self.frames[frame].label)
-        }
-    }
-
-    pub(super) fn error(&self, line: usize, message: impl std::fmt::Display) -> SpicError {
-        let (frame, line) = self.locate(line);
-        self.error_in(frame, line, message)
-    }
-
-    fn error_in(&self, frame: usize, line: usize, message: impl std::fmt::Display) -> SpicError {
-        let Frame { label, mut parent } = self.frames[frame];
-        let mut text = format!("{label}:{line}: {message}");
-        let mut callers = Vec::new();
-        while let Some((frame, line)) = parent {
-            callers.push(format!("{}:{line}", self.frames[frame].label));
-            parent = self.frames[frame].parent;
-        }
-        if !callers.is_empty() {
-            text.push_str(&format!(" (included from {})", callers.join(", ")));
-        }
-        SpicError::Parse(text)
-    }
-}
-
 /// Replace each include card with its text. The result needs no sources, so
 /// later passes and source replay see an ordinary self-contained deck.
-pub(super) fn expand<'a>(
-    deck: &'a str,
-    label: &'a str,
-    sources: &'a IncludeSources,
-) -> Result<(String, SourceMap<'a>)> {
+pub(super) fn expand(
+    deck: &str,
+    label: &str,
+    sources: &IncludeSources,
+) -> Result<(String, SourceMap)> {
     let mut expansion = Expansion {
         sources,
         text: String::with_capacity(deck.len()),
-        map: SourceMap {
-            segments: Vec::new(),
-            ..SourceMap::single(label)
-        },
+        map: SourceMap::expanding(label),
         emitted: 0,
         active: Vec::new(),
         added_bytes: 0,
@@ -217,7 +132,7 @@ pub(super) fn expand<'a>(
 struct Expansion<'a> {
     sources: &'a IncludeSources,
     text: String,
-    map: SourceMap<'a>,
+    map: SourceMap,
     emitted: usize,
     // Names from the deck down to the current source, excluding the deck.
     active: Vec<&'a str>,
@@ -227,11 +142,7 @@ struct Expansion<'a> {
 
 impl<'a> Expansion<'a> {
     fn begin_segment(&mut self, frame: usize, line: usize) {
-        self.map.segments.push(Segment {
-            start: self.emitted + 1,
-            frame,
-            line,
-        });
+        self.map.begin_segment(self.emitted + 1, frame, line);
     }
 
     fn splice(&mut self, source: &'a str, frame: usize) -> Result<()> {
@@ -323,17 +234,13 @@ impl<'a> Expansion<'a> {
         }
         // Frame zero is the deck. Every expansion adds one frame, so empty
         // texts that fan out at each level stay bounded too.
-        if self.map.frames.len() > IncludeSources::MAX_INCLUDES {
+        if self.map.frame_count() > IncludeSources::MAX_INCLUDES {
             return fail(format!(
                 "deck expands more than {} includes",
                 IncludeSources::MAX_INCLUDES
             ));
         }
-        let child = self.map.frames.len();
-        self.map.frames.push(Frame {
-            label: path,
-            parent: Some((frame, line)),
-        });
+        let child = self.map.add_frame(path, (frame, line));
         self.active.push(path);
         self.splice(text, child)?;
         self.active.pop();

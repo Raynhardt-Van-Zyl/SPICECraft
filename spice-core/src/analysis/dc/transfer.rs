@@ -136,9 +136,7 @@ impl TransferFunctionAnalysis {
             output.impedance(system.matrix(), &test)?
         };
         if !gain.is_finite() || !output_impedance.is_finite() {
-            return Err(SpicError::Analysis(format!(
-                "Non-finite transfer result at '{output_node}'"
-            )));
+            return Err(SpicError::Analysis("Non-finite transfer result".into()));
         }
         Ok(TFResult {
             gain,

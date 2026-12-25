@@ -97,16 +97,15 @@ impl<'a> NetlistParser<'a> {
                     spec.waveform = Some(Self::parse_source_waveform(name, group, params)?);
                     i += 1;
                 }
-                _ if i == 0 => {
-                    spec.dc_value = source_value(parts[i], params)?;
+                token if i == 0 => {
+                    spec.dc_value = source_value(token, params)?;
                     saw_dc = true;
                     i += 1;
                 }
-                _ => {
-                    return Err(SpicError::Parse(format!(
-                        "unsupported independent source token '{}'",
-                        parts[i]
-                    )));
+                token => {
+                    return Err(unsupported_waveform(token).unwrap_or_else(|| {
+                        SpicError::Parse(format!("unsupported independent source token '{token}'"))
+                    }));
                 }
             }
         }
@@ -230,18 +229,28 @@ fn is_source_clause(value: &str) -> bool {
 }
 
 fn is_waveform(value: &str) -> bool {
-    matches!(
-        value
-            .split('(')
-            .next()
-            .unwrap_or_default()
-            .to_ascii_uppercase()
-            .as_str(),
-        "PULSE" | "SIN" | "PWL"
-    )
+    matches!(waveform_name(value).as_str(), "PULSE" | "SIN" | "PWL")
+}
+
+fn waveform_name(value: &str) -> String {
+    let name = value.split('(').next().unwrap_or_default();
+    name.to_ascii_uppercase()
+}
+
+/// The other waveforms that ngspice 44.2 reads.
+fn unsupported_waveform(value: &str) -> Option<SpicError> {
+    let name = waveform_name(value);
+    matches!(name.as_str(), "EXP" | "SFFM" | "AM").then(|| {
+        SpicError::Parse(format!(
+            "unsupported waveform '{name}', use SIN, PULSE or PWL"
+        ))
+    })
 }
 
 fn source_value(token: &str, params: &HashMap<String, f64>) -> Result<f64> {
-    NetlistParser::scalar_value(token, params)
-        .map_err(|error| SpicError::Parse(format!("invalid source value '{token}': {error}")))
+    NetlistParser::scalar_value(token, params).map_err(|error| {
+        // `exp(1)` is a value, while `EXP(0 1 1u)` is none.
+        unsupported_waveform(token)
+            .unwrap_or_else(|| SpicError::Parse(format!("invalid source value '{token}': {error}")))
+    })
 }

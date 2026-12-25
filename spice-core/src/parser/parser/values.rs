@@ -288,6 +288,7 @@ impl<'a> super::NetlistParser<'a> {
         line: &str,
         params: &HashMap<String, f64>,
         entries: &mut Vec<(String, f64)>,
+        offsets: &mut Vec<usize>,
     ) -> crate::Result<()> {
         let statement = line.split_once(';').map_or(line, |(line, _)| line);
         let mut remaining = statement
@@ -326,6 +327,7 @@ impl<'a> super::NetlistParser<'a> {
                 crate::SpicError::Parse(format!("invalid .IC V({node})='{operand}': {error}"))
             })?;
             entries.push((node.to_owned(), voltage));
+            offsets.push(line.substr_range(node).map_or(0, |range| range.start));
             if next.is_none() {
                 return Ok(());
             }

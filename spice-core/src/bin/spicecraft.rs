@@ -94,6 +94,11 @@ fn main() -> ExitCode {
     }
 }
 
+/// Say what is wrong before the long help text.
+fn usage(problem: impl std::fmt::Display) -> String {
+    format!("spicecraft: {problem}\n\n{HELP}")
+}
+
 struct Request<'a> {
     input: &'a OsStr,
     strict: bool,
@@ -181,25 +186,28 @@ impl<'a> Request<'a> {
             .split(|&b| b == b'=')
             .next()
             .unwrap_or_default();
-        if matches!(input.to_str(), Some("-h" | "--help" | "--version"))
-            || matches!(
-                flag,
-                b"--workers"
-                    | b"--strict"
-                    | b"--include"
-                    | b"--ac-probe"
-                    | b"--tran-probe"
-                    | b"--tran-stats"
-                    | b"--tran-min-step"
-                    | b"--tran-max-steps"
-                    | b"--monte-carlo"
-                    | b"--runs"
-                    | b"--seed"
-                    | b"--tolerance"
-                    | b"--upper-limit"
-            )
-        {
-            return Err(HELP.into());
+        let takes_nothing = |option: &str| usage(format_args!("{option} takes no other arguments"));
+        if let Some(alone @ ("-h" | "--help" | "--version")) = input.to_str() {
+            return Err(takes_nothing(alone));
+        }
+        if matches!(
+            flag,
+            b"--workers"
+                | b"--strict"
+                | b"--include"
+                | b"--ac-probe"
+                | b"--tran-probe"
+                | b"--tran-stats"
+                | b"--tran-min-step"
+                | b"--tran-max-steps"
+                | b"--monte-carlo"
+                | b"--runs"
+                | b"--seed"
+                | b"--tolerance"
+                | b"--upper-limit"
+        ) {
+            let input = input.to_string_lossy();
+            return Err(usage(format_args!("missing netlist file after '{input}'")));
         }
         let mut trials = None;
         let mut ac_probes = Vec::new();
@@ -276,7 +284,9 @@ impl<'a> Request<'a> {
                         .set(flag, value)?;
                 }
                 Some("--workers") if workers.is_none() => {
-                    let count = options.next().ok_or(HELP)?;
+                    let count = options
+                        .next()
+                        .ok_or_else(|| usage("--workers requires a value before the file"))?;
                     workers = Some(worker_count(count).ok_or_else(|| {
                         format!(
                             "spicecraft: --workers requires a decimal integer from 1 to {}",
@@ -284,7 +294,18 @@ impl<'a> Request<'a> {
                         )
                     })?);
                 }
-                _ => return Err(HELP.into()),
+                Some(alone @ ("-h" | "--help" | "--version")) => return Err(takes_nothing(alone)),
+                Some(flag @ ("--strict" | "--tran-stats" | "--workers")) => {
+                    return Err(format!("spicecraft: duplicate option {flag}"));
+                }
+                _ => {
+                    let option = option.to_string_lossy();
+                    return Err(usage(if option.len() > 1 && option.starts_with('-') {
+                        format!("unknown option '{option}'")
+                    } else {
+                        format!("unexpected argument '{option}', the netlist file comes last")
+                    }));
+                }
             }
         }
         if !strict && !includes.is_empty() {
@@ -393,7 +414,7 @@ fn simulate(request: Request<'_>, writer: &mut impl Write) -> io::Result<()> {
     } else if request.strict {
         SimulationSession::from_netlist_strict(&text, &source_name)
     } else {
-        let session = SimulationSession::from_netlist(&text);
+        let session = SimulationSession::from_netlist_named(&text, &source_name);
         if session.is_ok() {
             for warning in netlist_warnings(&text, &source_name) {
                 // A closed standard error must not stop the run.

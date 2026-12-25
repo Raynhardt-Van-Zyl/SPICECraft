@@ -1,5 +1,6 @@
 //! The default mode must name every input that it ignores or guesses.
 use spice_core::{
+    analysis::DCAnalysis,
     engine::SimulationSession,
     parser::{netlist_warnings, parse_prepared_netlist_strict},
     SpicError,
@@ -300,6 +301,47 @@ D1 c 0 DM
     assert_eq!(warnings, expected, "{warnings:#?}");
 }
 
+/// The default mode keeps the result of these decks. ngspice 44.2 ignores ITH.
+#[test]
+fn impossible_switches_are_named_and_still_solved() {
+    let deck = |model: &str| {
+        format!(
+            "* t\nV1 in 0 1\nR1 in out 1k\nVs s 0 1\nRs s 0 100\nW1 out 0 Vs M\n\
+             .model M CSW(IT=-1\n+ {model})\n"
+        )
+    };
+    for (model, on, reason) in [
+        ("RON=0", 0., "CSW model needs a positive RON, got RON=0"),
+        (
+            "RON=-3k ROFF=1",
+            // Every resistance is at least 1 pΩ.
+            0.,
+            "CSW model needs a positive RON, got RON=-3000",
+        ),
+        (
+            "RON=3k ROFF=1k",
+            3e3,
+            "CSW model needs ROFF of at least RON, got ROFF=1000 and RON=3000",
+        ),
+        (
+            "RON=1k ITH=-1",
+            1e3,
+            "unsupported CSW model parameter 'ITH', use IT",
+        ),
+    ] {
+        let deck = deck(model);
+        let expected = format!("a.cir:8: .MODEL 'M': {reason}");
+        assert_eq!(netlist_warnings(&deck, "a.cir"), [expected.as_str()]);
+        let error = parse_prepared_netlist_strict(&deck, "a.cir").unwrap_err();
+        assert_eq!(error.to_string(), format!("Parse error: {expected}"));
+        let session = SimulationSession::from_netlist(&deck).unwrap();
+        let voltages = DCAnalysis::new().run(session.circuit()).unwrap();
+        let out = session.circuit().get_node_index("out").unwrap();
+        let divided = on / (1e3 + on);
+        assert!((voltages[out - 1] - divided).abs() < 1e-6, "{model}");
+    }
+}
+
 /// The same bad field in another definition or model is another fault.
 #[test]
 fn a_field_is_named_for_each_definition_and_model() {
@@ -364,7 +406,9 @@ fn a_model_card_without_a_name_keeps_its_line() {
         assert!(SimulationSession::from_netlist(&deck).is_err());
         let warnings = netlist_warnings(&deck, "t");
         assert_eq!(warnings[0], format!("{place}{message}"));
-        assert!(warnings[1].starts_with(message), "{warnings:?}");
+        // Then the import stops at the same card.
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[1].starts_with(&warnings[0]), "{warnings:?}");
     }
     // The default mode also reads the models of a control block.
     for (before, after) in [
@@ -375,8 +419,9 @@ fn a_model_card_without_a_name_keeps_its_line() {
         let block = format!("{before}.control\n.model\n.endc\n{after}");
         let deck = format!("* t\nV1 a 0 1\n{block}{rest}");
         let warnings = netlist_warnings(&deck, "t");
-        let expected = ".MODEL needs a name and device type: '.model'";
-        assert_eq!(warnings.last().unwrap(), expected);
+        let line = 1 + deck.lines().position(|line| line == ".model").unwrap();
+        let expected = format!("t:{line}: .MODEL needs a name and device type: '.model'");
+        assert_eq!(warnings.last().unwrap(), &expected);
     }
 }
 

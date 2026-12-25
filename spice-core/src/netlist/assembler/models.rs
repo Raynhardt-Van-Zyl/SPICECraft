@@ -4,7 +4,10 @@ use crate::{
         JFETPolarity, MosfetModel, MosfetPolarity, Resistor, BJT, JFET, VT,
     },
     circuit::{CurrentControlledSwitch, HystereticSwitch, VoltageControlledSwitch},
-    netlist::{switch_hysteresis, ComponentPayload, DiodeBreakdown, ModelSpec, ResistorSpec},
+    netlist::{
+        fault::{Checked, Fault},
+        switch_hysteresis, ComponentPayload, DiodeBreakdown, ModelSpec, ResistorSpec,
+    },
     Result, SpicError,
 };
 use std::collections::HashMap;
@@ -54,7 +57,129 @@ impl<'a> ModelRegistry<'a> {
         self.lookup(name).is_some()
     }
 
+    /// Build a device. If its model is at fault, name the wrong parameter:
+    /// without that one the device is valid. Most checks of a model compare
+    /// several values, so they cannot tell themselves.
+    fn build<T>(
+        &self,
+        model: Option<&str>,
+        device: impl Fn(&ModelRegistry<'_>) -> Result<T>,
+    ) -> Checked<T> {
+        let error = match device(self) {
+            Ok(device) => return Ok(device),
+            Err(error) => error,
+        };
+        let mut fault = Fault::from(error);
+        let Some(model) = model.and_then(|name| self.lookup(name)) else {
+            return Err(fault);
+        };
+        let is_valid_without = |wrong: &[&String]| {
+            let mut trial = model.clone();
+            trial.parameters.retain(|key, _| !wrong.contains(&key));
+            device(&self.with_locals(std::slice::from_ref(&trial))).is_ok()
+        };
+        let mut all: Vec<_> = model.parameters.keys().collect();
+        all.sort_unstable();
+        let mut wrong = all.clone();
+        wrong.retain(|key| is_valid_without(&[key]));
+        let mut choice = " or ";
+        if wrong.is_empty() && is_valid_without(&all) {
+            // Several are wrong. Put back each one that does no harm.
+            choice = " and ";
+            wrong = all;
+            let mut next = 0;
+            while next < wrong.len() {
+                let key = wrong.remove(next);
+                if !is_valid_without(&wrong) {
+                    wrong.insert(next, key);
+                    next += 1;
+                }
+            }
+        }
+        if let SpicError::Circuit(message) = &mut fault.error {
+            // The message may be about one of them.
+            let named = message
+                .split(|c: char| !c.is_alphanumeric())
+                .find_map(|word| wrong.iter().find(|key| key.as_str() == word));
+            if let Some(key) = named.or(wrong.first()) {
+                fault.model = Some((model.name.clone(), key.to_string()));
+                let values: Vec<_> = wrong
+                    .iter()
+                    .map(|key| format!("{key}={}", model.parameters[*key]))
+                    .collect();
+                message.push_str(&format!(", check {}", values.join(choice)));
+            }
+        }
+        Err(fault)
+    }
+
     pub(super) fn resistor(
+        &self,
+        name: &str,
+        nodes: (usize, usize),
+        spec: &ResistorSpec,
+    ) -> Checked<Resistor> {
+        self.build(spec.model.as_deref(), |models| {
+            models.build_resistor(name, nodes, spec)
+        })
+    }
+
+    pub(super) fn switch_model(&self, model_name: &str) -> Checked<SwitchModel> {
+        self.build(Some(model_name), |models| {
+            models.build_switch_model(model_name)
+        })
+    }
+
+    pub(super) fn diode(
+        &self,
+        name: &str,
+        node_p: usize,
+        node_n: usize,
+        model_name: Option<&str>,
+    ) -> Checked<Diode> {
+        self.build(model_name, |models| {
+            models.build_diode(name, node_p, node_n, model_name)
+        })
+    }
+
+    pub(super) fn mosfet_model(
+        &self,
+        name: &str,
+        model_name: &str,
+        instance: &HashMap<String, f64>,
+    ) -> Checked<MosfetModel> {
+        self.build(Some(model_name), |models| {
+            models.build_mosfet_model(name, model_name, instance)
+        })
+    }
+
+    /// Terminals in collector, base, emitter and substrate order.
+    pub(super) fn bipolar(
+        &self,
+        name: &str,
+        nodes: [usize; 4],
+        model_name: Option<&str>,
+    ) -> Checked<Box<dyn Element>> {
+        self.build(model_name, |models| {
+            models.build_bipolar(name, nodes, model_name)
+        })
+    }
+
+    pub(super) fn jfet(
+        &self,
+        name: &str,
+        nodes: [usize; 3],
+        payload: &ComponentPayload,
+    ) -> Checked<JFET> {
+        let model_name = match payload {
+            ComponentPayload::Jfet { model } => model.as_deref(),
+            ComponentPayload::ScaledJfet { model, .. } => Some(model.as_str()),
+            _ => None,
+        };
+        self.build(model_name, |models| models.build_jfet(name, nodes, payload))
+    }
+
+    fn build_resistor(
         &self,
         name: &str,
         (p, n): (usize, usize),
@@ -110,7 +235,7 @@ impl<'a> ModelRegistry<'a> {
         Ok(resistor)
     }
 
-    pub(super) fn switch_model(&self, model_name: &str) -> Result<SwitchModel> {
+    fn build_switch_model(&self, model_name: &str) -> Result<SwitchModel> {
         let model = self.model(model_name)?;
         require_model_kind(model, &["SW", "CSW"])?;
         Ok(SwitchModel {
@@ -124,7 +249,7 @@ impl<'a> ModelRegistry<'a> {
         })
     }
 
-    pub(super) fn diode(
+    fn build_diode(
         &self,
         name: &str,
         node_p: usize,
@@ -183,7 +308,7 @@ impl<'a> ModelRegistry<'a> {
         Ok(diode)
     }
 
-    pub(super) fn mosfet_model(
+    fn build_mosfet_model(
         &self,
         name: &str,
         model_name: &str,
@@ -281,8 +406,7 @@ impl<'a> ModelRegistry<'a> {
         Ok(mos)
     }
 
-    /// Terminals in collector, base, emitter and substrate order.
-    pub(super) fn bipolar(
+    fn build_bipolar(
         &self,
         name: &str,
         [c, b, e, substrate]: [usize; 4],
@@ -416,7 +540,7 @@ impl<'a> ModelRegistry<'a> {
         Ok(bjt_model)
     }
 
-    pub(super) fn jfet(
+    fn build_jfet(
         &self,
         name: &str,
         [d, g, s]: [usize; 3],

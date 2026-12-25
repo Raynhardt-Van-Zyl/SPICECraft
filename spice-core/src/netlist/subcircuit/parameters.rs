@@ -6,7 +6,10 @@
 //! an error, never the caller's value of the same name.
 use crate::{
     expression::{affine::uses_parameter, EvalContext, Expr},
-    netlist::{ModelSpec, SubcircuitBodySpec, SubcircuitSpec},
+    netlist::{
+        fault::{Checked, Fault, Place},
+        ModelSpec, SubcircuitBodySpec, SubcircuitSpec,
+    },
     parser::{parser::catalog::strip_params_keyword, NetlistParser},
     Result, SpicError,
 };
@@ -22,6 +25,8 @@ pub(crate) fn is_declaration(card: &SubcircuitBodySpec) -> bool {
 }
 
 struct Declaration {
+    /// Position of its card in the body.
+    card: usize,
     name: String,
     operand: String,
     /// A default of the `.SUBCKT` card, which a call can replace.
@@ -38,12 +43,15 @@ pub(crate) struct Definition<'a> {
 }
 
 impl<'a> Definition<'a> {
-    pub fn new(spec: &'a SubcircuitSpec) -> Result<Self> {
-        let invalid =
-            |message| SpicError::Circuit(format!("subcircuit '{}': {message}", spec.name));
+    pub fn new(spec: &'a SubcircuitSpec) -> Checked<Self> {
         let mut declarations = Vec::new();
         let mut names = HashSet::new();
-        for card in spec.body.iter().filter(|card| is_declaration(card)) {
+        let cards = spec.body.iter().enumerate();
+        for (index, card) in cards.filter(|(_, card)| is_declaration(card)) {
+            let invalid = |message| {
+                let message = format!("subcircuit '{}': {message}", spec.name);
+                Fault::from(SpicError::Circuit(message)).at(|| Some(own_card(spec, index)))
+            };
             let text = card.fields.get(1..).unwrap_or_default().join(" ");
             for assignment in NetlistParser::assignments(&text, "parameter") {
                 let (name, operand) = assignment.map_err(invalid)?;
@@ -52,6 +60,7 @@ impl<'a> Definition<'a> {
                     return Err(invalid(format!("parameter '{name}' is declared twice")));
                 }
                 declarations.push(Declaration {
+                    card: index,
                     name,
                     operand: operand.to_owned(),
                     formal: card.name == HEADER,
@@ -98,7 +107,7 @@ impl<'a> Definition<'a> {
     }
 
     /// Local models of one instance, or none if they need no parameters.
-    pub fn bind_models(&self, scope: &Scope) -> Result<Option<Vec<ModelSpec>>> {
+    pub fn bind_models(&self, scope: &Scope) -> Checked<Option<Vec<ModelSpec>>> {
         if self.models.is_empty() {
             return Ok(None);
         }
@@ -109,10 +118,13 @@ impl<'a> Definition<'a> {
                 let value = expression
                     .evaluate_constant(&scope.context)
                     .map_err(|error| {
-                        SpicError::Circuit(format!(
-                            ".MODEL '{}' parameter {key}: {error}",
-                            model.name
-                        ))
+                        let name = &model.name;
+                        let message = format!(".MODEL '{name}' parameter {key}: {error}");
+                        Fault {
+                            model: Some((name.clone(), key.clone())),
+                            ..SpicError::Circuit(message).into()
+                        }
+                        .at(|| Some(own_card(self.spec, None)))
                     })?;
                 model.parameters.insert(key.clone(), value);
             }
@@ -121,8 +133,17 @@ impl<'a> Definition<'a> {
     }
 }
 
+/// A card of a definition, whatever instance reads it.
+fn own_card(spec: &SubcircuitSpec, card: impl Into<Option<usize>>) -> Place {
+    Place::Definition {
+        name: spec.name.clone(),
+        card: card.into(),
+        instance: None,
+    }
+}
+
 /// All names that any definition declares.
-pub(crate) fn declared_names(specs: &[SubcircuitSpec]) -> Result<HashSet<String>> {
+pub(crate) fn declared_names(specs: &[SubcircuitSpec]) -> Checked<HashSet<String>> {
     let mut names = HashSet::new();
     for spec in specs {
         names.extend(Definition::new(spec)?.names());
@@ -155,7 +176,7 @@ impl Scope {
     }
 
     /// Enter a definition with the fields of a call after its name.
-    pub fn enter(&mut self, definition: &Definition<'_>, fields: &[String]) -> Result<Hidden> {
+    pub fn enter(&mut self, definition: &Definition<'_>, fields: &[String]) -> Checked<Hidden> {
         let mut values = HashMap::new();
         let text = fields.join(" ");
         for assignment in NetlistParser::assignments(strip_params_keyword(&text), "parameter") {
@@ -164,13 +185,12 @@ impl Scope {
                 return Err(SpicError::Circuit(format!(
                     "subcircuit '{}' has no parameter '{name}'",
                     definition.spec.name
-                )));
+                ))
+                .into());
             }
             let value = self.evaluate(name, operand)?;
             if values.insert(name.to_uppercase(), value).is_some() {
-                return Err(SpicError::Circuit(format!(
-                    "parameter '{name}' is set twice"
-                )));
+                return Err(SpicError::Circuit(format!("parameter '{name}' is set twice")).into());
             }
         }
         let params = &mut self.context.params;
@@ -183,7 +203,10 @@ impl Scope {
             let name = &declaration.name;
             let value = match values.get(name) {
                 Some(&value) => value,
-                None => self.evaluate(name, &declaration.operand)?,
+                None => self.evaluate(name, &declaration.operand).map_err(|error| {
+                    let card = own_card(definition.spec, declaration.card);
+                    Fault::from(error).at(|| Some(card))
+                })?,
             };
             self.context.params.insert(name.clone(), value);
         }

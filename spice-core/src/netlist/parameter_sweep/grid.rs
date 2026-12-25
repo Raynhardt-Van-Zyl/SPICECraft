@@ -45,7 +45,7 @@ impl ParameterStep {
         let parse = |role, operand| {
             Decimal::parse(operand).ok_or_else(|| {
                 format!(
-                    ".STEP {role} must be a finite, representable decimal literal with at most {MAX_LITERAL_BYTES} bytes"
+                    ".STEP {role} must be a finite, representable decimal literal with at most {MAX_LITERAL_BYTES} bytes, got '{operand}'"
                 )
             })
         };
@@ -71,7 +71,7 @@ impl ParameterStep {
         Self::collect_list(name, operands, |text| literal_value(text))
     }
 
-    fn collect_list<T>(
+    fn collect_list<T: std::fmt::Display>(
         name: impl Into<String>,
         operands: &[T],
         parse: impl Fn(&T) -> Option<f64>,
@@ -88,7 +88,7 @@ impl ParameterStep {
         for (index, operand) in operands.iter().enumerate() {
             let value = parse(operand).filter(|v| v.is_finite()).ok_or_else(|| {
                 format!(
-                    ".STEP PARAM LIST item {} must be a finite, representable decimal literal",
+                    ".STEP PARAM LIST item {} must be a finite, representable decimal literal, got '{operand}'",
                     index + 1
                 )
             })?;

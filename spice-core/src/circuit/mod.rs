@@ -76,6 +76,15 @@ impl Circuit {
     /// the last value. A failed update leaves the existing settings intact.
     /// This does not change the circuit's DC operating point.
     pub fn set_initial_voltages(&mut self, entries: &[(String, f64)]) -> Result<()> {
+        self.replace_initial_voltages(entries)
+            .map_err(|(_, error)| error)
+    }
+
+    /// Like [`Self::set_initial_voltages`], with the position of a wrong entry.
+    pub(crate) fn replace_initial_voltages(
+        &mut self,
+        entries: &[(String, f64)],
+    ) -> std::result::Result<(), (usize, SpicError)> {
         if entries.is_empty() {
             self.initial_voltages.clear();
             return Ok(());
@@ -92,21 +101,18 @@ impl Circuit {
             }
         }
         let mut settings = BTreeMap::new();
-        for (name, voltage) in entries {
+        for (entry, (name, voltage)) in entries.iter().enumerate() {
+            let wrong = |message: String| (entry, SpicError::Circuit(message));
             let node = match nodes.get(&name.to_ascii_lowercase()) {
                 Some(Some(index)) => *index,
-                Some(None) => {
-                    return Err(SpicError::Circuit(format!("ambiguous .IC node '{name}'")))
-                }
+                Some(None) => return Err(wrong(format!("ambiguous .IC node '{name}'"))),
                 // A netlist has a second name for ground.
                 None => self
                     .get_node_index(name)
-                    .ok_or_else(|| SpicError::Circuit(format!("unknown .IC node '{name}'")))?,
+                    .ok_or_else(|| wrong(format!("unknown .IC node '{name}'")))?,
             };
             if !voltage.is_finite() || (node == 0 && *voltage != 0.0) {
-                return Err(SpicError::Circuit(format!(
-                    "invalid .IC V({name})={voltage}"
-                )));
+                return Err(wrong(format!("invalid .IC V({name})={voltage}")));
             }
             settings.insert(node, *voltage);
         }

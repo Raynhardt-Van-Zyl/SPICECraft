@@ -49,13 +49,9 @@ impl ContinuationError {
 }
 
 /// Most cards borrow their single physical line. Only a continued card
-/// needs a buffer. Inline comments end at the physical newline.
-pub(super) fn logical_lines(input: &str) -> Result<Vec<Cow<'_, str>>, String> {
-    located_lines(input, |_, _, _| {}).map_err(|(line, error)| error.on_line(line))
-}
-
-/// Report each fragment's card index, byte offset in the joined card, and
-/// one-based physical line. The default parser need not retain a source map.
+/// needs a buffer. Inline comments end at the physical newline. A card
+/// starts at its first character. Report each fragment's card index, byte
+/// offset in the joined card, and one-based physical line.
 pub(super) fn located_lines(
     input: &str,
     mut record: impl FnMut(usize, usize, usize),
@@ -118,7 +114,7 @@ pub(super) fn located_lines(
         lines.push(Cow::Borrowed(if control {
             raw
         } else {
-            before_dollar(raw)
+            before_dollar(text)
         }));
     }
     Ok(lines)

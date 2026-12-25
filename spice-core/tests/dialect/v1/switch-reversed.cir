@@ -1,0 +1,10 @@
+* This switch conducts better when it is off
+Vs in 0 4
+Rs in out 1k
+Vc c 0 0
+S1 out 0 c 0 Sw
+.model Sw SW(RON=3k VT=1
++ ROFF=1k)
+.dc Vc 0 2 2
+.end
+* REJECT 7 ROFF=1000 RON=3000

@@ -228,6 +228,8 @@ fn setting_is_validated_per_request_and_can_be_reset() {
         .unwrap();
     let error = session.run(AnalysisRequest::Infer).unwrap_err();
     assert!(error.to_string().contains("transient minimum step"));
+    // The error has the line of the analysis card, but the setting is wrong.
+    assert!(error.to_string().contains("Lower --tran-min-step"));
     session.run(AnalysisRequest::OperatingPoint).unwrap();
     session.set_transient_min_step(None).unwrap();
     assert_eq!(session.transient_min_step(), None);

@@ -21,20 +21,21 @@ use super::{
 use crate::{
     circuit::{elements::Resistor, Circuit},
     netlist::{
+        fault::{Checked, Fault, Place},
         parameter_sweep::TrialValues,
         subcircuit::{parameters::Scope, ComponentOrigin, ScopeNames, SubcircuitLibrary},
         ComponentKind, ComponentPayload, ComponentSpec, ControlSpec, NetlistDocument,
         SubcircuitPassiveKind as PassiveKind, SwitchControlSpec,
     },
     parser::NetlistParser,
-    Result, SpicError,
+    SpicError,
 };
 use std::collections::HashMap;
 
 pub(super) fn assemble_typed_document(
     document: &NetlistDocument,
     trial: Option<&TrialValues>,
-) -> Option<Result<AssemblyResult>> {
+) -> Option<Checked<AssemblyResult>> {
     if document.components.is_empty() {
         return None;
     }
@@ -97,18 +98,21 @@ pub(super) fn assemble_typed_document(
 
     for (index, component, payload) in components() {
         let first_element = circuit.elements().len();
+        let place = || Some(Place::Component(index));
         // Edited typed documents can bypass the netlist scalar parser.
         if let ComponentPayload::ControlledSource { gain: value, .. } = payload {
             if !value.is_finite() {
-                return Some(Err(SpicError::Circuit(format!(
+                return Some(Err(Fault::from(SpicError::Circuit(format!(
                     "component '{}' requires a finite value",
                     component.name
-                ))));
+                )))
+                .at(place)));
             }
         }
-        let result = match (&component.kind, payload) {
+        let result: Checked<()> = match (&component.kind, payload) {
             (ComponentKind::Resistor, ComponentPayload::TemperatureResistor(spec)) => {
                 nodes::two_terminal_nodes(&mut circuit, &mut node_map, &component.pins)
+                    .map_err(Fault::from)
                     .and_then(|nodes| model_registry.resistor(&component.name, nodes, spec))
                     .map(|resistor| {
                         circuit.add_element(Box::new(resistor));
@@ -130,11 +134,11 @@ pub(super) fn assemble_typed_document(
                     } => Some(*initial_condition),
                     _ => None,
                 };
-                nodes::two_terminal_nodes(&mut circuit, &mut node_map, &component.pins).and_then(
-                    |nodes| {
+                nodes::two_terminal_nodes(&mut circuit, &mut node_map, &component.pins)
+                    .and_then(|nodes| {
                         kind.add_to_circuit(&mut circuit, &component.name, nodes, (*value, initial))
-                    },
-                )
+                    })
+                    .map_err(Fault::from)
             }
             (ComponentKind::VoltageSource, ComponentPayload::IndependentSource { signal }) => {
                 add_voltage_source(
@@ -144,6 +148,7 @@ pub(super) fn assemble_typed_document(
                     &component.pins,
                     signal,
                 )
+                .map_err(Fault::from)
             }
             (ComponentKind::CurrentSource, ComponentPayload::IndependentSource { signal }) => {
                 add_current_source(
@@ -153,6 +158,7 @@ pub(super) fn assemble_typed_document(
                     &component.pins,
                     signal,
                 )
+                .map_err(Fault::from)
             }
             (
                 ComponentKind::VoltageControlledVoltageSource,
@@ -168,7 +174,8 @@ pub(super) fn assemble_typed_document(
                 negative,
                 *gain,
                 VoltageControlledKind::VoltageSource,
-            ),
+            )
+            .map_err(Fault::from),
             (
                 ComponentKind::VoltageControlledCurrentSource,
                 ComponentPayload::ControlledSource {
@@ -183,7 +190,8 @@ pub(super) fn assemble_typed_document(
                 negative,
                 *gain,
                 VoltageControlledKind::CurrentSource,
-            ),
+            )
+            .map_err(Fault::from),
             (
                 ComponentKind::CurrentControlledCurrentSource,
                 ComponentPayload::ControlledSource {
@@ -198,7 +206,8 @@ pub(super) fn assemble_typed_document(
                 *gain,
                 voltage_sources.get(&source.to_uppercase()).cloned(),
                 CurrentControlledKind::CurrentSource,
-            ),
+            )
+            .map_err(Fault::from),
             (
                 ComponentKind::CurrentControlledVoltageSource,
                 ComponentPayload::ControlledSource {
@@ -213,7 +222,8 @@ pub(super) fn assemble_typed_document(
                 *gain,
                 voltage_sources.get(&source.to_uppercase()).cloned(),
                 CurrentControlledKind::VoltageSource,
-            ),
+            )
+            .map_err(Fault::from),
             (
                 ComponentKind::VoltageControlledSwitch,
                 ComponentPayload::Switch {
@@ -290,7 +300,7 @@ pub(super) fn assemble_typed_document(
                 payload,
             ),
             (ComponentKind::LosslessTransmissionLine | ComponentKind::LossyTransmissionLine, _) => {
-                Err(unsupported_transmission_line(&component.name))
+                Err(unsupported_transmission_line(&component.name).into())
             }
             (
                 ComponentKind::MutualInductor,
@@ -299,7 +309,9 @@ pub(super) fn assemble_typed_document(
                     secondary,
                     coupling,
                 },
-            ) => couplings.add(&mut circuit, &component.name, primary, secondary, *coupling),
+            ) => couplings
+                .add(&mut circuit, &component.name, primary, secondary, *coupling)
+                .map_err(Fault::from),
             (
                 ComponentKind::BehavioralSource
                 | ComponentKind::VoltageControlledVoltageSource
@@ -310,21 +322,22 @@ pub(super) fn assemble_typed_document(
             ) if is_expression_source(component) => {
                 if let Some(values) = trial {
                     let Some(signal) = values.behavioral.get(&index) else {
-                        return Some(Err(SpicError::Circuit(format!(
+                        return Some(Err(Fault::from(SpicError::Circuit(format!(
                             "missing prepared behavioral source '{}'",
                             component.name
-                        ))));
+                        )))
+                        .at(place)));
                     };
-                    nodes::two_terminal_nodes(&mut circuit, &mut node_map, &component.pins).map(
-                        |(positive, negative)| {
+                    nodes::two_terminal_nodes(&mut circuit, &mut node_map, &component.pins)
+                        .map(|(positive, negative)| {
                             signal.clone().add_to_circuit(
                                 &component.name,
                                 [positive, negative],
                                 params,
                                 &mut circuit,
                             );
-                        },
-                    )
+                        })
+                        .map_err(Fault::from)
                 } else {
                     assemble_behavioral_source(
                         &raw_fields(component),
@@ -332,6 +345,7 @@ pub(super) fn assemble_typed_document(
                         &mut circuit,
                         &mut node_map,
                     )
+                    .map_err(Fault::from)
                 }
             }
             (ComponentKind::SubcircuitInstance, ComponentPayload::Raw) => {
@@ -368,21 +382,18 @@ pub(super) fn assemble_typed_document(
             (
                 ComponentKind::VoltageControlledSwitch | ComponentKind::CurrentControlledSwitch,
                 ComponentPayload::Raw,
-            ) => Err(SpicError::Circuit(format!(
-                "incomplete switch '{}'",
-                component.name
-            ))),
+            ) => Err(SpicError::Circuit(format!("incomplete switch '{}'", component.name)).into()),
             _ => Ok(()),
         };
-        if let Err(err) = result {
-            return Some(Err(err));
+        if let Err(fault) = result {
+            return Some(Err(fault.at(place)));
         }
         if has_instances && component.kind != ComponentKind::SubcircuitInstance {
             for element in &circuit.elements()[first_element..] {
                 if let Err(err) =
                     scope_names.claim_component(element.get_name(), ComponentOrigin::Native)
                 {
-                    return Some(Err(err));
+                    return Some(Err(Fault::from(err).at(place)));
                 }
             }
         }
@@ -390,7 +401,7 @@ pub(super) fn assemble_typed_document(
     // Subcircuit creation uses the circuit's interner directly. This map records the
     // separate set of names requested by native top-level devices, in either source order.
     if let Err(err) = scope_names.check_native_nodes(node_map.keys()) {
-        return Some(Err(err));
+        return Some(Err(Fault::from(err).at(|| Some(Place::UserOfQuoted))));
     }
 
     // A legacy-only card must not hide an invalid typed device or hierarchy.
@@ -399,12 +410,15 @@ pub(super) fn assemble_typed_document(
     }
 
     if let Some(celsius) = temperature_c {
+        // The parser has checked the temperature itself.
         if let Err(error) = circuit.set_temperature(celsius) {
-            return Some(Err(error));
+            return Some(Err(Fault::from(error).at(|| Some(Place::QuotedDevice))));
         }
     }
-    if let Err(error) = circuit.set_initial_voltages(&document.initial_voltages) {
-        return Some(Err(error));
+    if let Err((entry, error)) = circuit.replace_initial_voltages(&document.initial_voltages) {
+        return Some(Err(
+            Fault::from(error).at(|| Some(Place::InitialVoltage(entry)))
+        ));
     }
 
     circuit.set_parameters(params.clone());

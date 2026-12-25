@@ -33,9 +33,9 @@ use crate::{
     },
     circuit::Circuit,
     export::{CsvExporter, RawFileWriter},
-    netlist::{assemble_document, AnalysisSpec, NetlistDocument, PreparedNetlist},
+    netlist::{assemble_document, AnalysisSpec, AssemblyResult, NetlistDocument, PreparedNetlist},
     parser::{
-        locate_refusal, parse_prepared_netlist, parse_prepared_netlist_strict,
+        locate_refusal, parse_prepared_netlist_named, parse_prepared_netlist_strict,
         parse_prepared_netlist_strict_with_includes, ControlBlock, IncludeSources, ParsedNetlist,
     },
     Result, SpicError,
@@ -60,9 +60,15 @@ struct PreparedOrigin {
 
 impl SimulationSession {
     pub fn from_netlist(netlist_text: &str) -> Result<Self> {
-        parse_prepared_netlist(netlist_text)
+        Self::from_netlist_named(netlist_text, "")
+    }
+
+    /// Like [`Self::from_netlist`], and start each error of the import with
+    /// the name of the source and the line. Pass a display path or a label.
+    pub fn from_netlist_named(netlist_text: &str, source_name: &str) -> Result<Self> {
+        parse_prepared_netlist_named(netlist_text, source_name)
             .and_then(Self::from_prepared)
-            .map_err(|error| locate_refusal(netlist_text, error))
+            .map_err(|error| locate_refusal(netlist_text, source_name, error))
     }
 
     /// Apply [strict input checks](crate::parser::parse_prepared_netlist_strict)
@@ -86,7 +92,7 @@ impl SimulationSession {
 
     /// Keeps the typed netlist so parameter sweeps can assemble independent DC trials.
     pub fn from_prepared(prepared: PreparedNetlist) -> Result<Self> {
-        let mut session = Self::from_document(prepared.document())?;
+        let mut session = Self::from_assembly(prepared.assemble()?);
         session.prepared_origin = Some(PreparedOrigin {
             netlist: prepared,
             circuit_matches: true,
@@ -95,16 +101,14 @@ impl SimulationSession {
     }
 
     pub fn from_document(document: &NetlistDocument) -> Result<Self> {
-        let assembly = assemble_document(document)?;
-        Ok(Self {
-            circuit: assembly.circuit,
-            analyses: assembly.analyses,
+        Ok(Self::from_assembly(assemble_document(document)?))
+    }
+
+    fn from_assembly(assembly: AssemblyResult) -> Self {
+        Self {
             control_block: assembly.control_block,
-            prepared_origin: None,
-            sweep_executor: SweepExecutor::default(),
-            transient_min_step: None,
-            transient_max_steps: None,
-        })
+            ..Self::new(assembly.circuit, assembly.analyses)
+        }
     }
 
     pub fn from_parsed(parsed_netlist: ParsedNetlist) -> Result<Self> {
@@ -223,7 +227,7 @@ impl SimulationSession {
             let default = analysis.timestep_controller.min_timestep;
             if minimum > default {
                 return Err(SpicError::Analysis(format!(
-                    "transient minimum step {minimum:e} s exceeds the default {default:e} s for a requested step of {step:e} s"
+                    "transient minimum step {minimum:e} s exceeds the default {default:e} s for a requested step of {step:e} s. Lower --tran-min-step (in Rust SimulationSession::set_transient_min_step)"
                 )));
             }
             analysis.timestep_controller.min_timestep = minimum;
@@ -246,7 +250,17 @@ impl SimulationSession {
         seed: u64,
     ) -> Result<SeededMonteCarloResult> {
         let (circuit, parallel) = self.private_trial_inputs();
-        analysis.run_seeded_with_executor(circuit, output_node, limit, seed, parallel)
+        analysis
+            .run_seeded_with_executor(circuit, output_node, limit, seed, parallel)
+            .map_err(|error| {
+                // The study is not on a card, but the device at fault is. A
+                // wrong trial value comes from the tolerance, not from the device.
+                if error.to_string().contains("trial value") {
+                    error
+                } else {
+                    self.locate_run(None, error)
+                }
+            })
     }
 
     // Private trials may rebuild only the exact circuit the session owns.
@@ -333,6 +347,9 @@ impl SimulationSession {
                 ".STEP PARAM supports DC operating-point analysis only".into(),
             ));
         }
+        prepared
+            .validate_target(&step.name)
+            .map_err(|error| self.locate_step(error))?;
         let result = ParamSweepAnalysis::new().sweep_step_with_executor(
             prepared,
             step,
@@ -485,25 +502,68 @@ impl SimulationSession {
         self.run_recording(request, &mut BranchTraces::default())
     }
 
+    fn run_inferred(&mut self) -> Result<RunOutput> {
+        if let Some(output) = self.infer_parameter_sweep()? {
+            return Ok(output);
+        }
+        if let Some(output) = self.infer_temperature_sweep()? {
+            return Ok(output);
+        }
+        if let Some(output) = self.infer_report()? {
+            return Ok(output);
+        }
+        let inferred = AnalysisRequest::infer_from_specs(&self.analyses);
+        self.run(inferred)
+    }
+
+    /// Say which card of the deck a run could not use.
+    pub(crate) fn locate(&self, error: SpicError) -> SpicError {
+        // A sweep takes the place of the analysis card.
+        let analysis = self.step_card().or_else(|| {
+            self.analyses.iter().position(|spec| {
+                !matches!(spec, AnalysisSpec::Measure(_) | AnalysisSpec::Fourier(_))
+            })
+        });
+        self.locate_run(analysis, error)
+    }
+
+    fn locate_run(&self, analysis: Option<usize>, error: SpicError) -> SpicError {
+        // A changed circuit can fail where the deck is right.
+        match &self.prepared_origin {
+            Some(origin) if origin.circuit_matches => origin.netlist.locate_run(analysis, error),
+            _ => error,
+        }
+    }
+
+    /// The last `.STEP` card. If there are more, it is one too many.
+    fn step_card(&self) -> Option<usize> {
+        let mut specs = self.analyses.iter();
+        specs.rposition(|spec| matches!(spec, AnalysisSpec::Step(_)))
+    }
+
+    /// Point at the card of a sweep whose request is wrong.
+    fn locate_step(&self, error: SpicError) -> SpicError {
+        match self.step_card() {
+            Some(card) => self.locate_analysis(card, error),
+            None => error,
+        }
+    }
+
+    /// Point at the card of an analysis or a report by its position.
+    fn locate_analysis(&self, analysis: usize, error: SpicError) -> SpicError {
+        match &self.prepared_origin {
+            Some(origin) => origin.netlist.locate_analysis(analysis, error),
+            None => error,
+        }
+    }
+
     fn run_recording(
         &mut self,
         request: AnalysisRequest,
         currents: &mut BranchTraces,
     ) -> Result<RunOutput> {
         match request {
-            AnalysisRequest::Infer => {
-                if let Some(output) = self.infer_parameter_sweep()? {
-                    return Ok(output);
-                }
-                if let Some(output) = self.infer_temperature_sweep()? {
-                    return Ok(output);
-                }
-                if let Some(output) = self.infer_report()? {
-                    return Ok(output);
-                }
-                let inferred = AnalysisRequest::infer_from_specs(&self.analyses);
-                self.run(inferred)
-            }
+            AnalysisRequest::Infer => self.run_inferred().map_err(|error| self.locate(error)),
             AnalysisRequest::OperatingPoint => {
                 let voltages = DCAnalysis::new().run(&self.circuit)?;
                 Ok(RunOutput::OperatingPoint {
@@ -1004,6 +1064,7 @@ fn is_authored_parameter_step(spec: &AnalysisSpec) -> bool {
 #[cfg(test)]
 mod sweep_eligibility_tests {
     use super::*;
+    use crate::parser::parse_prepared_netlist;
     use crate::parser::{parse_netlist_document, parse_netlist_full};
 
     const DIVIDER: &str =

@@ -97,9 +97,53 @@ fn malformed_requests_keep_stdout_clean() {
 #[test]
 fn help_and_usage_do_not_run_a_simulation() {
     assert!(csv(command().arg("--help").output().unwrap()).contains("Usage:"));
-    let bad = command().args(["one", "two"]).output().unwrap();
-    assert_eq!(bad.status.code(), Some(2));
-    assert!(bad.stdout.is_empty());
+    for (args, reason) in [
+        (
+            &["one", "two"][..],
+            "unexpected argument 'one', the netlist file comes last",
+        ),
+        (
+            &["deck.cir", "--strict"],
+            "missing netlist file after '--strict'",
+        ),
+        (
+            &["--strikt", "--workers", "2", "deck.cir"],
+            "unknown option '--strikt'",
+        ),
+        (&["-x", "deck.cir"], "unknown option '-x'"),
+        (&["--workers=2", "deck.cir"], "unknown option '--workers=2'"),
+        (
+            &["--workers", "deck.cir"],
+            "--workers requires a value before the file",
+        ),
+        (&["--strict", "--help"], "--help takes no other arguments"),
+        (
+            &["--version", "deck.cir"],
+            "--version takes no other arguments",
+        ),
+        (
+            &["--strict", "-h", "deck.cir"],
+            "-h takes no other arguments",
+        ),
+    ] {
+        let bad = command().args(args).output().unwrap();
+        assert_eq!(bad.status.code(), Some(2), "{args:?}");
+        assert!(bad.stdout.is_empty(), "{args:?}");
+        let message = String::from_utf8(bad.stderr).unwrap();
+        // The first line survives when a terminal scrolls the help away.
+        let (first, help) = message.split_once('\n').unwrap();
+        assert_eq!(first.trim_end(), format!("spicecraft: {reason}"));
+        assert!(help.trim_start().starts_with("Usage:"), "{help}");
+    }
+    let twice = command()
+        .args(["--strict", "--strict", "deck.cir"])
+        .output()
+        .unwrap();
+    assert_eq!(twice.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8(twice.stderr).unwrap().trim_end(),
+        "spicecraft: duplicate option --strict"
+    );
 }
 
 #[test]

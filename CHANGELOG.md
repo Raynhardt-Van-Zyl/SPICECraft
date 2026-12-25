@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.2, not released
+
+These changes come after those of the [next section](#v003-not-released). No numerical result changes.
+
+### New features
+
+- An error about the deck starts with the file and the line of the wrong field, in both modes. This includes fields on `+` lines, cards of included texts and requests that fail during the run. `R1 a b 1,000` gives `bench.cir:4: invalid passive value '1,000' for 'R1'`. Before, many errors had no line. See [import errors](ANALYSES.md#import-errors). ([#160](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/160))
+- `EXP`, `SFFM` and `AM` sources are named as unsupported waveforms, and a wrong option of the command is named before the help text. ([#160](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/160))
+- In Rust, `SimulationSession::from_netlist_named` and `parser::parse_prepared_netlist_named` take the name of the source for the errors of the default mode. After a run of the cards of a deck, `SpicError::NodeNotFound` holds the place and the name of the node, not only the name. ([#160](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/160))
+
+### Inputs that are now refused
+
+In strict mode only. The default mode still runs these decks and prints a warning.
+
+- `ITH` on a `CSW` model. The default mode reads it as `IT`, ngspice 44.2 ignores it. ([#160](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/160))
+- `RON` of zero or less, and `ROFF` below `RON`, on a switch model. The default mode uses at least 1 pΩ. ([#160](https://github.com/Raynhardt-Van-Zyl/SPICECraft/issues/160))
+
 ## v0.0.3, not released
 
 These changes come after those of the [next section](#v002-not-released). The changed
