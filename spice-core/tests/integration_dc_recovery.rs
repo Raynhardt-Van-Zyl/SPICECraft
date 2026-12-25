@@ -10,7 +10,7 @@ use spice_core::{
 };
 
 const FOLLOWER: &str = include_str!("common/cmos_follower.cir");
-const TL07X: &str = include_str!("common/tl07x.cir");
+const AMPLIFIER: &str = include_str!("common/jfet_input_amplifier.cir");
 const OPEN_BASE: &str = "Vdd in 0 5\nR1 in a 1T\nR2 a c 1k\nR3 c b 100k\nQ1 c b e Q\nIe e 0 1m\n\
                          .model Q NPN(IS=1e-15 BF=100)\n";
 
@@ -86,14 +86,26 @@ fn recovery_does_not_depend_on_neighboring_trials_or_workers() {
 
 #[test]
 fn a_clamped_macromodel_with_high_loop_gain_is_biased() {
-    for (input, load) in [(1., "10k"), (-3., "10k"), (0.01, "2k")] {
-        let deck = TL07X
+    // The offset of the follower, from the values in the subcircuit. The common-mode
+    // gain GCOM and the voltage of the gain node act against the input stage GD, RD.
+    let offset = |input: f64, load: f64| {
+        let (mut tail, mut current) = (0., 0.);
+        for _ in 0..20 {
+            current = 144e-6 - tail / 1.39e6;
+            tail = input - 1.5 + f64::sqrt(current / 2. / 711e-6);
+        }
+        let stage = 452e-6 * 2.21e3 * f64::sqrt(2. * 711e-6 * current);
+        let gain_node = input * (1. + 35. / load) / (7.37e6 * 75.);
+        -(22.7e-9 * tail + gain_node) / stage
+    };
+    for (input, load) in [(1., 10e3), (-3., 10e3), (0.01, 2e3)] {
+        let deck = AMPLIFIER
             .replace("VI in 0 1", &format!("VI in 0 {input}"))
             .replace("RL out 0 10k", &format!("RL out 0 {load}"));
         let circuit = parse_netlist(&deck).unwrap();
         let nodes = DCAnalysis::new().run(&circuit).unwrap();
-        let error = voltage(&circuit, &nodes, "out") - input;
-        assert!(error.abs() < 2e-4, "{input} {load}: {error:e}");
+        let error = voltage(&circuit, &nodes, "out") - input - offset(input, load);
+        assert!(error.abs() < 2e-7, "{input} {load}: {error:e}");
     }
 }
 

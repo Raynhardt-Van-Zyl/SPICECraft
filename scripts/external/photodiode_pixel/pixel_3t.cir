@@ -1,0 +1,92 @@
+* 3T pixel, one TEMD7000X01 photodiode with an SST4117 JFET source follower
+*
+* Run from the repo root with   ngspice -b sim/pixel_3t.cir
+* Waveforms go to sim/out/ (git-ignored).
+*
+* Device models live in sim/models/pixel.lib, shared with the KiCad schematic.
+* All values are estimates until they are measured on pixel-proto.
+
+.include models/pixel.lib
+
+* ---------------------------------------------------------------- parameters
+.param vdd   = 5
+.param vrst  = 3.5      ; reset level, sets the photodiode reverse bias
+.param iph   = 250p     ; photocurrent, 250 pA = indoor scene at f/5.6
+.param idark = 2p       ; photodiode plus JFET gate leakage
+.param cbrd  = 0.45p    ; pads, traces, guard ring, effective value of the routed layout with the guard under
+*                         the whole cathode pad (0.36 to 0.53 pF, docs/post-layout-analysis.md), 1 pF before layout
+* reset switch ADG1212, one channel (see reset_compare.cir for the sources)
+.param qinj  = 0.3p     ; charge injected into the sense node when it opens
+.param coff  = 1.2p     ; off capacitance of the switch pin on the sense node
+.param ileak = 20p      ; off leakage, typ at 25 C (max 100 pA)
+.param rload = 220k     ; follower source load, 100k forward-biases the gate
+*                         of a low-IDSS (30 uA) part right after reset
+.param cload = 10p      ; mux input 2.4 pF plus PIX line 4.6 to 9.1 pF of the routed layout
+.param tper  = 20m      ; frame period
+.param trst  = 1m       ; reset pulse width
+
+* ---------------------------------------------------------------- supplies
+VDD  vdd  0 {vdd}
+VRST vrst 0 {vrst}
+* reset control, high closes the switch
+VRC  rc   0 PULSE(0 5 0 1u 1u {trst} {tper})
+
+* ---------------------------------------------------------------- reset switch
+* ADG1212 reduced to an ideal switch plus three elements, charge injection
+* (capacitor qinj / 5 V from the 0 to 5 V control), off capacitance and leakage.
+S1   vrst sn rc 0 SWRST
+.model SWRST SW(VT=2.5 VH=0.1 RON=300 ROFF=1e14)
+CINJ rc sn {qinj/5}
+COFF sn 0 {coff}
+ILK  sn 0 {ileak}
+
+* ---------------------------------------------------------------- photodiode
+* anode to ground, cathode on the sense node
+DPD  0 sn DTEMD
+IPH  sn 0 {iph}
+IDK  sn 0 {idark}
+CBRD sn 0 {cbrd}
+
+* ---------------------------------------------------------------- follower
+* JSST4117 is a typical part, JSST4117_LO and JSST4117_HI are the IDSS corners
+J1   vdd sn out JSST4117
+RL   out 0 {rload}
+CL   out 0 {cload}
+
+* ---------------------------------------------------------------- analysis
+* Second frame is evaluated, the first one only settles the initial state.
+* Reset sample at 21.1 ms (100 us after reset opens), signal sample at 39.9 ms.
+.control
+set wr_singlescale
+set wr_vecnames
+shell mkdir -p sim/out
+echo
+echo "   iph        dV_sn [V]   dV_out [V]   follower gain   C_eff [pF]   VGS after reset [V]"
+* dark run first, its drop is subtracted when C_eff is computed
+set dsn0 = 0
+foreach ip 0 50p 250p 500p 1n
+  alterparam iph = $ip
+  reset
+  tran 5u 41m
+  meas tran sn1  FIND v(sn)  AT=21.1m
+  meas tran sn2  FIND v(sn)  AT=39.9m
+  meas tran out1 FIND v(out) AT=21.1m
+  meas tran out2 FIND v(out) AT=39.9m
+  let dsn  = sn1 - sn2
+  let dout = out1 - out2
+  let gain = dout / dsn
+  let ceff = $ip * 18.8e-3 / (dsn - $dsn0 + 1e-30) * 1e12
+  let vgs  = sn1 - out1
+  echo "  $ip       $&dsn     $&dout     $&gain     $&ceff     $&vgs"
+  wrdata sim/out/pixel_3t_iph_$ip v(sn) v(out) v(rc)
+  if $dsn0 = 0
+    set dsn0 = $&dsn
+  end
+end
+* VGS must stay below about -0.15 V, otherwise the JFET gate junction leaks.
+* In interactive mode you stay at the prompt with the last run (1 nA) loaded,
+* try   plot v(sn) v(out)   or rerun one case with   alterparam iph = 250p
+* then   reset   then   tran 5u 41m
+.endc
+
+.end

@@ -2,7 +2,7 @@
 
 If a deck gives another result in ngspice, look at the [known differences](#known-differences).
 
-The 151 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,440 scalar
+The 151 [reference tests](spice-core/tests/ngspice_reference.rs) compare 3,467 scalar
 values from SPICECraft's Rust API with results from a separate ngspice process.
 They are ignored by default. Put ngspice on `PATH` or set `NGSPICE` to the full
 path of a trusted executable. From the repository root, run
@@ -29,6 +29,10 @@ the [user decks](scripts/decks) with ngspice, each within the limit in its deck.
 compares the bias and the small signals of 300 random circuits with a fixed seed. A circuit
 with feedback can have several biases. If the two programs find different ones, ngspice must
 keep the bias of SPICECraft when it starts there.
+
+Last, [`external_check.py`](scripts/external_check.py) compares
+[20 decks from other people](EXTERNAL.md) and counts which of them SPICECraft reads, runs and
+solves like ngspice.
 
 The reference tests send fixed decks on standard input with `ngspice -n -b` and read named
 scalars in the C locale. They use no intermediate files or network services.
@@ -68,8 +72,8 @@ control commands or output conventions.
 | Voltage ramps into a capacitor and current ramps into an inductor, mean, RMS, minimum and maximum of the storage current or voltage | 0.5% relative |
 | Off switch with the default `ROFF`, both control types | 1 nV absolute, with the 1 pS node shunt accounted for |
 | CMOS follower at 13 inputs from 0.5 to 3.5 V, 52 node voltages | 0.1 µV absolute |
-| Operational amplifier macromodel as a follower, nine node voltages | 1 µV absolute |
-| Operational amplifier macromodel as a follower, complex AC output voltage at nine frequencies from 1 Hz to 100 MHz | 1 ppm of the magnitude per component |
+| Two operational amplifier macromodels as followers, 18 node voltages | 1 µV absolute |
+| Two operational amplifier macromodels as followers, complex AC output voltage at nine frequencies from 1 Hz to 100 MHz | 1 ppm of the magnitude per component |
 | 5 V diode circuit at 27, 56 and 85 °C | 2 µV absolute and on changes from 27 °C |
 | Local, sibling and global models with a nested call, four diode and four resistor operating points | 0.5 µV for diodes and 20 nV for resistors |
 | Flat and subcircuit diode `.OP` with `.TEMP` at −40, 27 and 85 °C | 2 µV absolute |
@@ -1137,14 +1141,17 @@ It also connects `X1 (a,b c) cell` differently when a definition writes its port
 ## DC recovery
 
 SPICECraft needs its [recovery searches](ANALYSES.md#dc-recovery-searches)
-to bias two circuits. The
+to bias these circuits. The
 [CMOS follower](spice-core/tests/common/cmos_follower.cir) has eight level 1
-transistors and needs them at most inputs. The [macromodel](spice-core/tests/common/tl07x.cir)
-follows the published TL07x structure with JFET inputs, diode clamps and gains
-up to 5 million. Its polynomial sources are written as separate linear ones.
+transistors and needs them at most inputs. Operational amplifiers with
+[JFET inputs](spice-core/tests/common/jfet_input_amplifier.cir) and
+[bipolar inputs](spice-core/tests/common/bipolar_input_amplifier.cir) need them at many
+inputs. They have diode clamps and current gains up to 8.8 million, and
+[EXTERNAL.md](EXTERNAL.md#macromodels-in-the-tests) shows their design.
 
-A [power MOSFET macromodel](spice-core/tests/common/power_mosfet.cir) contains a
-clamp diode that carries about 1e−32 A. Its bias at four gate voltages must agree
+A [power MOSFET macromodel](spice-core/tests/common/mosfet_switch.cir) contains a
+diode that carries 1e−28 A while the drain is above the gate. ngspice raises a smaller
+saturation current to this value. Its bias at four gate voltages must agree
 within 0.1 µV. After a 10 V gate pulse, both crossings of the drain voltage must
 agree within 0.1 ns. ngspice runs this pulse with `reltol=1e-6`, since it stops at the
 first edge with the tolerance of the other tests.

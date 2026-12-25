@@ -141,14 +141,15 @@ fn incompatible_ac_constraints_remain_singular() {
 
 #[test]
 fn reverse_biased_clamps_do_not_block_an_amplifier_sweep() {
-    // Two clamp diodes of the macromodel carry less than 1e-200 A.
-    let deck = include_str!("common/tl07x.cir").replace("VI in 0 1", "VI in 0 1 AC 1");
+    // Two clamp diodes of the macromodel carry less than 1e-190 A.
+    let deck =
+        include_str!("common/jfet_input_amplifier.cir").replace("VI in 0 1", "VI in 0 1 AC 1");
     let circuit = parse_netlist(&deck).unwrap();
     let out = circuit.get_node_index("out").unwrap() - 1;
     let analysis = ACAnalysis::new(1., 1e8, 81);
     let serial = analysis.run(&circuit).unwrap();
     assert_eq!(serial.len(), 81);
-    // The follower has unity gain far below its 3 MHz bandwidth.
+    // The follower has unity gain far below its 4 MHz bandwidth.
     for point in serial.iter().take_while(|point| point.frequency < 1e3) {
         assert!((point.voltages[out] - 1.).norm() < 1e-3, "{point:?}");
     }
@@ -162,16 +163,25 @@ fn reverse_biased_clamps_do_not_block_an_amplifier_sweep() {
 }
 
 #[test]
-fn a_starved_clamp_does_not_block_an_open_loop_amplifier() {
-    // At this frequency the residual of a clamp is a subnormal number.
-    let circuit = parse_netlist(include_str!("common/boyle.cir")).unwrap();
-    let out = circuit.get_node_index("out").unwrap() - 1;
-    let frequency = 10_f64.powf(7.8);
-    let points = ACAnalysis::new(frequency, frequency, 1).run(&circuit);
-    // ngspice 44.2.
-    let expected = Complex64::new(-4.31734e-4, -1.15533e-5);
-    let voltage = points.unwrap()[0].voltages[out];
-    assert!((voltage - expected).norm() < 1e-8, "{voltage}");
+fn a_starved_clamp_does_not_block_an_amplifier_near_its_supply() {
+    // The clamp at the other supply has 18 V of reverse bias. The residual of
+    // its equation is a subnormal number. The expected voltages come from ngspice 44.2.
+    let amplifier = include_str!("common/bipolar_input_amplifier.cir");
+    for (input, frequency, re, im) in [
+        (-8., 1e6, 0.922841700, -0.334252482),
+        (-8., 3e6, 0.422732222, -0.708436421),
+        (-8., 3e7, -0.0250566795, -0.00707887896),
+        (8., 1e6, 0.934070369, -0.316071081),
+        (8., 3e6, 0.471863467, -0.713333474),
+        (8., 3e7, -0.0267879236, -0.00758191223),
+    ] {
+        let deck = amplifier.replace("VI in 0 1", &format!("VI in 0 {input} AC 1"));
+        let circuit = parse_netlist(&deck).unwrap();
+        let out = circuit.get_node_index("out").unwrap() - 1;
+        let points = ACAnalysis::new(frequency, frequency, 1).run(&circuit);
+        let error = points.unwrap()[0].voltages[out] - Complex64::new(re, im);
+        assert!(error.norm() < 2e-6, "{input} V, {frequency} Hz: {error}");
+    }
 }
 
 #[test]

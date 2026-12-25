@@ -1,0 +1,44 @@
+* Power MOSFET that switches a 12 ohm load
+* SPICECraft's own macromodel, MIT license. It describes no real product.
+*
+* Chosen data
+*   breakdown 60 V, threshold 2.8 V, leakage 6 uA at 24 V
+*   on resistance 24 mOhm at VGS = 10 V
+*   gate-source capacitance 1.3 nF, gate-drain capacitance 150 pF at VDG = 24 V
+*
+* Calculation
+*   on resistance      RDX + RSX + 1 / (KP (10 - 2.8)) = 12 + 6 + 5.6 = 23.6 mOhm
+*   leakage            RLEAK = 24 V / 6 uA = 4 MOhm
+*   gate-drain         oxide COX = 2.2 nF in series with the depletion layer DDEP
+*     at VDG = 0       1 / (1/2.2 + 1/1.5) = 0.89 nF
+*     at VDG = 24 V    CJ = 1.5 nF / (1 + 24/0.6)^0.6 = 162 pF
+*                      1 / (1/2200 + 1/162) = 151 pF
+*     at VDG < 0       the diode conducts, so that COX remains
+*
+* ECOPY repeats the drain-gate voltage at the series circuit, and FGD returns the
+* measured current between drain and gate. ROX gives the oxide a DC voltage of 0.
+* While VDG > 0, DDEP carries 1E-28 A, which is the only current of VSENSE. The
+* tests need an equation with such a small current.
+.subckt power_switch drain gate source
+MCH di gi si si CHANNEL W=1 L=1
+RDX drain di 12m
+RSX si source 6m
+RGX gate gi 4
+RLEAK di si 4meg
+CGSX gi si 1.3n
+DBODY source drain BODY
+ECOPY copy 0 di gi 1
+COX copy mid 2.2n
+ROX copy mid 1G
+DDEP sense mid DEPLETION
+VSENSE sense 0 0
+FGD di gi VSENSE 1
+.model CHANNEL NMOS(LEVEL=1 VTO=2.8 KP=25)
+.model BODY D(IS=5p RS=6m N=1.05 BV=60 IBV=250u TT=60n CJO=900p VJ=.8 M=.45)
+.model DEPLETION D(IS=1e-28 CJO=1.5n VJ=.6 M=.6)
+.ends
+VDD p 0 24
+RLOAD p d 12
+VG in 0 0
+RIN in g 47
+X1 d g 0 power_switch

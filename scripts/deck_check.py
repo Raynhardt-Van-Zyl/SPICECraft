@@ -63,12 +63,12 @@ def spicecraft(binary, deck):
     return rows
 
 
-def ngspice(program, circuit, commands, folder, limit=TIME_LIMIT):
+def ngspice(program, circuit, commands, folder, limit=TIME_LIMIT, options=OPTIONS, flags=()):
     """Run commands on a circuit in a folder and return what ngspice prints."""
-    deck = f"* deck check\n{circuit}\n{OPTIONS}\n.control\n{commands}\nquit\n.endc\n.end\n"
+    deck = f"* deck check\n{circuit}\n{options}\n.control\n{commands}\nquit\n.endc\n.end\n"
     path = Path(folder, "deck.cir")
     path.write_text(deck, encoding="utf-8")
-    _, output, errors = run([program, "-n", "-b", str(path)], folder=folder, limit=limit)
+    _, output, errors = run([program, *flags, "-n", "-b", str(path)], folder=folder, limit=limit)
     return output, errors
 
 

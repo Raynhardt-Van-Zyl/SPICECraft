@@ -1,0 +1,90 @@
+* ===========================================================================
+* Validacion del Circuito Original de la Universidad (Dimmer AC)
+* Parametros originales del paper:
+*   Vs = 120 Vrms (169.706 Vp) @ 60 Hz
+*   RL = 20 Ohm
+*   R1 = 2.6 kOhm
+*   P1 = 0 .. 15 kOhm (potenciometro de 15k)
+*   C1 = 1 uF
+*   DIAC = DB3 (sin resistencia limitadora de compuerta RG)
+*   TRIAC = BT137-600E (sin red snubber RC)
+* ===========================================================================
+.title Dimmer Original Universidad - Validacion en ngspice
+.include models.lib
+
+.param Vpeak = 169.7056
+.param Freq  = 60
+.param Rpot  = 1
+
+* Fuente AC 120 Vrms 60 Hz
+Vs line 0 SIN(0 {Vpeak} {Freq})
+
+* Carga resistiva RL = 20 Ohm (como en la ecuacion del paper)
+RL line mt2 20
+
+* Red de desfase RC original (con fuente 0V para medir corriente de rama RC)
+V_rc mt2 n_rc 0
+R1 n_rc n_pot 2.6k
+RP1 n_pot vc {Rpot}
+C1 vc 0 1u IC=0
+
+* Disparo directo por DIAC DB3 (con fuente 0V para medir corriente de compuerta)
+XDIAC vc g_pre DB3
+V_gate g_pre gate 0
+
+* TRIAC principal BT137-600E (sin red Snubber)
+XTRIAC mt2 gate 0 BT137_600E
+
+.tran 10u 100m 0 10u uic
+
+.control
+  echo "================================================================="
+  echo " VALIDACION NGSPICE: CIRCUITO DIMMER ORIGINAL (UNIVERSIDAD)"
+  echo "================================================================="
+  foreach potval 1 3750 7500 11228 14100 15000
+    alterparam Rpot = $potval
+    reset
+    tran 10u 100m 0 10u uic
+    let vload = v(line) - v(mt2)
+    let ig_abs = abs(i(V_gate))
+    let irc = i(V_rc)
+    meas tran Vload_rms RMS vload from=33.33m to=100m
+    meas tran Vtriac_rms RMS v(mt2) from=33.33m to=100m
+    meas tran Vc_max MAX v(vc) from=33.33m to=100m
+    meas tran Ig_peak MAX ig_abs from=33.33m to=100m
+    meas tran Irc_rms RMS irc from=33.33m to=100m
+    let Pr1 = Irc_rms * Irc_rms * 2600
+    let Ppot = Irc_rms * Irc_rms * $potval
+    let Pload = (Vload_rms * Vload_rms) / 20
+    echo "-----------------------------------------------------------------"
+    echo "P1 = $potval Ohm :"
+    print Vload_rms Pload Vtriac_rms Vc_max Ig_peak Irc_rms Pr1 Ppot
+  end
+
+  * Guardar datos para graficar formas de onda
+  alterparam Rpot = 1
+  reset
+  tran 10u 66.67m 0 10u uic
+  let vload = v(line) - v(mt2)
+  wrdata orig_p0.dat v(line) vload v(mt2) v(vc) i(V_gate)
+
+  alterparam Rpot = 11228
+  reset
+  tran 10u 66.67m 0 10u uic
+  let vload = v(line) - v(mt2)
+  wrdata orig_p11k2.dat v(line) vload v(mt2) v(vc) i(V_gate)
+
+  alterparam Rpot = 14100
+  reset
+  tran 10u 66.67m 0 10u uic
+  let vload = v(line) - v(mt2)
+  wrdata orig_p14k1.dat v(line) vload v(mt2) v(vc) i(V_gate)
+
+  alterparam Rpot = 15000
+  reset
+  tran 10u 66.67m 0 10u uic
+  let vload = v(line) - v(mt2)
+  wrdata orig_p15k.dat v(line) vload v(mt2) v(vc) i(V_gate)
+  quit
+.endc
+.end
