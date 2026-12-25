@@ -154,6 +154,8 @@ fn active_parameter(
         ("NPN" | "PNP", "IK") => !has("IKF"),
         ("NPN" | "PNP", "NE") => has("ISE"),
         ("NPN" | "PNP", "NC") => has("ISC"),
+        ("NPN" | "PNP", "XTF") => has("TF"),
+        ("NPN" | "PNP", "ITF" | "VTF") => has("TF") && has("XTF"),
         ("NMOS" | "PMOS" | "NJF" | "NJFET" | "JFET" | "PJF" | "PJFET", "VT0") => !has("VTO"),
         ("NJF" | "NJFET" | "JFET" | "PJF" | "PJFET", "TCV") => !has("VTOTC"),
         ("NJF" | "NJFET" | "JFET" | "PJF" | "PJFET", "BEX") => !has("BETATCE"),

@@ -1,7 +1,8 @@
 use crate::{
     circuit::elements::{
         BJTModel, BJTPolarity, BaseCharge, Bipolar, Diode, Element, GummelPoon, JFETModel,
-        JFETPolarity, MosfetModel, MosfetPolarity, Resistor, SeriesResistance, BJT, JFET, VT,
+        JFETPolarity, MosfetModel, MosfetPolarity, Resistor, SeriesResistance, TransitBias, BJT,
+        JFET, VT,
     },
     circuit::{CurrentControlledSwitch, HystereticSwitch, VoltageControlledSwitch},
     netlist::{switch_hysteresis, ComponentPayload, DiodeBreakdown, ModelSpec, ResistorSpec},
@@ -324,6 +325,33 @@ impl<'a> ModelRegistry<'a> {
                 )));
             }
         }
+        let transit = TransitBias {
+            xtf: value(&["XTF"], 0.0),
+            vtf: value(&["VTF"], 0.0),
+            itf: value(&["ITF"], 0.0),
+        };
+        for (field, value) in [
+            ("XTF", transit.xtf),
+            ("VTF", transit.vtf),
+            ("ITF", transit.itf),
+        ] {
+            if !value.is_finite() || value < 0.0 {
+                return Err(SpicError::Circuit(format!(
+                    "BJT {field} must be finite and nonnegative in model '{model_name}'"
+                )));
+            }
+        }
+        if transit.vtf > 0.0 && !transit.vtf.recip().is_finite() {
+            return Err(SpicError::Circuit(format!(
+                "BJT VTF must be zero or have a finite reciprocal in model '{model_name}'"
+            )));
+        }
+        // Without a forward charge or without XTF the others have no effect.
+        let transit = if bjt.model.tf == 0.0 || transit.is_constant() {
+            TransitBias::default()
+        } else {
+            transit
+        };
         let mut resistances = [0.0; 3];
         for (field, resistance) in ["RC", "RB", "RE"].into_iter().zip(&mut resistances) {
             *resistance = value(&[field], 0.0);
@@ -334,10 +362,10 @@ impl<'a> ModelRegistry<'a> {
             }
         }
         let series = SeriesResistance::new(resistances);
-        if base.is_plain() && series.is_zero() {
+        if base.is_plain() && series.is_zero() && transit.is_constant() {
             return Ok(Box::new(bjt));
         }
-        let element = GummelPoon::new(bjt, base, series);
+        let element = GummelPoon::new(bjt, base, transit, series);
         if !Bipolar::from(&element).valid_temperature_model() {
             return Err(SpicError::Circuit(format!(
                 "BJT knee currents or leakage out of range in model '{model_name}'"

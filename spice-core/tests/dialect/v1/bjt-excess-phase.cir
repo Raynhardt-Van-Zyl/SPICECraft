@@ -1,0 +1,8 @@
+* Excess phase of the collector current
+I1 0 b 1.01m AC 1m
+Q1 b b 0 Q
+.model Q NPN(IS=2f BF=100 TF=1n
++ PTF=20)
+.ac lin 1 80meg 80meg
+.end
+* REJECT 5 NPN PTF

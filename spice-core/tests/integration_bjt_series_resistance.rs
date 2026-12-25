@@ -899,7 +899,7 @@ fn negative_resistances_are_refused_with_the_field_name() {
 
 #[test]
 fn bias_dependent_base_resistance_stays_refused_in_strict_input() {
-    for field in ["RBM", "IRB", "ITF", "XTF", "VTF"] {
+    for field in ["RBM", "IRB"] {
         let deck =
             format!("* Refused\nV1 c 0 1\nQ1 c c 0 Q\n.MODEL Q NPN(RB=10 {field}=1)\n.OP\n.END\n");
         let error = SimulationSession::from_netlist_strict(&deck, "deck").err();

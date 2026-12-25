@@ -1,10 +1,12 @@
 mod base_charge;
 mod early;
 mod series;
+mod transit;
 pub(crate) use base_charge::{BaseCharge, GummelPoon};
 use base_charge::{Knee, Modulation};
 use early::EarlyEffect;
 pub(crate) use series::SeriesResistance;
+pub(crate) use transit::TransitBias;
 
 use super::depletion::JunctionCapacitance;
 use super::*;
@@ -103,11 +105,13 @@ struct JunctionParameters {
 
 /// Transport charge in one physical junction of the Ebers–Moll model.
 /// The transit time multiplies the transport current, not the base current.
+/// In forward bias it can grow with that current and with the BC voltage.
 #[derive(Clone, Copy)]
 pub(super) struct DiffusionCharge {
     time: f64,
     is: f64,
     vt: f64,
+    bias: TransitBias,
     early: EarlyEffect,
     knee: Knee,
     pub(super) collector: usize,
@@ -119,20 +123,26 @@ impl DiffusionCharge {
     pub(super) fn linearize(self, voltage: f64, vbc: f64, polarity: f64) -> (f64, f64, f64) {
         let normalized = polarity * voltage;
         let forward = BJT::junction_terms(normalized, self.is, self.vt);
-        let (current, g) = forward;
-        let q = polarity * self.time * current;
         // Reverse bias leaves the charge unmodulated.
-        let d = if normalized > 0.0 {
+        let (bias, d) = if normalized > 0.0 {
             let reverse = || BJT::junction_terms(polarity * vbc, self.is, self.vt);
-            self.knee
-                .modulation(self.early, [voltage, vbc], polarity, forward, reverse)
+            let d = self
+                .knee
+                .modulation(self.early, [voltage, vbc], polarity, forward, reverse);
+            (self.bias, d)
         } else {
-            Modulation::default()
+            (TransitBias::default(), Modulation::default())
         };
+        let stored = bias.stored(forward, polarity * vbc);
+        let q = polarity * self.time * stored.value;
+        let mut cross = q * d.bc;
+        if stored.bc != 0.0 {
+            cross += self.time * stored.bc * d.factor;
+        }
         (
             q * d.factor,
-            (self.time * g).mul_add(d.factor, q * d.be),
-            q * d.bc,
+            (self.time * stored.be).mul_add(d.factor, q * d.be),
+            cross,
         )
     }
 }
@@ -219,6 +229,7 @@ impl BJTModel {
 pub(crate) struct Bipolar<'a> {
     pub device: &'a BJT,
     base: Option<&'a BaseCharge>,
+    transit: TransitBias,
     pub series: SeriesResistance,
 }
 
@@ -227,6 +238,7 @@ impl<'a> From<&'a BJT> for Bipolar<'a> {
         Self {
             device,
             base: None,
+            transit: TransitBias::default(),
             series: SeriesResistance::default(),
         }
     }
@@ -241,14 +253,21 @@ impl<'a> Bipolar<'a> {
             .or_else(|| element.downcast_ref::<GummelPoon>().map(Self::from))
     }
 
-    /// Knee currents and leakage have no distortion model.
-    pub fn plain(self) -> Option<&'a BJT> {
-        self.base.is_none().then_some(self.device)
+    /// The device for distortion, or what has no distortion model.
+    pub fn plain(self) -> Result<&'a BJT, &'static str> {
+        if self.base.is_some() {
+            Err("BJT knee currents or leakage")
+        } else if !self.transit.is_constant() {
+            Err("a BJT transit time that depends on the bias (XTF)")
+        } else {
+            Ok(self.device)
+        }
     }
 
     pub fn valid_temperature_model(self) -> bool {
         let model = &self.device.model;
         model.valid_temperature_model()
+            && self.transit.valid()
             && self
                 .base
                 .is_none_or(|base| base.valid(&model.junction_parameters()))
@@ -273,18 +292,26 @@ impl<'a> Bipolar<'a> {
         ];
         if model.tf != 0.0 || model.tr != 0.0 {
             let JunctionParameters { is, vt, .. } = model.junction_parameters();
-            let diffusion = |time, early, knee| {
+            let diffusion = |time, bias, early, knee| {
                 (time != 0.0).then_some(DiffusionCharge {
                     time,
                     is,
                     vt,
+                    bias,
                     early,
                     knee,
                     collector: node_c,
                 })
             };
-            branches[0].set_diffusion(diffusion(model.tf, self.device.early(), self.knee()));
-            branches[1].set_diffusion(diffusion(model.tr, EarlyEffect::default(), Knee::default()));
+            let forward = diffusion(model.tf, self.transit, self.device.early(), self.knee());
+            let reverse = diffusion(
+                model.tr,
+                TransitBias::default(),
+                EarlyEffect::default(),
+                Knee::default(),
+            );
+            branches[0].set_diffusion(forward);
+            branches[1].set_diffusion(reverse);
         }
         branches
     }

@@ -402,9 +402,9 @@ fn nonlinear_currents(
             junction(port, port, current, charge);
         } else if let Some(q) = Bipolar::of(element.as_ref()) {
             let nodes = layout.intrinsic_nodes(id).unwrap_or_else(|| q.nodes());
-            let q = q.plain().ok_or_else(|| {
+            let q = q.plain().map_err(|part| {
                 SpicError::Analysis(format!(
-                    "distortion of '{}' does not support BJT knee currents or leakage",
+                    "distortion of '{}' does not support {part}",
                     element.get_name()
                 ))
             })?;

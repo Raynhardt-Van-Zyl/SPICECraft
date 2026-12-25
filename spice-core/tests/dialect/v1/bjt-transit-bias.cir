@@ -1,8 +1,9 @@
-* The forward transit time does not depend on the bias
-I1 0 b 1.01m
+* Twice the transit time at the current where w = 1/2
+I1 0 b 1.01m AC 1m
 Q1 b b 0 Q
 .model Q NPN(IS=2f BF=100 TF=1n
-+ ITF=0.2)
-.op
++ ITF=1m XTF=2 VTF=5)
+.ac lin 1 80373246.2 80373246.2
 .end
-* REJECT 5 NPN ITF
+* CSV Frequency (Hz),b_mag (V),b_phase (deg)
+* CSV 80373246.2,0.0181081826,-45
